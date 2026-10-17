@@ -13,6 +13,13 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ownerOf } from "./owner.ts";
+import { readFormResource, type FormResource } from "./form-inspection.ts";
+
+export type RpcOptions = {
+  signal?: AbortSignal;
+  resource?: FormResource;
+  onCreatedResource?: (resource: FormResource) => void;
+};
 
 export function daemonHttp(): string {
   return process.env.SAFARI_HARNESS_HTTP ?? "http://127.0.0.1:37334";
@@ -52,11 +59,12 @@ type Missed = "refused" | "restarting";
 // first finishes its calls in flight, for up to a minute.
 const BACK_MS: Record<Missed, number> = { refused: 15000, restarting: 75000 };
 
-async function attempt(base: string, body: string): Promise<Response | Missed> {
+async function attempt(base: string, body: string, signal?: AbortSignal): Promise<Response | Missed> {
   try {
-    const res = await fetch(`${base}/rpc`, { method: "POST", headers: { "content-type": "application/json" }, body });
+    const res = await fetch(`${base}/rpc`, { method: "POST", headers: { "content-type": "application/json" }, body, signal });
     return res.status === 503 ? "restarting" : res;
   } catch (e) {
+    if (signal?.aborted) throw e;
     const code = e instanceof Error && "code" in e ? e.code : undefined;
     if (code === "ConnectionRefused") return "refused";
     // The daemon took the call and ended before it answered: the call may
@@ -97,15 +105,19 @@ export function takesNews(): boolean {
 
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
-export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false): Promise<unknown> {
+export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, options?: RpcOptions): Promise<unknown> {
+  const fixed = tool === "form_inspect" || tool === "form_execute";
+  if (fixed && (model || !options?.signal || !options.resource)) throw new Error("The fixed resource read requires its original request signal and receipt.");
+  if (!fixed && options?.resource !== undefined) throw new Error("A resource comparison is only valid for the fixed form read.");
   const base = daemonHttp();
   const asked = asker.getStore();
-  const body = JSON.stringify({ tool, args, caller: process.env.SAFARI_HARNESS_REMOTE ? undefined : (asked ?? ownsCalls ?? process.pid), ...(ownsCalls !== undefined && asked === undefined ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }) });
-  let res = await attempt(base, body);
-  if (typeof res === "string" && (await back(base, BACK_MS[res]))) res = await attempt(base, body);
+  const body = JSON.stringify({ tool, args, caller: process.env.SAFARI_HARNESS_REMOTE ? undefined : (asked ?? ownsCalls ?? process.pid), ...(ownsCalls !== undefined && asked === undefined ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(fixed ? { resource: options?.resource } : {}) });
+  let res = await attempt(base, body, options?.signal);
+  if (!fixed && options?.signal === undefined && typeof res === "string" && (await back(base, BACK_MS[res]))) res = await attempt(base, body);
   if (res === "refused") throw new Error(`safari daemon not reachable at ${base}; check it with: safari status (install it with: safari daemon install)`);
   if (res === "restarting") throw new Error(`the safari daemon at ${base} is restarting and did not answer again within ${BACK_MS.restarting / 1000} s; check it with: safari status`);
-  const out = (await res.json()) as { ok: boolean; value?: unknown; error?: string };
+  const out = (await res.json()) as { ok: boolean; value?: unknown; error?: string; resource?: unknown };
   if (!out.ok) throw new Error(out.error ?? "rpc failed");
+  if (tool === "open" && options?.onCreatedResource && out.resource !== undefined) options.onCreatedResource(readFormResource(out.resource));
   return out.value;
 }

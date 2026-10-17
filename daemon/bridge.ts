@@ -20,8 +20,11 @@
 //   extension -> daemon  {op:"load", url, from, to}  an owned tab loaded a page
 
 import { note } from "./journal.ts";
-import { unsecret } from "./redact.ts";
+import { redacted, unsecret } from "./redact.ts";
 import { noteLoad } from "./loads.ts";
+import { Buffer } from "node:buffer";
+import { FORM_SOURCE_MAX_BYTES, formInspectionProgram, type FormSelection } from "./form-inspection.ts";
+import { formExecutionProgram, type FormExecution } from "./form-execution.ts";
 
 export const DEFAULT_PORT = 37333;
 
@@ -117,6 +120,7 @@ type Pending = {
   timer: Timer;
   // the socket the request went out on: only that extension can answer it
   sock: ExtSocket;
+  strict?: true;
 };
 
 // What a socket last said about itself: its user agent, whether it wants
@@ -129,7 +133,7 @@ type Said = { ua?: string; ticks: boolean; renumbered?: TabEvent };
 // its dialogs, and its frames (probe). Each answer has what the harness
 // typed there as a secret cut (redact.ts): a request log, a console, and
 // the page's own script answer here without passing content.js's cut.
-const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, pageData: true, dialogs: true, probe: true };
+const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, pageData: true, dialogs: true, probe: true, "form.inspect": true, "form.execute": true };
 
 export class Bridge {
   private sock: ExtSocket | null = null;
@@ -277,7 +281,7 @@ export class Bridge {
     if (from === this.sock) this.answered();
     const key = String(msg.id);
     const p = this.pending.get(key);
-    if (!p) return;
+    if (!p || (p.strict && p.sock !== from)) return;
     this.pending.delete(key);
     clearTimeout(p.timer);
     if (msg.error !== undefined) p.reject(new Error(String(msg.error)));
@@ -323,21 +327,90 @@ export class Bridge {
   }
 
   async request(op: string, args: unknown[] = [], timeoutMs = 30000): Promise<unknown> {
-    const sock = await this.socket();
+    if (op === "form.inspect" || op === "form.execute") throw new Error("Use the fixed form operation.");
+    return this.send(await this.socket(), op, args, timeoutMs);
+  }
+
+  // Transport only. The existing resource owner checks the exact record and
+  // serializes this read; native task authority remains in the owning OMP
+  // callback. No adoption, launch, recovery, reload or second attempt.
+  async inspectForm(tab: number, selection: FormSelection, signal: AbortSignal, window: number): Promise<string> {
+    if (!Number.isSafeInteger(tab) || tab <= 0) throw new Error("Choose an exact existing tab.");
+    if (!Number.isSafeInteger(window) || window <= 0) throw new Error("The original browser window is unavailable.");
+    const sock = this.sock;
+    const connection = this.extensionInfo;
+    if (!sock || !connection) throw new Error("The existing Safari connection is unavailable.");
+    if (signal.aborted) throw new Error("The original form read was cancelled.");
+    const program = formInspectionProgram(selection);
+    const result = await this.send(sock, "form.inspect", [tab, selection.document, selection.form, program, 10000, window], 12000, { signal, connection });
+    const json = JSON.stringify(redacted(result, "reject"));
+    if (json === undefined || Buffer.byteLength(json, "utf8") > FORM_SOURCE_MAX_BYTES) {
+      throw new Error("The complete form source is too large to review without omitting content.");
+    }
+    if (signal.aborted || this.sock !== sock || this.extensionInfo !== connection) {
+      throw new Error("The original form read is no longer current.");
+    }
+    return json;
+  }
+
+  async executeForm(tab: number, selection: FormSelection, execution: FormExecution, signal: AbortSignal, window: number): Promise<string> {
+    if (!Number.isSafeInteger(tab) || tab <= 0 || !Number.isSafeInteger(window) || window <= 0) throw new Error("The original browser resource is unavailable.");
+    const sock = this.sock;
+    const connection = this.extensionInfo;
+    if (!sock || !connection || signal.aborted) throw new Error("The original form operation is unavailable.");
+    const program = formExecutionProgram(selection, execution);
+    const result = await this.send(sock, "form.execute", [tab, selection.document, selection.form, program, 10000, window], 12000, { signal, connection });
+    const json = JSON.stringify(redacted(result, "reject"));
+    if (!json || Buffer.byteLength(json, "utf8") > FORM_SOURCE_MAX_BYTES || signal.aborted ||
+        this.sock !== sock || this.extensionInfo !== connection) throw new Error("The form result is unknown.");
+    return json;
+  }
+
+  private send(sock: ExtSocket, op: string, args: unknown[], timeoutMs: number,
+    strict?: { signal: AbortSignal; connection: NonNullable<Bridge["extensionInfo"]> }): Promise<unknown> {
+    if (strict && (strict.signal.aborted || this.sock !== sock || this.extensionInfo !== strict.connection)) {
+      return Promise.reject(new Error("The original form read is no longer current."));
+    }
     const id = `d${++this.seq}`;
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const sent = Date.now();
     const timer = setTimeout(() => {
       this.pending.delete(id);
       note("timeout", { op, ...(op === "relay" ? { tab: args[0], dom: args[1] } : {}), ms: timeoutMs });
-      reject(new Error(`extension request ${op} timed out after ${timeoutMs}ms`));
-      this.unanswered(sock, sent);
+      pending.reject(new Error(`extension request ${op} timed out after ${timeoutMs}ms`));
+      if (!strict) this.unanswered(sock, sent);
     }, timeoutMs);
-    this.pending.set(id, { resolve, reject, timer, sock });
-    sock.send(JSON.stringify({ id, op, args }));
+    const pending: Pending = { resolve, reject, timer, sock };
+    if (strict) {
+      pending.strict = true;
+      const abort = () => {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        pending.reject(new Error("The original form read was cancelled."));
+      };
+      pending.resolve = (value) => {
+        strict.signal.removeEventListener("abort", abort);
+        if (strict.signal.aborted || this.sock !== sock || this.extensionInfo !== strict.connection) {
+          reject(new Error("The original Safari connection changed during the form read."));
+        } else resolve(value);
+      };
+      pending.reject = (error) => {
+        strict.signal.removeEventListener("abort", abort);
+        reject(error);
+      };
+      strict.signal.addEventListener("abort", abort, { once: true });
+    }
+    this.pending.set(id, pending);
+    try {
+      sock.send(JSON.stringify({ id, op, args }));
+    } catch (error) {
+      this.pending.delete(id);
+      clearTimeout(timer);
+      pending.reject(error instanceof Error ? error : new Error(String(error)));
+    }
     if (!Object.hasOwn(FROM_TAB, op)) return promise;
     const tab = Number(args[0]);
-    return promise.then((v) => unsecret(tab, v), (e: unknown) => {
+    return promise.then((v) => unsecret(tab, v, strict ? "reject" : "mask"), (e: unknown) => {
       if (e instanceof Error) e.message = String(unsecret(tab, e.message));
       throw e;
     });
