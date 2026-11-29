@@ -30,15 +30,22 @@ type Collected = { url: string; captcha: boolean; results: { title: string; url:
 // list's end), or for the count to hold 1.5 s, 6 s at most. Result links go
 // through Bing's /ck/a redirect, whose u parameter is "a1" and the address
 // in base64url.
+//
+// In Ladybird, Bing reloads a results page as itself with rdr=1 within
+// 2.1 s of its load (141 of 141 loads on 11-29), and the page it shows
+// until then held blank titles or pages unrelated to the query. The read
+// waits that long, so the reload cuts it short and search-tabs.ts reads
+// the reloaded page.
 export const COLLECT = `(async () => {
   const until = Date.now() + 6000;
   let last = -1, since = Date.now();
   while (Date.now() < until) {
+    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
+    if (!/[?&]rdr=1(&|$)/.test(location.search) && performance.now() < 3000) continue;
     if (document.querySelector("#b_results > li.b_pag, #b_results > li.b_no")) break;
     const n = document.querySelectorAll("#b_results > li.b_algo").length;
     if (n !== last) { last = n; since = Date.now(); }
     else if (n > 0 && Date.now() - since > 1500) break;
-    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
   }
   const text = document.body ? document.body.innerText : "";
   const out = { url: location.href, captcha: !!document.querySelector("#b_captcha, .b_captcha") || /One last step|solve the challenge below|verify you are a human/i.test(text), results: [] };
@@ -59,6 +66,7 @@ export const COLLECT = `(async () => {
     if (!/^https?:/.test(href) || seen.has(href)) continue;
     seen.add(href);
     const title = a.innerText.trim();
+    if (!title) continue;
     const lines = li.innerText.split("\\n").map((l) => l.trim()).filter(Boolean);
     const after = lines.indexOf(title);
     const snippet = lines.slice(after + 1).filter((l) => l !== title && !/^https?:\\/\\//.test(l) && !l.includes(" › ") && l.length > 24).join(" ").slice(0, 600);
