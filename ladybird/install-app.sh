@@ -93,7 +93,9 @@ fi
 rsync -a --delete --delete-excluded --exclude /Contents/lib "$src/" "$dst/"
 rpaths() { otool -l "$1" | awk '$1 == "cmd" && $2 == "LC_RPATH" { getline; getline; print $2 }'; }
 libs=(${(f)"$(rpaths "$src/Contents/MacOS/Ladybird" | grep '^/' || true)"})
-(( ${#libs} )) || { echo "$src/Contents/MacOS/Ladybird names no library folder of its build" >&2; exit 1; }
+# An app this installed already holds its libraries (the copy another Mac
+# installs from a zip of it), and is installed again as it is.
+(( ${#libs} )) || [[ -d $src/Contents/Frameworks ]] || { echo "$src/Contents/MacOS/Ladybird names no library folder of its build" >&2; exit 1; }
 mkdir -p "$dst/Contents/Frameworks"
 for dir in $libs; do
   [[ -d $dir ]] || { echo "no library folder $dir: the build tree moved; rebuild, then install" >&2; exit 1; }
