@@ -374,8 +374,8 @@ test("a rollback to a release from before each browser had a daemon is refused b
 
 // The whole deploy, past checkpoint admission: the daemon's code changed,
 // so it restarts; the app and extension stay as they are.
-function deployThrough(target: string) {
-  writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: "old", root: join(releases, short(installed)), extension: { connectedAt: 1 } }));
+function deployThrough(target: string, connected = true) {
+  writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: connected ? "old" : "new", root: join(releases, short(installed)), extension: connected ? { connectedAt: 1 } : {} }));
   writeFileSync(join(releases, short(target), ".extension"), "app-key\n");
   writeFileSync(join(data, "installed-extension"), "app-key\n");
   mkdirSync(join(home, ".bun/bin"), { recursive: true });
@@ -387,6 +387,11 @@ function deployThrough(target: string) {
   const log = existsSync(join(data, "deploys.log")) ? readFileSync(join(data, "deploys.log"), "utf8").trim().split("\n").at(-1) : undefined;
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), log };
 }
+
+test("a disconnected extension does not cause an unchanged signed app to be replaced", () => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  expect(deployThrough(descendant, false)).toMatchObject({ code: 0, err: "", out: expect.stringContaining("extension: unchanged") });
+});
 
 // On 10-23 the live release was a branch's tip, 6 commits off master, and
 // nothing said so (HD-1).
