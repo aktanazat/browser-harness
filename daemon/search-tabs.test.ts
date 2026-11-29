@@ -38,6 +38,7 @@ function safari(first: number, ...open: Tab[]) {
   const lose = new Set<string>();
   const listed = new Map<number, object>();
   const hung = new Set<number>();
+  const moved = new Set<number>();
   const navigated: number[] = [];
   let holding: { asked: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> } | undefined;
   let next = first;
@@ -77,6 +78,10 @@ function safari(first: number, ...open: Tab[]) {
       if (!t) throw gone(id);
       if (hung.has(t.id)) throw new Error(`the page at ${t.url} did not answer in 10 s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
       if (op !== "eval") return { url: t.url, title: "" };
+      if (moved.delete(t.id)) {
+        t.url += "&rdr=1";
+        throw new Error("the page navigated while eval was running; its result was lost");
+      }
       const page = new URL(t.url);
       const read = READS[page.hostname];
       const q = read !== undefined && Array.isArray(args) && String(args[0]).includes(read) ? page.searchParams.get("q") : null;
@@ -121,7 +126,7 @@ function safari(first: number, ...open: Tab[]) {
     holding = { asked: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
     return { asked: holding.asked.promise, release: holding.released.resolve };
   };
-  return { tabs, opened, lose, listed, hung, navigated, hold };
+  return { tabs, opened, lose, listed, hung, moved, navigated, hold };
 }
 
 // An agent process, to call as.
@@ -207,6 +212,18 @@ test("searches of one engine asked at once each get their own query's results", 
 test("a Bing search reads Bing's results page", () => later(async () => {
   safari(6000);
   expect(await bingSearch(kit()).search("Keel Infrastructure")).toMatchObject({ results: results("Keel Infrastructure") });
+}));
+
+// On 11-28 Bing reloaded its results page with rdr=1 while it was read,
+// and the search failed.
+test("a Bing search whose results page reloads itself as it is read is answered from the page it reloaded to", () => later(async () => {
+  const s = safari(6500);
+  const search = bingSearch(kit());
+  await search.search("Bitfarms renamed Keel Infrastructure");
+  const [tab] = [...s.tabs.values()].filter((t) => t.url.startsWith("https://www.bing.com/"));
+  s.moved.add(tab.id);
+  setSystemTime(new Date(Date.now() + SEARCH_GAP_MS));
+  expect(await search.search("Keel Infrastructure ticker")).toMatchObject({ results: results("Keel Infrastructure ticker") });
 }));
 
 test("after Safari starts again, no search loads in or closes the user's tab that has its old tab's id and page", () => later(async () => {
