@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -298,4 +298,19 @@ test("map --save with a file's path writes what map prints to that file", async 
   expect(res).toMatchObject({ code: 0, out: `saved: ${file} (4 bytes)` });
   expect(readFileSync(file, "utf8")).toBe("done\n");
   expect(calls).toEqual([{ tool: "map", args: { urls: ["https://shop.example/"] } }]);
+});
+
+// Review, 11-29: a bare --save made the saved folder a file when it did not
+// exist yet, and --json --out wrote nothing.
+test("repl --save alone writes a new file in the saved folder, and --json --out writes the JSON to its file", async () => {
+  const saved = join(home, ".local/share/browser-harness/saved");
+  const bare = await safariOut(["repl", "--session", "flags-save", 'console.log("fixture output")', "--save"]);
+  expect(bare.code).toBe(0);
+  const [file] = readdirSync(saved);
+  expect(readFileSync(join(saved, file), "utf8")).toBe("fixture output\n");
+  const out = join(home, "result.json");
+  const asJson = await safariOut(["repl", "--session", "flags-save", 'console.log("x")', "--json", "--out", out]);
+  expect(asJson.code).toBe(0);
+  expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ output: "x" });
+  await safariOut(["repl", "--close", "flags-save"]);
 });

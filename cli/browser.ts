@@ -352,11 +352,13 @@ function print(value: unknown) {
   console.log(json ? JSON.stringify(value) : formatResult(value));
 }
 
-// What a command would print, written to path instead (map, repl), with one
-// line saying where. An existing folder gets a new file in it, named for the
-// command and the time.
-function writeAnswer(path: string, text: string, cmd: string): void {
-  const file = statSync(path, { throwIfNoEntry: false })?.isDirectory() ? join(path, `${cmd}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`) : path;
+// What a command would print, written to a file instead (map, repl), with
+// one line saying where. A folder, named so or one that exists, gets a new
+// file in it, named for the command and the time: until review on 11-29 a
+// saved folder not yet made became a file of that name.
+function writeAnswer(to: string | { dir: string }, text: string, cmd: string): void {
+  const dir = typeof to === "string" ? (statSync(to, { throwIfNoEntry: false })?.isDirectory() ? to : undefined) : to.dir;
+  const file = dir === undefined ? String(to) : join(dir, `${cmd}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
   console.log(`saved: ${file} (${Buffer.byteLength(text)} bytes)`);
@@ -833,12 +835,14 @@ async function replCommand(argv: string[]) {
       await one.close();
     }
   }
-  if (json) return print(result);
   // --out <path> or --save <path>: the output goes to that file (a folder: a
   // new file in it), and --save alone to the saved folder, as a read's
-  // --save does: on 11-28 agents gave repl --save as eval takes it.
+  // --save does: on 11-28 agents gave repl --save as eval takes it. With
+  // --json, the file holds the JSON.
   const saveAt = flag("out", argv) ?? saveArg(argv).save;
-  if (result.output && saveAt !== undefined) writeAnswer(saveAt === true ? SAVED_DIR : resolve(String(saveAt)), result.output, "repl");
+  const to = saveAt === undefined ? undefined : saveAt === true ? { dir: SAVED_DIR } : resolve(String(saveAt));
+  if (json) return to === undefined ? print(result) : writeAnswer(to, JSON.stringify(result), "repl");
+  if (result.output && to !== undefined) writeAnswer(to, result.output, "repl");
   else if (result.output) console.log(result.output);
   else if (!result.error) console.log("(no output; return or console.log what you want back)");
   if (result.redacted) console.error(redactedLine(result.redacted));
