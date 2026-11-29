@@ -1551,6 +1551,11 @@ async function screenshotInWindow(tabId, windowId, opts) {
   const shots = [];
   const cropFrames = [];
   try {
+    // The tab comes to the front of its window before anything is measured:
+    // Safari lays a background tab out at another height until it shows it
+    // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
+    // background tab failed as a page that changed size.
+    if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
     if (opts.ref) {
@@ -1562,7 +1567,6 @@ async function screenshotInWindow(tabId, windowId, opts) {
     box = opts.ref ? await relayOp(tabId, "locate", [opts.ref], 10000).then((r) => { if (r && r.error) throw new Error(r.error); return r.value; }) : null;
     page = opts.fullPage && !box ? initial : null;
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
-    if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
     const settle = async () => {
       await toTab(tabId, "painted", [], 3000).catch(() => {});
       if (opts.live) return;
