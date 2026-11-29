@@ -314,3 +314,21 @@ test("repl --save alone writes a new file in the saved folder, and --json --out 
   expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ output: "x" });
   await safariOut(["repl", "--close", "flags-save"]);
 });
+
+// Review, 11-29: an --out with no path saved nowhere or into the current
+// folder, or took the next flag as its path; map read ./v1.2 as a file.
+test("--out with no path, an empty one, or a flag in its place fails before any call", async () => {
+  calls.length = 0;
+  for (const argv of [["eval", "1", "--tab", "7", "--out"], ["eval", "--out", "--tab", "7", "1"], ["eval", "1", "--tab", "7", "--out", ""], ["repl", "--session", "flags-out", "1", "--out", "--close"]]) {
+    expect(await safari(argv)).toEqual({ code: 2, err: "error: --out needs a file's path after it" });
+  }
+  expect(calls).toEqual([]);
+});
+
+test("map saves into a folder whose name has a dot or a closing slash, and into a file only with a text file's extension", async () => {
+  calls.length = 0;
+  const [versioned, domain] = [join(home, "v1.2"), join(home, "example.com")];
+  await safariOut(["map", "https://shop.example/", "--save", versioned]);
+  await safariOut(["map", "https://shop.example/", "--out", `${domain}/`]);
+  expect(calls).toEqual([{ tool: "map", args: { urls: ["https://shop.example/"], save: versioned } }, { tool: "map", args: { urls: ["https://shop.example/"], save: domain } }]);
+});

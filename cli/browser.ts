@@ -15,7 +15,7 @@
 //
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
@@ -120,7 +120,9 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   output to a new file in ~/.local/share/browser-harness/saved, or --save=<file>
   (or --save <file>, for a path starting with / ./ or ../, or --out <file>, as
   shot takes it), and print only its path, size, and first 500 characters. A
-  folder that exists gets a new file in it. repl takes --out <file> too.
+  folder that exists gets a new file in it. repl takes --out <file> too. map
+  keeps each page whole only in a folder; given a .txt, .md, .json, .html,
+  .csv or .tsv file, it writes there what it prints, each page cut as shown.
   extract and each map page print 20,000 characters (--max-bytes N for
   more); a longer text is saved whole there too, and the read says where.
 
@@ -195,7 +197,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              (--expression js or --file path, --read for a
                                              script that only measures, --as table,
                                              --concurrency 4, --max-bytes N characters of
-                                             each page shown (--save keeps all),
+                                             each page shown (--save=<dir> keeps all),
                                              --wait '{"text":"Price"}' before each read,
                                              --follow '{"match":"a.item"}' to read the
                                              pages a listing links to, --pages 5 to read a
@@ -467,6 +469,18 @@ function outIsSave(tool: string | undefined): boolean {
   return params !== undefined && Object.hasOwn(params, "save") && !Object.hasOwn(params, "out");
 }
 
+// --out's path, or undefined without --out. One with no path after it, an
+// empty one, or another flag in its place fails: an empty $f saved into the
+// current folder, and `--out --tab 7` saved to a file named --tab (review,
+// 11-29).
+function outArg(argv: string[], tool?: string): string | undefined {
+  const named = argv.some((a, i) => (a === "--out" || a.startsWith("--out=")) && (tool === undefined || !isFlagValue(i, argv, tool)));
+  if (!named) return undefined;
+  const path = flag("out", argv, tool);
+  if (path === undefined || path === "" || path.startsWith("--")) fail("--out needs a file's path after it", 2);
+  return path;
+}
+
 // --save writes a read's whole output to a new file in the saved folder;
 // --save=<path> names the file, as does a path after --save: agents wrote
 // --save /private/var/tmp/rows.json, and the path went into eval's code. A
@@ -475,7 +489,7 @@ function outIsSave(tool: string | undefined): boolean {
 function saveArg(argv: string[], tool?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--save" && (tool === undefined || !isFlagValue(idx, argv, tool)));
   if (i >= 0) return isSavePath(i + 1, argv) ? { save: resolve(argv[i + 1]) } : { save: true };
-  const path = flag("save", argv, tool) ?? (outIsSave(tool) ? flag("out", argv, tool) : undefined);
+  const path = flag("save", argv, tool) ?? (outIsSave(tool) ? outArg(argv, tool) : undefined);
   return path === undefined ? {} : { save: resolve(path) };
 }
 
@@ -794,6 +808,11 @@ async function replCommand(argv: string[]) {
   const { closeSession, listSessions, runInSession } = await import("../daemon/repl-host.ts");
   const { ReplSession } = await import("../daemon/repl.ts");
   const session = flag("session", argv);
+  // --out <path> or --save <path>: the output goes to that file (a folder: a
+  // new file in it), and --save alone to the saved folder, as a read's
+  // --save does: on 11-28 agents gave repl --save as eval takes it. With
+  // --json, the file holds the JSON. Checked before the code runs.
+  const saveAt = outArg(argv) ?? saveArg(argv).save;
   if (hasFlag("list", argv)) {
     const running = await listSessions();
     if (json) return print(running);
@@ -835,11 +854,6 @@ async function replCommand(argv: string[]) {
       await one.close();
     }
   }
-  // --out <path> or --save <path>: the output goes to that file (a folder: a
-  // new file in it), and --save alone to the saved folder, as a read's
-  // --save does: on 11-28 agents gave repl --save as eval takes it. With
-  // --json, the file holds the JSON.
-  const saveAt = flag("out", argv) ?? saveArg(argv).save;
   const to = saveAt === undefined ? undefined : saveAt === true ? { dir: SAVED_DIR } : resolve(String(saveAt));
   if (json) return to === undefined ? print(result) : writeAnswer(to, JSON.stringify(result), "repl");
   if (result.output && to !== undefined) writeAnswer(to, result.output, "repl");
@@ -1418,8 +1432,13 @@ async function main() {
   if (raw && args.save !== undefined) fail("eval --raw prints the value, and --save writes it to a file: give one of them", 2);
 
   // map --save or --out with a file's path: the answer map prints, in that
-  // file. A folder keeps each page's whole read in a file of its own.
-  const mapFile = tool === "map" && typeof args.save === "string" && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() && /\.[A-Za-z0-9]+$/.test(args.save) ? args.save : undefined;
+  // file, each page cut as it prints. A folder keeps each page's whole read
+  // in a file of its own. A file's path is one with a text file's extension
+  // (as daemon/save.ts reads it), not a folder that is there or written
+  // with a closing slash: ./v1.2 and ./example.com/ are folders (review,
+  // 11-29).
+  const given = tool === "map" ? flag("out", rest, named) ?? flag("save", rest, named) : undefined;
+  const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
   if (mapFile !== undefined) delete args.save;
   // The caller's environment goes with the call, for a type's secret "env".
   const result = await invoke(tool, args, true, false, process.env);
