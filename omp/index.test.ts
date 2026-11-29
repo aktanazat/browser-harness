@@ -608,6 +608,11 @@ const SHELL_REFUSED: [string, string, string[]][] = [
   ["a filter that writes a file", "browser map https://example.test | sed -n '1w /private/var/tmp/filtered'", ["`browser map` pipes its output into sed"]],
   ["a browser choice before the command (11-29, cli/choose.ts)", "browser --browser safari map https://example.test 2>&1 | head -40 && echo passed", ["`browser map` pipes its output into head"]],
   ["a browser choice as --browser= before the command", "browser --browser=safari open https://example.test >/dev/null", ["`browser open` sends its output to /dev/null"]],
+  ["head with a file operand", "browser snapshot --tab 7 | head -n 5 fixture.txt", ["`browser snapshot` pipes its output into head"]],
+  ["tail with a file operand", "browser snapshot --tab 7 | tail -n 2 'two words.txt'", ["`browser snapshot` pipes its output into tail"]],
+  ["cut with a file operand", "browser snapshot --tab 7 | cut -d: -f1 fixture.txt", ["`browser snapshot` pipes its output into cut"]],
+  ["grep with a file operand before another filter", "browser snapshot --tab 7 | grep root fixture.txt | head -5", ["`browser snapshot` pipes its output into grep"]],
+  ["actual shell control flow", "if true; then browser snapshot --tab 7 | head -1; fi", ["`browser snapshot` pipes its output into head"]],
 ];
 const SHELL_PASSES: [string, string][] = [
   ["a repl script whose own for, while and | are in a here-document (LOCK, 11-06)", "cat > /tmp/slk1.js <<'EOF'\nconst ws = await slack.listWorkspaces();\nconsole.log(JSON.stringify(ws.map(w=>[w.teamId||w.id,w.name,w.domain])));\nconst out=[];\nfor (const w of ws) {\n  const c = await slack.getClient(w.teamId||w.id);\n  let cursor, all=[];\n  do { const p = await c.conversations({ types: \"public_channel,private_channel\", limit: 500, cursor }); all.push(...p.channels); cursor = p.nextCursor; } while (cursor);\n  for (const ch of all) if (/coding|websearch|web-search|qa/i.test(ch.name||\"\")) out.push([w.name, ch.id, ch.name, ch.is_member, ch.is_private]);\n}\nconsole.log(JSON.stringify(out));\nEOF\nbrowser repl --session wscaslack --file /tmp/slk1.js"],
@@ -645,6 +650,12 @@ const SHELL_BROWSER = `browser() {
 test.each([
   ["a final browser command keeps its entire output and failed exit status", "cd / && browser map https://example.test 2>&1 | head -1", 23, "first map\nlast map\nThe page did not load\n", ""],
   ["a browser failure before another display step still reports its exit status", "browser map https://example.test 2>&1 | head -1; browser snapshot --tab 7 | tail -1", 0, "first map\nlast map\nThe page did not load\nfirst snapshot\nlast snapshot\n", "\nbrowser: exit 23\n"],
+  ["a final filter followed by a comment still exits with the browser's status", "browser map https://example.test | head -1;\n# check result", 23, "first map\nlast map\n", "The page did not load\n"],
+  ["select is a browser command, not shell control flow", 'browser select 5 "opt" --tab 7 | head -5', 0, "first select\nlast select\n", ""],
+  ["do is a browser command, not shell control flow", 'browser do "find pricing" | head -5', 0, "first do\nlast do\n", ""],
+  ["a shell keyword passed as an argument does not stop a rewrite", "browser map https://example.test | head -1; echo done", 0, "first map\nlast map\ndone\n", "The page did not load\n\nbrowser: exit 23\n"],
+  ["grep and cut that read only stdin can be rewritten", "browser snapshot --tab 7 | grep -i 'sign in' | cut -d: -f1", 0, "first snapshot\nlast snapshot\n", ""],
+  ["a browser choice before the command keeps its whole output too (11-29)", "browser --browser safari snapshot --tab 7 | head -1", 0, "first --browser\nlast --browser\n", ""],
 ] as const)("%s", async (_name, command, exitCode, stdout, stderr) => {
   await withHook(async (_end, tool) => {
     const result = await tool({ toolName: "bash", input: { command } }, context("main"));
