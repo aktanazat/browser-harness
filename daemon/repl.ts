@@ -873,7 +873,7 @@ export class ReplSession {
       const { late } = before;
       const ended = `the run before this one, which passed its time limit, has ended${late.error ? ` with an error: ${late.error}` : ""}`;
       const out = await this.#flush(before.out);
-      if (before.acted) return failed(out, new HarnessError("stale_view", `${ended}; it may have changed a page or sent something. Its output is above. This code did not run: check what that run did, then run this again if it is still needed`, { effect: "none", next: "read what the timed-out run did before running the code again" }));
+      if (before.acted || before.inflight > 0) return failed(out, new HarnessError("stale_view", `${ended}; it may have changed a page or sent something. Its output is above. This code did not run: check what that run did, then run this again if it is still needed`, { effect: "none", next: "read what the timed-out run did before running the code again" }));
       prior = `${out === "" ? "" : `${out}\n`}(${ended}, having changed no page${out === "" ? "" : "; its output is above"}. This run's follows.)\n`;
     }
     const result = await this.#runNow(code, timeoutMs);
