@@ -603,17 +603,21 @@ export class Bridge {
   // fails at once: the user may have quit Safari since that work looked
   // (connected), and only a caller's own call may start it again.
   private async socket(start: boolean, placement: boolean): Promise<ExtSocket> {
-    if (this.sock && (!placement || this.extensionInfo?.windowPlacement === true)) return this.sock;
-    if (!start) {
-      if (placement) throw placementUnavailable();
-      throw new Error(`${BROWSER_NAME} extension not connected`);
+    let running = true;
+    if (!this.sock) {
+      if (!start) throw new Error(`${BROWSER_NAME} extension not connected`);
+      const taken = this.taken(CONNECT_MS);
+      running = await browserRunning();
+      if (!running && !this.sock) Bun.spawn(["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
+      await taken;
     }
-    const taken = this.taken(placement ? PLACEMENT_CONNECT_MS : CONNECT_MS, placement ? this.waitingForPlacement : this.waiting);
-    const running = this.sock !== null || await browserRunning();
-    if (!running && !this.sock) Bun.spawn(["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
-    await taken;
-    if (this.sock && (!placement || this.extensionInfo?.windowPlacement === true)) return this.sock;
-    if (placement) throw placementUnavailable();
+    if (this.sock && placement && this.extensionInfo?.windowPlacement !== true && start) {
+      await this.taken(PLACEMENT_CONNECT_MS, this.waitingForPlacement);
+    }
+    if (this.sock) {
+      if (placement && this.extensionInfo?.windowPlacement !== true) throw placementUnavailable();
+      return this.sock;
+    }
     throw new Error(running
       ? LADYBIRD
         ? "the Ladybird bridge is not connected: Ladybird Harness starts it as it starts when installed with ladybird/install-app.sh --bridge; quit Ladybird Harness and open it again, and read the bridge.log in its state folder if it still does not connect"
