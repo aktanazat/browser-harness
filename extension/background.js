@@ -227,6 +227,10 @@ async function wentOn(tabId, deadline) {
   const { url } = await api.tabs.get(tabId);
   return new Error(`the page went to ${url} while expand or scroll gathered it, which lost what they had gathered: read the new page, or go back and call again`);
 }
+// The actions that are a person's gesture on the page, as a click or a key
+// is: Ladybird lets the popup one opens through (toTab's act). An eval, even
+// one that acts, is no gesture (review, 11-29).
+const GESTURES = new Set(["click", "clickAt", "press"]);
 // How long an action's predicted change may take to start (see withOutcome
 // in content.js): a load or tab it surely began, or a move the page's script
 // may make. Anything else returns at once.
@@ -304,8 +308,8 @@ const LOAD = crypto.randomUUID();
 // Asks the content script in the tab's frame to run op, and settles within
 // timeoutMs, whatever the page does: the daemon gives up 2 s later. kept
 // goes with an op sent again after a stale ref (see "refs across a load").
-// act: the message is an action an agent asked for (act), which Ladybird's
-// bridge delivers as a user's gesture, so a popup it opens is not blocked
+// act: the message is a gesture an agent asked for (GESTURES), which
+// Ladybird's bridge delivers as a user's, so a popup it opens is not blocked
 // (11-29: claude.ai's "Continue with Google" opened nothing). Safari takes
 // no such mark; its content script ignores the field.
 async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false) {
@@ -613,7 +617,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
   acting.set(tabId, claim);
   api.tabs.onUpdated.addListener(onUpdated);
   try {
-    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, true);
+    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(op));
     if (res && res.error) return res;
     // an action answers an object; anything else is passed on as it came
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;
