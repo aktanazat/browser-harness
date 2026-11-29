@@ -9,6 +9,7 @@ import { followPages, mapPages, type Listing, type Page } from "./map.ts";
 import { checkLearned, learnCheck } from "./notes.ts";
 import { runAs } from "./owner.ts";
 import { WAIT_NEEDS } from "./receipt.ts";
+import { LADYBIRD } from "./front.ts";
 
 // The bot checks map meets are learned into site notes (checks.ts): kept
 // out of the user's.
@@ -808,11 +809,12 @@ test("map refuses a wait that asks for nothing before opening any page", async (
 // A tab opened on a local file (01a0efb9) or on text that is no address
 // (01a0f14c passed its JSON args as the address) stayed blank: the read
 // then failed with advice to reload it, or open answered as if it worked.
-test("an address Safari cannot show fails in its place before a tab opens for it", async () => {
+// Ladybird shows a local file (11-29); Safari does not.
+test("an address the browser cannot show fails in its place before a tab opens for it", async () => {
   const before = opened.length;
   const pages = await map({ urls: ["file:///Users/me/page.html", '{"url":"https://shop.example/a"}', "https://shop.example/a"] });
-  expect(pages.map((p) => p.ok)).toEqual([false, false, true]);
-  expect(opened.length - before).toBe(1);
+  expect(pages.map((p) => p.ok)).toEqual([LADYBIRD, false, true]);
+  expect(opened.length - before).toBe(LADYBIRD ? 2 : 1);
 });
 
 // omp's MCP client ends a call at 60 s: on 09-30 a map of six pages whose
