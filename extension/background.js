@@ -1581,9 +1581,14 @@ async function screenshotInWindow(tabId, windowId, opts) {
       try {
         shot = await privateGrab(tabId, windowId, mark, secrets);
       } catch (error) {
-        if (stilled || !String(error.message).startsWith("screenshot privacy: the page changed during capture")) throw error;
-        stilled = true;
-        await pageValue(tabId, "stillPage", [true]);
+        // Each screen of a full shot gets its retry: a page loads images
+        // as it scrolls (Wikipedia, 11-29), and the second screen to change
+        // failed at once once the first had paused the page.
+        if (!String(error.message).startsWith("screenshot privacy: the page changed during capture")) throw error;
+        if (!stilled) {
+          stilled = true;
+          await pageValue(tabId, "stillPage", [true]);
+        }
         await settle();
         shot = await privateGrab(tabId, windowId, mark, secrets).catch((again) => {
           throw String(again.message).startsWith("screenshot privacy: the page changed during capture")
