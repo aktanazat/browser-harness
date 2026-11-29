@@ -6,10 +6,12 @@ hosts: slack.com, app.slack.com, www.slack.com
 
 A workspace host like `<workspace>.slack.com` matches this guide too.
 
-Signed out, the global throws "not signed in to Slack in <browser>". A workspace whose stored session has expired says it needs a fresh sign-in. Ask the user to sign in to Slack in that browser, then run it again.
+Signed out, the global throws "not signed in to Slack in <browser>". A workspace whose stored session has expired says it needs a fresh sign-in. Sign in yourself with Google, below, when the browser is signed in to the workspace's Google account; otherwise ask the user to sign in to Slack in that browser, then run it again.
 
 ## Signing in with Google
-- After the Google sign-in, the tab lands on `slack.com/signin?entry_point=redirect_flow#workspaces`: "Welcome back!", the Google account's email, and each workspace with its member count and an `Open` link.
+- To sign in, open the workspace's own address, `https://<workspace>.slack.com/`: its Google sign-in stays in the same tab, with no popup, unlike `slack.com/signin`'s. Click `Google`. Google may show its account chooser: choose the workspace's account. On "You're signing back in to Slack", check that the account it names is the workspace's (else `Switch account`), then `Continue`. The tab reads "Launching <workspace>", and `slack.listWorkspaces()` lists it. Close the tab. A password, a new consent screen or a second-step prompt is the user's. (Ladybird, 11-29: read, search and drafts worked right after.)
+- "Sign In With Email" (the emailed code) shows a reCAPTCHA in Ladybird, on `slack.com/signin` and on the workspace's page alike. That is a bot check: leave it to the user.
+- From `slack.com/signin` instead, after the Google sign-in the tab lands on `slack.com/signin?entry_point=redirect_flow#workspaces`: "Welcome back!", the Google account's email, and each workspace with its member count and an `Open` link.
 - The workspace is not signed in yet at that point, and `slack.listWorkspaces()` does not list it. Click the workspace's `Open` link (a one-time `app.slack.com/t/<team>/login/...` address that opens in a new tab). The new tab reads "Launching ..." with a "use Slack in your browser" link; after it, `listWorkspaces()` shows the workspace. Close the new tab.
 - In `browser repl`, catch that tab with `const [tab] = await Promise.all([page.waitForEvent("popup"), page.locator(ref).click()])`.
 - The user's 99 Point workspace signs in with his 99point.co Google account.
