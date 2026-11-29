@@ -2715,21 +2715,32 @@ test("a page that changes height during a full-page capture is captured again fr
   expect(page.y).toBe(0);
 });
 
-// 11-29: Wikipedia in Ladybird is 5 px taller at its top than scrolled, and
-// every full shot of it failed as a page that changed size.
-test("a page whose height follows its scroll by a few pixels is captured whole to its latest height", async () => {
+// 11-29: Wikipedia's header is 5 px shorter once scrolled, which moves its
+// content up across the first seam, and every full shot of it in Ladybird
+// failed as a page that changed size.
+test("a page whose content moves as it scrolls is stitched by where its content went", async () => {
   const b = await start();
-  const tab = b.open("https://example.com/sticky");
+  const tab = b.open("https://example.com/compact-header");
   const page = shotPage(tab, { width: 8, height: 20, devicePixelRatio: 1 }, 45);
+  const shift = () => (page.y > 0 ? 5 : 0);
+  const does = tab.doc.does;
+  let held = 0;
+  tab.doc.does = (op, msg) => {
+    if (op === "seam") {
+      const y = msg.args?.[0];
+      if (typeof y === "number") held = y + shift();
+      return { top: held - shift() };
+    }
+    const answer = does(op, msg);
+    if (op === "eval") page.geometry.height = 45 - shift();
+    return answer;
+  };
   b.focus(tab);
-  b.captureWith(() => {
-    page.geometry.height = page.y > 0 ? 40 : 45;
-    return `data:image/png;base64,${rasterData(rasterImage(8, 20, (_x, y) => page.y + y + 1))}`;
-  });
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 20, (_x, y) => page.y + y + shift() + 1))}`);
   const answer = await b.request("shot", [tab.id, { fullPage: true, live: true }]);
   expect(answer.error).toBeUndefined();
   const image = readRaster((answer.value as ShotResult).data);
-  expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 40 }, (_, y) => y + 1));
+  expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 45 }, (_, y) => y + 1));
 });
 
 test("full-page capture returns no image when the document keeps changing height", async () => {

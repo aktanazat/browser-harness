@@ -2662,6 +2662,31 @@
     return { ok: true };
   }
 
+  // A full shot's seam (screenshot in background.js): with y, an element at
+  // the page's row y is held, and its top in the page answered; without, the
+  // held one's top now. One fixed or sticky moves with the view, and one
+  // taller than half the view may hold a move inside it, so neither is held.
+  let seamHeld = null;
+  function seamAt(y) {
+    if (y !== undefined) {
+      seamHeld = null;
+      const pinned = (el) => {
+        for (let p = el; p; p = p.parentElement) if (/^(fixed|sticky)$/.test(getComputedStyle(p).position)) return true;
+        return false;
+      };
+      for (const up of [1, 40, 120, 240]) {
+        const row = y - scrollY - up;
+        if (row < 0) break;
+        for (let i = 1; i < 8 && !seamHeld; i++) {
+          const el = document.elementFromPoint((innerWidth * i) / 8, row);
+          if (el && el !== document.documentElement && el !== document.body && el.getBoundingClientRect().height < innerHeight / 2 && !pinned(el)) seamHeld = el;
+        }
+        if (seamHeld) break;
+      }
+    }
+    return { top: seamHeld?.isConnected ? seamHeld.getBoundingClientRect().top + scrollY : null };
+  }
+
   // A shot of a page with a playing video or an endless animation can fail
   // its privacy check, which finds the page changed between masking and
   // capture (SR-6). background.js pauses them for one more try, then plays
@@ -6235,6 +6260,7 @@
       for (const img of lazy) img.loading = "lazy";
       return { loaded: lazy.filter((img) => img.complete).length, of: lazy.length };
     },
+    seam: seamAt,
     // Waits, up to ms, until the page's height holds for three frames: a
     // page lays itself out anew as it is shown or scrolled (screenshot in
     // background.js). A frame not drawn in 50 ms (a covered window) counts
