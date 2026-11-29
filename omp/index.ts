@@ -362,6 +362,10 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
         own = ownWords(own.slice(1));
       } else if (own[0] === "done") depth = Math.max(0, depth - 1);
       const name = own[0] ?? "";
+      // The browser choice may come before the command (cli/choose.ts):
+      // `browser --browser safari open …` is judged as `browser open …`.
+      if ((name === "browser" || name === "safari") && /^--browser=(?:safari|ladybird)$/.test(own[1] ?? "")) own = [name, ...own.slice(2)];
+      else if ((name === "browser" || name === "safari") && own[1] === "--browser" && /^(?:safari|ladybird)$/.test(own[2] ?? "")) own = [name, ...own.slice(3)];
       if (ran !== undefined && name === "jq") {
         ran = undefined;
         continue;

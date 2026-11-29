@@ -606,6 +606,8 @@ const SHELL_REFUSED: [string, string, string[]][] = [
   ["a final grep whose match is its exit status", "browser snapshot --tab 7 | grep -iq 'Sign in'", ["`browser snapshot` pipes its output into grep"]],
   ["a silent grep before another filter", "browser snapshot --tab 7 | grep --silent 'Sign in' | head -1", ["`browser snapshot` pipes its output into grep"]],
   ["a filter that writes a file", "browser map https://example.test | sed -n '1w /private/var/tmp/filtered'", ["`browser map` pipes its output into sed"]],
+  ["a browser choice before the command (11-29, cli/choose.ts)", "browser --browser safari map https://example.test 2>&1 | head -40 && echo passed", ["`browser map` pipes its output into head"]],
+  ["a browser choice as --browser= before the command", "browser --browser=safari open https://example.test >/dev/null", ["`browser open` sends its output to /dev/null"]],
 ];
 const SHELL_PASSES: [string, string][] = [
   ["a repl script whose own for, while and | are in a here-document (LOCK, 11-06)", "cat > /tmp/slk1.js <<'EOF'\nconst ws = await slack.listWorkspaces();\nconsole.log(JSON.stringify(ws.map(w=>[w.teamId||w.id,w.name,w.domain])));\nconst out=[];\nfor (const w of ws) {\n  const c = await slack.getClient(w.teamId||w.id);\n  let cursor, all=[];\n  do { const p = await c.conversations({ types: \"public_channel,private_channel\", limit: 500, cursor }); all.push(...p.channels); cursor = p.nextCursor; } while (cursor);\n  for (const ch of all) if (/coding|websearch|web-search|qa/i.test(ch.name||\"\")) out.push([w.name, ch.id, ch.name, ch.is_member, ch.is_private]);\n}\nconsole.log(JSON.stringify(out));\nEOF\nbrowser repl --session wscaslack --file /tmp/slk1.js"],

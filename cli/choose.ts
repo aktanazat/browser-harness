@@ -4,17 +4,17 @@
 // imports this file first, and modules run in the order they are imported.
 // The flag leaves argv, so no command sees it, and BROWSER_HARNESS_MODE
 // carries it to front.ts and to every process this one starts (a REPL
-// session's host, the native helpers).
+// session's host, the native helpers). Only a word --browser followed by a
+// browser's name, or --browser=<name>, is the flag: any other --browser is
+// left to the command, as the value of a flag before it (guide --query
+// --browser) or for its own error.
 
+const NAMES = ["safari", "ladybird"];
 const argv = process.argv;
 for (let i = 2; i < argv.length; i++) {
   const word = argv[i];
-  if (word !== "--browser" && !word.startsWith("--browser=")) continue;
-  const name = word === "--browser" ? argv[i + 1] : word.slice("--browser=".length);
-  if (name !== "safari" && name !== "ladybird") {
-    console.error(`error: --browser takes safari or ladybird${name === undefined ? "" : `, not ${name}`}`);
-    process.exit(2);
-  }
+  const name = word === "--browser" ? argv[i + 1] : word.startsWith("--browser=") ? word.slice("--browser=".length) : undefined;
+  if (name === undefined || !NAMES.includes(name)) continue;
   process.env.BROWSER_HARNESS_MODE = name;
   argv.splice(i, word === "--browser" ? 2 : 1);
   break;

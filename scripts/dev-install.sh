@@ -307,46 +307,75 @@ restart() {
 
 # fallback: every daemon goes back to the release before, after each one's
 # checkpoints are either kept (compatible) or restored from their unchanged
-# pre-start snapshot. A release from before each browser had a daemon ran
-# one for the whole Mac, which cannot run beside these jobs.
+# pre-start snapshot, but only once every daemon has stopped: a writer still
+# running keeps the release and the checkpoint bytes as they are. A release
+# from before each browser had a daemon ran one for the whole Mac, which
+# cannot run beside these jobs.
 fallback() {
   [ -n "$before" ] && [ "$before" != "releases/$sha" ] || return 0
-  local back="${before#releases/}" m label base log c blocked=""
+  local back="${before#releases/}" m label base log c blocked="" stopped=() running=""
   if ! grep -qs "DAEMONS" "$RELEASES/$back/daemon/front.ts"; then
     echo "no fallback: release $back ran one daemon for both browsers; release $sha stays current" >&2
     return 0
   fi
-  while read -r m label base log <&3; do launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; done 3< <(daemons)
-  while read -r base c <&3; do
-    [ -n "$c" ] || continue
-    bun "$CHECKPOINTS" restore "$DATA" "$base" "$c" "$RELEASES/$back" "$REL" || blocked=1
-  done 3<<<"$checkpoints"
-  if [ -z "$blocked" ]; then
-    before="releases/$sha"
-    point "$back"
-    echo "put back release $back with compatible checkpoints" >&2
+  while read -r m label base log <&3; do
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    for c in $(seq 1 140); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+    if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then running+=" $label"; else stopped+=("$label"); fi
+  done 3< <(daemons)
+  if [ -n "$running" ]; then
+    echo "could not stop$running; no checkpoint or release restored" >&2
   else
-    # The new checkpoints remain the sole state. Never start a legacy
-    # reader against them or discard changes made during failed startup.
-    echo "fallback blocked; current release and checkpoint bytes retained" >&2
+    while read -r base c <&3; do
+      [ -n "$c" ] || continue
+      bun "$CHECKPOINTS" restore "$DATA" "$base" "$c" "$RELEASES/$back" "$REL" || blocked=1
+    done 3<<<"$checkpoints"
+    if [ -z "$blocked" ]; then
+      before="releases/$sha"
+      point "$back"
+      echo "put back release $back with compatible checkpoints" >&2
+    else
+      # The new checkpoints remain the sole state. Never start a legacy
+      # reader against them or discard changes made during failed startup.
+      echo "fallback blocked; current release and checkpoint bytes retained" >&2
+    fi
   fi
-  while read -r m label base log <&3; do [ ! -f "$JOBS/$label.plist" ] || launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"; done 3< <(daemons)
+  for label in "${stopped[@]:-}"; do [ -z "$label" ] || [ ! -f "$JOBS/$label.plist" ] || launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"; done
 }
 
 # split: once, the Mac's one daemon becomes one for each browser. When it
 # drove Ladybird, its tabs, windows, history, loads, journal and calls are
 # Ladybird's and move to Ladybird's daemon's port, so Safari's daemon never
-# takes a Ladybird tab id for a Safari tab of the user's.
+# takes a Ladybird tab id for a Safari tab of the user's. splitting says
+# whether this deploy splits; split_files lists each move as "from to".
+SPLIT_FILES=("$DATA/tabs-%s.json" "$DATA/spaces-%s.json" "$DATA/history-%s.json" "$DATA/history-%s.json.pictures" "$DATA/loads-%s.jsonl" "$LOGS/journal-%s.jsonl" "$LOGS/calls-%s.jsonl")
+splitting() {
+  [ -z "${BROWSER_HARNESS_HTTP:-}" ] && [ -f "$JOBS/at.aktan.browser-harness.daemon.plist" ] && [ -z "$(job_mode at.aktan.browser-harness.daemon)" ] && [ "$(mode)" = ladybird ]
+}
+split_files() {
+  local f
+  # shellcheck disable=SC2059
+  for f in "${SPLIT_FILES[@]}"; do printf '%s %s\n' "$(printf "$f" 37334)" "$(printf "$f" 37336)"; done
+}
+# split_check: before anything changes, a split whose destination is taken
+# stops the deploy; Safari's daemon must never start on Ladybird's state.
+split_check() {
+  local from to taken=""
+  splitting || return 0
+  while read -r from to; do
+    if [ -e "$from" ] && [ -e "$to" ]; then taken+=" $to"; fi
+  done < <(split_files)
+  [ -z "$taken" ] || { echo "the Ladybird daemon's state cannot move to port 37336, which already has:$taken; move those aside, then deploy again; nothing changed" >&2; exit 1; }
+}
 split() {
-  local safari=at.aktan.browser-harness.daemon f from to i
-  [ -z "${BROWSER_HARNESS_HTTP:-}" ] && [ -f "$JOBS/$safari.plist" ] && [ -z "$(job_mode "$safari")" ] && [ "$(mode)" = ladybird ] || return 0
+  local safari=at.aktan.browser-harness.daemon from to i
+  splitting || return 0
   launchctl bootout "gui/$(id -u)/$safari" 2>/dev/null || true
   for i in $(seq 1 140); do launchctl print "gui/$(id -u)/$safari" >/dev/null 2>&1 || break; sleep 0.5; done
-  for f in "$DATA/tabs-%s.json" "$DATA/spaces-%s.json" "$DATA/history-%s.json" "$DATA/history-%s.json.pictures" "$DATA/loads-%s.jsonl" "$LOGS/journal-%s.jsonl" "$LOGS/calls-%s.jsonl"; do
-    # shellcheck disable=SC2059
-    from="$(printf "$f" 37334)" to="$(printf "$f" 37336)"
-    if [ -e "$from" ] && [ ! -e "$to" ]; then mv "$from" "$to"; fi
-  done
+  if launchctl print "gui/$(id -u)/$safari" >/dev/null 2>&1; then echo "split: the old daemon did not stop within 70 s; its state stays on port 37334 and no daemon was started" >&2; exit 1; fi
+  while read -r from to; do
+    if [ -e "$from" ]; then mv "$from" "$to"; fi
+  done < <(split_files)
   echo "split: the Ladybird daemon's state moved to port 37336; Safari's daemon starts on 37334"
 }
 
@@ -449,6 +478,8 @@ else
   fi
 fi
 REL="$RELEASES/$sha"
+
+split_check
 
 # Refuse a manual downgrade before changing the app, links or daemon.
 # Checking the current writer as well as the files prevents a race with
