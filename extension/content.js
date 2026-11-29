@@ -2529,16 +2529,19 @@
         if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
-          // A choice or a button holds the value the page set, never one
-          // typed: a donation banner's credit card radio button (Wikipedia,
-          // 11-29) read as a card number, and its value "cc", cut from every
-          // word holding it, blacked out a third of Wikipedia's shots.
-          const chosen = el.tagName === "INPUT" && /^(checkbox|radio|submit|button|image|reset)$/.test(el.type);
+          // A choice holds the value the page set, never one typed, and
+          // shows none: a donation banner's credit card radio button
+          // (Wikipedia, 11-29) read as a card number, and its value "cc",
+          // cut from every word holding it, blacked out a third of
+          // Wikipedia's shots. A button shows its value, so it is checked.
+          const chosen = el.tagName === "INPUT" && /^(checkbox|radio)$/.test(el.type);
           const token = cardToken(el);
           const sensitive = !chosen && (secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
             (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el)))));
           fields.push({ el, context, sensitive });
-          if (sensitive && el.value) texts.add(el.value);
+          // The field stays covered; a value under 3 characters is not cut
+          // from the page's words, as keepSecret keeps none.
+          if (sensitive && el.value.length >= 3) texts.add(el.value);
         }
         if (!shown(el)) continue;
         if (/^(IFRAME|FRAME)$/.test(el.tagName)) {
