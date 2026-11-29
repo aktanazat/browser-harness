@@ -20,20 +20,46 @@ const execFileAsync = promisify(execFile);
 const INPUT = join(import.meta.dir, "..", "scripts", "input");
 // The browser the harness drives, its mode: Safari, through the Safari
 // Harness extension, or Ladybird, through the bridge (ladybird/bridge.ts).
-// `browser mode` keeps the choice in BROWSER_CHOICE, which the daemon and
-// every caller (the MCP server, the CLI, routines) read. A scratch daemon
-// on a test copy names its bundle in BROWSER_HARNESS_BUNDLE, and Ladybird's
-// profile in LADYBIRD_PROFILE_PATH. The native helpers (scripts/*.swift)
-// get the bundle from input's environment.
+// Each mode has a daemon of its own on ports of its own (DAEMONS), and both
+// run at once: until 11-29 one daemon drove the mode `browser mode` set for
+// the whole Mac, and two agents switching it for one step each sent the
+// other's calls to the wrong browser. A process drives the browser
+// BROWSER_HARNESS_MODE names: each daemon's launchd job sets it, the CLI
+// sets it from --browser (cli/choose.ts), and an agent may export it for
+// its session. Without it, the default `browser mode` keeps in
+// BROWSER_CHOICE. A scratch daemon on a test copy names its bundle in
+// BROWSER_HARNESS_BUNDLE, and Ladybird's profile in LADYBIRD_PROFILE_PATH.
+// The native helpers (scripts/*.swift) get the bundle from input's
+// environment.
 export const BROWSER_CHOICE = join(homedir(), ".local", "share", "browser-harness", "browser.json");
 export const MODES = { safari: "com.apple.Safari", ladybird: "org.ladybird.Ladybird.Harness" } as const;
 export type Mode = keyof typeof MODES;
+// Each browser's daemon: its ports, launchd job and log. Safari's extension
+// dials 37333 (extension/background.js), so Safari keeps the ports, job and
+// log the harness always had.
+export const DAEMONS: Record<Mode, { ws: number; http: number; label: string; log: string }> = {
+  safari: { ws: 37333, http: 37334, label: "at.aktan.browser-harness.daemon", log: "daemon.log" },
+  ladybird: { ws: 37335, http: 37336, label: "at.aktan.browser-harness.daemon.ladybird", log: "daemon-ladybird.log" },
+};
 export type Choice = { mode?: Mode; profilePath?: string };
+export function isMode(name: unknown): name is Mode {
+  return typeof name === "string" && Object.hasOwn(MODES, name);
+}
 export function readChoice(): Choice {
   return existsSync(BROWSER_CHOICE) ? JSON.parse(readFileSync(BROWSER_CHOICE, "utf8")) as Choice : {};
 }
 const chosen = readChoice();
-export const MODE: Mode = chosen.mode !== undefined && Object.hasOwn(MODES, chosen.mode) ? chosen.mode : "safari";
+const asked = process.env.BROWSER_HARNESS_MODE;
+if (asked !== undefined && !isMode(asked)) throw new Error(`BROWSER_HARNESS_MODE is ${JSON.stringify(asked)}; it takes ${Object.keys(MODES).join(" or ")}`);
+export const MODE: Mode = asked ?? (isMode(chosen.mode) ? chosen.mode : "safari");
+// The daemon's own ports: its mode's, unless a scratch daemon names others.
+// Read on each use: a test loads a module afresh under another port.
+export function wsPort(): number {
+  return Number(process.env.BROWSER_HARNESS_WS ?? DAEMONS[MODE].ws);
+}
+export function httpPort(): number {
+  return Number(process.env.BROWSER_HARNESS_HTTP_PORT ?? DAEMONS[MODE].http);
+}
 export const BROWSER = process.env.BROWSER_HARNESS_BUNDLE ?? MODES[MODE];
 // Ladybird's --profile-path, when it is not its default profile.
 export const LADYBIRD_PROFILE_PATH = process.env.LADYBIRD_PROFILE_PATH ?? chosen.profilePath;

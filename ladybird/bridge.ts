@@ -11,13 +11,13 @@
 // DOM; dialogs.js and MAIN-world scripts run in the page's world.
 //
 //   bun ladybird/bridge.ts [--browser attach|launch|headless] [--profile-path DIR | --profile NAME]
-//                          [--driver-port 4470] [--daemon-port 37333]
+//                          [--driver-port 4470] [--daemon-port 37335]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { LADYBIRD_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
+import { DAEMONS, LADYBIRD_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
 import { appRunning, Ladybird, type BidiEvent } from "./bidi.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
@@ -1028,7 +1028,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       "profile-path": { type: "string" }, profile: { type: "string" }, browser: { type: "string", default: "launch" },
-      "driver-port": { type: "string", default: "4470" }, "daemon-port": { type: "string", default: "37333" },
+      "driver-port": { type: "string", default: "4470" }, "daemon-port": { type: "string", default: String(DAEMONS.ladybird.ws) },
       state: { type: "string", default: join(homedir(), ".local/share/browser-harness/ladybird") },
     },
   });

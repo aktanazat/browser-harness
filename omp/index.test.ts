@@ -606,6 +606,8 @@ const SHELL_REFUSED: [string, string, string[]][] = [
   ["a final grep whose match is its exit status", "browser snapshot --tab 7 | grep -iq 'Sign in'", ["`browser snapshot` pipes its output into grep"]],
   ["a silent grep before another filter", "browser snapshot --tab 7 | grep --silent 'Sign in' | head -1", ["`browser snapshot` pipes its output into grep"]],
   ["a filter that writes a file", "browser map https://example.test | sed -n '1w /private/var/tmp/filtered'", ["`browser map` pipes its output into sed"]],
+  ["a browser choice before the command (11-29, cli/choose.ts)", "browser --browser safari map https://example.test 2>&1 | head -40 && echo passed", ["`browser map` pipes its output into head"]],
+  ["a browser choice as --browser= before the command", "browser --browser=safari open https://example.test >/dev/null", ["`browser open` sends its output to /dev/null"]],
   ["head with a file operand", "browser snapshot --tab 7 | head -n 5 fixture.txt", ["`browser snapshot` pipes its output into head"]],
   ["tail with a file operand", "browser snapshot --tab 7 | tail -n 2 'two words.txt'", ["`browser snapshot` pipes its output into tail"]],
   ["cut with a file operand", "browser snapshot --tab 7 | cut -d: -f1 fixture.txt", ["`browser snapshot` pipes its output into cut"]],
@@ -653,6 +655,7 @@ test.each([
   ["do is a browser command, not shell control flow", 'browser do "find pricing" | head -5', 0, "first do\nlast do\n", ""],
   ["a shell keyword passed as an argument does not stop a rewrite", "browser map https://example.test | head -1; echo done", 0, "first map\nlast map\ndone\n", "The page did not load\n\nbrowser: exit 23\n"],
   ["grep and cut that read only stdin can be rewritten", "browser snapshot --tab 7 | grep -i 'sign in' | cut -d: -f1", 0, "first snapshot\nlast snapshot\n", ""],
+  ["a browser choice before the command keeps its whole output too (11-29)", "browser --browser safari snapshot --tab 7 | head -1", 0, "first --browser\nlast --browser\n", ""],
 ] as const)("%s", async (_name, command, exitCode, stdout, stderr) => {
   await withHook(async (_end, tool) => {
     const result = await tool({ toolName: "bash", input: { command } }, context("main"));

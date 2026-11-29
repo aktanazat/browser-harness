@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { BROWSER_NAME, browserRunning, input, LADYBIRD, MODE } from "../daemon/front.ts";
+import { BROWSER_NAME, browserRunning, DAEMONS, input, LADYBIRD, MODE } from "../daemon/front.ts";
 import { files, groupsOff } from "../daemon/groups.ts";
 import { openChatDb } from "../daemon/imessage.ts";
 import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
@@ -117,7 +117,7 @@ const LIVE: Probes = {
       return null;
     }
   },
-  launchd: async () => daemonLoaded(),
+  launchd: async () => daemonLoaded(MODE),
   extensionKeys: async () => ({ deployed: record(join(DATA, "current", ".extension")), installed: record(join(DATA, "installed-extension")) }),
   tabs: async () => {
     // the tabs tool's answer (tools.ts)
@@ -183,7 +183,7 @@ const LIVE: Probes = {
 function daemonCheck(health: Health | null, loaded: boolean, deploying: number | undefined): Check {
   if (health === null && deploying !== undefined) return { name: "daemon", status: "warn", detail: "restarting for a deploy", fix: `run browser doctor again in ${deploying} s` };
   if (health === null) {
-    const fix = loaded ? "launchd starts it, but it keeps stopping: read ~/Library/Logs/browser-harness/daemon.log" : "browser daemon install";
+    const fix = loaded ? `launchd starts it, but it keeps stopping: read ~/Library/Logs/browser-harness/${DAEMONS[MODE].log}` : "browser daemon install";
     return { name: "daemon", status: "fail", detail: `not answering at ${daemonHttp()}`, fix };
   }
   if (health.stopping) return { name: "daemon", status: "warn", detail: `restarting (${health.stopping})`, fix: "run browser doctor again in a minute" };

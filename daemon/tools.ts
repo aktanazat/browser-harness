@@ -8,7 +8,7 @@ import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks
 import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, splitNews, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { pageData } from "./pagedata.ts";
-import { BROWSER_NAME, inFront, input, notify, raiseSafari, show } from "./front.ts";
+import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -246,7 +246,7 @@ export function heldSearchTab(tab: number): number | undefined {
 // as no tab opens in a window of the user's (background.js).
 function daemonPage(address: string): boolean {
   const u = URL.parse(address);
-  return u !== null && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === String(Number(process.env.BROWSER_HARNESS_HTTP_PORT ?? 37334)) && /^\/(agents|space|memory)(\/|$)/.test(u.pathname);
+  return u !== null && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === String(httpPort()) && /^\/(agents|space|memory)(\/|$)/.test(u.pathname);
 }
 
 // A window that closed since its space last found it fails the open: from

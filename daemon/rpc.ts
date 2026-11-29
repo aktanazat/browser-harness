@@ -14,7 +14,7 @@
 // daemon answers again.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ownerOf } from "./owner.ts";
@@ -22,9 +22,25 @@ import { HarnessError, readFailure } from "./failures.ts";
 import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
+import { DAEMONS, MODE } from "./front.ts";
 
+// The daemon of the browser this process drives (front.ts MODE), unless the
+// call is made inside onDaemon: a turn end looks for print sheets left in
+// each daemon it released pages in (omp/index.ts), not only the default's.
+const pinned = new AsyncLocalStorage<string>();
+export function onDaemon<T>(base: string, fn: () => T): T {
+  return pinned.run(base, fn);
+}
 export function daemonHttp(): string {
-  return process.env.BROWSER_HARNESS_HTTP ?? "http://127.0.0.1:37334";
+  return pinned.getStore() ?? process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${DAEMONS[MODE].http}`;
+}
+
+// Every daemon an agent's pages may be in: each browser's this Mac runs
+// (its launchd job is installed), or the one BROWSER_HARNESS_HTTP names. A
+// turn end releases in all of them, since an agent may have used both.
+export function everyDaemon(): string[] {
+  if (process.env.BROWSER_HARNESS_HTTP) return [process.env.BROWSER_HARNESS_HTTP];
+  return Object.values(DAEMONS).filter((d) => existsSync(join(homedir(), "Library", "LaunchAgents", `${d.label}.plist`))).map((d) => `http://127.0.0.1:${d.http}`);
 }
 
 // Whether a fetch failed because nothing listens at its address. Older Bun

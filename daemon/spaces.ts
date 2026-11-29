@@ -33,7 +33,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { bridge, TimedOut, type RequestOptions } from "./bridge.ts";
-import { BROWSER_NAME, LADYBIRD, lastRaised } from "./front.ts";
+import { BROWSER_NAME, httpPort, LADYBIRD, lastRaised } from "./front.ts";
 import { groupsOff, keeperRunning, readQueue } from "./groups.ts";
 import { note } from "./journal.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, watchOwner } from "./owner.ts";
@@ -81,7 +81,7 @@ const IDLE_MS = 2 * 60_000;
 // makes it a group (state).
 const GROUP_AT = 3;
 // Its live page (mission.ts), which the daemon serves on this port.
-const PAGE = `http://127.0.0.1:${Number(process.env.BROWSER_HARNESS_HTTP_PORT ?? 37334)}/space`;
+const PAGE = `http://127.0.0.1:${httpPort()}/space`;
 
 // Window sizes no other window is likely to have, one per assignment, from
 // a random start so a restarted daemon does not reuse its last run's. The

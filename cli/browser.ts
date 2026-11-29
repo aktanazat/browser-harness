@@ -13,6 +13,7 @@
 //   browser do "find the price of X on example.com"
 //   browser serve            # start the daemon (the extension connects to it)
 //
+import "./choose.ts";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -32,22 +33,27 @@ import type { JournalEvent } from "../daemon/journal.ts";
 import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
-import { BROWSER_NAME, LADYBIRD } from "../daemon/front.ts";
+import { BROWSER_NAME, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
 // Commands beyond the tools (guide, repl, session, do, daemon, routine, doctor)
 // import their own modules when they run: imported here, those modules
 // would add 5 ms to the start of every command.
 
-const USAGE = `browser — drive the browser from the terminal: Safari or Ladybird, by mode
+const USAGE = `browser — drive the browser from the terminal: Safari or Ladybird
+
+  Any command takes --browser safari|ladybird: that browser for this call
+  alone. export BROWSER_HARNESS_MODE=safari|ladybird does the same for every
+  call of a shell. Either leaves other agents' calls alone; browser mode does not.
 
   browser guide                              the short card of rules for browsing
   browser guide reference                    every tool in full
   browser help <command>                     one command's usage and flags
   browser serve [--ws 37333] [--http 37334]  start the daemon in the foreground
-  browser daemon install|uninstall           keep the daemon always on (launchd)
-  browser mode [safari|ladybird]             the browser the harness drives; with one,
-                                             switch to it (the daemon starts again on it)
+  browser daemon install|uninstall           keep a daemon for each browser always on (launchd)
+  browser mode [safari|ladybird]             the browser calls use without --browser; with
+                                             one, the default for every agent on this Mac
+                                             from now on (never for one step: use --browser)
   browser status                             daemon + extension health
   browser extension reload                   reload the extension by hand (calls reload
                                              a stuck one themselves); asks no password
@@ -781,9 +787,10 @@ async function replCommand(argv: string[]) {
   // Without --session, a call runs in its agent's own session (the agent
   // above this process: owner.ts), so what one call binds the next reads:
   // on 10-07 Akyl's globalThis.dmid was gone in its next call, each call
-  // then a session of its own. The session ends when that agent does.
+  // then a session of its own. The session ends when that agent does. An
+  // agent has one in each browser it drives.
   const agent = session ? undefined : await ownerOf(process.pid);
-  const name = session ?? (agent === undefined ? undefined : `agent-${agent}`);
+  const name = session ?? (agent === undefined ? undefined : `agent-${agent}-${MODE}`);
   if (name !== undefined) {
     const r = await runInSession(name, code, { host: flag("host", argv), endsWith: agent });
     if (r.started && !closeAfter) console.error(`\x1b[2m(session ${name} started; it ends ${agent === undefined ? "" : "when this agent exits or "}after 30 min unused, or: browser repl --close ${name})\x1b[0m`);
@@ -888,21 +895,20 @@ async function main() {
   }
 
   if (cmd === "daemon") {
-    const sub = rest[0];
+    const [sub, one] = rest;
     const { daemonInstall, daemonUninstall } = await import("./launchd.ts");
-    if (sub === "install") console.log(await daemonInstall());
-    else if (sub === "uninstall") console.log(await daemonUninstall());
-    else fail("usage: browser daemon install|uninstall", 2);
+    if (sub === "install" && (one === undefined || isMode(one))) console.log(await daemonInstall(one === undefined ? undefined : [one]));
+    else if (sub === "uninstall" && one === undefined) console.log(await daemonUninstall());
+    else fail(`usage: browser daemon install [${Object.keys(MODES).join("|")}] | uninstall`, 2);
     return;
   }
 
   if (cmd === "mode") {
-    const { MODE, MODES } = await import("../daemon/front.ts");
     const want = rest[0];
-    if (want === undefined) return console.log(`${MODE} (${MODES[MODE]})`);
-    if (!Object.hasOwn(MODES, want)) fail(`usage: browser mode [${Object.keys(MODES).join("|")}]`, 2);
+    if (want === undefined) return console.log(`${MODE} (${MODES[MODE]})${process.env.BROWSER_HARNESS_MODE === undefined ? ", the default" : ", from --browser or BROWSER_HARNESS_MODE"}`);
+    if (!isMode(want)) fail(`usage: browser mode [${Object.keys(MODES).join("|")}]`, 2);
     const { setMode } = await import("./launchd.ts");
-    console.log(await setMode(want as keyof typeof MODES));
+    console.log(await setMode(want));
     return;
   }
 

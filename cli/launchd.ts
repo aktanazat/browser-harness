@@ -10,8 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { DEFAULT_PORT } from "../daemon/bridge.ts";
-import { BROWSER_CHOICE, MODES, readChoice, type Mode } from "../daemon/front.ts";
+import { BROWSER_CHOICE, DAEMONS, readChoice, type Mode } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
 import { heliumProfile, quitHelium } from "../daemon/passwords.ts";
@@ -27,7 +26,7 @@ const CURRENT = join(HOME, ".local", "share", "browser-harness", "current");
 const AGENTS = join(HOME, "Library", "LaunchAgents");
 const LOGS = join(HOME, "Library", "Logs", "browser-harness");
 const ROUTINES = join(HOME, ".local", "share", "browser-harness", "routines");
-const DAEMON_LABEL = "at.aktan.browser-harness.daemon";
+const LADYBIRD_APP = "/Applications/Ladybird Harness.app";
 const ROUTINE_PREFIX = "at.aktan.browser-harness.routine.";
 const OMP = join(HOME, ".bun", "bin", "omp");
 const PATH = [join(HOME, ".bun", "bin"), join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
@@ -59,7 +58,7 @@ function xml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function plist(label: string, args: string[], schedule: string, logBase: string): string {
+function plist(label: string, args: string[], schedule: string, logBase: string, env: Record<string, string> = {}): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -70,7 +69,7 @@ function plist(label: string, args: string[], schedule: string, logBase: string)
 ${args.map((a) => `    <string>${xml(a)}</string>`).join("\n")}
   </array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>${xml(PATH)}</string><key>HOME</key><string>${xml(HOME)}</string></dict>
+  <dict>${Object.entries({ PATH, HOME, ...env }).map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("")}</dict>
 ${schedule}
   <key>StandardOutPath</key><string>${xml(logBase)}.log</string>
   <key>StandardErrorPath</key><string>${xml(logBase)}.log</string>
@@ -114,45 +113,61 @@ async function unload(label: string): Promise<boolean> {
 
 // ---------- daemon ----------
 
-// The daemon drives the browser of the mode BROWSER_CHOICE keeps (front.ts).
-export async function daemonInstall(): Promise<string> {
-  const main = join(CURRENT, "daemon", "main.ts");
-  if (!existsSync(main)) throw new Error("no release is deployed; run scripts/dev-install.sh in the checkout");
-  const body = plist(
-    DAEMON_LABEL,
-    [process.execPath, main],
-    "  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>",
-    join(LOGS, "daemon"),
-  );
-  await load(DAEMON_LABEL, body);
-  return `daemon installed, driving ${MODES[readChoice().mode ?? "safari"]}; logs: ${join(LOGS, "daemon.log")}`;
+// The browsers this Mac has: Safari always, Ladybird once its app is in.
+export function browsersHere(): Mode[] {
+  return existsSync(LADYBIRD_APP) ? ["safari", "ladybird"] : ["safari"];
 }
 
-// `browser mode <mode>`: the daemon and every caller drive that browser
-// from now on. The daemon starts again on it; agents' tabs in the other
-// browser are not carried over.
+// A daemon for each browser (front.ts DAEMONS), each job naming its browser
+// in BROWSER_HARNESS_MODE. A job already loaded starts again.
+export async function daemonInstall(modes: Mode[] = browsersHere()): Promise<string> {
+  const main = join(CURRENT, "daemon", "main.ts");
+  if (!existsSync(main)) throw new Error("no release is deployed; run scripts/dev-install.sh in the checkout");
+  const said: string[] = [];
+  for (const mode of modes) {
+    const { label, log } = DAEMONS[mode];
+    const body = plist(
+      label,
+      [process.execPath, main],
+      "  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>",
+      join(LOGS, log.replace(/\.log$/, "")),
+      { BROWSER_HARNESS_MODE: mode },
+    );
+    await load(label, body);
+    said.push(`${mode} daemon installed (logs: ${join(LOGS, log)})`);
+  }
+  return said.join("; ");
+}
+
+// `browser mode <mode>`: the browser calls without --browser drive from now
+// on, for every agent on this Mac. Each browser's daemon keeps running, so
+// no agent's tabs move or close.
 export async function setMode(mode: Mode): Promise<string> {
-  if (mode === "ladybird" && !existsSync("/Applications/Ladybird Harness.app")) {
-    throw new Error("Ladybird mode needs /Applications/Ladybird Harness.app: build the fork and run ladybird/install-app.sh --bridge 37333 (README, Ladybird)");
+  if (mode === "ladybird" && !existsSync(LADYBIRD_APP)) {
+    throw new Error(`Ladybird mode needs ${LADYBIRD_APP}: build the fork and run ladybird/install-app.sh --bridge ${DAEMONS.ladybird.ws} (README, Ladybird)`);
   }
   const was = readChoice();
   await mkdir(join(BROWSER_CHOICE, ".."), { recursive: true });
   await writeFile(BROWSER_CHOICE, `${JSON.stringify({ ...was, mode })}\n`);
-  return `${was.mode === mode ? "mode stays" : "mode set to"} ${mode}; ${await daemonInstall()}`;
+  const started = daemonLoaded(mode) ? "" : `; ${await daemonInstall([mode])}`;
+  return `${was.mode === mode ? "default stays" : "default set to"} ${mode} for calls without --browser, for every agent on this Mac${started}. For one call, pass --browser instead.`;
 }
 
 // The hidden Helium for Apple Passwords outlives a daemon restart on
-// purpose (passwords.ts); with the daemon gone for good, it goes too, and
+// purpose (passwords.ts); with the daemons gone for good, it goes too, and
 // the pairing with it.
 export async function daemonUninstall(): Promise<string> {
-  const had = await unload(DAEMON_LABEL);
-  await quitHelium(heliumProfile(DEFAULT_PORT));
-  return had ? "daemon uninstalled" : "daemon was not installed";
+  const had: Mode[] = [];
+  for (const mode of Object.keys(DAEMONS) as Mode[]) {
+    if (await unload(DAEMONS[mode].label)) had.push(mode);
+    await quitHelium(heliumProfile(DAEMONS[mode].ws));
+  }
+  return had.length > 0 ? `uninstalled the ${had.join(" and ")} daemon${had.length > 1 ? "s" : ""}` : "no daemon was installed";
 }
 
-// Whether launchd has the daemon's job, for browser doctor.
-export function daemonLoaded(): boolean {
-  return launchctl("print", `gui/${uid()}/${DAEMON_LABEL}`).code === 0;
+// Whether launchd has a browser's daemon job, for browser doctor.
+export function daemonLoaded(mode: Mode): boolean {
+  return launchctl("print", `gui/${uid()}/${DAEMONS[mode].label}`).code === 0;
 }
 
 // ---------- routines ----------

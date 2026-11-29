@@ -10,9 +10,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { HarnessError, readFailure, type Failure } from "./failures.ts";
+import { DAEMONS, MODE } from "./front.ts";
 
 export const HOST_FILE = join(homedir(), ".local/share/browser-harness/host.json");
-const DAEMON_PORT = 37334;
+// The other Mac's daemon for the browser this process drives.
+const DAEMON_PORT = DAEMONS[MODE].http;
 // How the other Mac runs its CLI when its shell has not set PATH (ssh runs
 // commands without a login shell).
 const REMOTE_SAFARI = "~/.bun/bin/bun ~/.bun/bin/safari";
@@ -96,7 +98,7 @@ export async function remoteCall(host: string, tool: string, args: Record<string
   if (!/^[a-z_]+$/.test(tool)) throw new Error(`unknown tool ${tool}`);
   const safari = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_SAFARI;
   const owner = process.env.BROWSER_OWNER ? ` --owner ${shellQuote(process.env.BROWSER_OWNER)}` : "";
-  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `${safari} call ${tool} ${shellQuote(JSON.stringify(args))} --json --host local${owner}`], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `BROWSER_HARNESS_MODE=${MODE} ${safari} call ${tool} ${shellQuote(JSON.stringify(args))} --json --host local${owner}`], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) {
     let failure: Failure | undefined;

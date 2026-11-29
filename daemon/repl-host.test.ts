@@ -61,7 +61,7 @@ const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
   stdout: "pipe",
   stderr: "inherit",
 });
-const env = { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${httpPort}` };
+const env = { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${httpPort}`, BROWSER_HARNESS_MODE: "safari" };
 
 // bun under the name omp: the daemon takes the nearest agent harness above
 // a call's process for its agent (owner.ts), whatever runs this test.
@@ -275,7 +275,7 @@ test("the session of an agent's plain browser repl calls ends when that agent ex
   // an agent of its own: it runs one plain call, says so, and stays
   const agent = Bun.spawn([omp, "-e", `await Bun.spawn([process.execPath, ${JSON.stringify(CLI)}, "repl", "1"], { stdout: "ignore", stderr: "inherit" }).exited; console.log("ran"); await Bun.sleep(60_000);`], { env, stdout: "pipe", stderr: "inherit" });
   await agent.stdout.getReader().read();
-  const session = `agent-${agent.pid}`;
+  const session = `agent-${agent.pid}-safari`;
   const running = async () => ((await command("listSessions()")) as { id: string }[]).some((s) => s.id === session);
   expect(await running()).toBe(true);
   // A session that ends takes its socket away.

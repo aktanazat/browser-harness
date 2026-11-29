@@ -256,3 +256,13 @@ test("open --help lists --fresh and type --help lists --sender", async () => {
   expect(typeHelp.code).toBe(0);
   expect(typeHelp.out).toContain("--sender");
 });
+
+// 11-29: --browser chooses the browser for one call, before or after the
+// command; a --browser that names no browser is another flag's value.
+test("--browser with a browser's name chooses it for the call, anywhere; any other --browser is left to the command", async () => {
+  expect(await safariOut(["--browser", "ladybird", "mode"])).toMatchObject({ code: 0, out: "ladybird (org.ladybird.Ladybird.Harness), from --browser or BROWSER_HARNESS_MODE" });
+  expect(await safariOut(["mode", "--browser=safari"])).toMatchObject({ code: 0, out: "safari (com.apple.Safari), from --browser or BROWSER_HARNESS_MODE" });
+  expect(await safariOut(["mode"])).toMatchObject({ code: 0, out: "safari (com.apple.Safari), the default" });
+  const query = await safariOut(["guide", "--query", "--browser"]);
+  expect(query.err).not.toContain("--browser takes");
+});
