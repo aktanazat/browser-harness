@@ -457,7 +457,9 @@ async function afterTimedOut(repl: ReplSession, code: string): Promise<ReplResul
 }
 
 // On 11-03 a run that timed out kept going, and its console.log came back
-// in the next run's answer (AuditSafariHarness-13).
+// in the next run's answer (AuditSafariHarness-13). Once it has ended, a
+// run that changed no page is reported, and the next code runs after its
+// report: on 11-28 two reads were dropped after a slow read.
 test("a run past its time limit keeps its output out of the next run, which does not run beside it", async () => {
   const { repl, gate } = heldSession();
   const a = await repl.run(`await openTab("https://slow.example/"); console.log("from run A"); "A done"`, 20);
@@ -467,9 +469,9 @@ test("a run past its time limit keeps its output out of the next run, which does
   expect(b.output).not.toContain("from run A");
   expect(b).toMatchObject({ error: expect.stringContaining("is still running"), failure: { effect: "none" } });
   const c = await afterTimedOut(repl, `globalThis.cRan = true; "C done"`);
-  expect(c.output).toBe("from run A\nA done");
-  expect(c.error).toContain("has ended");
-  expect(await repl.run("`${typeof bRan} ${typeof cRan}`")).toEqual({ output: "undefined undefined" });
+  expect(c.error).toBeUndefined();
+  expect(c.output).toBe("from run A\nA done\n(the run before this one, which passed its time limit, has ended, having changed no page; its output is above. This run's follows.)\nC done");
+  expect(await repl.run("`${typeof bRan} ${typeof cRan}`")).toEqual({ output: "undefined boolean" });
 });
 
 test("a run past its time limit sends no call after it", async () => {
@@ -484,7 +486,7 @@ test("a run past its time limit sends no call after it", async () => {
     await turn.promise;
   }
   expect(opened).toEqual(["https://slow.example/"]);
-  expect(after.error).toContain("this repl run passed its time limit");
+  expect(after.output).toContain("this repl run passed its time limit");
 });
 
 // On 11-03 an approved post outlived its run's timeout, and the same

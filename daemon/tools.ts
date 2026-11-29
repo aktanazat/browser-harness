@@ -433,7 +433,12 @@ let sweepAgain = false;
 type Closed = { why: string; at: number; url?: string; title?: string; agent?: number; to?: number; found?: true };
 const closedTabs = new Map<number, Closed>();
 const CLOSED_KEPT = 500;
+// The user may reopen a closed page from /agents for RECOVERY_MS. Its
+// agent's own call reopens it for REOPEN_MS: until 11-29 that was five
+// minutes too, and agents that named a tab again a turn later, as to
+// reload a preview after a deploy, got "that tab is gone" (3 calls, 11-28).
 const RECOVERY_MS = 5 * 60_000;
+const REOPEN_MS = 2 * 60 * 60_000;
 let closedExpiry: Timer | undefined;
 
 export type RecentTab = { tab: number; title: string; url: string; closedAt: number; expiresAt: number };
@@ -441,7 +446,7 @@ export type RecentTab = { tab: number; title: string; url: string; closedAt: num
 function pruneClosed(): boolean {
   let changed = false;
   for (const [tab, closed] of closedTabs) {
-    if (Date.now() - closed.at < RECOVERY_MS) continue;
+    if (Date.now() - closed.at < REOPEN_MS) continue;
     closedTabs.delete(tab);
     changed = true;
   }
@@ -453,7 +458,7 @@ function scheduleClosedExpiry(): void {
   closedExpiry = undefined;
   if (closedTabs.size === 0) return;
   let next = Infinity;
-  for (const closed of closedTabs.values()) next = Math.min(next, closed.at + RECOVERY_MS);
+  for (const closed of closedTabs.values()) next = Math.min(next, closed.at + REOPEN_MS);
   closedExpiry = setTimeout(() => {
     pruneClosed();
     save();
@@ -465,7 +470,7 @@ export function recentlyClosedTabs(): RecentTab[] {
   if (pruneClosed()) save();
   return [...closedTabs].reverse().flatMap(([tab, closed]) => {
     const url = resumeAddress(closed.url);
-    return url && closed.to === undefined ? [{ tab, title: closed.title ?? "", url, closedAt: closed.at, expiresAt: closed.at + RECOVERY_MS }] : [];
+    return url && closed.to === undefined && Date.now() - closed.at < RECOVERY_MS ? [{ tab, title: closed.title ?? "", url, closedAt: closed.at, expiresAt: closed.at + RECOVERY_MS }] : [];
   }).sort((a, b) => b.closedAt - a.closedAt);
 }
 
@@ -476,7 +481,7 @@ export async function restoreClosedTab(tab: number): Promise<TabInfo> {
   if (pruneClosed()) save();
   const closed = closedTabs.get(tab);
   const url = resumeAddress(closed?.url);
-  if (!closed || !url) throw new Error("This page's five-minute recovery period has ended.");
+  if (!closed || !url || Date.now() - closed.at >= RECOVERY_MS) throw new Error("This page's five-minute recovery period has ended.");
   const restoring = reopening.get(tab);
   if (restoring?.by === "agent") throw new HarnessError("stale_view", "This page is already being reopened by its task.");
   if (restoring) return restoring.opened;
