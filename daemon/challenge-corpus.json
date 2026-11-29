@@ -920,6 +920,27 @@
      "frames": []
     }
    ]
+  },
+  {
+   "name": "reddit-network-security-block",
+   "source": {
+    "url": "https://www.reddit.com/r/bun/top.json",
+    "saved": "2026-11-29"
+   },
+   "expect": {
+    "kind": "reddit",
+    "where": "block"
+   },
+   "frames": [
+    {
+     "url": "https://www.reddit.com/r/bun/top.json",
+     "title": "",
+     "text": "You've been blocked by network security. If you think you've been blocked by mistake, file a ticket below and we'll look into it. File a ticket",
+     "markers": [],
+     "answered": [],
+     "frames": []
+    }
+   ]
   }
  ]
 }

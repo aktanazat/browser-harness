@@ -291,7 +291,10 @@ export function classifyPage(facts: PageFacts): PageState {
   }
   const wall = wallKind(lines, facts.title, facts.url);
   if (wall) return walled(wall, lines);
-  if (notFound(facts.title) && !proseHeavy(lines)) return state("error");
+  // A missing page may say so above paragraphs of help: on 11-29 the
+  // Financial Times' read "Not found" over two sentences of help and a
+  // support block, and counted as read.
+  if (notFound(facts.title) && (!proseHeavy(lines) || lines.slice(0, 5).some((line) => NOT_FOUND.test(line.label)))) return state("error");
   // A short page that says it is on its way, among a few menu lines: on
   // 11-16 Type Network's font page read "Fonts Stories / Show filters /
   // Loading styles... / About Type Network …" (BERK#185).
