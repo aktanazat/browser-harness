@@ -475,8 +475,9 @@ test("a run past its time limit keeps its output out of the next run, which does
 });
 
 // Review, 11-29: a click the script never awaited was still in flight when
-// its run ended, and the next code ran as if the run had changed no page.
-test("a timed-out run whose unawaited action is still in flight holds the next code", async () => {
+// its run ended, and the next code ran beside it, or as if the run had
+// changed no page.
+test("a timed-out run whose unawaited action is still in flight holds the next code until it ends, then reports it", async () => {
   const read = Promise.withResolvers<void>();
   const click = Promise.withResolvers<void>();
   const invoke = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
@@ -490,10 +491,12 @@ test("a timed-out run whose unawaited action is still in flight holds the next c
   const a = await repl.run(`const p = await openTab("https://a.example/"); p.click("1"); await p.extract(); "A done"`, 20);
   expect(a.error).toContain("timed out");
   read.resolve();
-  const b = await afterTimedOut(repl, `globalThis.bRan = true; "B done"`);
-  expect(b.error).toContain("it may have changed a page or sent something");
+  const b = await repl.run(`globalThis.bRan = true; "B done"`);
+  expect(b.error).toContain("is still running");
   click.resolve();
-  expect(await repl.run("typeof bRan")).toEqual({ output: "undefined" });
+  const c = await afterTimedOut(repl, `globalThis.cRan = true; "C done"`);
+  expect(c.error).toContain("it may have changed a page or sent something");
+  expect(await repl.run("`${typeof bRan} ${typeof cRan}`")).toEqual({ output: "undefined undefined" });
 });
 
 test("a run past its time limit sends no call after it", async () => {
