@@ -35,12 +35,17 @@ function checkId(id: string): string {
 }
 
 export async function loadSession(id: string): Promise<SessionRecord> {
+  let rec: unknown;
   try {
-    return JSON.parse(await readFile(recordPath(checkId(id)), "utf8")) as SessionRecord;
+    rec = JSON.parse(await readFile(recordPath(checkId(id)), "utf8"));
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("no session")) throw e;
     throw new Error(`no session ${id}; see: browser session list`);
   }
+  // A mint session's transcript was written for mint's read-only guard,
+  // which the plain loop does not have.
+  if (rec && typeof rec === "object" && "mint" in rec) throw new Error(`session ${id} was a mint authoring session; mint is gone, so it cannot run again`);
+  return rec as SessionRecord;
 }
 
 async function save(rec: SessionRecord): Promise<void> {

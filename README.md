@@ -103,8 +103,6 @@ daemon/
                     view is required after the user gives control back
   mission-history.ts private restart-safe history and optional action pictures
   evidence.ts       private image bundles, source receipts and SHA256 verification
-  research.ts       answer-first Markdown/HTML reports with image-backed findings,
-                    numeric comparisons and unchecked-source accounting
   failures.ts       structured failures that preserve uncertain action outcomes
   page-state.ts     content, access walls, loading and unread-page classification
   pdf.ts            save a page as PDF and read PDFs, through scripts/pdfkit
@@ -513,7 +511,6 @@ browser imessage send "+1…" "hi"        # prints a draft and its draftId; --ap
 browser imessage send "+1…" --file ~/Pictures/a.jpg   # a photo; succeeds only once it uploaded
 ```
 
-`browser guide report` documents local evidence-backed reports.
 `browser agents` and the local `/agents` page include retained task history;
 archived tasks cannot control a new process. Action pictures are opt-in
 and use the same screenshot protection as CLI, MCP and REPL captures.
@@ -717,8 +714,7 @@ for that call only; it does not change the current default.
 
 The reusable recording holds no input values, page text, URL query or
 fragment. The private learning session keeps a salted digest of the starting
-rows, not their text. The private authoring session retains its example and
-transcript in owner-only files. Replay checks the live controls, the input
+rows, not their text. Replay checks the live controls, the input
 marker and the changed result rows again. A changed page, bot check, missing
 input marker, secret or owner-approval boundary stops without an automatic
 repair or blind retry. Only a named run skips model selection; goal-based

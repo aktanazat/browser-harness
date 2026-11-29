@@ -305,8 +305,8 @@ rules](#cleanup-authority); it is not a list of windows kept alive.
   when your process exits.
   Stop there: tell him what you finished and what you did not.
 - Inspect only lets a task read its current pages but refuses navigation,
-  form input, arbitrary scripts, authenticated requests, downloads, secret
-  tools and site actions. It also checks nested batches. Only the user can
+  form input, arbitrary scripts, authenticated requests, downloads and secret
+  tools. It also checks nested batches. Only the user can
   choose Allow actions. This restriction survives a daemon restart for
   interrupted work; it does not grant permissions to another task.
   This is a browser-tool restriction, not an operating-system sandbox.
