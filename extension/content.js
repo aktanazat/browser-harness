@@ -6215,6 +6215,41 @@
     loaded: async (ms) => ({ loading: stillLoading() && !(await whenPage(() => !stillLoading(), ms)) }),
     // Resolves once the tab has drawn two frames, i.e. it is visible and painted.
     painted: () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r({ ok: true })))),
+    // Loads the page's lazy images, waiting up to ms for them, before a full
+    // shot (screenshot in background.js).
+    loadLazy: async (ms) => {
+      const lazy = [...document.images].filter((img) => img.loading === "lazy" && !img.complete);
+      const loads = lazy.map((img) => new Promise((resolve) => {
+        img.addEventListener("load", resolve, { once: true });
+        img.addEventListener("error", resolve, { once: true });
+      }));
+      for (const img of lazy) img.loading = "eager";
+      const waited = Promise.withResolvers();
+      setTimeout(waited.resolve, ms);
+      await Promise.race([Promise.all(loads), waited.promise]);
+      for (const img of lazy) img.loading = "lazy";
+      return { loaded: lazy.filter((img) => img.complete).length, of: lazy.length };
+    },
+    // Waits, up to ms, until the page's height holds for three frames: a
+    // page lays itself out anew as it is shown or scrolled (screenshot in
+    // background.js). A frame not drawn in 50 ms (a covered window) counts
+    // as one.
+    steady: async (ms) => {
+      const until = Date.now() + ms;
+      const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0);
+      let last = height();
+      let same = 0;
+      while (same < 3 && Date.now() < until) {
+        const frame = Promise.withResolvers();
+        requestAnimationFrame(frame.resolve);
+        setTimeout(frame.resolve, 50);
+        await frame.promise;
+        const now = height();
+        same = now === last ? same + 1 : 0;
+        last = now;
+      }
+      return { steady: same >= 3 };
+    },
     // Finishes the page's running finite animations and transitions, and
     // those they start, for up to ms, before a screenshot (screenshot in
     // background.js); endless ones (spinners) run on.

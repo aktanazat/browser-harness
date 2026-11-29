@@ -2697,16 +2697,51 @@ test("full-page capture stitches past scroll rounding without a missing raster r
   expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 84 }, (_, y) => y + 1));
 });
 
-test("full-page capture returns no image when the document changes height", async () => {
+// 11-29: Wikipedia, its tab just in front, went from 6478 to 6083 px tall
+// after the first screen of a full shot, and every one failed in Ladybird.
+test("a page that changes height during a full-page capture is captured again from its top at its new height", async () => {
   const b = await start();
   const tab = b.open("https://example.com/growing");
   const page = shotPage(tab, { width: 8, height: 20, devicePixelRatio: 1 }, 45);
   b.focus(tab);
   b.captureWith(() => {
     if (page.y > 0) page.geometry.height = 60;
+    return `data:image/png;base64,${rasterData(rasterImage(8, 20, (_x, y) => page.y + y + 1))}`;
+  });
+  const answer = await b.request("shot", [tab.id, { fullPage: true, live: true }]);
+  expect(answer.error).toBeUndefined();
+  const image = readRaster((answer.value as ShotResult).data);
+  expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 60 }, (_, y) => y + 1));
+  expect(page.y).toBe(0);
+});
+
+// 11-29: Wikipedia in Ladybird is 5 px taller at its top than scrolled, and
+// every full shot of it failed as a page that changed size.
+test("a page whose height follows its scroll by a few pixels is captured whole to its latest height", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/sticky");
+  const page = shotPage(tab, { width: 8, height: 20, devicePixelRatio: 1 }, 45);
+  b.focus(tab);
+  b.captureWith(() => {
+    page.geometry.height = page.y > 0 ? 40 : 45;
+    return `data:image/png;base64,${rasterData(rasterImage(8, 20, (_x, y) => page.y + y + 1))}`;
+  });
+  const answer = await b.request("shot", [tab.id, { fullPage: true, live: true }]);
+  expect(answer.error).toBeUndefined();
+  const image = readRaster((answer.value as ShotResult).data);
+  expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 40 }, (_, y) => y + 1));
+});
+
+test("full-page capture returns no image when the document keeps changing height", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/growing");
+  const page = shotPage(tab, { width: 8, height: 20, devicePixelRatio: 1 }, 45);
+  b.focus(tab);
+  b.captureWith(() => {
+    if (page.y > 0) page.geometry.height += 20;
     return `data:image/png;base64,${rasterData(rasterImage(8, 20, () => 9))}`;
   });
-  expect(await b.request("shot", [tab.id, { fullPage: true, live: true }])).toEqual({ error: "the page changed size or left a gap during full-page capture" });
+  expect(await b.request("shot", [tab.id, { fullPage: true, live: true }])).toEqual({ error: "the page kept changing size during full-page capture" });
   expect(page.y).toBe(0);
 });
 

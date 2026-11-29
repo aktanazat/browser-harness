@@ -1452,6 +1452,7 @@ async function pageValue(tabId, op, args) {
 }
 
 const FULL_PAGE_MAX = 12; // screens
+const FULL_PAGE_DRIFT = 8; // CSS px a page's height may follow its scroll by
 // A page's animations stall in a tab behind another, and an agent worked
 // around them by hand before its shots (S99PartA). Unless live, a shot
 // first finishes the page's finite ones, and those they start, for up to
@@ -1564,6 +1565,16 @@ async function screenshotInWindow(tabId, windowId, opts) {
     // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
     // background tab failed as a page that changed size.
     if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
+    // A full shot loads the page's lazy images, and waits for its height to
+    // hold before it measures the page and before each screen: loaded as the
+    // shot scrolled to them, they changed the page's height and content
+    // under it, and Wikipedia's layout follows its scroll a frame late
+    // (Wikipedia in Ladybird, 11-29).
+    const steady = () => toTab(tabId, "steady", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
+    if (opts.fullPage) {
+      await toTab(tabId, "loadLazy", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
+      await steady();
+    }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
     if (opts.ref) {
@@ -1577,6 +1588,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
     const settle = async () => {
       await toTab(tabId, "painted", [], 3000).catch(() => {});
+      if (page) await steady();
       if (opts.live) return;
       const settled = await toTab(tabId, "settle", [SETTLE_MS], SETTLE_MS + 2000).catch(() => null);
       if (settled?.value?.finished) await toTab(tabId, "painted", [], 3000).catch(() => {});
@@ -1612,15 +1624,30 @@ async function screenshotInWindow(tabId, windowId, opts) {
       const viewport = page.source?.viewport;
       if (!viewport || !Number.isFinite(viewport.height) || viewport.height <= 0 || !Number.isFinite(page.page?.height)) throw screenshotPrivacyError("the page size could not be inspected");
       let covered = 0;
+      let relaid = 0;
+      let height = page.page.height;
       const stride = viewport.height - Math.min(4, Math.floor(viewport.height / 4));
       for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y += stride) {
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
         const shot = await grab();
         const actualY = shot.state.page?.y;
-        if (!Number.isFinite(actualY) || actualY < 0 || actualY > covered + 2 ||
+        if (!Number.isFinite(actualY) || actualY < 0 || actualY > covered + 2 || !Number.isFinite(shot.state.page.height) ||
             shot.state.source.url !== page.source.url || shot.state.source.viewport.width !== viewport.width || shot.state.source.viewport.height !== viewport.height ||
-            shot.state.page.height !== page.page.height ||
             (shots.length > 1 && (shot.canvas.width !== shots[0].canvas.width || shot.canvas.height !== shots[0].canvas.height))) throw new Error("the page changed size or left a gap during full-page capture");
+        page = shot.state;
+        // A page that lays itself out anew partway is captured again from its
+        // top at its new height, twice at most. A few pixels are its layout
+        // following the scroll, and the shot ends at its latest height:
+        // Wikipedia in Ladybird is 5 px taller at its top than scrolled
+        // (11-29), and every full shot of it failed.
+        if (Math.abs(page.page.height - height) > FULL_PAGE_DRIFT) {
+          if (relaid++ === 2) throw new Error("the page kept changing size during full-page capture");
+          height = page.page.height;
+          shots.length = 0;
+          covered = 0;
+          y = -stride;
+          continue;
+        }
         shot.y = Math.min(actualY, covered);
         if (shots.length > 1 && shot.y + viewport.height <= covered) { shots.pop(); break; }
         covered = shot.y + viewport.height;
