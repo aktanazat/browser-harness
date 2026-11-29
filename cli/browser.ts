@@ -14,8 +14,9 @@
 //   browser serve            # start the daemon (the extension connects to it)
 //
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
@@ -432,6 +433,13 @@ function tabArg(argv: string[], tool?: string): Record<string, unknown> {
   const t = flag("tab", argv, tool);
   if (t === undefined) return {};
   return { tab: t === "front" || t === "latest" ? t : Number(t) };
+}
+
+// A page's address as open and goto take it: a file that exists here, given
+// by its path, is its file:// address (Ladybird opens local pages); any
+// other word goes as it is.
+function addressOf(word: string): string {
+  return !URL.canParse(word) && statSync(word, { throwIfNoEntry: false })?.isFile() ? pathToFileURL(resolve(word)).href : word;
 }
 
 // --save writes a read's whole output to a new file in the saved folder;
@@ -1135,11 +1143,11 @@ async function main() {
       // 13608 and left 12153 on its old page (S99PartC).
       const openTab = args.tab ?? jargs?.tab;
       if (openTab !== undefined) fail(`open takes no --tab: it opens a tab of its own. To load the page in tab ${String(openTab)}, run: browser goto ${positional[0] ?? String(jargs?.url ?? "<url>")} --tab ${String(openTab)}`, 2);
-      if (positional[0] !== undefined) args.url = positional[0];
+      if (positional[0] !== undefined) args.url = addressOf(positional[0]);
       args.background = hasFlag("bg", rest) || jargs?.background === true;
       break;
     }
-    case "goto": if (positional[0] !== undefined) args.url = positional[0]; break;
+    case "goto": if (positional[0] !== undefined) args.url = addressOf(positional[0]); break;
     case "back": case "forward": case "reload": args.do = cmd; break;
     // activate too, as focus: on 11-17 `safari activate 12842` failed "tab
     // must be a number"
