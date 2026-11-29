@@ -67,8 +67,6 @@ function holdingScreen(r: Rect, screens: { frame: Rect }[]): Rect | undefined {
   return best && shared(best.frame) > 0 ? best.frame : undefined;
 }
 
-const fail = (what: string) => Promise.reject(new Error(what));
-
 // dialogs.js, in every frame's page world at document_start.
 function pagePreload(dialogs: string): string {
   return `() => {

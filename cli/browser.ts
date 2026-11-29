@@ -23,7 +23,7 @@ import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
-import { connectionRefused, daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
+import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
 import { alertHealth } from "../daemon/phone.ts";
 import { ownerOf } from "../daemon/owner.ts";
 import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } from "../daemon/host.ts";
