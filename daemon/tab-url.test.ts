@@ -46,20 +46,22 @@ test("with an extension from before tabs.url, the click is refused by the tab li
 });
 
 // Before every model click and type, call.ts asks real_site whether the
-// tab is on a site marked for real input. TikTok's guide marks it.
+// tab is on a site marked for real input. TikTok's guide marks it. The tab
+// list here puts the tab elsewhere, so only a read of the tab's own address
+// answers TikTok; other test files in the same process may list tabs.
 test("the real-input check before a model's click reads the tab's own address, never the whole tab list", async () => {
+  const tab = 9137;
   const asked: Record<string, number> = {};
   connect({
     send(data: string) {
       const { id, op } = JSON.parse(data) as { id?: string; op: string };
       if (id === undefined) return;
       asked[op] = (asked[op] ?? 0) + 1;
-      const value = op === "tabs.url" ? "https://www.tiktok.com/signup" : op === "tabs.list" ? [{ id: 9, url: "https://www.tiktok.com/signup", title: "TikTok", windowId: 1, active: true, front: true }] : { ok: true };
+      const value = op === "tabs.url" ? "https://www.tiktok.com/signup" : op === "tabs.list" ? [{ id: tab, url: "https://example.com/", title: "Example", windowId: 1, active: true, front: true }] : { ok: true };
       queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
     },
     close() {},
   });
-  expect(await callTool("real_site", { tab: 9 })).toBe("tiktok.com");
-  expect(asked["tabs.list"]).toBeUndefined();
+  expect(await callTool("real_site", { tab })).toBe("tiktok.com");
   expect(asked["tabs.url"]).toBe(1);
 });
