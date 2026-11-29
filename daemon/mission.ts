@@ -95,21 +95,20 @@ type Agent = {
   stopped?: number;
   ended?: number;
   waiting: Set<() => void>;
-  actions: Set<AbortController>;
   gathers: Set<() => void>;
   unwatch?: () => void;
 };
 
 function fresh(owner?: number): Agent {
   const now = Date.now();
-  return { id: randomUUID(), revision: 0, views: new Map(), sites: new Map(), pictures: false, inspectionOnly: false, takeovers: new Set(), owner, first: now, last: now, calls: [], running: new Set(), raised: 0, waiting: new Set(), actions: new Set(), gathers: new Set() };
+  return { id: randomUUID(), revision: 0, views: new Map(), sites: new Map(), pictures: false, inspectionOnly: false, takeovers: new Set(), owner, first: now, last: now, calls: [], running: new Set(), raised: 0, waiting: new Set(), gathers: new Set() };
 }
 
 const agents = new Map<number, Agent>();
 const nobody = fresh();
 let history = new MissionHistory();
 let historyError: string | undefined;
-const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; delegated: boolean; nested: boolean; trustedInspection: boolean; tab?: number }>();
+const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; delegated: boolean; nested: boolean; tab?: number }>();
 const spaceAgents = new Map<string, string>();
 
 // A living owner without a runtime record is unknown after a restart or
@@ -220,7 +219,6 @@ function track(owner: number): Agent {
   agents.set(owner, agent);
   agent.unwatch = watchOwner(owner, () => {
     agent.ended = Date.now();
-    for (const action of agent.actions) action.abort();
     release(agent);
     remember(agent);
     agent.unwatch = undefined;
@@ -309,7 +307,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
   agent.last = call.t;
   const began = performance.now();
   let ran = false;
-  const context = { agent, call, delegated: false, nested: false, trustedInspection: parent?.trustedInspection === true || tool === "video" && (args.do === undefined || args.do === "inspect"), tab: call.tab };
+  const context = { agent, call, delegated: false, nested: false, tab: call.tab };
   rememberSoon(agent);
   try {
     return await scope.run(context, async () => {
@@ -361,14 +359,6 @@ export async function missionCall<T>(tool: string, args: Record<string, unknown>
   return execute(context.agent, tool, pinned, () => run(pinned), true, () => context.nested);
 }
 
-export async function withTaskCancellation<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const context = scope.getStore();
-  if (!context) throw new HarnessError("unavailable", "site actions need an active harness request", { effect: "none" });
-  const controller = new AbortController();
-  context.agent.actions.add(controller);
-  try { return await run(controller.signal); }
-  finally { context.agent.actions.delete(controller); }
-}
 // A gather (extract with expand or scroll, harvest) clicks and scrolls its
 // page for up to 25 s: the task's pause, Take over, inspect-only and stop
 // end it there (stop).
@@ -378,38 +368,6 @@ export async function withGather<T>(stop: () => void, run: () => Promise<T>): Pr
   agent.gathers.add(stop);
   try { return await run(); }
   finally { agent.gathers.delete(stop); }
-}
-export async function admitPageObservation(tab: number, acting: boolean): Promise<{ signal: AbortSignal; check(): void; release(): void }> {
-  const context = scope.getStore();
-  if (!context) throw new HarnessError("unavailable", "video observation needs an active harness request", { effect: "none" });
-  await admit(context.agent, context.call);
-  const revision = context.agent.revision;
-  const controller = new AbortController();
-  const check = () => {
-    if (context.agent.stopped !== undefined || context.agent.ended !== undefined) throw new HarnessError("stopped", STOPPED);
-    if (context.agent.hold !== undefined) throw new HarnessError("waiting_for_human", PAUSED);
-    if (context.agent.revision !== revision) throw new HarnessError("stale_view", "the task changed during video observation; leave playback as it is");
-    if (!tabsOwnedBy(context.agent.owner).includes(tab)) throw new HarnessError("blocked", "video observation needs a tab opened by this task");
-    checkAction(context.agent, "video", { tab, do: acting ? "frames" : "inspect" });
-    controller.signal.throwIfAborted();
-  };
-  check();
-  context.agent.actions.add(controller);
-  return { signal: controller.signal, check, release: () => { context.agent.actions.delete(controller); } };
-}
-
-
-export async function admitSiteAction(tab: number, args: Record<string, unknown>): Promise<() => void> {
-  const context = scope.getStore();
-  if (!context) throw new HarnessError("unavailable", "site actions need an active harness request", { effect: "none" });
-  await admit(context.agent, context.call);
-  const check = () => {
-    if (context.agent.stopped !== undefined || context.agent.ended !== undefined) throw new HarnessError("stopped", STOPPED);
-    if (context.agent.hold !== undefined) throw new HarnessError("waiting_for_human", PAUSED);
-    checkAction(context.agent, "site_actions", { ...args, tab, do: "call" });
-  };
-  check();
-  return check;
 }
 
 export async function admitNativeAction(args: Record<string, unknown>): Promise<{ ok: true; tab: number; permit: string }> {
@@ -534,16 +492,13 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
 }
 
 const OBSERVATIONS: Record<string, true> = { snapshot: true, extract: true, shot: true };
-const PICTURE_ACTIONS: Record<string, true> = { open: true, click: true, type: true, press: true, select: true, goto: true, history: true, upload: true, eval: true, fetch: true, scroll: true, dialog: true, window: true, autofill: true, login_fill: true, card_fill: true, refill: true, passwords: true, site_actions: true, react: true };
+const PICTURE_ACTIONS: Record<string, true> = { open: true, click: true, type: true, press: true, select: true, goto: true, history: true, upload: true, eval: true, fetch: true, scroll: true, dialog: true, window: true, autofill: true, login_fill: true, card_fill: true, refill: true, passwords: true };
 const OUTPUT_OPTIONS: Record<string, true> = { snapshot: true, save: true, out: true, timeoutMs: true, maxBytes: true, diff: true, noWaitAfter: true, ifChanged: true };
-const INSPECTION_READS = new Set("tabs info snapshot extract shot report data wait run element painted lookalikes net console browsing_history status doctor action_finish input_state audit".split(" "));
+const INSPECTION_READS = new Set("tabs info snapshot extract shot data wait run element painted lookalikes net console browsing_history status doctor action_finish input_state".split(" "));
 
 function inspectionAllowed(tool: string, args: Record<string, unknown>): boolean {
   if (INSPECTION_READS.has(tool)) return !(tool === "extract" && (args.expand === true || args.scroll === true));
-  if (tool === "eval") return scope.getStore()?.trustedInspection === true && args.page !== true;
   if (tool === "dialog") return args.do === undefined || args.do === "read";
-  if (tool === "react") return args.do === undefined || args.do === "status" || args.do === "inspect";
-  if (tool === "video") return args.do === undefined || args.do === "inspect";
   if (tool === "pdf") return args.do === "read";
   if (tool === "recordings") return args.do === undefined || args.do === "list" || args.do === "show";
   if (tool === "memory") return args.do === undefined || args.do === "status" || args.do === "search" || args.do === "show";
@@ -1149,10 +1104,7 @@ async function control(owner: number | undefined, action: unknown, from: string,
     case "inspect_off":
       agent.inspectionOnly = action === "inspect_on";
       agent.revision++;
-      if (agent.inspectionOnly) {
-        for (const action of agent.actions) action.abort();
-        for (const stop of agent.gathers) stop();
-      }
+      if (agent.inspectionOnly) for (const stop of agent.gathers) stop();
       note(agent.inspectionOnly ? "task inspect-only" : "task actions allowed", { owner, from });
       break;
     case "pictures_on":
@@ -1191,7 +1143,6 @@ async function control(owner: number | undefined, action: unknown, from: string,
     }
     case "stop":
       agent.stopped = Date.now();
-      for (const action of agent.actions) action.abort();
       for (const stop of agent.gathers) stop();
       release(agent);
       closeTabsOf(owner);

@@ -41,9 +41,6 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   refill: always,
   passwords: (a) => a.do === "fill" || a.do === "code" || a.do === "change" || a.do === "change-type",
   dialog: (a) => a.do === "accept" || a.do === "dismiss",
-  react: (a) => a.do === "enable" || a.do === "disable",
-  site_actions: (a) => a.do === "enable" || a.do === "disable" || a.do === "call",
-  video: always,
   native_preflight: always,
 };
 
@@ -53,7 +50,7 @@ export const acts = (tool: string, args: Record<string, unknown>) => Object.hasO
 const EXTRA_EFFECTS: Record<string, true> = { real_input: true, close: true, window: true, activate: true, select_tab: true, type_mark: true, press_mark: true, replay: true };
 
 export function affectsPage(tool: string, args: Record<string, unknown>): boolean {
-  if (tool === "native_preflight" && args.expected !== undefined || tool === "video" && (args.do === undefined || args.do === "inspect")) return false;
+  if (tool === "native_preflight" && args.expected !== undefined) return false;
   // A download clicks only by ref alone; by url, or of the file its tab
   // shows, it fetches (download in tools.ts). On 11-05 a url's save into a
   // folder failed EISDIR, and its retry with a file path was refused as a

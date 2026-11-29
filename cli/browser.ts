@@ -175,8 +175,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser shots <url>... --widths 1440 --out folder [--full] [--tiles]
                                              capture each page and width with its receipt
 
-  browser report --out folder --answer text --findings '[{"claim":"…","evidence":"/absolute/receipt.json"}]'
-                                             write an evidence-backed report with local images
   browser download <ref|url> [--out file] [--tab N]
                                              save a file into ~/Downloads; a url needs
                                              no tab, a tab alone saves the file it shows
@@ -227,8 +225,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              guarded native drag; no implicit scroll
   browser real_input --do paste --text text [--html html] [--tsv text] --tab N
                                              formatted paste; restores an unchanged clipboard
-  browser guide audit|react|site_actions|video
-                                             on-demand accessibility, app and video inspection
   browser run --steps '<json>' | --steps-file <path> | --steps -
                                              several tools in one call; steps from a
                                              file, or stdin for -, need no shell quoting
@@ -241,13 +237,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
 
   browser do "<task>" [--tab N] [--steps 30] [--model m]
                                              run the agent loop (local model); prints its session
-  browser mint "<task>" --url <url> --example '{"query":"sample"}'
-                      [--from <name>] [--steps 30] [--model m]
-                                             learn one live read-only example; return its
-                                             saved verified name and checked result
-  browser mint start "<task>" --url <url> --example '<json>'
-                                             start the same work in a durable session
-  browser mint get|cancel <id>               read or stop that authoring session
   browser session list | show <id>           agent sessions, newest first; one's transcript
   browser session resume <id> ["<prompt>"]   go on with a session
   browser session steer <id> "<text>"        tell a running session now (cuts in)
@@ -593,7 +582,7 @@ const FLAG_FOR: Record<string, Record<string, string>> = { tabs: { host: "site" 
 // folder of its own, so it refuses a relative out and found no relative
 // upload (S99PartB). Their help said absolute, as the tools' do (smoke run
 // after the 10-16 deploy).
-const PATH_PARAMS: Record<string, string[]> = { shot: ["out"], shots: ["out"], report: ["out"], download: ["out"], pdf: ["out", "path"], upload: ["paths"] };
+const PATH_PARAMS: Record<string, string[]> = { shot: ["out"], shots: ["out"], download: ["out"], pdf: ["out", "path"], upload: ["paths"] };
 
 // A tool's parameters given as --name value, however the name is written
 // (--max-bytes, or --note for learn's fact, as a model's call may name
@@ -683,59 +672,13 @@ function showEvent(ev: AgentEvent) {
 
 async function runAndReport(rec: SessionRecord, argv: string[]) {
   const { runSession } = await import("../daemon/sessions.ts");
-  const steps = Number(flag("steps", argv) ?? 30);
-  if (rec.mint && (!Number.isInteger(steps) || steps < 1)) fail("steps must be a positive whole number", 2);
   const done = await runSession(rec, {
-    apiKey: process.env.BROWSER_MODEL_KEY, maxSteps: steps,
-    onEvent: rec.mint ? () => {} : showEvent,
+    apiKey: process.env.BROWSER_MODEL_KEY, maxSteps: Number(flag("steps", argv) ?? 30),
+    onEvent: showEvent,
   });
-  if (rec.mint) {
-    if (done.status === "done" && done.mint?.result) return answer({ ...done.mint.result, session: done.id });
-    return answer({ ok: false, session: done.id, status: done.status, error: done.mint?.failure ?? done.answer ?? "no verified tool was saved" });
-  }
   if (done.status !== "done") console.error(`session ${done.id} ${done.status}; go on with: browser session resume ${done.id} "<prompt>"`);
   console.log(done.answer ?? "");
   if (done.status !== "done") process.exit(1);
-}
-
-async function mintCommand(argv: string[], host: string) {
-  const flags = ["url", "example", "from", "steps", "model", "host", "json", "quiet"];
-  for (const [i, arg] of argv.entries()) {
-    if (isFlagValue(i, argv)) continue;
-    if (isShortFlag(arg)) fail(`mint takes no ${arg}: browser uses --<flag> (see: browser mint --help)`, 2);
-    if (arg.startsWith("--") && !flags.includes(arg.slice(2).split("=")[0])) fail(`mint takes no ${arg.split("=")[0]}; see: browser mint --help`, 2);
-  }
-  if (host !== "local") fail("mint needs the owner's browser on this Mac; use --host local", 2);
-  const pos = argv.filter((arg, i) => !arg.startsWith("--") && !isFlagValue(i, argv));
-  if (pos[0] === "get" || pos[0] === "cancel") {
-    if (pos.length !== 2) fail("usage: browser mint get|cancel <id>", 2);
-    const { MINT_TOOLS } = await import("../daemon/mint.ts");
-    return answer(await MINT_TOOLS.mint.run({ do: pos[0], id: pos[1] }));
-  }
-  const background = pos[0] === "start";
-  if (background) pos.shift();
-  let url = flag("url", argv);
-  if (url === undefined) {
-    const at = pos.findIndex((word) => /^https?:\/\//.test(word));
-    if (at >= 0) [url] = pos.splice(at, 1);
-  }
-  const task = pos.join(" ").trim();
-  const sample = flag("example", argv);
-  if (!task || !url || sample === undefined) fail("usage: browser mint <task> --url <url> --example '<json>' [--from <name>]", 2);
-  let example: unknown;
-  try { example = JSON.parse(sample); }
-  catch { fail("example must be a JSON object mapping public parameter names to text", 2); }
-  const { MINT_TOOLS, mintProvider, mintRequest } = await import("../daemon/mint.ts");
-  const request = mintRequest(url, example, flag("from", argv));
-  const steps = Number(flag("steps", argv) ?? 30);
-  if (!Number.isInteger(steps) || steps < 1) fail("steps must be a positive whole number", 2);
-  if (background) return answer(await MINT_TOOLS.mint.run({ do: "start", task, ...request, steps, model: flag("model", argv) }));
-  const { newSession } = await import("../daemon/sessions.ts");
-  const rec = await newSession(task, {
-    host, ...mintProvider(flag("model", argv)), mint: request,
-  });
-  console.error(`session ${rec.id}; stop it with: browser session stop ${rec.id}`);
-  return runAndReport(rec, argv);
 }
 
 async function sessionCommand(argv: string[]) {
@@ -746,10 +689,7 @@ async function sessionCommand(argv: string[]) {
     case undefined:
     case "list": {
       const recs = await listSessionRecords();
-      if (json) return print(recs.map(({ messages, mint, ...r }) => ({
-        ...r, ...(mint ? { answer: undefined, kind: "mint", ...(mint.result ? { saved: mint.result.name, revision: mint.result.revision } : {}) } : {}),
-        status: statusOf({ ...r, messages }), steps: messages.filter((m) => m.role === "assistant").length,
-      })));
+      if (json) return print(recs.map(({ messages, ...r }) => ({ ...r, status: statusOf({ ...r, messages }), steps: messages.filter((m) => m.role === "assistant").length })));
       if (!recs.length) return console.log("no sessions yet; start one with: browser do \"<task>\"");
       for (const r of recs) console.log(`${r.id}  ${statusOf(r).padEnd(12)} ${r.updated.slice(0, 16).replace("T", " ")}  ${r.task.replace(/\s+/g, " ").slice(0, 70)}`);
       return;
@@ -759,7 +699,6 @@ async function sessionCommand(argv: string[]) {
     case "resume": {
       const rec = await loadSession(id ?? "");
       if (isRunning(rec)) fail(`session ${rec.id} is running; talk to it with: browser session steer ${rec.id} "<text>"`);
-      if (rec.mint && (rec.mint.result || rec.mint.failure || rec.mint.pendingAction)) fail(`this authoring session cannot be replayed or repaired; review its result and start a new browser mint request${rec.mint.result ? ` with --from ${rec.mint.result.name}` : ""}`, 2);
       const last = rec.messages.at(-1);
       if (text) rec.messages.push({ role: "user", content: text });
       else if (last?.role === "assistant" && !last.tool_calls?.length) fail(`session ${rec.id} has answered; give it a prompt: browser session resume ${rec.id} "<prompt>"`, 2);
@@ -1142,8 +1081,6 @@ async function main() {
     console.log(`watch, pause, or stop them: ${daemonHttp()}/agents`);
     return;
   }
-
-  if (cmd === "mint") return mintCommand(rest, host);
 
   if (cmd === "do") {
     const task = rest.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, rest)).join(" ");

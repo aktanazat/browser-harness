@@ -191,7 +191,7 @@ scripts/
   check-live.ts     live checks against real Safari in its own background
                     tabs (`bun run check`); includes a snapshot-size guard
   check-research.ts live Safari proof for protected images, receipts, overlapping
-                    pieces, takeover safety, page states and local reports
+                    pieces, takeover safety and page states
   check-pairing.ts  live check that the Apple Passwords pairing survives two
                     daemon restarts (restarts the daemon; take the live lock)
 ladybird/           the extension run against Ladybird, which has no extension API
@@ -554,20 +554,6 @@ an old reference or waiting for a hidden control to appear. Account, invoice,
 year and page numbers remain part of that identity. Only explicit count words
 and whole cart/basket totals may change without another snapshot.
 
-Optional tools are available on demand through `run`, CLI and REPL:
-`audit` runs actual axe checks; `react` inspects real component/state
-structure on explicitly enabled development hosts; `site_actions` adds
-optional experimental WebMCP compatibility for cooperating sites.
-React and site-action startup hooks are off by default and require explicit
-host-wide consent because Safari match patterns cover every port.
-Permission changes from different tabs are applied in order without losing
-another tab's settings. React component ids are numbers: use the returned id
-with `browser react --do inspect --tab N --id <number>` to select that component.
-Cached back/forward navigation preserves registered site actions, but requires a
-fresh selection. Work interrupted by caching stays uncertain and is not retried.
-`video` observes selected decoded moments with protected image receipts and
-guarded playback restoration. See `browser guide <tool>` for each contract.
-
 `real_input` supports atomic drag-and-drop and formatted paste with plain
 text, HTML and TSV representations. Targets must be visible and uncovered.
 Paste restores the old clipboard only if the user has not copied something
@@ -694,23 +680,8 @@ that local deletion boundary.
 
 ### Private website tools
 
-`browser mint` uses the existing remote model subscription to complete one
-read-only example in a separate browser tab. The task, example and inspected
-page details are sent to that model provider; saved tools and browser tabs
-remain private to this Mac. It saves a reusable tool only after checking
-the live result, and returns the saved name and revision rather than the
-model's claim. No key needs to be copied. An unavailable model fails without
-publishing a tool. A custom compatible endpoint can instead use
-`BROWSER_MODEL_BASE`, `BROWSER_MODEL` and, if required, `BROWSER_MODEL_KEY`.
-
 ```
-browser mint "search messages and return subject and date" \
-  --url https://mail.google.com/mail/u/0/ --example '{"query":"newer_than:1d"}'
 browser playbooks run --name NAME --vars '{"query":"newer_than:2d"}' --json
-browser mint start "search messages and return subject and date" \
-  --url https://mail.google.com/mail/u/0/ --example '{"query":"newer_than:1d"}'
-browser mint get SESSION_ID
-browser mint cancel SESSION_ID
 ```
 
 The named run reads the current page and returns checked text or rows without
@@ -721,7 +692,7 @@ when two searches legitimately return identical rows. Other search patterns
 are not published as verified structured tools yet. An empty field in an
 otherwise meaningful row remains an empty string.
 
-To teach a tool without `mint`, opt in on an agent-owned background tab,
+To teach a tool, opt in on an agent-owned background tab,
 perform the authorized actions, and save with a live end check. `bindings`
 maps a public parameter to the observed control name when they differ.
 
@@ -737,7 +708,7 @@ browser playbooks save --tab N --selector '.ae4.UI.aZ6 tr.zA' \
 browser playbooks list
 ```
 
-For an explicit change, pass `--from NAME` to `mint` or `from` to
+For an explicit change, pass `from` to
 `playbooks learn`. A fresh passing example creates a new revision and keeps
 older names available. It must retain the public inputs and existing start
 and result checks of both the selected older version and the current
@@ -846,19 +817,15 @@ or reloads.
 `bun run check:research` exercises the research features against real Safari
 with local synthetic pages and fictional secrets. It verifies protected pixels
 with on-device OCR, immutable receipts after output reuse, lossless overlapping
-pieces, a fresh view after takeover, access-wall classification and a report
-that preserves a numeric disagreement and an unread source. It closes its own
-tabs and server and prints the retained proof files.
+pieces, a fresh view after takeover and access-wall classification. It
+closes its own tabs and server and prints the retained proof files.
 
-The upgrade smoke commands use only their own local fixture pages:
-`bun scripts/check-agent-upgrades.ts`,
-`bun scripts/check-native-interactions.ts`, and
-`bun scripts/check-video-observation.ts`. They exercise real Safari click
-occlusion, snapshot recovery, conditional protected captures, actual axe and
-React, optional WebMCP, native drag/paste and protected video moments.
-They restore the prior front tab, close owned pages and remove their
-temporary capture bundles. CLI delivery does not prove editor acceptance;
-the native smoke reads the actual editor after delivery.
+`bun scripts/check-native-interactions.ts` uses only its own local fixture
+page. It exercises real Safari click occlusion, snapshot recovery,
+conditional protected captures and native drag/paste. It restores the prior
+front tab, closes owned pages and removes its temporary capture bundles. CLI
+delivery does not prove editor acceptance; the native smoke reads the actual
+editor after delivery.
 
 passwords, card numbers and sign-in codes in capture titles and addresses are
 hidden, including values you typed yourself.
@@ -876,10 +843,7 @@ automatic hiding cannot catch private text inside every image or part of a page.
 if a tool dies before confirming a click or typing, do not repeat it. stop the agent and make sure its input has stopped before starting a new task.
 
 the bounded local attack scenarios use disposable homes and synthetic data:
-`bun qa/attacks/identity.ts`, `bun qa/attacks/limits.ts`, and
-`bun qa/attacks/outside-input.ts`. add `--browser` to the last command after
-installation to check hostile reports in real Safari. it opens and closes
-only its own locally served test pages.
+`bun qa/attacks/identity.ts` and `bun qa/attacks/limits.ts`.
 
 `bun test` also runs content.js in Safari's WebKit without Safari:
 `bench/*.test.ts` build `scripts/bench.swift` into `.build/` (rebuilt only

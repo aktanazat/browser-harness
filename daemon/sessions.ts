@@ -8,9 +8,7 @@ import { chmod, mkdir, open, readdir, readFile, rename, rm, writeFile, type File
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { firstMessages, runAgent, type AgentConfig, type AgentEvent, type AgentStatus, type ChatMsg, type Control } from "./agent.ts";
-import { mintMessages, runMintAgent, type MintRequest, type MintState } from "./mint.ts";
 import { tryLock } from "./flock.ts";
-import { ompCompletion } from "./omp-provider.ts";
 
 export const SESSIONS_DIR = join(homedir(), ".local/share/browser-harness/sessions");
 
@@ -26,7 +24,6 @@ export type SessionRecord = {
   baseUrl: string;
   answer?: string;
   messages: ChatMsg[];
-  mint?: MintState;
 };
 
 const recordPath = (id: string) => join(SESSIONS_DIR, `${id}.json`);
@@ -79,13 +76,12 @@ export async function listSessionRecords(): Promise<SessionRecord[]> {
   return recs.filter((r): r is SessionRecord => r !== null).sort((a, b) => b.updated.localeCompare(a.updated));
 }
 
-export async function newSession(task: string, opts: { tab?: number; host: string; model: string; baseUrl: string; mint?: MintRequest }): Promise<SessionRecord> {
+export async function newSession(task: string, opts: { tab?: number; host: string; model: string; baseUrl: string }): Promise<SessionRecord> {
   const now = new Date().toISOString();
   const rec: SessionRecord = {
     id: crypto.randomUUID().replaceAll("-", "").slice(0, 8), task, created: now, updated: now, status: "running",
     host: opts.host, model: opts.model, baseUrl: opts.baseUrl,
-    messages: opts.mint ? mintMessages(task, opts.mint) : firstMessages(task, opts.tab),
-    ...(opts.mint ? { mint: { ...opts.mint } } : {}),
+    messages: firstMessages(task, opts.tab),
   };
   await save(rec);
   return rec;
@@ -175,7 +171,6 @@ export async function runSession(rec: SessionRecord, opts: {
         baseUrl: rec.baseUrl,
         model: rec.model,
         apiKey: opts.apiKey,
-        ...(rec.mint && rec.baseUrl === "omp://subscription" ? { complete: ompCompletion } : {}),
         maxSteps: opts.maxSteps,
         onEvent: opts.onEvent,
         inbox: async () => {
@@ -185,7 +180,7 @@ export async function runSession(rec: SessionRecord, opts: {
         },
         save: () => save(rec),
       };
-      const result = rec.mint ? await runMintAgent(rec.messages, cfg, rec.mint) : await runAgent(rec.messages, cfg);
+      const result = await runAgent(rec.messages, cfg);
       rec.status = result.status;
       rec.answer = result.answer;
     } catch (e) {

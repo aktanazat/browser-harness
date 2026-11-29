@@ -2020,16 +2020,6 @@ async function handle(msg) {
       if (!r) throw new Error("the page did not run it");
       return r.result;
     }
-    case "upgrade.context":
-      return upgradeContext(args[0]);
-    case "upgrade.configure":
-      return upgradeConfigure(args[0], args[1], args[2]);
-    case "upgrade.audit":
-      return upgradeAudit(args[0], args[1] ?? {});
-    case "upgrade.react":
-      return upgradeReact(args[0], args[1], args[2] ?? {});
-    case "upgrade.site":
-      return upgradeSite(args[0], args[1], args[2], args[3], args[4]);
     case "upgrade.native":
       return upgradeNativePreflight(args[0], args[1]);
     case "fetchFile": {
