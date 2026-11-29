@@ -211,7 +211,12 @@ function launchdCheck(loaded: boolean, answering: boolean): Check {
 // it, or Safari's Settings toggle, clears it.
 function extensionCheck(extension: Health["extension"]): Check {
   const name = "extension";
-  if (!extension?.connected) return { name, status: "fail", detail: `${LADYBIRD ? "the Ladybird bridge" : "Safari Harness Bridge"} is not connected`, fix: EXTENSIONS };
+  if (!extension?.connected) return {
+    name,
+    status: "fail",
+    detail: `${LADYBIRD ? "the Ladybird bridge" : "Safari Harness Bridge"} is not connected`,
+    fix: LADYBIRD ? EXTENSIONS : "Check that Safari Harness Bridge is enabled in Safari > Settings > Extensions. If it is already enabled, quit Safari and reopen it.",
+  };
   if (extension.stuck) {
     const unanswered = Object.entries(extension.timeouts).map(([op, n]) => `${op} ${n}`).join(", ");
     if (extension.reloadIgnored) return { name, status: "fail", detail: `connected, but ${BROWSER_NAME} answers none of its calls and ignored its reload: requests it left unanswered in a row: ${unanswered}`, fix: `quit ${BROWSER_NAME} and open it again, or ${EXTENSIONS}` };
