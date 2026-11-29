@@ -2660,7 +2660,8 @@
   // A shot of a page with a playing video or an endless animation can fail
   // its privacy check, which finds the page changed between masking and
   // capture (SR-6). background.js pauses them for one more try, then plays
-  // what it paused again.
+  // what it paused again. A later screen of a full shot pauses what began
+  // playing since, and only what this paused plays again.
   let stilled = null;
   function stillPage(on) {
     if (!on) {
@@ -2670,12 +2671,11 @@
       for (const a of was?.animations ?? []) a.play();
       return { ok: true };
     }
-    if (stilled) return { ok: true, paused: 0 };
     const media = deepQueryAll("video, audio").filter((m) => !m.paused);
     const animations = document.getAnimations().filter((a) => a.playState === "running");
     for (const m of media) m.pause();
     for (const a of animations) a.pause();
-    stilled = { media, animations };
+    stilled = { media: [...(stilled?.media ?? []), ...media], animations: [...(stilled?.animations ?? []), ...animations] };
     return { ok: true, paused: media.length + animations.length };
   }
 

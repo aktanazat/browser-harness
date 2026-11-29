@@ -2644,19 +2644,23 @@ test("full-page captures retain overlapping viewport coverage without claiming e
 });
 
 // 11-29: Wikipedia loads images as it scrolls; once the first screen had
-// paused the page, the second screen to change failed at once.
-test("each screen of a full-page capture that changes once is captured again", async () => {
+// paused the page, the second screen to change failed at once. Each retry
+// pauses what plays then, which may have begun on that screen.
+test("each screen of a full-page capture that changes once is paused and captured again", async () => {
   const b = await start();
   const tab = b.open("https://example.com/private");
   const page = shotPage(tab);
   const does = tab.doc.does;
-  let checks = 0;
-  tab.doc.does = (op, msg) => op === "capturePrivacy" && msg.args?.[1] === "check" && ++checks % 2 === 1 ? { error: "screenshot privacy: the page changed during capture" } : does(op, msg);
+  let checks = 0, stills = 0;
+  tab.doc.does = (op, msg) => {
+    if (op === "stillPage" && msg.args?.[0] === true) stills++;
+    return op === "capturePrivacy" && msg.args?.[1] === "check" && ++checks % 2 === 1 ? { error: "screenshot privacy: the page changed during capture" } : does(op, msg);
+  };
   b.focus(tab);
   b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (_x, y) => page.y + y + 10))}`);
   const answer = await b.request("shot", [tab.id, { fullPage: true }]);
   expect(answer.error).toBeUndefined();
-  expect({ checks, screens: (answer.value as ShotResult).screens }).toEqual({ checks: 4, screens: 2 });
+  expect({ checks, stills, screens: (answer.value as ShotResult).screens, still: page.still }).toEqual({ checks: 4, stills: 2, screens: 2, still: false });
 });
 
 test("full-page capture stitches past scroll rounding without a missing raster row", async () => {
