@@ -2529,11 +2529,19 @@
         if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+          // A choice holds the value the page set, never one typed, and
+          // shows none: a donation banner's credit card radio button
+          // (Wikipedia, 11-29) read as a card number, and its value "cc",
+          // cut from every word holding it, blacked out a third of
+          // Wikipedia's shots. A button shows its value, so it is checked.
+          const chosen = el.tagName === "INPUT" && /^(checkbox|radio)$/.test(el.type);
           const token = cardToken(el);
-          const sensitive = secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
-            (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el))));
+          const sensitive = !chosen && (secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
+            (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el)))));
           fields.push({ el, context, sensitive });
-          if (sensitive && el.value) texts.add(el.value);
+          // The field stays covered; a value under 3 characters is not cut
+          // from the page's words, as keepSecret keeps none.
+          if (sensitive && el.value.length >= 3) texts.add(el.value);
         }
         if (!shown(el)) continue;
         if (/^(IFRAME|FRAME)$/.test(el.tagName)) {
@@ -2655,6 +2663,31 @@
     }
     if (failed) throw capturePrivacyError("the page could not restore every scroll position");
     return { ok: true };
+  }
+
+  // A full shot's seam (screenshot in background.js): with y, an element at
+  // the page's row y is held, and its top in the page answered; without, the
+  // held one's top now. One fixed or sticky moves with the view, and one
+  // taller than half the view may hold a move inside it, so neither is held.
+  let seamHeld = null;
+  function seamAt(y) {
+    if (y !== undefined) {
+      seamHeld = null;
+      const pinned = (el) => {
+        for (let p = el; p; p = p.parentElement) if (/^(fixed|sticky)$/.test(getComputedStyle(p).position)) return true;
+        return false;
+      };
+      for (const up of [1, 40, 120, 240]) {
+        const row = y - scrollY - up;
+        if (row < 0) break;
+        for (let i = 1; i < 8 && !seamHeld; i++) {
+          const el = document.elementFromPoint((innerWidth * i) / 8, row);
+          if (el && el !== document.documentElement && el !== document.body && el.getBoundingClientRect().height < innerHeight / 2 && !pinned(el)) seamHeld = el;
+        }
+        if (seamHeld) break;
+      }
+    }
+    return { top: seamHeld?.isConnected ? seamHeld.getBoundingClientRect().top + scrollY : null };
   }
 
   // A shot of a page with a playing video or an endless animation can fail
@@ -6215,6 +6248,42 @@
     loaded: async (ms) => ({ loading: stillLoading() && !(await whenPage(() => !stillLoading(), ms)) }),
     // Resolves once the tab has drawn two frames, i.e. it is visible and painted.
     painted: () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r({ ok: true })))),
+    // Loads the page's lazy images, waiting up to ms for them, before a full
+    // shot (screenshot in background.js).
+    loadLazy: async (ms) => {
+      const lazy = [...document.images].filter((img) => img.loading === "lazy" && !img.complete);
+      const loads = lazy.map((img) => new Promise((resolve) => {
+        img.addEventListener("load", resolve, { once: true });
+        img.addEventListener("error", resolve, { once: true });
+      }));
+      for (const img of lazy) img.loading = "eager";
+      const waited = Promise.withResolvers();
+      setTimeout(waited.resolve, ms);
+      await Promise.race([Promise.all(loads), waited.promise]);
+      for (const img of lazy) img.loading = "lazy";
+      return { loaded: lazy.filter((img) => img.complete).length, of: lazy.length };
+    },
+    seam: seamAt,
+    // Waits, up to ms, until the page's height holds for three frames: a
+    // page lays itself out anew as it is shown or scrolled (screenshot in
+    // background.js). A frame not drawn in 50 ms (a covered window) counts
+    // as one.
+    steady: async (ms) => {
+      const until = Date.now() + ms;
+      const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0);
+      let last = height();
+      let same = 0;
+      while (same < 3 && Date.now() < until) {
+        const frame = Promise.withResolvers();
+        requestAnimationFrame(frame.resolve);
+        setTimeout(frame.resolve, 50);
+        await frame.promise;
+        const now = height();
+        same = now === last ? same + 1 : 0;
+        last = now;
+      }
+      return { steady: same >= 3 };
+    },
     // Finishes the page's running finite animations and transitions, and
     // those they start, for up to ms, before a screenshot (screenshot in
     // background.js); endless ones (spinners) run on.

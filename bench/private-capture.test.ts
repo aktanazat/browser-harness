@@ -41,6 +41,66 @@ benchRows("private captures in WebKit", [
       answer: { value: { result: { protectedFields: [true, true, true], ordinary: false, events: "0", focus: "ordinary" } } },
     }],
   },
+  // 11-29: Wikipedia's donation banner has a credit card radio button, its
+  // value "cc"; cut from every word holding it, it blacked out a third of
+  // Wikipedia's shots.
+  {
+    name: "a credit card choice is no card field, and the page's words holding its value stay visible",
+    page: "private-capture.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        await request("start");
+        const result = await request("prepare");
+        ${coverage}
+        const covered = ["#pay-cc", "#access"].map((selector) => covers(bounds(selector)));
+        await request("restore");
+        return covered;
+      })()`],
+      answer: { value: { result: [false, false] } },
+    }],
+  },
+  // Review, 11-29: a button shows its value as its label, so one holding a
+  // code is still covered.
+  {
+    name: "a button whose label holds a code stays covered",
+    page: "private-capture.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        await request("start");
+        const result = await request("prepare");
+        ${coverage}
+        const covered = covers(bounds("#copy-code"));
+        await request("restore");
+        return covered;
+      })()`],
+      answer: { value: { result: true } },
+    }],
+  },
+  // Review, 11-29: a card field's two-character value ("01", an expiry
+  // month) cut from every word would garble each date on the page; the
+  // field itself stays covered.
+  {
+    name: "a card field stays covered without its short value cut from the page's words",
+    page: "private-capture.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        await request("start");
+        const result = await request("prepare");
+        ${coverage}
+        const date = bounds("#date");
+        const covered = [covers(bounds("#exp-month")), result.value.regions.some((r) => r.x < date.right && r.x + r.width > date.left && r.y < date.bottom && r.y + r.height > date.top)];
+        await request("restore");
+        return covered;
+      })()`],
+      answer: { value: { result: [true, false] } },
+    }],
+  },
   {
     name: "known secret text remains protected when it spans several text nodes",
     page: "private-capture.html",

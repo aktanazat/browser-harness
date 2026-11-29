@@ -31,6 +31,11 @@
 <iframe id="opaque" sandbox srcdoc="<!doctype html><p>opaque-sentinel</p>"></iframe>
 <span id="bottom">bottom-sentinel</span>
 <span id="formatted" style="position:absolute;left:10px;top:240px;font:16px/20px monospace">4242 4242-4242 4242</span>
+<input id="pay-cc" type="radio" name="methods" value="cc" aria-label="Credit card" style="top:280px;width:20px">
+<span id="access" style="position:absolute;left:10px;top:310px;font:16px/20px monospace">Access</span>
+<input id="copy-code" type="button" aria-label="Copy verification code" value="482913" style="top:340px">
+<select id="exp-month" autocomplete="cc-exp-month" style="position:absolute;left:10px;top:370px;width:160px;height:20px"><option>01</option></select>
+<span id="date" style="position:absolute;left:10px;top:400px;font:16px/20px monospace">2001-01-01</span>
 <script>
   const root = document.querySelector('#shadow').attachShadow({mode: 'open'});
   root.innerHTML = '<input autocomplete="cc-csc" value="853" style="display:block;width:160px;height:20px;box-sizing:border-box;border:0;padding:0">';

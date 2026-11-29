@@ -1564,6 +1564,16 @@ async function screenshotInWindow(tabId, windowId, opts) {
     // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
     // background tab failed as a page that changed size.
     if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
+    // A full shot loads the page's lazy images, and waits for its height to
+    // hold before it measures the page and before each screen: loaded as the
+    // shot scrolled to them, they changed the page's height and content
+    // under it, and Wikipedia's layout follows its scroll a frame late
+    // (Wikipedia in Ladybird, 11-29).
+    const steady = () => toTab(tabId, "steady", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
+    if (opts.fullPage) {
+      await toTab(tabId, "loadLazy", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
+      await steady();
+    }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
     if (opts.ref) {
@@ -1577,6 +1587,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
     const settle = async () => {
       await toTab(tabId, "painted", [], 3000).catch(() => {});
+      if (page) await steady();
       if (opts.live) return;
       const settled = await toTab(tabId, "settle", [SETTLE_MS], SETTLE_MS + 2000).catch(() => null);
       if (settled?.value?.finished) await toTab(tabId, "painted", [], 3000).catch(() => {});
@@ -1611,21 +1622,53 @@ async function screenshotInWindow(tabId, windowId, opts) {
     else {
       const viewport = page.source?.viewport;
       if (!viewport || !Number.isFinite(viewport.height) || viewport.height <= 0 || !Number.isFinite(page.page?.height)) throw screenshotPrivacyError("the page size could not be inspected");
-      let covered = 0;
-      const stride = viewport.height - Math.min(4, Math.floor(viewport.height / 4));
-      for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y += stride) {
+      let covered = 0; // rows stitched, in the first screen's layout
+      let offset = 0; // rows the page's content has moved up since the first screen
+      let relaid = 0;
+      let retaken = false;
+      let height = page.page.height;
+      const overlap = Math.min(4, Math.floor(viewport.height / 4));
+      for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y = Math.max(0, covered - offset - overlap)) {
+        // A page whose layout follows its scroll moves its content across
+        // the seam: Wikipedia's header is 5 px shorter once scrolled
+        // (11-29). An element at the seam, measured before and after the
+        // scroll, says how far, and the screen is placed by it; one the move
+        // left short of the seam is taken again from where the content went.
+        const seam = shots.length ? (await pageValue(tabId, "seam", [covered - offset]))?.top : undefined;
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
         const shot = await grab();
         const actualY = shot.state.page?.y;
-        if (!Number.isFinite(actualY) || actualY < 0 || actualY > covered + 2 ||
+        if (!Number.isFinite(actualY) || actualY < 0 || !Number.isFinite(shot.state.page.height) ||
             shot.state.source.url !== page.source.url || shot.state.source.viewport.width !== viewport.width || shot.state.source.viewport.height !== viewport.height ||
-            shot.state.page.height !== page.page.height ||
             (shots.length > 1 && (shot.canvas.width !== shots[0].canvas.width || shot.canvas.height !== shots[0].canvas.height))) throw new Error("the page changed size or left a gap during full-page capture");
-        shot.y = Math.min(actualY, covered);
+        page = shot.state;
+        const moved = Number.isFinite(seam) ? (await pageValue(tabId, "seam", []))?.top : undefined;
+        const shift = Number.isFinite(moved) ? Math.round(seam - moved) : 0;
+        offset += shift;
+        // A page that lays itself out anew partway is captured again from its
+        // top at its new height, twice at most.
+        if (Math.abs(page.page.height + offset - height) > 2) {
+          if (relaid++ === 2) throw new Error("the page kept changing size during full-page capture");
+          height = page.page.height;
+          shots.length = 0;
+          covered = 0;
+          offset = 0;
+          continue;
+        }
+        const placed = actualY + offset;
+        if (placed > covered && shift && !retaken) {
+          retaken = true;
+          shots.pop();
+          continue;
+        }
+        retaken = false;
+        if (placed > covered + 2) throw new Error("the page changed size or left a gap during full-page capture");
+        shot.y = Math.min(placed, covered);
         if (shots.length > 1 && shot.y + viewport.height <= covered) { shots.pop(); break; }
         covered = shot.y + viewport.height;
-        if (covered >= page.page.height) break;
+        if (covered >= page.page.height + offset) break;
       }
+      if (offset) page = { ...page, page: { ...page.page, height: page.page.height + offset } };
     }
   } catch (error) {
     failure = error;
