@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { takesMarks } from "../daemon/fresh.ts";
-import { connectionRefused, daemonBack, daemonHttp, type Missed } from "../daemon/rpc.ts";
+import { connectionRefused, daemonBack, everyDaemon, type Missed } from "../daemon/rpc.ts";
 import { setSessionTask } from "../daemon/session-task.ts";
 import { cancelLeftSheets } from "../daemon/sheets.ts";
 import { weeklySweep } from "../daemon/storage-sweep.ts";
@@ -367,23 +367,32 @@ const RELEASE_MS = 30_000;
 
 // A release the daemon missed as it restarted (a deploy) goes again once
 // it answers: before 11-06 it was dropped, and the turn's pages stayed
-// until the idle close (AuditSafariHarness-10). Once the daemon
-// has answered, a print sheet a page left on a window the turn closed
-// (sheets.ts) is cancelled from here, where the terminal's Accessibility
-// permission is; a tab that would not close may be one that sheet held.
+// until the idle close (AuditSafariHarness-10). It goes to each browser's
+// daemon, as an agent may have pages in both. Once a daemon has answered,
+// a print sheet a page left on a window the turn closed (sheets.ts) is
+// cancelled from here, where the terminal's Accessibility permission is; a
+// tab that would not close may be one that sheet held.
 async function release(pi: ExtensionApi, task?: string): Promise<void> {
   const admission = { owner: process.pid, ...(task === undefined ? {} : { task }) };
-  const base = daemonHttp();
   const warn = (e: unknown) => {
     const timedOut = e instanceof Error && e.name === "TimeoutError";
     pi.logger?.warn(`browser-harness turn end: ${timedOut ? `no answer within ${RELEASE_MS / 1000} s; its pages close when unused for 2 minutes or when this process exits` : e instanceof Error ? e.message : String(e)}`);
   };
+  const answered = await Promise.all(everyDaemon().map(async (base) => {
+    try {
+      let answer = await releaseOnce(base, admission);
+      if (typeof answer === "string" && await daemonBack(base, answer)) answer = await releaseOnce(base, admission);
+      if (answer === "restarting") throw new Error(`the daemon at ${base} was restarting, and did not answer again in time`);
+      if (typeof answer === "string") return false;
+      if (answer.failed > 0) warn(new Error(`could not close ${answer.failed} tab(s); they close when this process exits`));
+      return true;
+    } catch (e: unknown) {
+      warn(e);
+      return false;
+    }
+  }));
+  if (!answered.includes(true)) return;
   try {
-    let answer = await releaseOnce(base, admission);
-    if (typeof answer === "string" && await daemonBack(base, answer)) answer = await releaseOnce(base, admission);
-    if (answer === "restarting") throw new Error("the daemon was restarting, and did not answer again in time");
-    if (typeof answer === "string") return;
-    if (answer.failed > 0) warn(new Error(`could not close ${answer.failed} tab(s); they close when this process exits`));
     await cancelLeftSheets();
   } catch (e: unknown) {
     warn(e);

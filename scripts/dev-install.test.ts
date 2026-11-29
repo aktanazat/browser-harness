@@ -24,8 +24,9 @@ function git(...args: string[]): string {
 }
 function short(commit: string): string { return git("rev-parse", "--short=7", commit); }
 // renamed: a Browser Harness release, which has cli/browser.ts; Safari
-// Harness's releases, from before 11-27, do not.
-function release(id: string, format = 2, renamed = true): string {
+// Harness's releases, from before 11-27, do not. split: one that runs a
+// daemon for each browser (daemon/front.ts DAEMONS), as since 11-29.
+function release(id: string, format = 2, renamed = true, split = renamed): string {
   const path = join(releases, id);
   mkdirSync(join(path, "daemon"), { recursive: true });
   writeFileSync(join(path, "daemon/codehash.ts"), "");
@@ -34,6 +35,7 @@ function release(id: string, format = 2, renamed = true): string {
     mkdirSync(join(path, "cli"), { recursive: true });
     writeFileSync(join(path, "cli/browser.ts"), "");
   }
+  if (split) writeFileSync(join(path, "daemon/front.ts"), "export const DAEMONS = {};\n");
   return path;
 }
 function lstatExists(path: string): boolean {
@@ -130,7 +132,7 @@ lsregister() { [ -n "\${DEPLOY_THROUGH:-}" ] || return 99; }
 pluginkit() { return 99; }
 launchctl() { return 99; }
 rsync() { return 99; }
-codesign() { return 99; }
+codesign() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "$*" = '--verify --deep /Applications/Safari Harness.app' ]; }
 ditto() { return 99; }
 `);
   env = {
@@ -361,6 +363,15 @@ test("a rollback to a release from before the rename is refused before anything 
   expectRefused("--rollback", "rolling back across the rename is not supported");
 });
 
+// A release from before 11-29 runs one daemon for the Mac on the ports
+// Safari's daemon holds now, beside a Ladybird daemon it does not know.
+test("a rollback to a release from before each browser had a daemon is refused before anything changes", () => {
+  rmSync(join(releases, short(sibling)), { recursive: true });
+  release(short(sibling), 2, true, false);
+  writeFileSync(join(data, "deploys.log"), `2000-01-01T00:00:00Z ${short(installed)} ${short(sibling)} deploy\n`);
+  expectRefused("--rollback", "rolling back across that change is not supported");
+});
+
 // The whole deploy, past checkpoint admission: the daemon's code changed,
 // so it restarts; the app and extension stay as they are.
 function deployThrough(target: string) {
@@ -370,7 +381,7 @@ function deployThrough(target: string) {
   mkdirSync(join(home, ".bun/bin"), { recursive: true });
   mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
   writeFileSync(join(home, "Library/LaunchAgents/at.aktan.browser-harness.daemon.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>ProgramArguments</key><array><string>bun</string><string>${current}/daemon/main.ts</string></array></dict></plist>
+<plist version="1.0"><dict><key>ProgramArguments</key><array><string>bun</string><string>${current}/daemon/main.ts</string></array><key>EnvironmentVariables</key><dict><key>BROWSER_HARNESS_MODE</key><string>safari</string></dict></dict></plist>
 `);
   const result = Bun.spawnSync(["/bin/bash", join(checkout, "scripts/dev-install.sh"), target], { env: { ...env, DEPLOY_THROUGH: "1" }, stdout: "pipe", stderr: "pipe" });
   const log = existsSync(join(data, "deploys.log")) ? readFileSync(join(data, "deploys.log"), "utf8").trim().split("\n").at(-1) : undefined;

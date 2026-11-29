@@ -25,6 +25,7 @@ import { connectHost } from "./host.ts";
 import { pageHost } from "./notes.ts";
 import { alive, ownerOf, watchOwner } from "./owner.ts";
 import { callFor, currentTask, ownCalls, withTask } from "./rpc.ts";
+import { MODE, type Mode } from "./front.ts";
 
 export const REPL_DIR = join(homedir(), ".local/share/browser-harness/repl");
 const IDLE_MS = 30 * 60_000;
@@ -39,8 +40,9 @@ const STARTING_MS = 60_000;
 const ROOT = realpathSync(join(import.meta.dir, ".."));
 
 // owner: the agent that last ran code in the session (owner.ts). root:
-// the host's release (absent from hosts started before 11-06).
-export type SessionInfo = { id: string; pid: number; host: string; started: string; lastUsed: string; pwd: string; tabs: { id: number; url: string }[]; owner?: number; root?: string };
+// the host's release (absent from hosts started before 11-06). browser:
+// the browser its calls drive (absent from hosts started before 11-29).
+export type SessionInfo = { id: string; pid: number; host: string; started: string; lastUsed: string; pwd: string; tabs: { id: number; url: string }[]; owner?: number; root?: string; browser?: Mode };
 
 // A unix socket path must fit in 104 bytes; ids stay short and plain.
 export function checkSessionId(id: string): string {
@@ -120,6 +122,8 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
     throw new Error(`session ${id} runs on ${running.host}; end it first (browser repl --close ${id}) or use another name`);
   } else if (running.root !== ROOT) {
     throw new Error(`session ${id} runs another release of the harness (${running.root ?? "one from before 11-06"}) than this call (${ROOT}), so it may lack fixes deployed since; its bindings and tabs stay until it ends: end it (browser repl --close ${id}) and run again, or use another name`);
+  } else if (running.browser !== undefined && running.browser !== MODE) {
+    throw new Error(`session ${id} drives ${running.browser} and this call ${MODE}: give the call --browser ${running.browser}, or use another name`);
   }
   const res = await ask(id, "/run", { code, timeoutMs: opts.timeoutMs ?? REPL_TIMEOUT_MS, caller: process.pid, ...(task === undefined ? {} : { task }) });
   const result = { ...((await res.json()) as ReplResult), started };
@@ -224,7 +228,7 @@ async function serve(id: string, endsWith: number | undefined): Promise<void> {
       if (route === "/info") {
         const pages = session.tabs.map((p) => ({ id: p.id, url: p.url() }));
         const tabs = [...pages, ...session.kit.held().filter((t) => !pages.some((p) => p.id === t.id))];
-        const sessionInfo: SessionInfo = { id, pid: process.pid, host, started, lastUsed, pwd: session.cwd, tabs, root: ROOT, ...(owner === undefined ? {} : { owner }) };
+        const sessionInfo: SessionInfo = { id, pid: process.pid, host, started, lastUsed, pwd: session.cwd, tabs, root: ROOT, browser: MODE, ...(owner === undefined ? {} : { owner }) };
         return Response.json(sessionInfo);
       }
       if (route === "/close") {

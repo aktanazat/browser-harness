@@ -8,11 +8,14 @@ so this harness is built the way Safari allows: a signed Safari Web Extension
 whose background page keeps a WebSocket to a local daemon. The daemon exposes
 the same tool surface Aside's daemon does, plus a CDP shim and an MCP server.
 
-Browser Harness is one harness with two modes, Safari and Ladybird. Safari
-mode needs the Safari Harness extension app (see Setup). Ladybird mode
-needs the Ladybird Harness app built from the fork, with its bridge (see
-Ladybird). `browser mode` prints the mode in use; the default on this Mac
-is Ladybird.
+Browser Harness is one harness with two browsers, Safari and Ladybird, each
+driven by a daemon of its own; both run at once. Safari needs the Safari
+Harness extension app (see Setup). Ladybird needs the Ladybird Harness app
+built from the fork, with its bridge (see Ladybird). Any command takes
+`--browser safari|ladybird` for that call alone, and
+`BROWSER_HARNESS_MODE=safari|ladybird` does the same for a shell or a
+process; without either, a call drives the default, which `browser mode`
+prints and sets. The default on this Mac is Ladybird.
 
 ## Pieces
 
@@ -195,7 +198,7 @@ ladybird/           the extension run against Ladybird, which has no extension A
   bridge.ts         gives background.js its browser.* calls over WebDriver BiDi
                     and puts start.js, dialogs.js and runtime messaging in every
                     frame as a preload script; connects to the daemon as the
-                    extension (`bun ladybird/bridge.ts --daemon-port 37333`)
+                    extension (`bun ladybird/bridge.ts --daemon-port 37335`)
   bidi.ts           launches Ladybird's WebDriver and holds its one session
   raster.ts         the PNG and canvas calls a screenshot makes in background.js
   install-app.sh    installs the Ladybird fork (branch harness) as Ladybird
@@ -227,8 +230,8 @@ To set up Ladybird mode on a Mac:
 ```
 ./Meta/ladybird.py build          # in the fork, configured with
                                   # -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF
-~/.local/share/browser-harness/current/ladybird/install-app.sh --bridge 37333
-browser mode ladybird
+~/.local/share/browser-harness/current/ladybird/install-app.sh --bridge 37335
+browser mode ladybird             # only to make Ladybird the default
 ```
 
 Ladybird Harness then starts its bridge whenever it starts, and the daemon,
@@ -237,19 +240,24 @@ names Ladybird. Differences from Safari: agent windows are named for their
 task instead of becoming tab groups (Ladybird has none), and the
 safaridriver lane is Safari's only.
 
-`browser mode` prints the mode. `browser mode safari` or `browser mode
-ladybird` saves the choice in `~/.local/share/browser-harness/browser.json`
-(`{"mode": "ladybird"}`) and reinstalls the daemon on that browser; a
-deploy keeps the saved choice. The default on this Mac is Ladybird.
+`browser mode` prints the default browser. `browser mode safari` or
+`browser mode ladybird` saves it in
+`~/.local/share/browser-harness/browser.json` (`{"mode": "ladybird"}`) for
+every agent on the Mac; no daemon restarts and no agent's tabs move. A
+deploy keeps the saved choice. The default on this Mac is Ladybird. An
+agent that needs the other browser for one step passes `--browser` and
+never changes the default.
 
 ## Ports
 
 | Port  | What |
 |-------|------|
-| 37333 | WebSocket: `/` extension socket, `/passwords` Apple Passwords bridge, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
-| 37334 | HTTP: `POST /rpc {tool,args,task?}`, `GET /health`, `GET /calls`, `POST /turn-end/prepare {owner,task?}`, `POST /turn-end {owner,task?,prepared}`, `POST /shutdown` |
+| 37333 | Safari's daemon, WebSocket: `/` extension socket, `/passwords` Apple Passwords bridge, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
+| 37334 | Safari's daemon, HTTP: `POST /rpc {tool,args,task?}`, `GET /health`, `GET /calls`, `POST /turn-end/prepare {owner,task?}`, `POST /turn-end {owner,task?,prepared}`, `POST /shutdown` |
+| 37335 | Ladybird's daemon, WebSocket, as 37333; the Ladybird bridge dials it |
+| 37336 | Ladybird's daemon, HTTP, as 37334 |
 
-local clients on 37333 and 37334 must use `127.0.0.1` or `localhost`,
+local clients on these ports must use `127.0.0.1` or `localhost`,
 without a page's `Origin` or cross-site fetch metadata. task pages use
 their own origin under the same loopback check. only the extension's
 `safari-web-extension://` origin may take the `/` extension socket, and only

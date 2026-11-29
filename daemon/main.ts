@@ -1,13 +1,14 @@
-// Safari Harness daemon.
+// Browser Harness daemon: one per browser, the one BROWSER_HARNESS_MODE
+// names (front.ts DAEMONS).
 //
 //   bun daemon/main.ts
 //
 // Endpoints:
-//   ws   :BROWSER_HARNESS_WS (default 37333)
+//   ws   :BROWSER_HARNESS_WS (default: its browser's, 37333 Safari, 37335 Ladybird)
 //     /              extension background worker connects here
 //     /passwords     the hidden Helium's Apple Passwords bridge (passwords.ts)
 //     /devtools/…    CDP-compatible shim for Chrome-protocol clients
-//   http :BROWSER_HARNESS_HTTP_PORT (default 37334)
+//   http :BROWSER_HARNESS_HTTP_PORT (default: 37334 Safari, 37336 Ladybird)
 //     /rpc           {tool,args,caller} -> {ok,value|error}   (CLI + MCP client)
 //     /health        bridge status, calls in flight, the code and directory
 //                    it runs, recent events
@@ -20,7 +21,7 @@
 
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { bridge, DEFAULT_PORT, MESSAGE_MAX } from "./bridge.ts";
+import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, type TurnPreparation } from "./tools.ts";
 import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
 import { passwords, BRIDGE_ORIGIN } from "./passwords.ts";
@@ -30,7 +31,7 @@ import { codeHash } from "./codehash.ts";
 import { ownerOf, runAs } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
 import { saveRecording } from "./recordings.ts";
-import { drivenExtension, notify } from "./front.ts";
+import { DAEMONS, drivenExtension, httpPort, MODE, notify, wsPort } from "./front.ts";
 import { displaysChanged, loadSpaces } from "./spaces.ts";
 import { watchDisplayChanges } from "./display-watch.ts";
 import { loadsFile, openLoads } from "./loads.ts";
@@ -44,8 +45,8 @@ import { pruneSaved } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
 
-const wsPort = Number(process.env.BROWSER_HARNESS_WS ?? DEFAULT_PORT);
-const httpPort = Number(process.env.BROWSER_HARNESS_HTTP_PORT ?? 37334);
+const WS_PORT = wsPort();
+const HTTP_PORT = httpPort();
 
 // Every line of the log (launchd's StandardOutPath) says when.
 for (const level of ["log", "warn", "error"] as const) {
@@ -59,9 +60,9 @@ const CODE = codeHash(ROOT);
 const LOGS = join(homedir(), "Library", "Logs", "browser-harness");
 // launchd's log of the daemon (cli/launchd.ts), about 600 lines a day on
 // 10-21: a week or so of it stays.
-trimLog(join(LOGS, "daemon.log"), 5000);
-const earlier = openJournal(join(LOGS, `journal-${httpPort}.jsonl`));
-openCalls(join(LOGS, `calls-${httpPort}.jsonl`));
+trimLog(join(LOGS, DAEMONS[MODE].log), 5000);
+const earlier = openJournal(join(LOGS, `journal-${HTTP_PORT}.jsonl`));
+openCalls(join(LOGS, `calls-${HTTP_PORT}.jsonl`));
 bridge.onDrop = logDrop;
 const last = earlier.at(-1);
 note("start", {
@@ -69,14 +70,14 @@ note("start", {
   code: CODE,
   reason: !last ? "first start" : last.kind === "stop" ? `after a stop: ${String(last.reason)}` : "the previous daemon ended without stopping (it crashed or was killed)",
 });
-loadTabs(join(homedir(), ".local/share/browser-harness", `tabs-${httpPort}.json`));
-loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${httpPort}.json`), tracksOwner);
+loadTabs(join(homedir(), ".local/share/browser-harness", `tabs-${HTTP_PORT}.json`));
+loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${HTTP_PORT}.json`), tracksOwner);
 // The agent screen companion's folder, under the account's own home as it reads it.
 watchDisplayChanges(join(userInfo().homedir, ".agent-display"), displaysChanged);
-openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${httpPort}.json`));
+openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${HTTP_PORT}.json`));
 // The extension reports every load in its owned tabs (bridge.ts), including
 // loads no tool caused, so browsing_history can leave those visits out.
-openLoads(loadsFile(httpPort));
+openLoads(loadsFile(HTTP_PORT));
 // Files of agents that have exited, and reads saved over a week ago
 void pruneSaved();
 sweepPlaybookLearning();
@@ -145,7 +146,7 @@ function refuse(req: Request, url: URL): Response {
 // anyone on the same network drive Safari. Remote use goes over ssh (host.ts).
 const server = Bun.serve<SocketScope>({
   hostname: "127.0.0.1",
-  port: wsPort,
+  port: WS_PORT,
   async fetch(req, srv) {
     const url = new URL(req.url);
     if (!allowed(req, url, callerOf(url.pathname))) return refuse(req, url);
@@ -218,7 +219,7 @@ const SHUTDOWN_DRAIN_MS = 60000;
 // 10-17). Every route bounds its own wait.
 const rpcServer = Bun.serve({
   hostname: "127.0.0.1",
-  port: httpPort,
+  port: HTTP_PORT,
   idleTimeout: 0,
   async fetch(req) {
     const url = new URL(req.url);
@@ -339,7 +340,7 @@ const rpcServer = Bun.serve({
   },
 });
 
-console.log(`[browser-harness] extension+cdp ws :${wsPort}  rpc http :${httpPort}`);
+console.log(`[browser-harness] extension+cdp ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 
 async function stop(reason: string, drainMs: number) {
   if (stopping) return;

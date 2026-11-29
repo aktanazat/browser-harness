@@ -21,17 +21,18 @@
 # launchd jobs (the daemon and routines) all run from current, so edits in
 # a checkout reach no one until they are committed and deployed. Then only
 # what changed restarts:
-#   - The daemon, when what it runs (daemon/codehash.ts) differs from what
-#     the running daemon reports, or its launchd job runs something else.
-#     It finishes its calls in flight first, and calls that arrive meanwhile
-#     wait for the new daemon (rpc.ts). A failed start can return to the
-#     previous release only without losing newer checkpoint metadata.
+#   - Each browser's daemon (Safari's, and Ladybird's once Ladybird Harness
+#     is installed), when what it runs (daemon/codehash.ts) differs from what
+#     it reports, or its launchd job runs something else. It finishes its
+#     calls in flight first, and calls that arrive meanwhile wait for the
+#     new daemon (rpc.ts). A failed start can return to the previous release
+#     only without losing newer checkpoint metadata.
 #   - The app and extension, when extension/ or "Safari Harness/" differ
-#     from the installed ones, or the extension is not connected. In Safari
-#     mode Safari reloads the extension, which reconnects to the daemon;
-#     Safari gives every tab a new id then, and the extension tells the
-#     daemon each old id's new one, so agents keep their tabs. In Ladybird
-#     mode the bridge, which runs the extension, starts again.
+#     from the installed ones, or the installed app is missing or invalid.
+#     Safari reloads the extension, which reconnects to its
+#     daemon; Safari gives every tab a new id then, and the extension tells
+#     the daemon each old id's new one, so agents keep their tabs. The
+#     Ladybird bridge, which runs the extension too, starts again.
 # Agent sessions already running keep their MCP server process; before
 # each call it loads the daemon's release's daemon/mcp-tools.ts if that
 # differs from the code its calls run on, runs the call with it, and asks
@@ -47,9 +48,8 @@ CURRENT="$DATA/current"
 APP="/Applications/Safari Harness.app"
 APPEX="$APP/Contents/PlugIns/Safari Harness Extension.appex"
 LOCK=/private/var/tmp/browser-harness-install.lock
-BASE="${BROWSER_HARNESS_HTTP:-http://127.0.0.1:37334}"
 JOBS="$HOME/Library/LaunchAgents"
-DAEMON=at.aktan.browser-harness.daemon
+LOGS="$HOME/Library/Logs/browser-harness"
 MCP="$HOME/.omp/agent/mcp.json"
 EXTENSIONS="$HOME/.omp/agent/extensions"
 CHECKPOINTS="$ROOT/scripts/deploy-checkpoints.ts"
@@ -66,6 +66,16 @@ OLD="$HOME/.local/share/safari-harness"
 OLD_LOGS="$HOME/Library/Logs/safari-harness"
 OLD_DAEMON=at.aktan.safari-harness.daemon
 LADYBIRD_APP="/Applications/Ladybird Harness.app"
+# Each browser's daemon, as daemon/front.ts DAEMONS has it: its mode, launchd
+# label, address and log. Ladybird's runs once Ladybird Harness is installed.
+# A deploy to a scratch daemon (BROWSER_HARNESS_HTTP) has that one alone.
+daemons() {
+  if [ -n "${BROWSER_HARNESS_HTTP:-}" ]; then echo "safari at.aktan.browser-harness.daemon $BROWSER_HARNESS_HTTP daemon.log"; return; fi
+  echo "safari at.aktan.browser-harness.daemon http://127.0.0.1:37334 daemon.log"
+  [ ! -d "$LADYBIRD_APP" ] || echo "ladybird at.aktan.browser-harness.daemon.ladybird http://127.0.0.1:37336 daemon-ladybird.log"
+}
+# The port Ladybird's bridge dials: its daemon's ws port (DAEMONS).
+LADYBIRD_WS=37335
 # releases kept besides the current one, however old
 KEEP=5
 PATH="$PATH:/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
@@ -78,8 +88,14 @@ case "${1:-}" in
   *) what=deploy ;;
 esac
 
-# health FIELD: that field of the daemon's /health, or "" when it does not answer
-health() { curl -s --max-time 2 "$BASE/health" | jq -r "$1 // empty" 2>/dev/null || true; }
+# health FIELD BASE: that field of the /health of the daemon at BASE, or ""
+# when it does not answer
+health() { curl -s --max-time 2 "$2/health" | jq -r "$1 // empty" 2>/dev/null || true; }
+# roots: the release each running daemon runs, one a line
+roots() {
+  local m label base log
+  while read -r m label base log; do health .root "$base"; done < <(daemons)
+}
 # in_use: pinned paths and every release current since the oldest live
 # client started. point touches each release as it stops being current.
 in_use() {
@@ -239,18 +255,28 @@ helpers() {
   done
 }
 
-# restart WHY: stops the daemon once its calls in flight finish and starts
-# the current release's. A fallback first stops that sole job, then either
-# retains compatible state or restores an unchanged pre-start snapshot.
+# job_mode LABEL: the browser its launchd job names (BROWSER_HARNESS_MODE),
+# "" for a job from before each browser had a daemon
+job_mode() { plutil -extract EnvironmentVariables.BROWSER_HARNESS_MODE raw "$JOBS/$1.plist" 2>/dev/null || true; }
+# browser_running MODE: whether that browser's app runs
+browser_running() {
+  if [ "$1" = ladybird ]; then pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; else pgrep -x Safari >/dev/null; fi
+}
+# app_name MODE: the app its extension lives in, as the user knows it
+app_name() { [ "$1" = ladybird ] && echo "Ladybird Harness" || echo Safari; }
+
+# restart MODE LABEL BASE LOG WHY: stops that browser's daemon once its
+# calls in flight finish and starts the current release's. A daemon that
+# does not start puts every daemon back on the release before (fallback).
 # Meanwhile DATA/deploying holds the second it should be done by: a call
 # that finds no daemon says a deploy restarts it (rpc.ts), not to install.
 restart() {
-  local old pid busy i
+  local m="$1" label="$2" base="$3" log="$4" why="$5" old pid busy i
   echo $(($(date +%s) + 120)) >"$DATA/deploying"
-  old="$(health .pid)"
-  if [ -n "$old" ] && [ "$(job "$DAEMON")" = "$CURRENT/daemon/main.ts" ]; then
-    busy="$(curl -s --max-time 5 -X POST -H 'content-type: application/json' -d "$(jq -cn --arg r "$what $sha: $1" '{reason: $r}')" "$BASE/shutdown" | jq -r '.inFlight // 0' 2>/dev/null || true)"
-    [ "${busy:-0}" = 0 ] || echo "daemon: finishing $busy call(s) in flight first"
+  old="$(health .pid "$base")"
+  if [ -n "$old" ] && [ "$(job "$label")" = "$CURRENT/daemon/main.ts" ] && [ "$(job_mode "$label")" = "$m" ]; then
+    busy="$(curl -s --max-time 5 -X POST -H 'content-type: application/json' -d "$(jq -cn --arg r "$what $sha: $why" '{reason: $r}')" "$base/shutdown" | jq -r '.inFlight // 0' 2>/dev/null || true)"
+    [ "${busy:-0}" = 0 ] || echo "$m daemon: finishing $busy call(s) in flight first"
   else
     # a new launchd job: launchd stops the old daemon with SIGTERM, which
     # also lets its calls in flight finish (main.ts). Safari Harness's
@@ -260,49 +286,101 @@ restart() {
       launchctl bootout "gui/$(id -u)/$OLD_DAEMON" 2>/dev/null || true
       rm -f "$JOBS/$OLD_DAEMON.plist"
     fi
-    bun "$CURRENT/cli/browser.ts" daemon install >/dev/null
+    bun "$CURRENT/cli/browser.ts" daemon install "$m" >/dev/null
   fi
   # up to a minute of calls in flight, then the start
   for i in $(seq 1 180); do
-    pid="$(health .pid)"
-    if [ -n "$pid" ] && [ "$pid" != "$old" ] && [ "$(health .code)" = "$want" ]; then
-      echo "daemon: restarted ($1)"
-      for i in $(seq 1 60); do [ -n "$(health .extension.connectedAt)" ] && return; sleep 0.5; done
-      echo "daemon: its extension has not connected after 30 s (is $([ "$(mode)" = ladybird ] && echo "Ladybird Harness" || echo Safari) running?)"
+    pid="$(health .pid "$base")"
+    if [ -n "$pid" ] && [ "$pid" != "$old" ] && [ "$(health .code "$base")" = "$want" ]; then
+      echo "$m daemon: restarted ($why)"
+      if ! browser_running "$m"; then echo "$m daemon: $(app_name "$m") is not running; its extension connects when it starts"; return; fi
+      for i in $(seq 1 60); do [ -n "$(health .extension.connectedAt "$base")" ] && return; sleep 0.5; done
+      echo "$m daemon: its extension has not connected after 30 s, though $(app_name "$m") runs"
       return
     fi
     sleep 0.5
   done
-  echo "daemon: no daemon of release $sha answered within 90 s; see ~/Library/Logs/browser-harness/daemon.log" >&2
-  if [ -n "$before" ] && [ "$before" != "releases/$sha" ]; then
-    local back="${before#releases/}"
-    if launchctl bootout "gui/$(id -u)/$DAEMON"; then
-      if bun "$CHECKPOINTS" restore "$DATA" "$BASE" "$checkpoint" "$RELEASES/$back" "$REL"; then
-        before="releases/$sha"
-        point "$back"
-        launchctl bootstrap "gui/$(id -u)" "$JOBS/$DAEMON.plist"
-        echo "put back release $back with compatible checkpoints" >&2
-      else
-        # The new checkpoint remains the sole state. Never start a legacy
-        # reader against it or discard changes made during failed startup.
-        launchctl bootstrap "gui/$(id -u)" "$JOBS/$DAEMON.plist"
-        echo "fallback blocked; current release and checkpoint bytes retained" >&2
-      fi
-    else
-      echo "could not stop the sole daemon; no checkpoint or release restored" >&2
-    fi
-  fi
+  echo "$m daemon: no daemon of release $sha answered within 90 s; see $LOGS/$log" >&2
+  fallback
   exit 1
+}
+
+# fallback: every daemon goes back to the release before, after each one's
+# checkpoints are either kept (compatible) or restored from their unchanged
+# pre-start snapshot. A release from before each browser had a daemon ran
+# one for the whole Mac, which cannot run beside these jobs.
+fallback() {
+  [ -n "$before" ] && [ "$before" != "releases/$sha" ] || return 0
+  local back="${before#releases/}" m label base log c blocked=""
+  if ! grep -qs "DAEMONS" "$RELEASES/$back/daemon/front.ts"; then
+    echo "no fallback: release $back ran one daemon for both browsers; release $sha stays current" >&2
+    return 0
+  fi
+  while read -r m label base log <&3; do launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; done 3< <(daemons)
+  while read -r base c <&3; do
+    [ -n "$c" ] || continue
+    bun "$CHECKPOINTS" restore "$DATA" "$base" "$c" "$RELEASES/$back" "$REL" || blocked=1
+  done 3<<<"$checkpoints"
+  if [ -z "$blocked" ]; then
+    before="releases/$sha"
+    point "$back"
+    echo "put back release $back with compatible checkpoints" >&2
+  else
+    # The new checkpoints remain the sole state. Never start a legacy
+    # reader against them or discard changes made during failed startup.
+    echo "fallback blocked; current release and checkpoint bytes retained" >&2
+  fi
+  while read -r m label base log <&3; do [ ! -f "$JOBS/$label.plist" ] || launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"; done 3< <(daemons)
+}
+
+# split: once, the Mac's one daemon becomes one for each browser. When it
+# drove Ladybird, its tabs, windows, history, loads, journal and calls are
+# Ladybird's and move to Ladybird's daemon's port, so Safari's daemon never
+# takes a Ladybird tab id for a Safari tab of the user's.
+split() {
+  local safari=at.aktan.browser-harness.daemon f from to i
+  [ -z "${BROWSER_HARNESS_HTTP:-}" ] && [ -f "$JOBS/$safari.plist" ] && [ -z "$(job_mode "$safari")" ] && [ "$(mode)" = ladybird ] || return 0
+  launchctl bootout "gui/$(id -u)/$safari" 2>/dev/null || true
+  for i in $(seq 1 140); do launchctl print "gui/$(id -u)/$safari" >/dev/null 2>&1 || break; sleep 0.5; done
+  for f in "$DATA/tabs-%s.json" "$DATA/spaces-%s.json" "$DATA/history-%s.json" "$DATA/history-%s.json.pictures" "$DATA/loads-%s.jsonl" "$LOGS/journal-%s.jsonl" "$LOGS/calls-%s.jsonl"; do
+    # shellcheck disable=SC2059
+    from="$(printf "$f" 37334)" to="$(printf "$f" 37336)"
+    if [ -e "$from" ] && [ ! -e "$to" ]; then mv "$from" "$to"; fi
+  done
+  echo "split: the Ladybird daemon's state moved to port 37336; Safari's daemon starts on 37334"
+}
+
+# rebridge LABEL: a Ladybird bridge job dials Ladybird's daemon. One that
+# dialed another port (the one daemon before 11-29) gets the label of that
+# port, and the helper Ladybird Harness runs as it starts, whose path its
+# Info.plist names, starts the new label.
+rebridge() {
+  local old="$1" new helper
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$JOBS/$old.plist")" != "$LADYBIRD_WS" ] || return 0
+  new="dev.aktan.browser-harness.ladybird-bridge-$LADYBIRD_WS"
+  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:5 $LADYBIRD_WS" -c "Set :Label $new" "$JOBS/$old.plist"
+  launchctl bootout "gui/$(id -u)/$old" 2>/dev/null || true
+  if [ "$old" != "$new" ]; then mv "$JOBS/$old.plist" "$JOBS/$new.plist"; fi
+  for helper in "$DATA"/ladybird-attach-*.sh; do
+    [ ! -f "$helper" ] || sed -i '' "s#/$old\$#/$new#" "$helper"
+  done
+  launchctl bootstrap "gui/$(id -u)" "$JOBS/$new.plist"
+  if browser_running ladybird; then
+    launchctl kickstart -k "gui/$(id -u)/$new"
+    bridges+=("$new")
+  fi
+  echo "ladybird: the bridge ($new) dials the Ladybird daemon on $LADYBIRD_WS now"
 }
 
 until mkdir "$LOCK" 2>/dev/null; do sleep 1; done
 tmp=""
-checkpoint=""
-trap '[ -z "$tmp" ] || trash "$tmp"; [ -z "$checkpoint" ] || echo "checkpoint rollback backup retained: $checkpoint" >&2; rm -f "$DATA/deploying"; rmdir "$LOCK"' EXIT
+checkpoints=""
+trap '[ -z "$tmp" ] || trash "$tmp"; [ -z "$checkpoints" ] || echo "checkpoint rollback backups retained: $(cut -d" " -f2 <<<"$checkpoints" | tr "\n" " ")" >&2; rm -f "$DATA/deploying"; rmdir "$LOCK"' EXIT
 # Before anything makes the new data folder, which would stop the move.
 migrate
 mkdir -p "$RELEASES"
 before="$(readlink "$CURRENT" 2>/dev/null || true)"
+SAFARI_BASE="$(daemons | awk '$1 == "safari" { print $3 }')"
 
 # A commit from before deploys by release has no daemon/codehash.ts: its
 # daemon cannot say what it runs, so none is deployed or rolled back to.
@@ -312,6 +390,9 @@ if [ "$what" = rollback ]; then
   # Releases before 11-27 are Safari Harness: other paths, labels, command
   # and MCP name, none of which this deploy can put back.
   [ -f "$RELEASES/$sha/cli/browser.ts" ] || { echo "$sha is from before Safari Harness became Browser Harness; rolling back across the rename is not supported" >&2; exit 1; }
+  # Releases before 11-29 ran one daemon for the Mac, on the ports Safari's
+  # daemon holds now.
+  grep -qs "DAEMONS" "$RELEASES/$sha/daemon/front.ts" || { echo "$sha is from before each browser had a daemon; rolling back across that change is not supported" >&2; exit 1; }
 else
   full="$(git -C "$ROOT" rev-parse --verify --quiet "${1:-HEAD}^{commit}")" || { echo "not a commit: ${1:-HEAD}" >&2; exit 2; }
   sha="$(git -C "$ROOT" rev-parse --short=7 "$full")"
@@ -319,12 +400,12 @@ else
   # Check both sources: current may have switched while the old daemon
   # still runs. Resolve abbreviated ids before comparing, and fail closed
   # when this checkout cannot establish the installed release's ancestry.
-  running="$(health .root)"
+  running="$(roots)"
   if [ -z "$before$running" ] && { [ -e "$CURRENT" ] || [ -L "$CURRENT" ] || [ -s "$DATA/deploys.log" ]; }; then
     echo "cannot identify the release in use; no release changed" >&2
     exit 1
   fi
-  for release in "$before" "$running"; do
+  for release in "$before" $running; do
     [ -n "$release" ] || continue
     case "$release" in
       releases/*) live="${release#releases/}" ;;
@@ -374,12 +455,14 @@ REL="$RELEASES/$sha"
 # its first version-2 write while the installer builds the app.
 previous="$CURRENT"
 [ -f "$previous/package.json" ] || previous="$REL"
-bun "$CHECKPOINTS" check "$DATA" "$BASE" "$previous" "$REL"
+while read -r m label base log <&3; do bun "$CHECKPOINTS" check "$DATA" "$base" "$previous" "$REL"; done 3< <(daemons)
 
 # The app is built before anything changes, so a failed build changes nothing.
 key="$(cat "$REL/.extension")"
 app=""
-if [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || [ -z "$(health .extension.connectedAt)" ]; then
+# The extension is installed again when it changed, or when the installed
+# app is missing or invalid.
+if [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
   app="$DATA/apps/$key.zip"
   if [ ! -f "$app" ]; then
     # Products is made anew, so the app holds only this release's files,
@@ -428,7 +511,7 @@ if [ -n "$found" ]; then
   [ -z "$left" ] || { echo "still registered, so Safari turns the extension off when it next starts:" >&2; sed 's/^/  /' <<<"$left" >&2; }
 fi
 
-checkpoint="$(bun "$CHECKPOINTS" snapshot "$DATA" "$BASE" "$previous")"
+while read -r m label base log <&3; do checkpoints+="$base $(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"$'\n'; done 3< <(daemons)
 point "$sha"
 echo "current: release $sha"
 relabel
@@ -491,21 +574,35 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
-ran="$(job "$DAEMON")"
-if [ "$ran" != "$CURRENT/daemon/main.ts" ]; then
-  restart "its launchd job ran ${ran:-nothing}"
-elif [ "$(health .ok)" != true ]; then
-  restart "it was not running"
-elif [ "$(health .code)" != "$want" ]; then
-  restart "its code changed"
-else
-  echo "daemon: unchanged"
-fi
+split
+while read -r m label base log <&3; do
+  ran="$(job "$label")"
+  if [ "$ran" != "$CURRENT/daemon/main.ts" ]; then
+    restart "$m" "$label" "$base" "$log" "its launchd job ran ${ran:-nothing}"
+  elif [ "$(job_mode "$label")" != "$m" ]; then
+    restart "$m" "$label" "$base" "$log" "its launchd job named no browser"
+  elif [ "$(health .ok "$base")" != true ]; then
+    restart "$m" "$label" "$base" "$log" "it was not running"
+  elif [ "$(health .code "$base")" != "$want" ]; then
+    restart "$m" "$label" "$base" "$log" "its code changed"
+  else
+    echo "$m daemon: unchanged"
+  fi
+done 3< <(daemons)
 rm -f "$DATA/deploying"
 
+# The bridges started again: by rebridge, the extension step or the loop
+# after it, each once.
 bridges=()
+for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
+  [ -f "$plist" ] || continue
+  rebridge "$(basename "$plist" .plist)"
+done
+LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
+ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
+
 if [ -n "$app" ]; then
-  was="$(health .extension.connectedAt)"
+  was="$(health .extension.connectedAt "$SAFARI_BASE")"
   tmp="$(mktemp -d /private/var/tmp/sh-app.XXXXXX)"
   ditto -x -k "$app" "$tmp"
   rsync -a --delete "$tmp/Safari Harness.app/" "$APP/"
@@ -515,27 +612,27 @@ if [ -n "$app" ]; then
   lsregister -f "$APP"
   pluginkit -a "$APPEX"
   echo "$key" >"$DATA/installed-extension"
-  # The extension reconnects: Safari reloads it, or in Ladybird mode its
-  # bridge, which loaded the extension's files as it started, starts again.
-  bridges=()
-  if [ "$(mode)" = ladybird ]; then
-    for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do [ ! -f "$plist" ] || bridges+=("$(basename "$plist" .plist)"); done
-    if [ ${#bridges[@]} -eq 0 ] || ! pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; then
-      echo "extension: installed; Ladybird Harness is not running, so its bridge loads it when it starts"
-      bridges=(none)
-    else
-      for label in "${bridges[@]}"; do launchctl kickstart -k "gui/$(id -u)/$label"; done
-    fi
+  # The extension reconnects: Safari reloads it, and each Ladybird bridge,
+  # which loaded the extension's files as it started, starts again.
+  if browser_running ladybird; then
+    for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
+      [ -f "$plist" ] || continue
+      label="$(basename "$plist" .plist)"
+      printf '%s\n' "${bridges[@]:-}" | grep -qxF "$label" && continue
+      launchctl kickstart -k "gui/$(id -u)/$label"
+      bridges+=("$label")
+    done
   fi
-  if [ "${bridges[0]:-}" != none ]; then
+  if browser_running safari; then
     now=""
     for i in $(seq 1 60); do
-      now="$(health .extension.connectedAt)"
-      if [ -n "$now" ] && [ "$now" != "$was" ]; then echo "extension: installed; it reconnected after $((i / 2)) s"; break; fi
-      [ "$i" = 30 ] && [ ${#bridges[@]} -eq 0 ] && pluginkit -a "$APPEX"
+      now="$(health .extension.connectedAt "$SAFARI_BASE")"
+      if [ -n "$now" ] && [ "$now" != "$was" ]; then echo "extension: installed; Safari's reconnected after $((i / 2)) s"; break; fi
       sleep 0.5
     done
-    [ -n "$now" ] && [ "$now" != "$was" ] || { echo "extension: installed, but it has not reconnected after 30 s (is $([ "$(mode)" = ladybird ] && echo "Ladybird Harness" || echo Safari) running?)" >&2; exit 1; }
+    [ -n "$now" ] && [ "$now" != "$was" ] || { echo "extension: installed, but Safari's has not reconnected after 30 s" >&2; exit 1; }
+  else
+    echo "extension: installed; Safari is not running, so it loads it when it starts"
   fi
 else
   echo "extension: unchanged"
@@ -543,7 +640,7 @@ fi
 
 # The bridge runs current's ladybird/bridge.ts, never the release ladybird/install-app.sh ran from: a job naming a
 # release kept running that release after every deploy (11-28: b9564d6 still ran after 106e311 went live). It starts
-# again when it was pointed elsewhere or its code changed, unless the extension step just started it.
+# again when it was pointed elsewhere or its code changed, unless a step above just started it.
 for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
   [ -f "$plist" ] || continue
   label="$(basename "$plist" .plist)"
@@ -556,12 +653,25 @@ for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
     moved=1
   fi
   changed="$([ -z "$before" ] || diff -rq "$DATA/$before/ladybird" "$REL/ladybird" >/dev/null 2>&1 || echo 1)"
+  # A bridge whose daemon has no extension connected starts again too, which
+  # until 11-29 only an extension reinstall did on the side.
+  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$(health .extension.connectedAt "$LADYBIRD_BASE")" ] || echo 1)"
   started="$(printf '%s\n' "${bridges[@]:-}" | grep -qxF "$label" && echo 1 || true)"
-  if { [ -n "$moved" ] || [ -n "$changed" ]; } && [ -z "$started" ] && pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; then
+  if { [ -n "$moved" ] || [ -n "$changed" ] || [ -n "$disconnected" ]; } && [ -z "$started" ] && browser_running ladybird; then
     launchctl kickstart -k "gui/$(id -u)/$label"
+    bridges+=("$label")
     echo "ladybird: the bridge ($label) runs this release now"
   fi
 done
+if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
+  now=""
+  for i in $(seq 1 60); do
+    now="$(health .extension.connectedAt "$LADYBIRD_BASE")"
+    if [ -n "$now" ] && [ "$now" != "$ladybird_was" ]; then echo "ladybird: its bridge reconnected after $((i / 2)) s"; break; fi
+    sleep 0.5
+  done
+  [ -n "$now" ] && [ "$now" != "$ladybird_was" ] || echo "ladybird: its bridge has not reconnected after 30 s; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2
+fi
 
 # The live release sat off master for a day on 10-23, and work started from
 # master lacked its fixes (HD-1). Its .upstream says how far ahead of
@@ -580,8 +690,10 @@ else
   rm -f "$REL/.upstream"
 fi
 [ "$before" = "releases/$sha" ] || echo "$(date -u +%FT%TZ) $sha ${before#releases/} $what$unmerged" >>"$DATA/deploys.log"
-bun "$CHECKPOINTS" discard "$DATA" "$BASE" "$checkpoint"
-checkpoint=""
+while read -r base c <&3; do
+  [ -z "$c" ] || bun "$CHECKPOINTS" discard "$DATA" "$base" "$c"
+done 3<<<"$checkpoints"
+checkpoints=""
 retire
 
 # Kept: the current release, the newest KEEP others, any current in the
@@ -592,11 +704,11 @@ if ! live="$(in_use)"; then
   echo "cleanup skipped: process identity unavailable"
   exit 0
 fi
-running="$(health .root)"
+running="$(roots)"
 n=0
 for r in $(ls -t "$RELEASES"); do
   n=$((n + 1))
-  if [ "$n" -gt $((KEEP + 1)) ] && [ "$RELEASES/$r" != "$running" ] && ! grep -qxF "$r" <<<"$live" && [ -z "$(find "$RELEASES/$r" -maxdepth 0 -mtime -7)" ]; then trash "$RELEASES/$r"; fi
+  if [ "$n" -gt $((KEEP + 1)) ] && ! grep -qxF "$RELEASES/$r" <<<"$running" && ! grep -qxF "$r" <<<"$live" && [ -z "$(find "$RELEASES/$r" -maxdepth 0 -mtime -7)" ]; then trash "$RELEASES/$r"; fi
 done
 for zip in "$DATA"/apps/*.zip; do
   [ -f "$zip" ] || continue

@@ -38,6 +38,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeF
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { bridge, DEFAULT_PORT } from "./bridge.ts";
+import { wsPort } from "./front.ts";
 import { HarnessError } from "./failures.ts";
 import { currentOwner, watchOwner } from "./owner.ts";
 import { filledOf, type Navigated } from "./navigated.ts";
@@ -341,7 +342,7 @@ export class ApplePasswords {
   // Seals the session the bridge keeps; the key file holds the same key.
   private stashKey: Buffer | null = null;
 
-  constructor({ port = Number(process.env.BROWSER_HARNESS_WS ?? DEFAULT_PORT), profile = heliumProfile(port), timers = REAL_TIMERS, vault = memSecretVault() }: { port?: number; profile?: string; timers?: Timers; vault?: Vault } = {}) {
+  constructor({ port = wsPort(), profile = heliumProfile(port), timers = REAL_TIMERS, vault = memSecretVault() }: { port?: number; profile?: string; timers?: Timers; vault?: Vault } = {}) {
     this.port = port;
     this.profile = profile;
     this.keyFile = join(profile, KEY_FILE);

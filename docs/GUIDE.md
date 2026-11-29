@@ -4,6 +4,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - `open` returns a tab id; pass it as `tab` everywhere. `tab: "front"` is his front tab, only when he asks about his page. Never navigate, type in or close his tabs or windows.
 - Your tabs close at turn end and after 2 idle minutes; never end a task with `close`. `keep` only a page he still needs. A closed tab's id reopens the page under a new id: snapshot before acting.
 - Outside an agent (ssh, scripts; never inside omp) set one unique `BROWSER_OWNER=<key>` so tabs outlive each command.
+- Calls drive the default browser (`browser mode` prints it). Never run `browser mode <name>`: it switches every agent. One CLI call in the other browser: `--browser safari` (or `ladybird`); a whole shell: `export BROWSER_HARNESS_MODE=safari`. A tab id belongs to its browser: give the same choice on every call for it. MCP tools drive the default.
 - When a call says he paused or stopped you, do what it says. After Give back, snapshot before acting.
 
 ## Turns
