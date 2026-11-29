@@ -13,7 +13,7 @@ import * as nodePath from "node:path";
 import { homedir } from "node:os";
 import { inspect } from "node:util";
 import { invoke as defaultInvoke, type Invoke } from "./call.ts";
-import { failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
+import { failureOf, HarnessError, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { lineDiff } from "./tools.ts";
 import { addressedNote } from "./injection.ts";
