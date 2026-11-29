@@ -80,7 +80,10 @@ export function bingSearch(kit: SiteKit) {
       // host goes in as words and the results are kept to the site here.
       const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
       const q = asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`);
-      const url = `${ORIGIN}/search?q=${encodeURIComponent(q)}`;
+      // Bing keeps the language the last setlang chose in a cookie every
+      // tab shares. After another task's searches set setlang=ru on 11-28,
+      // English searches came back with Russian snippets.
+      const url = `${ORIGIN}/search?q=${encodeURIComponent(q)}&setlang=en-US`;
       const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
       if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
       if (got.captcha) throw new Error(`bing search is asking for a human check at ${got.url}`);

@@ -60,6 +60,11 @@ const SPENT = /^that tab is gone|did not answer.*; reload it with goto and retry
 // A failure of Safari, not of the page: the extension answered nothing in
 // time (bridge.ts).
 const UNANSWERED = /^extension request \S+ timed out after|^extension stuck:/;
+// The results page moved on while it was read: Bing reloads a results
+// page as itself with rdr=1 after it loads. On 11-28, in Ladybird, that
+// failed searches with "the page navigated while eval was running" and
+// with "The realm was destroyed while awaiting the promise".
+const MOVED = /navigated while eval was running|realm was destroyed while awaiting/i;
 // A results page loads in about a second; one still loading this long
 // means Safari is not answering it. On 11-18 each load gave up after 52 s.
 const STALL_MS = 15_000;
@@ -154,7 +159,7 @@ async function load(engine: Engine, url: string, read: string): Promise<unknown>
     const held = engine.tab === undefined ? undefined : heldSearchTab(engine.tab);
     try {
       engine.tab = held === undefined ? await openSearchTab(url) : (await navigate(await resolveTab(held), url)).id;
-      const { result } = (await evaluate({ tab: engine.tab, expression: read })) as { result: { url: string; captcha: boolean } };
+      const { result } = (await readResults(engine.tab, read)) as { result: { url: string; captcha: boolean } };
       // a check a model's open of the engine meets next, or none (reads.ts)
       met(result.url, result.captcha ? await challengeOf(engine.tab) : null);
       return result;
@@ -166,5 +171,16 @@ async function load(engine: Engine, url: string, read: string): Promise<unknown>
       if (spent !== undefined) void closeTab(spent, "as it stopped answering searches", "idle").catch(() => {});
       engine.tab = undefined;
     }
+  }
+}
+
+// The page the results page moved to is read once more: reading changes
+// nothing.
+async function readResults(tab: number, read: string): Promise<unknown> {
+  try {
+    return await evaluate({ tab, expression: read });
+  } catch (e) {
+    if (!(e instanceof Error && MOVED.test(e.message))) throw e;
+    return evaluate({ tab, expression: read });
   }
 }
