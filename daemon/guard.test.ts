@@ -112,8 +112,6 @@ test.each([
   ["hover", "text", "ref"],
   ["snapshot", "selector", "root"],
   ["extract", "root", "selector"],
-  ["scroll", "y", "dy"],
-  ["scroll", "x", "dx"],
   ["upload", "files", "paths"],
   ["shot", "path", "out"],
   ["download", "path", "out"],

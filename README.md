@@ -24,7 +24,7 @@ extension/          Safari MV3 web extension (background page + content script)
   background.js     ws client to the daemon; tab/window/cookie ops; relays DOM
                     ops to the content script (executeScript fallback included)
   content.js        aria snapshot with [ref]s; click/type/press/select/hover/
-                    upload/scroll/history on a ref, CSS selector, or visible
+                    upload/history on a ref, CSS selector, or visible
                     text; extract, eval, fetch/XHR/console capture, login fill;
                     only in the tabs agents work in
   start.js          the small script in every frame of every page: reports
@@ -40,7 +40,7 @@ daemon/
   tools.ts          the browser tools, each with its own input schema: run
                     (several tools in one call) tabs open close keep goto
                     activate snapshot click type press select hover upload
-                    history scroll eval fetch download dialog extract map
+                    history eval fetch download dialog extract map
                     info wait handoff net console cookies shot pdf window
                     passwords.
                     Actions report `navigated`, `newTab`, and any `dialogs`;
@@ -495,8 +495,7 @@ browser do "find the price of X on example.com"
 browser session list                    # agent runs; resume, steer, queue, stop, delete
 browser repl "const p = await openTab('https://example.com'); console.log((await snapshot(p)).tree)"
 browser repl --session work "console.log((await gmail.search(0, 'from:bank', {limit: 5})).results)"
-browser fill address --tab 7            # name, address, email, phone from your Contacts card
-browser fill login --bitwarden --tab 7  # a Bitwarden login, never printed
+browser fill login --tab 7             # the saved Apple Passwords login, never printed
 browser --host studio tabs              # another Mac's browser, through ssh
 browser host use studio                 # make it the default; `host use local` goes back
 browser guide gusto                     # one site's note: sign-in, paths, what to confirm

@@ -1431,30 +1431,12 @@ benchRows("content.js in WebKit", [
     }],
   },
   {
-    name: "a scroll the window cannot take scrolls the box under the middle of the window, and says what moved",
-    page: "inner-scroll.html",
-    steps: [{ op: "scroll", args: [0, 300], answer: { value: { ok: true, moved: "box", scrollY: 300, maxY: 2200 } } }],
-  },
-  {
     name: "extract keeps the text a scrolled box has moved above the window, and not a box placed above the page that the box does not hold",
     page: "inner-scroll.html",
     steps: [
-      { op: "scroll", args: [0, 2000], answer: { value: { ok: true, moved: "box", scrollY: 2000, maxY: 2200 } } },
+      { pageEval: "(document.querySelector('main').scrollTop = 2000, true)" },
       { op: "extract", answer: { value: { text: "Top of the list." } } },
     ],
-  },
-  {
-    name: "a scroll on a page that draws on a canvas goes to it as a wheel, which the page takes",
-    page: "canvas-scroll.html",
-    steps: [
-      { op: "scroll", args: [0, 300], answer: { value: { ok: true, moved: "wheel" } } },
-      { op: "extract", answer: { value: { text: expect.stringContaining("Drawn from 300") } } },
-    ],
-  },
-  {
-    name: "a scroll that moves nothing says so rather than that it scrolled",
-    page: "click.html",
-    steps: [{ op: "scroll", args: [0, 300], answer: { error: "nothing moved: the window is at scrollY 0 of 0, no box under its middle scrolls that way, and the page there does not take a wheel" } }],
   },
   {
     name: "download on a link to the page itself clicks it and saves the file the page's script makes",

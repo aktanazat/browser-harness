@@ -17,7 +17,7 @@ import { unanswered, unopened } from "./unanswered.ts";
 import { closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceNote, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space, type SpaceNote } from "./spaces.ts";
 import { agentPlacement, uncover } from "./place.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
-import { filledOf, navigatedOf, newTabOf } from "./navigated.ts";
+import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
 import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readersOn, realInputSite, realInputSites } from "./notes.ts";
@@ -1757,30 +1757,6 @@ export async function press(opts: { tab?: number; ref?: number | string; key: st
   const sent = args[1] === "Enter" ? await checkpoint(tab, args) : null;
   const result = await relay(tab, "press", opts.noWaitAfter === true ? [...args, { noWaitAfter: true }] : args);
   return sent ? afterStep(tab, sent, result, opts.noWaitAfter !== true) : result;
-}
-
-// A ref scrolls its element to the middle of the view: on 09-29 an agent
-// called scroll with a ref to bring a control into sight. to goes all the
-// way to the page's top or bottom: on 10-16 an agent's `browser scroll --to
-// bottom` was refused as unknown (HuntsUsage).
-const ALL_THE_WAY = 1e9;
-
-export async function scroll(opts: { tab?: number; ref?: number | string; dx?: number; dy?: number; to?: string }) {
-  const tab = await resolveTab(opts.tab);
-  if (opts.ref !== undefined) {
-    await relay(tab, "locate", [String(opts.ref)]);
-    return { ok: true };
-  }
-  if (opts.to !== undefined) {
-    const to = opts.to;
-    if (to !== "top" && to !== "bottom") throw new HarnessError("invalid_argument", "to must be top or bottom");
-    return relay(tab, "scroll", [0, to === "top" ? -ALL_THE_WAY : ALL_THE_WAY]).catch((e: unknown) => {
-      if (e instanceof Error && e.message.startsWith("nothing moved")) return { ok: true, already: `the page is at its ${to} already` };
-      throw e;
-    });
-  }
-  const dy = opts.dy ?? (opts.dx ? 0 : 600);
-  return relay(tab, "scroll", [opts.dx ?? 0, dy]);
 }
 
 // With no option, select lists the options and picks none: on 10-07 an
@@ -4151,13 +4127,6 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "do"],
     run: action((a) => history(a as { tab: number; do: string })),
   },
-  scroll: {
-    desc: "Scroll the page. Rarely needed: snapshots include off-screen elements.",
-    params: { tab: TAB, dx: { type: "number", description: "pixels right" }, dy: { type: "number", description: "pixels down, default 600" }, to: { type: "string", enum: ["top", "bottom"], description: "all the way" } },
-    unlisted: { ref: REF },
-    required: ["tab"],
-    run: (a) => scroll(a as { tab?: number; ref?: string; dx?: number; dy?: number; to?: string }),
-  },
   eval: {
     desc: "Run JS/await in DOM or site world (page:true). Prefer extract {query} over stale selectors. sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait. Split work over timeoutMs.",
     params: { tab: TAB, expression: { type: "string", description: "JS (or file: path)" }, file: { type: "string" }, page: { type: "boolean", description: "run in the page's own world" }, reader: { type: "string", description: "a script saved with learn, instead" }, timeoutMs: { type: "number", description: "default 30000, at most 300000" }, read: READ_CODE, save: SAVE },
@@ -4539,42 +4508,14 @@ export const TOOLS: Record<string, Tool> = {
       return res.value;
     },
   },
-  // The page's empty address fields, filled from values keyed by
-  // autocomplete token that the caller read from the user's Contacts card.
-  autofill: {
-    desc: "Fill the page's empty address fields from values keyed by autocomplete token.",
-    params: { tab: TAB, values: { description: "autocomplete token to value" }, root: { type: "string", description: "CSS selector of the form" } },
-    required: ["values"],
-    hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "fillAddress", [a.values, a.root ?? null]),
-  },
   // Where a login goes: the frame holding the tab's sign-in form and that
-  // frame's own site. Bitwarden's fill reads it, and so does a live check.
+  // frame's own site. A watch reads it, and so does a live check.
   login_form: {
     desc: "The frame holding the tab's sign-in form, and that frame's site.",
     params: { tab: TAB },
     required: ["tab"],
     hidden: true,
     run: (a) => loginForm(num(a.tab, "tab")),
-  },
-  // A login the caller read from a password manager (Bitwarden), filled
-  // into the frame login_form named, only while it is on the site the
-  // login was saved for. It answers which fields got it, and where the page
-  // went when the form submitted itself.
-  login_fill: {
-    desc: "Fill a login into the tab's sign-in form, only while the tab is on site.",
-    params: { tab: TAB, frame: { type: "number", description: "frame from login_form" }, site: { type: "string", description: "hostname" }, username: { type: "string", description: "username" }, password: { type: "string", description: "password" } },
-    required: ["tab", "site"],
-    hidden: true,
-    run: async (a) => {
-      const tab = num(a.tab, "tab");
-      keepSecret(tab, a.password);
-      return filledOf(
-        await bridge.tab(tab, "fillLogin", [str(a.site, "site"), a.username ?? null, a.password ?? null], 30000, a.frame === undefined ? 0 : num(a.frame, "frame")),
-        [...(a.username ? ["username"] : []), ...(a.password ? ["password"] : [])],
-        "login",
-      );
-    },
   },
   // Where a card goes: each frame of the tab holding card fields, with its
   // origin and which fields it holds, never a value (cardForm in
@@ -4956,7 +4897,7 @@ async function lostReopened(e: unknown, tool: string, args: Record<string, unkno
 // agent or the user closed stays closed, another agent's never opens, and
 // neither does one a caller's own steps name (hidden tools: real_input's in
 // input.ts).
-const FRESH_ACTIONS: Record<string, true> = { goto: true, scroll: true };
+const FRESH_ACTIONS: Record<string, true> = { goto: true };
 
 async function reopen(tool: string, args: Record<string, unknown>): Promise<string | undefined> {
   if (pruneClosed()) save();

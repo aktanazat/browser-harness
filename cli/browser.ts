@@ -106,8 +106,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser upload --find <words> --tab N      list the user's files that match, to pick
                                              one (iCloud Drive, Documents, Desktop,
                                              Downloads); attaches nothing
-  browser scroll <dy> --tab N [--to top|bottom]
-                                             scroll by dy, or all the way to the page's top or bottom
 
   Page commands need --tab N, the id open printed, --tab latest for your
   tab opened or named last, or --tab front for the tab the user has in
@@ -214,10 +212,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser window <width> <height> --tab N    resize the tab's window to that size
   browser window --size 390x844 --tab N      the same, as WIDTHxHEIGHT
   browser history-search [text] [--any a b c] search Safari browsing history; --any: any of several texts
-  browser fill address [--label home] --tab N
-                                             your address, name, email, phone from your Contacts card
-  browser fill login [--bitwarden] [--user name] --tab N
-                                             a saved login (Apple Passwords, or Bitwarden); you never see it
+  browser fill login [--user name] --tab N   a saved login; you never see it
   browser call <tool> '<json args>'          any tool by name, as MCP calls it
   browser <tool> [--<param> value ...]       the same, with each parameter as a flag
                                              (browser passwords logins --tab N: a first word is do)
@@ -821,12 +816,8 @@ async function fillCommand(argv: string[]) {
   const what = argv.find((a, i) => !a.startsWith("--") && !isFlagValue(i, argv));
   await connectHost(flag("host", argv));
   const { tab } = tabArg(argv);
-  if (what === "address") return answer(await invoke("fill_address", { tab, label: flag("label", argv), root: flag("root", argv) }));
-  if (what === "login") {
-    const username = flag("user", argv);
-    return answer(hasFlag("bitwarden", argv) ? await invoke("bitwarden", { do: "fill", tab, username }) : await invoke("passwords", { do: "fill", tab, username }));
-  }
-  fail("usage: browser fill address [--label home] | login [--bitwarden] [--user name]", 2);
+  if (what === "login") return answer(await invoke("passwords", { do: "fill", tab, username: flag("user", argv) }));
+  fail("usage: browser fill login [--user name]", 2);
 }
 
 // The daemon's answer at path, as JSON. Only a refused connection means
@@ -1201,7 +1192,6 @@ async function main() {
       if (ref) args.ref = ref;
       break;
     }
-    case "scroll": args.dy = Number(positional[0] ?? jargs?.dy ?? 600); break;
     case "eval": {
       // --timeout is in seconds, as the error that suggests it says
       const secs = flag("timeout", rest);
@@ -1409,7 +1399,7 @@ async function main() {
 // Flags that take no value; the word after them is positional, unless it is
 // true or false: on 10-04 `eval --page true "const ..."` ran "true const
 // ..." and failed at its second word.
-const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, includeValues: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, bitwarden: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
+const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
 
 // So is a boolean parameter of the command's tool, however it is written,
 // as flagArgs reads it: left off the list above, open's --new took the word
