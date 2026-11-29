@@ -2529,9 +2529,14 @@
         if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+          // A choice or a button holds the value the page set, never one
+          // typed: a donation banner's credit card radio button (Wikipedia,
+          // 11-29) read as a card number, and its value "cc", cut from every
+          // word holding it, blacked out a third of Wikipedia's shots.
+          const chosen = el.tagName === "INPUT" && /^(checkbox|radio|submit|button|image|reset)$/.test(el.type);
           const token = cardToken(el);
-          const sensitive = secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
-            (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el))));
+          const sensitive = !chosen && (secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
+            (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el)))));
           fields.push({ el, context, sensitive });
           if (sensitive && el.value) texts.add(el.value);
         }

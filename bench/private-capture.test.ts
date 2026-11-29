@@ -41,6 +41,26 @@ benchRows("private captures in WebKit", [
       answer: { value: { result: { protectedFields: [true, true, true], ordinary: false, events: "0", focus: "ordinary" } } },
     }],
   },
+  // 11-29: Wikipedia's donation banner has a credit card radio button, its
+  // value "cc"; cut from every word holding it, it blacked out a third of
+  // Wikipedia's shots.
+  {
+    name: "a credit card choice is no card field, and the page's words holding its value stay visible",
+    page: "private-capture.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        await request("start");
+        const result = await request("prepare");
+        ${coverage}
+        const covered = ["#pay-cc", "#access"].map((selector) => covers(bounds(selector)));
+        await request("restore");
+        return covered;
+      })()`],
+      answer: { value: { result: [false, false] } },
+    }],
+  },
   {
     name: "known secret text remains protected when it spans several text nodes",
     page: "private-capture.html",
