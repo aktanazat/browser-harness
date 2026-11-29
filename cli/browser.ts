@@ -1143,11 +1143,11 @@ async function main() {
       // 13608 and left 12153 on its old page (S99PartC).
       const openTab = args.tab ?? jargs?.tab;
       if (openTab !== undefined) fail(`open takes no --tab: it opens a tab of its own. To load the page in tab ${String(openTab)}, run: browser goto ${positional[0] ?? String(jargs?.url ?? "<url>")} --tab ${String(openTab)}`, 2);
-      if (positional[0] !== undefined) args.url = addressOf(positional[0]);
+      if (positional[0] !== undefined) args.url = positional[0];
       args.background = hasFlag("bg", rest) || jargs?.background === true;
       break;
     }
-    case "goto": if (positional[0] !== undefined) args.url = addressOf(positional[0]); break;
+    case "goto": if (positional[0] !== undefined) args.url = positional[0]; break;
     case "back": case "forward": case "reload": args.do = cmd; break;
     // activate too, as focus: on 11-17 `safari activate 12842` failed "tab
     // must be a number"
@@ -1376,6 +1376,10 @@ async function main() {
     if (typeof v === "string" && v !== "") args[key] = resolve(v);
     else if (Array.isArray(v)) args[key] = v.map((p) => resolve(String(p)));
   }
+  // A local page's path, as a word or --url, is its file:// address
+  // (addressOf), for open, goto, map and shots alike (review, 11-29).
+  if ((name === "open" || name === "goto") && typeof args.url === "string") args.url = addressOf(args.url);
+  if ((name === "map" || name === "shots") && Array.isArray(args.urls)) args.urls = args.urls.map((u) => (typeof u === "string" ? addressOf(u) : u));
   // eval's code from stdin, when no word, --expression, --file, or --reader gave it
   if (cmd === "eval" && args.reader === undefined) {
     if (args.expression === undefined || args.expression === "") args.expression = await readStdin();

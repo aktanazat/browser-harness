@@ -256,3 +256,16 @@ test("open --help lists --fresh and type --help lists --sender", async () => {
   expect(typeHelp.code).toBe(0);
   expect(typeHelp.out).toContain("--sender");
 });
+
+// 11-29: Ladybird opens local pages; a path to one, however a command takes
+// its address, goes as the file's file:// address.
+test("a local page's path goes as its file:// address to open, goto --url, map and shots", async () => {
+  calls.length = 0;
+  const page = join(home, "report.html");
+  writeFileSync(page, "<h1>r</h1>");
+  const address = `file://${page}`;
+  await safari(["open", page, "--bg"]);
+  await safari(["goto", "--url", page, "--tab", "7"]);
+  await safari(["map", page]);
+  expect(calls.map((c) => c.args.url ?? c.args.urls)).toEqual([address, address, [address]]);
+});
