@@ -1,6 +1,7 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { Bridge, MESSAGE_MAX, type ExtSocket } from "./bridge.ts";
 import { failureOf } from "./failures.ts";
+import * as front from "./front.ts";
 import { recent } from "./journal.ts";
 
 // An extension socket that answers every request with value, or never. Its
@@ -73,6 +74,30 @@ test("a hidden window is never sent to an extension without placement support", 
   } finally {
     jest.useRealTimers();
   }
+});
+
+test("a hidden open with no extension returns a reconnect error within the usual connect window", async () => {
+  const running = spyOn(front, "browserRunning").mockResolvedValue(true);
+  jest.useFakeTimers();
+  try {
+    const bridge = new Bridge();
+    let error: unknown;
+    const attempt = bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }])
+      .catch((e: unknown) => { error = e; });
+    jest.advanceTimersByTime(10_000);
+    await settled();
+    expect(error).toMatchObject({ message: expect.stringMatching(/^Safari extension not connected\b/) });
+    await attempt;
+  } finally {
+    running.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("a hidden open that must not start Safari reports a missing connection", async () => {
+  const bridge = new Bridge();
+  await expect(bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }], undefined, { start: false }))
+    .rejects.toThrow("Safari extension not connected");
 });
 
 // "restarted before it answered; try again" must say retryable for a read,
