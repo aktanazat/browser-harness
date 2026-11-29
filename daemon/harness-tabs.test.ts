@@ -274,6 +274,31 @@ test("an agent's read of its tab closed as its turn ended opens the page again i
   await closedAs([again]);
 });
 
+// 11-28: agents named a tab again a turn later, as to reload a preview
+// after a deploy, past the five minutes a closed tab could reopen in.
+test("an agent's read of its tab half an hour after its turn closed it still opens the page again", async () => {
+  const agent = Bun.spawn(["sleep", "60"]);
+  const as = (tool: string, args: Record<string, unknown>) => runAs(agent.pid, () => callTool(tool, args));
+  await as("open", { url: "https://preview.example/app", background: true });
+  const tab = nextTab;
+  showing = [{ id: tab, url: "https://preview.example/app" }];
+  endTurn(agent.pid);
+  await closedAs([tab]);
+  await settled();
+  showing = [];
+  setSystemTime(new Date(Date.now() + 30 * 60_000));
+  try {
+    const read = (await as("extract", { tab })) as { note?: string };
+    expect(read.note).toMatch(/; it is open again on https:\/\/preview\.example\/app, loaded fresh$/);
+    expect(opens.at(-1)?.[0]).toBe("https://preview.example/app");
+  } finally {
+    setSystemTime();
+    agent.kill();
+    await endTurn(agent.pid);
+    await closedAs([nextTab]);
+  }
+});
+
 // A fresh page has lost what earlier actions entered (a form in progress):
 // an action on it would act on what the agent never saw.
 test("an agent's action on its tab closed after its turn opens the page again but does not act", async () => {

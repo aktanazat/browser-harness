@@ -859,18 +859,30 @@ export class ReplSession {
     // its prints came back in this run's answer; once it ended, a rerun of
     // an approved send sent twice (AuditSafariHarness-13, -22). So this
     // code waits its turn: it does not run while that run does, and the
-    // first call after it ends answers what it did instead.
+    // first call after it ends answers what it did. A run that changed no
+    // page leaves nothing to check first, so this code runs after its
+    // report: on 11-28 two reads were dropped after a slow read.
+    // A run whose script ended with an action it never awaited still on its
+    // way is still running (review, 11-29).
     const before = this.#abandoned;
-    if (before?.late === undefined && before?.abandoned !== undefined) {
+    if (before?.abandoned !== undefined && (before.late === undefined || before.inflight > 0)) {
       const s = Math.round((Date.now() - before.abandoned) / 1000);
       return failed("", new HarnessError("unavailable", `the run before this one passed its time limit ${s} s ago and is still running; its calls are stopped as they come, and this code did not run: run it again once that run ends, or end the session (browser repl --close)`, { effect: "none", retryable: true, next: "wait, then run the code again, or end the session" }));
     }
+    let prior = "";
     if (before?.late !== undefined) {
       this.#abandoned = undefined;
       const { late } = before;
-      const did = before.acted ? "; it may have changed a page or sent something" : "";
-      return failed(await this.#flush(before.out), new HarnessError("stale_view", `the run before this one, which passed its time limit, has ended${late.error ? ` with an error: ${late.error}` : ""}${did}. Its output is above. This code did not run: check what that run did, then run this again if it is still needed`, { effect: "none", next: "read what the timed-out run did before running the code again" }));
+      const ended = `the run before this one, which passed its time limit, has ended${late.error ? ` with an error: ${late.error}` : ""}`;
+      const out = await this.#flush(before.out);
+      if (before.acted) return failed(out, new HarnessError("stale_view", `${ended}; it may have changed a page or sent something. Its output is above. This code did not run: check what that run did, then run this again if it is still needed`, { effect: "none", next: "read what the timed-out run did before running the code again" }));
+      prior = `${out === "" ? "" : `${out}\n`}(${ended}, having changed no page${out === "" ? "" : "; its output is above"}. This run's follows.)\n`;
     }
+    const result = await this.#runNow(code, timeoutMs);
+    return prior === "" ? result : { ...result, output: `${prior}${result.output}` };
+  }
+
+  async #runNow(code: string, timeoutMs: number): Promise<ReplResult> {
     this.#calls++;
     this.#idle = [];
     // A draft a site made in this run cannot be approved in it (kit.ts).

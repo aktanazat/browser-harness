@@ -433,17 +433,27 @@ let sweepAgain = false;
 type Closed = { why: string; at: number; url?: string; title?: string; agent?: number; to?: number; found?: true };
 const closedTabs = new Map<number, Closed>();
 const CLOSED_KEPT = 500;
+// The user may reopen a closed page from /agents for RECOVERY_MS, and only
+// for that long is its address on disk. Its agent's own call reopens it for
+// REOPEN_MS, from memory: until 11-29 that was five minutes too, and agents
+// that named a tab again a turn later, as to reload a preview after a
+// deploy, got "that tab is gone" (3 calls, 11-28).
 const RECOVERY_MS = 5 * 60_000;
+const REOPEN_MS = 2 * 60 * 60_000;
 let closedExpiry: Timer | undefined;
+// The closed tabs the file last written holds (save).
+const closedOnDisk = new Set<number>();
 
 export type RecentTab = { tab: number; title: string; url: string; closedAt: number; expiresAt: number };
 
+// Whether the file must be written again: a closed tab past REOPEN_MS went,
+// or one past RECOVERY_MS is still on disk.
 function pruneClosed(): boolean {
   let changed = false;
   for (const [tab, closed] of closedTabs) {
-    if (Date.now() - closed.at < RECOVERY_MS) continue;
-    closedTabs.delete(tab);
-    changed = true;
+    const age = Date.now() - closed.at;
+    if (age >= REOPEN_MS) closedTabs.delete(tab);
+    if (age >= REOPEN_MS || (age >= RECOVERY_MS && closedOnDisk.has(tab))) changed = true;
   }
   return changed;
 }
@@ -453,7 +463,7 @@ function scheduleClosedExpiry(): void {
   closedExpiry = undefined;
   if (closedTabs.size === 0) return;
   let next = Infinity;
-  for (const closed of closedTabs.values()) next = Math.min(next, closed.at + RECOVERY_MS);
+  for (const [tab, closed] of closedTabs) next = Math.min(next, closed.at + (closedOnDisk.has(tab) ? RECOVERY_MS : REOPEN_MS));
   closedExpiry = setTimeout(() => {
     pruneClosed();
     save();
@@ -465,7 +475,7 @@ export function recentlyClosedTabs(): RecentTab[] {
   if (pruneClosed()) save();
   return [...closedTabs].reverse().flatMap(([tab, closed]) => {
     const url = resumeAddress(closed.url);
-    return url && closed.to === undefined ? [{ tab, title: closed.title ?? "", url, closedAt: closed.at, expiresAt: closed.at + RECOVERY_MS }] : [];
+    return url && closed.to === undefined && Date.now() - closed.at < RECOVERY_MS ? [{ tab, title: closed.title ?? "", url, closedAt: closed.at, expiresAt: closed.at + RECOVERY_MS }] : [];
   }).sort((a, b) => b.closedAt - a.closedAt);
 }
 
@@ -476,7 +486,7 @@ export async function restoreClosedTab(tab: number): Promise<TabInfo> {
   if (pruneClosed()) save();
   const closed = closedTabs.get(tab);
   const url = resumeAddress(closed?.url);
-  if (!closed || !url) throw new Error("This page's five-minute recovery period has ended.");
+  if (!closed || !url || Date.now() - closed.at >= RECOVERY_MS) throw new Error("This page's five-minute recovery period has ended.");
   const restoring = reopening.get(tab);
   if (restoring?.by === "agent") throw new HarnessError("stale_view", "This page is already being reopened by its task.");
   if (restoring) return restoring.opened;
@@ -609,7 +619,10 @@ export function loadTabs(path: string): void {
     remember(Number(tab), typeof t.owner === "number" ? t.owner : undefined, t.used);
     if (state) Object.assign(harnessTabs.get(Number(tab))!, { ...t, done: t.done === true ? true : undefined, owner: t.owner ?? undefined, url: resumeAddress(t.url) });
   }
-  for (const [tab, closed] of Object.entries(state?.closed ?? {})) closedTabs.set(Number(tab), { ...closed, url: resumeAddress(closed.url) });
+  for (const [tab, closed] of Object.entries(state?.closed ?? {})) {
+    closedTabs.set(Number(tab), { ...closed, url: resumeAddress(closed.url) });
+    closedOnDisk.add(Number(tab));
+  }
   for (const [tab, keeper] of Object.entries(state?.keepers ?? {})) keptBy(Number(tab), keeper);
   save();
 }
@@ -1086,21 +1099,29 @@ function forget(tab: number) {
 
 function save() {
   pruneClosed();
-  scheduleClosedExpiry();
-  if (!tabsFile) return;
   try {
-    const tabs = Object.fromEntries([...harnessTabs].map(([tab, t]) => {
-      const url = resumeAddress(t.url);
-      return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }) }];
-    }));
-    const closed = Object.fromEntries([...closedTabs].map(([tab, t]) => [tab, { ...t, url: resumeAddress(t.url) }]));
-    const pending = `${tabsFile}.tmp`;
-    writeFileSync(pending, JSON.stringify({ version: 2, tabs, closed, keepers: Object.fromEntries(keepers) }), { mode: 0o600 });
-    renameSync(pending, tabsFile);
-    for (const t of harnessTabs.values()) written.set(t, t.used);
+    if (tabsFile) writeTabs(tabsFile);
   } catch (e) {
     console.error("[browser-harness] tab list not written:", e instanceof Error ? e.message : e);
   }
+  scheduleClosedExpiry();
+}
+
+function writeTabs(file: string) {
+  const tabs = Object.fromEntries([...harnessTabs].map(([tab, t]) => {
+    const url = resumeAddress(t.url);
+    return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }) }];
+  }));
+  // Past RECOVERY_MS a closed tab's address stays in memory only, for its
+  // agent's reopen: its durable record goes at five minutes, as before.
+  const durable = [...closedTabs].filter(([, t]) => Date.now() - t.at < RECOVERY_MS);
+  const closed = Object.fromEntries(durable.map(([tab, t]) => [tab, { ...t, url: resumeAddress(t.url) }]));
+  const pending = `${file}.tmp`;
+  writeFileSync(pending, JSON.stringify({ version: 2, tabs, closed, keepers: Object.fromEntries(keepers) }), { mode: 0o600 });
+  renameSync(pending, file);
+  closedOnDisk.clear();
+  for (const [tab] of durable) closedOnDisk.add(tab);
+  for (const t of harnessTabs.values()) written.set(t, t.used);
 }
 
 // ---------- tabs that change id, and popups (continuity.ts) ----------

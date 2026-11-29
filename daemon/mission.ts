@@ -655,8 +655,8 @@ const ALREADY = "the same action failed after it was sent and may already have h
 // which the harness cannot tell by itself; such a call holds nothing. On
 // 11-17 an eval that only read script bundles was refused this way.
 const READS_AGAIN: Record<string, string> = {
-  eval: "if its code only reads, send it again with read: true",
-  fetch: "if the request only reads, send it again with read: true",
+  eval: "if its code only reads, send it again with read: true (--read in the CLI)",
+  fetch: "if the request only reads, send it again with read: true (--read in the CLI)",
 };
 
 function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, origin?: string) {
