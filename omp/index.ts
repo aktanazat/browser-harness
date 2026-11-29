@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { takesMarks } from "../daemon/fresh.ts";
-import { connectionRefused, daemonBack, everyDaemon, type Missed } from "../daemon/rpc.ts";
+import { connectionRefused, daemonBack, everyDaemon, onDaemon, type Missed } from "../daemon/rpc.ts";
 import { setSessionTask } from "../daemon/session-task.ts";
 import { cancelLeftSheets } from "../daemon/sheets.ts";
 import { weeklySweep } from "../daemon/storage-sweep.ts";
@@ -184,7 +184,9 @@ type Command = string[];
 type Pipeline = { commands: Command[]; pipes: number[]; start: number; end: number; top: boolean };
 
 // The command's own name and the words after it, past assignments
-// (T=7 safari ...), keywords (do safari ...), and timeout's duration.
+// (T=7 safari ...), keywords (do safari ...), and timeout's duration. A
+// browser choice before the command (cli/choose.ts) is not its words:
+// `browser --browser safari open …` is judged as `browser open …`.
 function ownWords(words: Command): Command {
   let i = 0;
   while (i < words.length) {
@@ -196,7 +198,11 @@ function ownWords(words: Command): Command {
       i++;
     } else break;
   }
-  return words.slice(i);
+  const own = words.slice(i);
+  if (own[0] !== "browser" && own[0] !== "safari") return own;
+  if (/^--browser=(?:safari|ladybird)$/.test(own[1] ?? "")) return [own[0], ...own.slice(2)];
+  if (own[1] === "--browser" && /^(?:safari|ladybird)$/.test(own[2] ?? "")) return [own[0], ...own.slice(3)];
+  return own;
 }
 
 // The pipelines of a shell command, each a list of commands' words, in the
@@ -362,10 +368,6 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
         own = ownWords(own.slice(1));
       } else if (own[0] === "done") depth = Math.max(0, depth - 1);
       const name = own[0] ?? "";
-      // The browser choice may come before the command (cli/choose.ts):
-      // `browser --browser safari open …` is judged as `browser open …`.
-      if ((name === "browser" || name === "safari") && /^--browser=(?:safari|ladybird)$/.test(own[1] ?? "")) own = [name, ...own.slice(2)];
-      else if ((name === "browser" || name === "safari") && own[1] === "--browser" && /^(?:safari|ladybird)$/.test(own[2] ?? "")) own = [name, ...own.slice(3)];
       if (ran !== undefined && name === "jq") {
         ran = undefined;
         continue;
@@ -429,7 +431,8 @@ async function release(pi: ExtensionApi, task?: string): Promise<void> {
     const timedOut = e instanceof Error && e.name === "TimeoutError";
     pi.logger?.warn(`browser-harness turn end: ${timedOut ? `no answer within ${RELEASE_MS / 1000} s; its pages close when unused for 2 minutes or when this process exits` : e instanceof Error ? e.message : String(e)}`);
   };
-  const answered = await Promise.all(everyDaemon().map(async (base) => {
+  const bases = everyDaemon();
+  const answered = await Promise.all(bases.map(async (base) => {
     try {
       let answer = await releaseOnce(base, admission);
       if (typeof answer === "string" && await daemonBack(base, answer)) answer = await releaseOnce(base, admission);
@@ -442,11 +445,15 @@ async function release(pi: ExtensionApi, task?: string): Promise<void> {
       return false;
     }
   }));
-  if (!answered.includes(true)) return;
-  try {
-    await cancelLeftSheets();
-  } catch (e: unknown) {
-    warn(e);
+  // Each daemon that released pages is asked for the print sheets they
+  // left (sheets.ts), not only the default browser's (review, 11-29).
+  for (const [i, base] of bases.entries()) {
+    if (!answered[i]) continue;
+    try {
+      await onDaemon(base, cancelLeftSheets);
+    } catch (e: unknown) {
+      warn(e);
+    }
   }
 }
 

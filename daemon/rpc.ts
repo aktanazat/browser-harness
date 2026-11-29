@@ -24,9 +24,15 @@ import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
 import { DAEMONS, MODE } from "./front.ts";
 
-// The daemon of the browser this process drives (front.ts MODE).
+// The daemon of the browser this process drives (front.ts MODE), unless the
+// call is made inside onDaemon: a turn end looks for print sheets left in
+// each daemon it released pages in (omp/index.ts), not only the default's.
+const pinned = new AsyncLocalStorage<string>();
+export function onDaemon<T>(base: string, fn: () => T): T {
+  return pinned.run(base, fn);
+}
 export function daemonHttp(): string {
-  return process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${DAEMONS[MODE].http}`;
+  return pinned.getStore() ?? process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${DAEMONS[MODE].http}`;
 }
 
 // Every daemon an agent's pages may be in: each browser's this Mac runs

@@ -382,9 +382,11 @@ split() {
 # rebridge LABEL: a Ladybird bridge job dials Ladybird's daemon. One that
 # dialed another port (the one daemon before 11-29) gets the label of that
 # port, and the helper Ladybird Harness runs as it starts, whose path its
-# Info.plist names, starts the new label.
+# Info.plist names, starts the new label. Sets BRIDGE to the job's label,
+# and BRIDGE_MOVED when the job was loaded again, which stops its bridge.
 rebridge() {
   local old="$1" new helper
+  BRIDGE="$old" BRIDGE_MOVED=""
   [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$JOBS/$old.plist")" != "$LADYBIRD_WS" ] || return 0
   new="dev.aktan.browser-harness.ladybird-bridge-$LADYBIRD_WS"
   /usr/libexec/PlistBuddy -c "Set :ProgramArguments:5 $LADYBIRD_WS" -c "Set :Label $new" "$JOBS/$old.plist"
@@ -394,10 +396,7 @@ rebridge() {
     [ ! -f "$helper" ] || sed -i '' "s#/$old\$#/$new#" "$helper"
   done
   launchctl bootstrap "gui/$(id -u)" "$JOBS/$new.plist"
-  if browser_running ladybird; then
-    launchctl kickstart -k "gui/$(id -u)/$new"
-    bridges+=("$new")
-  fi
+  BRIDGE="$new" BRIDGE_MOVED=1
   echo "ladybird: the bridge ($new) dials the Ladybird daemon on $LADYBIRD_WS now"
 }
 
@@ -542,6 +541,9 @@ if [ -n "$found" ]; then
   [ -z "$left" ] || { echo "still registered, so Safari turns the extension off when it next starts:" >&2; sed 's/^/  /' <<<"$left" >&2; }
 fi
 
+# The one daemon's state splits before the switch (split), so the release
+# that starts goes live on its own ports, and its snapshot is the moved state.
+split
 while read -r m label base log <&3; do checkpoints+="$base $(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"$'\n'; done 3< <(daemons)
 point "$sha"
 echo "current: release $sha"
@@ -605,7 +607,6 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
-split
 while read -r m label base log <&3; do
   ran="$(job "$label")"
   if [ "$ran" != "$CURRENT/daemon/main.ts" ]; then
@@ -622,15 +623,33 @@ while read -r m label base log <&3; do
 done 3< <(daemons)
 rm -f "$DATA/deploying"
 
-# The bridges started again: by rebridge, the extension step or the loop
-# after it, each once.
+# Each Ladybird bridge job dials Ladybird's daemon (rebridge) and runs
+# current's ladybird/bridge.ts, never the release ladybird/install-app.sh ran
+# from: a job naming a release kept running that release after every deploy
+# (11-28: b9564d6 still ran after 106e311 went live). Every job is rewritten
+# first; a job loaded again has its bridge stopped (it has no RunAtLoad), so
+# each bridge that must start again (rewritten, its code or the extension's
+# files changed, or its daemon has no extension connected) starts once,
+# below, after Safari's extension step.
+LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
+ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
 bridges=()
 for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
   [ -f "$plist" ] || continue
   rebridge "$(basename "$plist" .plist)"
+  label="$BRIDGE" plist="$JOBS/$BRIDGE.plist" moved="$BRIDGE_MOVED"
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")" != "$CURRENT/ladybird/bridge.ts" ]; then
+    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $CURRENT/ladybird/bridge.ts" "$plist"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist"
+    moved=1
+  fi
+  changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/ladybird" "$REL/ladybird" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
+  # A bridge whose daemon has no extension connected starts again too, which
+  # until 11-29 only an extension reinstall did on the side.
+  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$ladybird_was" ] || echo 1)"
+  if [ -n "$moved" ] || [ -n "$changed" ] || [ -n "$disconnected" ]; then bridges+=("$label"); fi
 done
-LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
-ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
 
 if [ -n "$app" ]; then
   was="$(health .extension.connectedAt "$SAFARI_BASE")"
@@ -643,17 +662,8 @@ if [ -n "$app" ]; then
   lsregister -f "$APP"
   pluginkit -a "$APPEX"
   echo "$key" >"$DATA/installed-extension"
-  # The extension reconnects: Safari reloads it, and each Ladybird bridge,
-  # which loaded the extension's files as it started, starts again.
-  if browser_running ladybird; then
-    for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
-      [ -f "$plist" ] || continue
-      label="$(basename "$plist" .plist)"
-      printf '%s\n' "${bridges[@]:-}" | grep -qxF "$label" && continue
-      launchctl kickstart -k "gui/$(id -u)/$label"
-      bridges+=("$label")
-    done
-  fi
+  # The extension reconnects: Safari reloads it. Ladybird's bridges load
+  # the release's extension files, and start again below.
   if browser_running safari; then
     now=""
     for i in $(seq 1 60); do
@@ -669,31 +679,14 @@ else
   echo "extension: unchanged"
 fi
 
-# The bridge runs current's ladybird/bridge.ts, never the release ladybird/install-app.sh ran from: a job naming a
-# release kept running that release after every deploy (11-28: b9564d6 still ran after 106e311 went live). It starts
-# again when it was pointed elsewhere or its code changed, unless a step above just started it.
-for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
-  [ -f "$plist" ] || continue
-  label="$(basename "$plist" .plist)"
-  ran="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")"
-  moved=""
-  if [ "$ran" != "$CURRENT/ladybird/bridge.ts" ]; then
-    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $CURRENT/ladybird/bridge.ts" "$plist"
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
-    moved=1
-  fi
-  changed="$([ -z "$before" ] || diff -rq "$DATA/$before/ladybird" "$REL/ladybird" >/dev/null 2>&1 || echo 1)"
-  # A bridge whose daemon has no extension connected starts again too, which
-  # until 11-29 only an extension reinstall did on the side.
-  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$(health .extension.connectedAt "$LADYBIRD_BASE")" ] || echo 1)"
-  started="$(printf '%s\n' "${bridges[@]:-}" | grep -qxF "$label" && echo 1 || true)"
-  if { [ -n "$moved" ] || [ -n "$changed" ] || [ -n "$disconnected" ]; } && [ -z "$started" ] && browser_running ladybird; then
+if browser_running ladybird; then
+  for label in ${bridges[@]+"${bridges[@]}"}; do
     launchctl kickstart -k "gui/$(id -u)/$label"
-    bridges+=("$label")
     echo "ladybird: the bridge ($label) runs this release now"
-  fi
-done
+  done
+else
+  bridges=()
+fi
 if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
   now=""
   for i in $(seq 1 60); do
