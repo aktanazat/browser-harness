@@ -1551,6 +1551,11 @@ async function screenshotInWindow(tabId, windowId, opts) {
   const shots = [];
   const cropFrames = [];
   try {
+    // The tab comes to the front of its window before anything is measured:
+    // Safari lays a background tab out at another height until it shows it
+    // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
+    // background tab failed as a page that changed size.
+    if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
     if (opts.ref) {
@@ -1562,7 +1567,6 @@ async function screenshotInWindow(tabId, windowId, opts) {
     box = opts.ref ? await relayOp(tabId, "locate", [opts.ref], 10000).then((r) => { if (r && r.error) throw new Error(r.error); return r.value; }) : null;
     page = opts.fullPage && !box ? initial : null;
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
-    if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
     const settle = async () => {
       await toTab(tabId, "painted", [], 3000).catch(() => {});
       if (opts.live) return;
@@ -1593,23 +1597,13 @@ async function screenshotInWindow(tabId, windowId, opts) {
     };
     if (!page) await grab();
     else {
-      let viewport = page.source?.viewport;
+      const viewport = page.source?.viewport;
       if (!viewport || !Number.isFinite(viewport.height) || viewport.height <= 0 || !Number.isFinite(page.page?.height)) throw screenshotPrivacyError("the page size could not be inspected");
       let covered = 0;
-      let stride = viewport.height - Math.min(4, Math.floor(viewport.height / 4));
+      const stride = viewport.height - Math.min(4, Math.floor(viewport.height / 4));
       for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y += stride) {
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
         const shot = await grab();
-        // The page is as its first capture saw it, its tab in front: Safari
-        // lays a background tab out at another height until it shows it
-        // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
-        // background tab failed as a page that changed size.
-        if (shots.length === 1) {
-          page = shot.state;
-          viewport = page.source?.viewport;
-          if (!viewport || !Number.isFinite(viewport.height) || viewport.height <= 0 || !Number.isFinite(page.page?.height)) throw screenshotPrivacyError("the page size could not be inspected");
-          stride = viewport.height - Math.min(4, Math.floor(viewport.height / 4));
-        }
         const actualY = shot.state.page?.y;
         if (!Number.isFinite(actualY) || actualY < 0 || actualY > covered + 2 ||
             shot.state.source.url !== page.source.url || shot.state.source.viewport.width !== viewport.width || shot.state.source.viewport.height !== viewport.height ||

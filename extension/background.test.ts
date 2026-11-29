@@ -2673,17 +2673,25 @@ test("full-page capture returns no image when the document changes height", asyn
 
 // 11-29: Safari lays a background tab out at another height until it shows
 // it (1358 px hidden, 1320 px shown), and every full shot of a background
-// tab failed as a page that changed size.
-test("a full-page capture of a background tab measures the page once its tab is in front", async () => {
+// tab failed as a page that changed size. A crop or annotation measured
+// there would miss the same way.
+function hiddenLayout(active: () => number | undefined, tab: Tab) {
+  const does = tab.doc.does;
+  tab.doc.does = (op, msg) => {
+    const answer = does(op, msg);
+    if (active() === tab.id) return answer;
+    if (op === "capturePrivacy" && answer?.source) return { ...answer, source: { ...answer.source, viewport: { width: 8, height: 7, devicePixelRatio: 1 } }, page: { ...answer.page, height: 11 } };
+    if (op === "locate") return { x: 1, y: 6, width: 4, height: 1, innerWidth: 8, innerHeight: 7 };
+    return answer;
+  };
+}
+
+test("a full-page capture of a background tab measures the page with its tab in front", async () => {
   const b = await start();
   const tab = b.open("https://example.com/private");
   const front = b.open("https://example.com/front");
   const page = shotPage(tab);
-  const does = tab.doc.does;
-  tab.doc.does = (op, msg) => {
-    const answer = does(op, msg);
-    return op === "capturePrivacy" && msg.args?.[1] === "start" ? { ...answer, source: { ...answer.source, viewport: { width: 8, height: 7, devicePixelRatio: 1 } }, page: { ...answer.page, height: 11 } } : answer;
-  };
+  hiddenLayout(() => b.active(), tab);
   b.focus(front);
   b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (_x, y) => page.y + y + 10))}`);
   const answer = await b.request("shot", [tab.id, { fullPage: true }]);
@@ -2691,6 +2699,36 @@ test("a full-page capture of a background tab measures the page once its tab is 
   const image = readRaster((answer.value as ShotResult).data);
   expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   expect(b.active()).toBe(front.id);
+});
+
+test("a crop of a background tab locates its target with its tab in front", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/private");
+  const front = b.open("https://example.com/front");
+  shotPage(tab);
+  hiddenLayout(() => b.active(), tab);
+  b.focus(front);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`);
+  const answer = await b.request("shot", [tab.id, { ref: "#part" }]);
+  expect(answer.error).toBeUndefined();
+  expect((answer.value as ShotResult).source.crop).toEqual({ x: 1, y: 1, width: 4, height: 3 });
+});
+
+// Review, 11-29: a page that changes its address as its tab comes to the
+// front (history.pushState) is no longer the page asked for.
+test("a full-page capture of a background tab whose address changes as it comes to the front returns no image", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/private");
+  const front = b.open("https://example.com/front");
+  shotPage(tab);
+  const does = tab.doc.does;
+  tab.doc.does = (op, msg) => {
+    const answer = does(op, msg);
+    return op === "capturePrivacy" && msg.args?.[1] === "prepare" ? { ...answer, source: { ...answer.source, url: "https://example.com/private#/other" } } : answer;
+  };
+  b.focus(front);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`);
+  expect(await b.request("shot", [tab.id, { fullPage: true }])).toEqual({ error: "the page changed size or left a gap during full-page capture" });
 });
 
 test("a crop reports retained CSS coordinates and raster dimensions at the captured pixel scale", async () => {
