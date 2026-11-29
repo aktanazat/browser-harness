@@ -503,6 +503,7 @@ else
 fi
 rm -f "$DATA/deploying"
 
+bridges=()
 if [ -n "$app" ]; then
   was="$(health .extension.connectedAt)"
   tmp="$(mktemp -d /private/var/tmp/sh-app.XXXXXX)"
@@ -539,6 +540,28 @@ if [ -n "$app" ]; then
 else
   echo "extension: unchanged"
 fi
+
+# The bridge runs current's ladybird/bridge.ts, never the release ladybird/install-app.sh ran from: a job naming a
+# release kept running that release after every deploy (11-28: b9564d6 still ran after 106e311 went live). It starts
+# again when it was pointed elsewhere or its code changed, unless the extension step just started it.
+for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
+  [ -f "$plist" ] || continue
+  label="$(basename "$plist" .plist)"
+  ran="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")"
+  moved=""
+  if [ "$ran" != "$CURRENT/ladybird/bridge.ts" ]; then
+    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $CURRENT/ladybird/bridge.ts" "$plist"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist"
+    moved=1
+  fi
+  changed="$([ -z "$before" ] || diff -rq "$DATA/$before/ladybird" "$REL/ladybird" >/dev/null 2>&1 || echo 1)"
+  started="$(printf '%s\n' "${bridges[@]:-}" | grep -qxF "$label" && echo 1 || true)"
+  if { [ -n "$moved" ] || [ -n "$changed" ]; } && [ -z "$started" ] && pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; then
+    launchctl kickstart -k "gui/$(id -u)/$label"
+    echo "ladybird: the bridge ($label) runs this release now"
+  fi
+done
 
 # The live release sat off master for a day on 10-23, and work started from
 # master lacked its fixes (HD-1). Its .upstream says how far ahead of
