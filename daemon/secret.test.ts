@@ -208,10 +208,9 @@ test.each(SECRET_TOOLS)("%s with secret env through MCP types nothing, though th
   expect(fields).toEqual([]);
 });
 
-test("a text an agent types as a secret itself, or a password filled from Bitwarden, is cut from what its tab answers after", async () => {
+test("a text an agent types as a secret itself is cut from what its tab answers after", async () => {
   await callTool("type", { tab: 6004, ref: "1", text: CODE, secret: true });
-  await callTool("login_fill", { tab: 6005, site: "my.example", password: CODE });
-  expect([await callTool("net", { tab: 6004 }), await callTool("net", { tab: 6005 })]).toEqual([CUT_NET, CUT_NET]);
+  expect(await callTool("net", { tab: 6004 })).toEqual(CUT_NET);
 });
 
 test.each([

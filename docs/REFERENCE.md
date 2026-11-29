@@ -255,7 +255,7 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   tab id can reopen the page fresh under a new id; concurrent calls open
   it once. The answer carries a `note` and `replaced: {from, to}`. Old
   refs cannot be reused: a click or typing does not run until you take a
-  fresh snapshot. `goto`, `scroll`, reads, and an `eval` of a saved reader
+  fresh snapshot. `goto`, reads, and an `eval` of a saved reader
   run on the fresh page; another `eval` fails once, and the same call then
   runs there.
   After expiry, the old id cannot recover it.
@@ -625,7 +625,7 @@ minutes, and Google then showed its human check.
   15 (a day in a date picker). Use a snapshot ref when several elements
   share a label.
 - Each action has its own section: `click`, `type`, `press`, `refill`,
-  `select`, `hover`, `upload`, `scroll`, `history`, `dialog`, `real_input`
+  `select`, `hover`, `upload`, `history`, `dialog`, `real_input`
   (`browser guide click`).
 - `type` and `select` on a label's ref, or its text (`getByLabel` in the
   REPL), act on the field it labels: the one it holds or names with `for`,
@@ -727,8 +727,8 @@ minutes, and Google then showed its human check.
   or Touch ID request is his to press in a `handoff`; anything else
   `activate`, then `real_input`.
 - One acting call runs on a tab at a time: `click`, `type`, `press`,
-  `select`, `hover`, `goto`, `history`, `upload`, `eval`, `scroll`, `refill`,
-  `login_fill`, `card_fill`, `autofill`, and `dialog` or `passwords` when they act.
+  `select`, `hover`, `goto`, `history`, `upload`, `eval`, `refill`,
+  `card_fill`, and `dialog` or `passwords` when they act.
   Another acting call on that tab waits its turn, up to 10 s, then fails
   with "tab N is busy with click from omp pid P for S s". Reads, `wait`,
   and `handoff` never wait, and a `run`'s steps take the tab one at a
@@ -759,7 +759,7 @@ named for a code (code, verification, OTP, PIN, CVC; not a ZIP, postal,
 promo, gift, or country code) once it holds digits, and its name loses its
 value.
 A secret the harness types into a tab (`{{code}}`, `type`'s
-`secret: true`, a `passwords` fill, code, change, or card-fill, a Bitwarden password)
+`secret: true`, a `passwords` fill, code, change, or card-fill)
 is cut to `...` from everything that tab answers after, errors too, however
 the page shows it again: snapshots and their changes, `extract`,
 `element`, `data`, `wait`, `eval` (`page: true` too), `net`, `console`,
@@ -2349,23 +2349,6 @@ application shares the site, and one's answers never go into another's.
   time makes macOS ask the user to let the harness open those files; the
   upload can wait until he answers on the Mac.
 
-## scroll
-
-- `scroll {tab, ref}` brings that element to the middle of the view, past
-  each box and frame it sits in (a form in a frame inside a dialog).
-- `scroll` is rarely needed: snapshots include off-screen elements, and
-  clicks scroll to their target. It scrolls the window; on a page whose
-  window does not move (an app that scrolls a pane of its own, a Flutter
-  page drawn on a canvas) it scrolls the box under the middle of the
-  window, or else gives the page there a wheel, as a mouse would. `moved`
-  says which (`window`, `box`, or `wheel`), with `scrollY` and `maxY` of
-  what scrolled. A scroll that moves nothing fails and says where the
-  window is.
-- `to: "top"` or `"bottom"` (CLI `browser scroll --tab N --to bottom`)
-  scrolls to that end of the page, for a list that loads more as it
-  scrolls; it answers `{ok, moved, scrollY, maxY}`, or `already: true` when
-  the page was there. `dy` scrolls by that many pixels.
-
 ## history
 
 - `history` with `do: "back"`, `"forward"`, or `"reload"` (CLI `browser back`,
@@ -2977,17 +2960,10 @@ Touch ID, no Face ID, no window, at the Mac or away from it (his order,
 
 ## fill
 
-- Bitwarden: `browser fill login --bitwarden --tab N` (the `bitwarden` tool,
-  through `browser call` or the REPL) fills the vault's login for the tab's
-  site through the `bw` CLI. The user unlocks the vault in his terminal
-  first (`bw login`, then `export BW_SESSION=$(bw unlock --raw)`); until then
-  it says the vault is locked. Like Apple Passwords, it reports which fields
-  it filled, never the password, and `navigated` when the form submitted
-  itself.
-- Addresses: `browser fill address --tab N` fills a checkout or signup form's
-  empty name, address, email, and phone fields from the user's own card in
-  Contacts (`--label work` picks another address on the card). It never
-  touches card-number fields and never submits.
+- `browser fill login [--user name] --tab N` fills the tab's site's saved
+  Apple Passwords login, as `passwords {do: "fill"}` does: it reports which
+  fields it filled, never the password, and `navigated` when the form
+  submitted itself.
 
 ## learn
 

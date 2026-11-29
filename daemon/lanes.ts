@@ -34,10 +34,7 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
     const method = String(a.method ?? "GET").toUpperCase();
     return a.body !== undefined || (method !== "GET" && method !== "HEAD");
   },
-  scroll: always,
-  login_fill: always,
   card_fill: always,
-  autofill: always,
   refill: always,
   passwords: (a) => a.do === "fill" || a.do === "code" || a.do === "change" || a.do === "change-type",
   dialog: (a) => a.do === "accept" || a.do === "dismiss",

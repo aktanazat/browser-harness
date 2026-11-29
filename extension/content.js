@@ -3238,36 +3238,7 @@
     return { ok: true, filled: ["code"] };
   }
 
-  // ---------- address fill ----------
-
-  // What an address field wants: the last word of its autocomplete ("section-a
-  // shipping postal-code"), else what its name, id, label, or placeholder
-  // says. Card fields (cc-*, "card number", CVC, expiry) are never matched.
-  const ADDRESS_HINTS = [
-    ["postal-code", /zip|postal|post.?code/i],
-    ["address-line2", /address.?(line)?.?2|apt|apartment|suite|\bunit\b/i],
-    ["address-level2", /city|town|locality/i],
-    ["address-level1", /state|province|region|county/i],
-    ["country", /country/i],
-    ["address-line1", /address|street/i],
-    ["given-name", /first.?name|given.?name|fname/i],
-    ["family-name", /last.?name|surname|family.?name|lname/i],
-    ["organization", /company|organi[sz]ation/i],
-    ["email", /e.?mail/i],
-    ["tel", /phone|\btel\b|mobile/i],
-    ["name", /full.?name|^name$|your.?name/i],
-  ];
-  const CARD_FIELD = /\bcc-|card|cvv|cvc|csc|expir|security.?code/i;
-
-  function addressToken(el) {
-    const auto = (el.getAttribute("autocomplete") ?? "").trim().toLowerCase().split(/\s+/).pop() ?? "";
-    if (auto.startsWith("cc-")) return "card";
-    if (auto && auto !== "on" && auto !== "off") return auto;
-    const label = fieldWords(el);
-    if (CARD_FIELD.test(label)) return "card";
-    return ADDRESS_HINTS.find(([, re]) => re.test(label))?.[0] ?? null;
-  }
-
+  // A select's option whose value or text is one of wanted.
   function chooseOption(select, wanted) {
     const norm = (s) => String(s ?? "").trim().toLowerCase();
     for (const want of wanted.filter(Boolean).map(norm)) {
@@ -3275,39 +3246,6 @@
       if (opt) return opt;
     }
     return null;
-  }
-
-  // Fills the page's empty address fields from values keyed by autocomplete
-  // token, and chooses select options that match. The reply names the
-  // fields, never what went in them.
-  async function fillAddress(values, root) {
-    const scope = root ? deepQuery(root) : document;
-    if (!scope) return missing(root);
-    const filled = [];
-    const kept = [];
-    let cards = 0;
-    for (const el of deepQueryAll("input, select, textarea", scope)) {
-      if (el.disabled || el.readOnly || !shown(el) || secretField(el) || /^(hidden|submit|button|checkbox|radio|file|image|reset)$/.test(el.type)) continue;
-      const token = addressToken(el);
-      if (token === "card") { cards++; continue; }
-      if (!token) continue;
-      if (el.tagName === "SELECT") {
-        const opt = chooseOption(el, [values[token], token === "country" ? values["country-name"] : undefined]);
-        if (!opt) continue;
-        el.value = opt.value;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        filled.push(token);
-        continue;
-      }
-      const value = token === "country" && !el.getAttribute("autocomplete") ? values["country-name"] : values[token];
-      if (!value) continue;
-      if (el.value) { kept.push(token); continue; }
-      if (!(await focusField(el))) return untaken(`the ${token} field`);
-      setValue(el, value, value);
-      filled.push(token);
-    }
-    return { filled, kept, cardFieldsLeftAlone: cards };
   }
 
   // ---------- form drafts ----------
@@ -3768,36 +3706,6 @@
     }
     // Enter outside a form usually runs the page's own search or send.
     return key === "Enter" ? { ok: true, key, ...flags, expect: "script" } : { ok: true, key, ...flags };
-  }
-
-  // A page that scrolls a box of its own (an app's pane) or draws on a
-  // canvas (Flutter) never moves the window: four scrolls of GEICO's
-  // policy pages each answered ok and moved nothing (09-29). The window
-  // scrolls when it can, else the box under the middle of the window that
-  // scrolls that way, else the element there gets a wheel, as a mouse over
-  // it would give, which a page that scrolls itself takes (cancels). The
-  // answer says which moved; a scroll that moved nothing is an error.
-  function scrollBy(dx, dy) {
-    const x = window.scrollX;
-    const y = window.scrollY;
-    const maxY = () => Math.round(document.documentElement.scrollHeight - innerHeight);
-    window.scrollBy({ left: dx, top: dy, behavior: "instant" });
-    if (window.scrollX !== x || window.scrollY !== y) return { ok: true, moved: "window", scrollY: Math.round(window.scrollY), maxY: maxY() };
-    const cx = innerWidth / 2;
-    const cy = innerHeight / 2;
-    const at = deepPoint(cx, cy);
-    const scrolls = (overflow) => /^(auto|scroll|overlay)$/.test(overflow);
-    for (let box = at; box; box = box.parentElement ?? box.getRootNode().host) {
-      const style = getComputedStyle(box);
-      if (!(dy && scrolls(style.overflowY)) && !(dx && scrolls(style.overflowX))) continue;
-      const left = box.scrollLeft;
-      const top = box.scrollTop;
-      box.scrollBy({ left: dx, top: dy, behavior: "instant" });
-      if (box.scrollLeft !== left || box.scrollTop !== top) return { ok: true, moved: "box", scrollY: Math.round(box.scrollTop), maxY: box.scrollHeight - box.clientHeight };
-    }
-    const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, deltaX: dx, deltaY: dy, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
-    if (at && !at.dispatchEvent(wheel)) return { ok: true, moved: "wheel" };
-    return { error: `nothing moved: the window is at scrollY ${Math.round(y)} of ${maxY()}, no box under its middle scrolls that way, and the page there does not take a wheel` };
   }
 
   // innerText, minus the words no one sees: boxes of at most one pixel,
@@ -6168,7 +6076,6 @@
     nativeProbe,
     type: (ref, text, opts) => typeText(ref, text, opts),
     press: (ref, spec, opts) => afterward(() => withOutcome(() => pressKey(ref, spec)), opts),
-    scroll: (dx, dy) => scrollBy(dx || 0, dy || 0),
     extract: (opts) => memoryRead(extract, opts),
     harvest: harvestList,
     gatherStop: () => {
@@ -6313,7 +6220,6 @@
     fillLogin,
     fillCode,
     fillNewPassword,
-    fillAddress,
     formDraft,
     refill,
     fillCard,

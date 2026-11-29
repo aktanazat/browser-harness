@@ -32,14 +32,6 @@ const PDF = Buffer.from("%PDF-1.4 the report");
 const went = (to: { url: string; title: string }) => () => ({ value: { ok: true, navigated: to } });
 const served = (type: string, body: Buffer) => ({ value: { name: "", type, size: body.length, disposition: null, url: REPORT, data: body.toString("base64") } });
 
-test.each([
-  ["a username and password", { username: "ann", password: "pw" }, ["username", "password"]],
-  ["a password alone", { username: null, password: "pw" }, ["password"]],
-])("login_fill of %s into a form that submits itself reports the fields sent and where the page went", async (_, login, filled) => {
-  page = { fillLogin: went(ACCOUNT) };
-  expect(await callTool("login_fill", { tab: 7, site: "shop.example", ...login })).toEqual({ filled, navigated: ACCOUNT });
-});
-
 test("download of a ref whose click took the page to a file Safari shows saves that file", async () => {
   page = { download: went({ url: REPORT, title: "report.pdf" }) };
   extension = { fetchFile: ([url]) => (url === REPORT ? served("application/pdf", PDF) : { error: "download failed: HTTP 404" }) };
