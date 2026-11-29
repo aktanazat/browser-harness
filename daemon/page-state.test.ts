@@ -76,6 +76,11 @@ const fixtures: { name: string; facts: PageFacts; kind: PageKind }[] = [
     kind: "error",
   },
   {
+    name: "the Financial Times' not-found page as extract read it on 11-29: help prose and a support block under the heading",
+    facts: { url: "https://www.ft.com/content/does-not-exist-00000000", title: "Not found | Financial Times", text: "Not found\n\nThe page you are trying to access does not exist. This might be because you have entered the web address incorrectly or the page has moved.\n\nFor help please visit help.ft.com. We apologise for any inconvenience.\n\nThe following information can help our support team to resolve this issue.\n\nError code\nEI000 / 404\nRequest ID\na62522815de825c3" },
+    kind: "error",
+  },
+  {
     name: "Safari's failed-open page without readable body text",
     facts: { url: "https://offline.example/", title: "Failed to open page" },
     kind: "error",

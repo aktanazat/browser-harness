@@ -41,6 +41,8 @@ const RULES: Rule[] = [
   // DataDome's frame says t=bv when it has banned the address, t=fe when it asks for a slider.
   { kind: "datadome", where: "block", frames: /^https:\/\/([\w-]+\.)*captcha-delivery\.com\/captcha\/\?([^#]*&)?t=bv(&|#|$)/ },
   { kind: "imperva", where: "block", text: /\bthis request was blocked by our security service\b/i },
+  // Reddit's own block (11-29: r/bun/top.json in Safari read as content).
+  { kind: "reddit", where: "block", text: /\byou.ve been blocked by network security\b/i },
   // Walls: the site shows only the check until it is passed.
   {
     kind: "cloudflare",
