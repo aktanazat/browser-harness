@@ -11,7 +11,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - More than three pages of one kind: one `map` call (up to 20 addresses), never a loop of `goto` or a bash loop of `map` or `eval`.
 - Wait on the page, never the clock: `wait {text}` (words only the next page shows), `{selector}` or `{changed: true}`; re-call for long waits (110 s each).
 - From bash, a `map` or `repl` that may pass 25 s runs `async: true`; never poll it or loop on `status`, `doctor`, `guide`.
-- Read the whole output. Narrow with `query` or `root`, never `| head`, `| grep`, `sed`, or `>/dev/null`, which hide a failed call.
+- Read the whole output. Narrow with `query` or `root`. The shell guard removes simple display-only filters like `| head` so the full browser result and exit status reach you. It refuses filters the script uses if they could hide a failed call.
 - A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.
 - Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.
 - A ref is the bare number: `browser click 15 --tab N` (zsh globs `[15]`).

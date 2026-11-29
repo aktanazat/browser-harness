@@ -61,10 +61,10 @@ export default function safariTurnEnd(pi: ExtensionApi) {
       const reason = session === undefined ? undefined : unanswered(session);
       return reason === undefined ? undefined : { block: true, reason };
     }
-    const refused = event.toolName === "bash" && typeof event.input.command === "string" ? shellMisuse(event.input.command) : undefined;
-    if (refused !== undefined) return { block: true, reason: refused };
+    const shell = event.toolName === "bash" ? guardShell(event.input) : undefined;
+    if (shell && "block" in shell) return shell;
     const task = taskOf(ctx);
-    if (task === undefined) return;
+    if (task === undefined) return shell;
     if (event.toolName.startsWith("mcp__browser_")) {
       // Nested write xd:// dispatches emit this same canonical tool event.
       // omp's eval bridge names its calls js-<tool>-<uuid>, and their answers
@@ -87,6 +87,7 @@ export default function safariTurnEnd(pi: ExtensionApi) {
         pi.logger?.warn(`browser-harness: shell commands go without their task: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    return shell;
   });
   pi.on("agent_end", (event, ctx) => {
     if (event.willContinue || (ctx.mode === "print" && ctx.agent?.kind !== "sub")) return;
@@ -175,11 +176,12 @@ const PIPE_HINTS: Record<string, string> = {
 };
 // A quoted word's text: the shell's words inside quotes are not commands.
 const QUOTED = "\u0000";
-const CARD_PIPE = "\"Read the whole output. Narrow with `query` or `root`, never `| head`, `| grep`, `sed`, or `>/dev/null`, which hide a failed call.\"";
+const CARD_PIPE = "\"Read the whole output. Narrow with `query` or `root`. The shell guard removes simple display-only filters like `| head` so the full browser result and exit status reach you. It refuses filters the script uses if they could hide a failed call.\"";
 const CARD_QUIET = "\"A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.\"";
 const CARD_LOOP = "\"More than three pages of one kind: one `map` call (up to 20 addresses), ... never a loop of `goto` or a bash loop of `map` or `eval`.\" and \"Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.\"";
 
 type Command = string[];
+type Pipeline = { commands: Command[]; pipes: number[]; start: number; end: number; top: boolean };
 
 // The command's own name and the words after it, past assignments
 // (T=7 safari ...), keywords (do safari ...), and timeout's duration.
@@ -202,19 +204,25 @@ function ownWords(words: Command): Command {
 // command's are pipelines of their own. A here-document's lines are its
 // command's input, not commands: a repl script's `for` and `|` are not the
 // shell's.
-function pipelinesOf(command: string): Command[][] {
+function pipelinesOf(command: string): Pipeline[] {
   const lines = command.split("\n");
   const kept: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     kept.push(lines[i]);
     const ends = [...lines[i].matchAll(/(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/g)].map((m) => m[2]);
-    for (const end of ends) while (i + 1 < lines.length && lines[++i].replace(/^\t+/, "") !== end);
+    for (const end of ends) while (i + 1 < lines.length) {
+      const line = lines[++i];
+      kept.push(" ".repeat(line.length));
+      if (line.replace(/^\t+/, "") === end) break;
+    }
   }
   const src = kept.join("\n");
-  const out: Command[][] = [];
+  const out: Pipeline[] = [];
   const scan = (start: number, close: string | undefined): number => {
     let pipeline: Command[] = [];
+    let pipes: number[] = [];
     let words: Command = [];
+    let first = start;
     let word = "";
     const endWord = () => {
       if (word !== "") words.push(word);
@@ -225,17 +233,19 @@ function pipelinesOf(command: string): Command[][] {
       if (words.length) pipeline.push(words);
       words = [];
     };
-    const endPipeline = () => {
+    const endPipeline = (end: number, next = end + 1) => {
       endCommand();
-      if (pipeline.length) out.push(pipeline);
+      if (pipeline.length) out.push({ commands: pipeline, pipes, start: first, end, top: close === undefined });
       pipeline = [];
+      pipes = [];
+      first = next;
     };
     let i = start;
     while (i < src.length) {
       const c = src[i];
       const next = src[i + 1];
       if (c === close) {
-        endPipeline();
+        endPipeline(i);
         return i + 1;
       }
       if (c === "\\") {
@@ -275,21 +285,24 @@ function pipelinesOf(command: string): Command[][] {
         endWord();
         i++;
       } else if (c === "\n" || c === ";") {
-        endPipeline();
+        endPipeline(i);
         i++;
       } else if (c === "|") {
-        if (next === "|") endPipeline();
-        else endCommand();
+        if (next === "|") endPipeline(i, i + 2);
+        else {
+          pipes.push(i);
+          endCommand();
+        }
         i += next === "|" || next === "&" ? 2 : 1;
       } else if (c === "&" && next !== ">" && !word.endsWith(">")) {
-        endPipeline();
+        endPipeline(i, i + (next === "&" ? 2 : 1));
         i += next === "&" ? 2 : 1;
       } else {
         word += c;
         i++;
       }
     }
-    endPipeline();
+    endPipeline(i);
     return i;
   };
   scan(0, undefined);
@@ -320,16 +333,29 @@ function quietAdvice(sub: string): string {
   return `\`browser ${sub}\` sends its output to /dev/null, which hides a failed call. The card says: ${CARD_QUIET} Give \`browser ${sub}\` -q instead.`;
 }
 
-// Why a shell command is refused before it runs: it cuts or hides a browser
-// command's output, or runs a page at a time in a shell loop what one call
-// does. Each kind is named once, with the card's line and the right form.
-function shellMisuse(command: string): string | undefined {
-  if (!/(?:^|[\s;&|('"`])browser\s/.test(command)) return undefined;
+function displayFilter(text: string, last: boolean): boolean {
+  if (/^grep(?:\s|$)/.test(text)
+    && (last || /\s(?:--(?:quiet|silent)|-[A-Za-z]*q[A-Za-z]*)(?:\s|$)/.test(text))) return false;
+  if (/^sed\s+-n\s+['"]\d+(?:,\d+)?p['"]$/.test(text)) return true;
+  return /^(?:head|tail|grep|cut)(?:[ \t]+(?:'[^'\n]*'|"[^"$`\\\n]*"|[-\w.:,+=/^]+))*$/.test(text)
+    && !/^tail\b.*\s(?:-\w*[fF]\w*|--follow(?:=\w+)?)(?:\s|$)/.test(text);
+}
+
+function guardShell(input: Record<string, unknown>): ToolCallResult | undefined {
+  const { command } = input;
+  if (typeof command !== "string" || !/(?:^|[\s;&|('"`])(?:browser|safari)\s/.test(command)) return undefined;
   const found = new Map<string, string>();
+  const displays: { start: number; pipe: number; end: number; terminal: boolean }[] = [];
+  let removedCuts = 0;
+  let guardedCuts = 0;
   let depth = 0;
-  for (const pipeline of pipelinesOf(command)) {
+  const pipelines = pipelinesOf(command);
+  // Only rewrite straight-line output. A filter in shell control flow may decide what runs next.
+  const readsShellStatus = /\$(?:\?|\{\?\}|\{?PIPESTATUS\b)|\bpipefail\b/.test(command);
+  const compound = pipelines.some(({ top, commands }) => top && commands.some((words) => words.some((word) => /^(?:if|then|else|elif|fi|case|esac|for|while|until|select|do|done|[{}])$/.test(word))));
+  for (const { commands, pipes, start, end, top } of pipelines) {
     let ran: string | undefined;
-    for (const words of pipeline) {
+    for (const words of commands) {
       let own = ownWords(words);
       if (Object.hasOwn(LOOPS, own[0] ?? "")) {
         depth++;
@@ -340,10 +366,11 @@ function shellMisuse(command: string): string | undefined {
         ran = undefined;
         continue;
       }
-      if (ran !== undefined && Object.hasOwn(CUTS, name) && !found.has("pipe")) {
-        found.set("pipe", `\`browser ${ran}\` pipes its output into ${name}, which can hide a failed call. The card (browser guide) says: ${CARD_PIPE} Run it without the pipe: ${pipeAdvice(ran)}`);
+      if (ran !== undefined && Object.hasOwn(CUTS, name)) {
+        guardedCuts++;
+        if (!found.has("pipe")) found.set("pipe", `\`browser ${ran}\` pipes its output into ${name}, which can hide a failed call. The card (browser guide) says: ${CARD_PIPE} Run it without the pipe: ${pipeAdvice(ran)}`);
       }
-      if (name !== "browser" || !/^[a-z][a-z_-]*$/.test(own[1] ?? "")) continue;
+      if ((name !== "browser" && name !== "safari") || !/^[a-z][a-z_-]*$/.test(own[1] ?? "")) continue;
       if (isHelpOrGuide(own)) continue;
       const sub = own[1];
       ran ??= sub;
@@ -354,9 +381,29 @@ function shellMisuse(command: string): string | undefined {
         found.set("loop", `a shell loop runs \`browser ${sub}\` a page at a time. The card says: ${CARD_LOOP} Read every address in one browser map call (--what eval --expression for a script on each page), take widths with one browser shots call, or put steps that must go page by page in one browser repl script.`);
       }
     }
+    if (!top || compound || pipes.length === 0 || pipes.length !== commands.length - 1) continue;
+    const terminal = /^\s*;?\s*$/.test(command.slice(end));
+    if (!terminal && (readsShellStatus || !/[;\n]/.test(command[end] ?? ""))) continue;
+    const first = ownWords(commands[0]);
+    if (ran === undefined || !/^(browser|safari)$/.test(first[0] ?? "") || first[1] !== ran
+      || !/^(?:browser$|safari$|timeout$|[A-Za-z_]\w*=)/.test(commands[0][0]) || Object.hasOwn(NO_QUIET, ran)
+      || commands[0].some((word) => /[<>]/.test(word) && word !== "2>&1")
+      || !pipes.every((at, i) => displayFilter(command.slice(at + (command[at + 1] === "&" ? 2 : 1), pipes[i + 1] ?? end).trim(), i === pipes.length - 1))) continue;
+    displays.push({ start, pipe: pipes[0], end, terminal });
+    removedCuts += pipes.length;
   }
   if (found.size === 0) return undefined;
-  return `browser: refused before it ran. ${[...found.values()].join("\n")}`;
+  if (found.size === 1 && guardedCuts === removedCuts && displays.length > 0) {
+    let rewritten = "";
+    let cursor = 0;
+    for (const { start, pipe, end, terminal } of displays) {
+      const original = command.slice(start, pipe);
+      rewritten += command.slice(cursor, start) + (terminal ? original : `( ${original} || printf '\\nbrowser: exit %d\\n' "$?" >&2 )`);
+      cursor = end;
+    }
+    return { input: { ...input, command: rewritten + command.slice(cursor) } };
+  }
+  return { block: true, reason: `browser: refused before it ran. ${[...found.values()].join("\n")}` };
 }
 
 // How long one release waits on the daemon. It first drains the task's

@@ -597,12 +597,15 @@ test.each([
 // ones the refusal must leave alone: a repl script's own loops and pipes in
 // a here-document, output kept in a file, a cd into browser-harness, jq.
 const SHELL_REFUSED: [string, string, string[]][] = [
-  ["a map piped into head (LOCK, 11-12)", "cd /tmp && browser map \"https://community.sap.com/t5/enterprise-resource-planning-blog-posts-by-sap/s-4hana-cloud-product-master-apis-with-oauth2samlbearerassertion/ba-p/13520941\" --maxBytes 300 2>&1 | head -40", ["`browser map` pipes its output into head"]],
-  ["an open piped into tail after a cd into browser-harness (TABS, 11-15)", "cd ~/Developer/browser-harness && rg -n \"minIdleMs\" scripts/spaces.swift | head -5; browser open --id https://example.com/ 2>&1 | tail -2", ["`browser open` pipes its output into tail"]],
   ["a repl script piped into head, then a silenced repl (LOCK#931)", "cat > /private/var/tmp/chk5.js <<'E'\nconst c = await slack.getClient('openfunnel-workspace');\nconst h = await c.history('D0CE5SPUL14',{limit:5});\nconsole.log(JSON.stringify(h.messages.map(m=>[m.ts,(m.text||'').slice(0,60),m.reply_count||0])));\nE\nbrowser repl --file /private/var/tmp/chk5.js 2>&1 | head -c 800; browser repl --close-all >/dev/null 2>&1; true", ["`browser repl` pipes its output into head", "`browser repl` sends its output to /dev/null"]],
   ["a silenced repl close (LOCK, 11-14)", "browser repl --close agent-2005 >/dev/null 2>&1; timeout 900 browser repl --session xfight2 --file /private/var/tmp/xall.js > /private/var/tmp/xall.out 2>&1; f=$(grep -o \"/Users/aktan/.local/share/browser-harness/saved/page-[^ :]*\\.txt\" /private/var/tmp/xall.out | head -1); [ -n \"$f\" ] && cp \"$f\" /private/var/tmp/xall.out; head -c 1200 /private/var/tmp/xall.out; echo; grep \"^#N\" /private/var/tmp/xall.out; wc -c /private/var/tmp/xall.out", ["`browser repl` sends its output to /dev/null"]],
   ["a loop of goto and eval (BERK, 11-16)", "cd /private/var/tmp/berk/sourcepages; T=2196495; S=http://127.0.0.1:8790/Users/aktan/Documents/aktan-hub/site; for r in projects/wsca wsca/judge-60 grade-search; do browser goto --tab $T \"$S/$r/index.html\" >/dev/null 2>&1; echo \"$r $(browser eval --tab $T --file $PWD/frame.js 2>&1 | tail -1)\"; done; grep -o 'h1{[^}]*}' before/judge-cases/index.html | head", ["a shell loop runs `browser goto`", "`browser goto` sends its output to /dev/null", "`browser eval` pipes its output into tail"]],
   ["a loop of repl calls writing files (LOCK, 11-14)", "cat > /private/var/tmp/xdump.js <<'E'\nconst all = [...globalThis.XT.values()].sort((a,b)=>a.handle.localeCompare(b.handle)||a.id.localeCompare(b.id));\nconst start = Number(globalThis.__start||0);\nreturn all.slice(START, START+25).map(t => `@${t.handle} ${t.id} ${t.created||''}${t.replyTo?' reply-to '+JSON.stringify(t.replyTo).slice(0,60):''}\\n${t.text}${t.quoted?'\\n  [quotes @'+t.quoted.handle+': '+t.quoted.text.replace(/\\n/g,' ').slice(0,250)+']':''}`).join('\\n=====\\n');\nE\nfor s in 0 25 50 75 100 125; do sed \"s/START/$s/g\" /private/var/tmp/xdump.js > /private/var/tmp/xdump_$s.js; timeout 60 browser repl --session xfight --file /private/var/tmp/xdump_$s.js > /private/var/tmp/xdump_$s.txt 2>&1; done; cat /private/var/tmp/xdump_*.txt > /private/var/tmp/xfight-timelines.txt; wc -c /private/var/tmp/xfight-timelines.txt; grep -c \"=====\" /private/var/tmp/xfight-timelines.txt", ["a shell loop runs `browser repl`"]],
+  ["a filter used as the condition of the next step", "browser map https://example.test 2>&1 | head -40 && echo passed", ["`browser map` pipes its output into head"]],
+  ["a script that reads the filter's exit status", "browser map https://example.test 2>&1 | head -40; echo \"$?\"", ["`browser map` pipes its output into head"]],
+  ["a final grep whose match is its exit status", "browser snapshot --tab 7 | grep -iq 'Sign in'", ["`browser snapshot` pipes its output into grep"]],
+  ["a silent grep before another filter", "browser snapshot --tab 7 | grep --silent 'Sign in' | head -1", ["`browser snapshot` pipes its output into grep"]],
+  ["a filter that writes a file", "browser map https://example.test | sed -n '1w /private/var/tmp/filtered'", ["`browser map` pipes its output into sed"]],
 ];
 const SHELL_PASSES: [string, string][] = [
   ["a repl script whose own for, while and | are in a here-document (LOCK, 11-06)", "cat > /tmp/slk1.js <<'EOF'\nconst ws = await slack.listWorkspaces();\nconsole.log(JSON.stringify(ws.map(w=>[w.teamId||w.id,w.name,w.domain])));\nconst out=[];\nfor (const w of ws) {\n  const c = await slack.getClient(w.teamId||w.id);\n  let cursor, all=[];\n  do { const p = await c.conversations({ types: \"public_channel,private_channel\", limit: 500, cursor }); all.push(...p.channels); cursor = p.nextCursor; } while (cursor);\n  for (const ch of all) if (/coding|websearch|web-search|qa/i.test(ch.name||\"\")) out.push([w.name, ch.id, ch.name, ch.is_member, ch.is_private]);\n}\nconsole.log(JSON.stringify(out));\nEOF\nbrowser repl --session wscaslack --file /tmp/slk1.js"],
@@ -632,12 +635,29 @@ test.each(SHELL_PASSES)("a shell command that keeps safari's whole output runs: 
   });
 });
 
+const SHELL_BROWSER = `browser() {
+  printf 'first %s\\nlast %s\\n' "$1" "$1"
+  if [ "$1" = map ]; then printf 'The page did not load\\n' >&2; return 23; fi
+}`;
+
+test.each([
+  ["a final browser command keeps its entire output and failed exit status", "cd / && browser map https://example.test 2>&1 | head -1", 23, "first map\nlast map\nThe page did not load\n", ""],
+  ["a browser failure before another display step still reports its exit status", "browser map https://example.test 2>&1 | head -1; browser snapshot --tab 7 | tail -1", 0, "first map\nlast map\nThe page did not load\nfirst snapshot\nlast snapshot\n", "\nbrowser: exit 23\n"],
+] as const)("%s", async (_name, command, exitCode, stdout, stderr) => {
+  await withHook(async (_end, tool) => {
+    const result = await tool({ toolName: "bash", input: { command } }, context("main"));
+    if (typeof result?.input?.command !== "string") throw new Error("the browser command was refused");
+    const ran = Bun.spawnSync(["/bin/bash", "-c", `${SHELL_BROWSER}\n${result.input.command}`]);
+    expect([ran.exitCode, ran.stdout.toString(), ran.stderr.toString()]).toEqual([exitCode, stdout, stderr]);
+  });
+});
+
 // The refusal quotes the card: a quote the card no longer holds would teach
 // a rule it dropped.
 test("each refusal quotes lines the card holds", async () => {
   const card = readFileSync(join(import.meta.dir, "../docs/GUIDE.md"), "utf8").replace(/\s+/g, " ");
   await withHook(async (_end, tool) => {
-    const command = SHELL_REFUSED[4][1];
+    const command = SHELL_REFUSED.find(([name]) => name.includes("loop of goto"))![1];
     const result = await tool({ toolName: "bash", input: { command } }, context("main"));
     const reason = reasonOf(result);
     const quoted = [...reason.matchAll(/"([^"]+)"/g)].flatMap((m) => m[1].split(" ... "));
@@ -673,28 +693,28 @@ test("shell guard still refuses real actions and names only flags the refused to
       return reasonOf(result);
     };
 
-    const clickPipe = await refuse("browser click 18 --tab 7 | head -5");
+    const clickPipe = await refuse("out=$(browser click 18 --tab 7 | head -5)");
     expect(clickPipe).toContain("`browser click` pipes its output into head");
     expect(clickPipe).not.toContain("--query");
     expect(clickPipe).not.toContain("--root");
     expect(clickPipe).not.toContain("--save");
     expect(clickPipe).not.toContain("--id");
 
-    const shotPipe = await refuse("browser shot --tab 430 --ref 82 2>&1 | head -0");
+    const shotPipe = await refuse("out=$(browser shot --tab 430 --ref 82 2>&1 | head -0)");
     expect(shotPipe).toContain("`browser shot` pipes its output into head");
     expect(shotPipe).not.toContain("--query");
     expect(shotPipe).not.toContain("--root");
     expect(shotPipe).not.toContain("--save");
     expect(shotPipe).not.toContain("--id");
 
-    const evalPipe = await refuse("browser eval 'document.title' --tab 7 | tail -1");
+    const evalPipe = await refuse("out=$(browser eval 'document.title' --tab 7 | tail -1)");
     expect(evalPipe).toContain("--raw");
     expect(evalPipe).toContain("--save");
     expect(evalPipe).not.toContain("--query");
     expect(evalPipe).not.toContain("--root");
     expect(evalPipe).not.toContain("--id");
 
-    const openPipe = await refuse("browser open https://example.com/ | tail -2");
+    const openPipe = await refuse("out=$(browser open https://example.com/ | tail -2)");
     expect(openPipe).toContain("--id");
     expect(openPipe).not.toContain("--query");
     expect(openPipe).not.toContain("--root");
@@ -708,7 +728,7 @@ test("shell guard still refuses real actions and names only flags the refused to
     expect(serveNull).toContain("`browser serve` sends its output to /dev/null");
     expect(serveNull).not.toContain("-q");
 
-    const disguisedHelp = await refuse("browser type 83 --text -h --tab 7 | head");
+    const disguisedHelp = await refuse("out=$(browser type 83 --text -h --tab 7 | head)");
     expect(disguisedHelp).toContain("`browser type` pipes its output into head");
 
     const stderrThenHead = await refuse("browser snapshot --tab 7 2>/dev/null | head");
