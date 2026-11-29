@@ -90,7 +90,26 @@ function shimPreload(start: string): string {
   const listeners = new Set();
   const pending = new Map();
   let seq = 0;
-  const port = (name) => ({ name, onMessage: event(new Set()), onDisconnect: event(new Set()), postMessage() {}, disconnect() {} });
+  // A runtime.connect port: background.js hears of it through
+  // runtime.onConnect, and each side's messages reach the other's onMessage.
+  // Ids are this document's own, so a message for the page before it in
+  // the frame finds no port here and the bridge closes that one.
+  const ports = new Map();
+  const portBase = crypto.randomUUID();
+  let portSeq = 0;
+  const port = (name) => {
+    const id = portBase + ":" + ++portSeq;
+    const heard = new Set();
+    const closed = new Set();
+    const p = {
+      name, onMessage: event(heard), onDisconnect: event(closed),
+      postMessage(msg) { if (ports.has(id)) post({ k: "portMsg", port: id, msg }); },
+      disconnect() { if (ports.delete(id)) post({ k: "portClose", port: id }); },
+    };
+    ports.set(id, { p, heard, closed });
+    post({ k: "connect", port: id, name });
+    return p;
+  };
   const runtime = {
     id: ${JSON.stringify(EXTENSION_ID)},
     getURL: (p) => "ladybird-harness://extension/" + String(p).replace(/^\\//, ""),
@@ -117,6 +136,18 @@ function shimPreload(start: string): string {
         if (out !== undefined) return Promise.resolve(out).then((v) => JSON.stringify(v === undefined ? null : v));
       }
       return Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+    },
+    portMessage(id, json) {
+      const entry = ports.get(id);
+      if (!entry) return false;
+      for (const f of [...entry.heard]) f(JSON.parse(json), entry.p);
+      return true;
+    },
+    portClosed(id) {
+      const entry = ports.get(id);
+      if (!entry) return;
+      ports.delete(id);
+      for (const f of [...entry.closed]) f(entry.p);
     },
   }) });
   if (window === window.top) {
@@ -177,7 +208,7 @@ class Browser {
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    message: new Ev(), actionClicked: new Ev(),
+    message: new Ev(), port: new Ev(), frameGone: new Ev(), actionClicked: new Ev(),
   };
 
   constructor(readonly lb: Ladybird, readonly idsFile: string) {
@@ -392,7 +423,11 @@ class Browser {
   #destroyed(info: Info) {
     const frame = this.frames.get(info.context);
     if (!frame) return;
-    for (const [ctx, f] of this.frames) if (f.tabId === frame.tabId && (frame.frameId === 0 || ctx === info.context)) this.frames.delete(ctx);
+    for (const [ctx, f] of this.frames) {
+      if (f.tabId !== frame.tabId || (frame.frameId !== 0 && ctx !== info.context)) continue;
+      this.frames.delete(ctx);
+      this.events.frameGone.emit(ctx);
+    }
     if (frame.frameId !== 0) return;
     const tab = this.tabs.get(frame.tabId)!;
     this.tabs.delete(tab.id);
@@ -421,10 +456,11 @@ class Browser {
     const frame = source?.context ? this.frames.get(source.context) : undefined;
     const data = params.data as Remote | undefined;
     if (!frame || data?.type !== "string") return;
-    const m = JSON.parse(String(data.value)) as { k: string; id?: number; msg?: unknown; title?: string; visible?: boolean; focused?: boolean };
+    const m = JSON.parse(String(data.value)) as { k: string; id?: number; msg?: unknown; port?: string; name?: string; title?: string; visible?: boolean; focused?: boolean };
     const tab = this.tabs.get(frame.tabId);
     if (!tab) return;
     if (m.k === "msg") return this.events.message.emit(frame, m.id, m.msg);
+    if (m.k === "connect" || m.k === "portMsg" || m.k === "portClose") return this.events.port.emit(frame, m);
     if (m.k !== "page" || frame.frameId !== 0) return;
     if (m.title !== undefined && m.title !== tab.title) {
       tab.title = m.title;
@@ -594,7 +630,7 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    message: new Ev(), alarm: new Ev(), never: new Ev(), actionClicked: new Ev(),
+    message: new Ev(), connect: new Ev(), alarm: new Ev(), never: new Ev(), actionClicked: new Ev(),
   };
   const relays: [Ev, Ev][] = [
     [b.events.tabCreated, ev.tabCreated], [b.events.tabUpdated, ev.tabUpdated], [b.events.tabRemoved, ev.tabRemoved],
@@ -636,6 +672,55 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
   }) as Listener;
   b.events.message.addListener(onPageMessage);
 
+  // Content scripts' runtime.connect ports (the ticks that keep an owned
+  // hidden tab running, dialogs.js), handed to background.js's onConnect.
+  // A port closes when its page says so, when its frame goes, and when a
+  // message to it finds a newer page in the frame.
+  type Port = { frame: Frame; port: object; heard: Ev; closed: Ev };
+  const ports = new Map<string, Port>(); // context + the page's port id
+  const callPort = (frame: Frame, fn: string, args: Remote[]) => b.lb.call<CallResult>("script.callFunction", {
+    functionDeclaration: `(...a) => window[${JSON.stringify(KEY)}]?.${fn}(...a) ?? false`,
+    arguments: args, target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false,
+  });
+  const closePort = (key: string, tellPage: boolean) => {
+    const p = ports.get(key);
+    if (!p) return;
+    ports.delete(key);
+    if (tellPage) void callPort(p.frame, "portClosed", [{ type: "string", value: key.slice(p.frame.context.length + 1) }]).catch(() => {});
+    p.closed.emit(p.port);
+  };
+  const onPort = ((frame: Frame, m: { k: string; port?: string; name?: string; msg?: unknown }) => {
+    if (typeof m.port !== "string") return;
+    const key = `${frame.context}:${m.port}`;
+    if (m.k === "portMsg") return ports.get(key)?.heard.emit(m.msg, ports.get(key)!.port);
+    if (m.k === "portClose") return closePort(key, false);
+    const tab = b.tabs.get(frame.tabId);
+    if (!tab || ports.has(key)) return;
+    const heard = new Ev();
+    const closed = new Ev();
+    const id = m.port;
+    const port = {
+      name: m.name ?? "",
+      sender: { id: EXTENSION_ID, tab: b.tabObject(tab), frameId: frame.frameId, url: frame.url },
+      onMessage: heard, onDisconnect: closed,
+      postMessage(msg: unknown) {
+        if (!ports.has(key)) return;
+        void callPort(frame, "portMessage", [{ type: "string", value: id }, { type: "string", value: JSON.stringify(msg === undefined ? null : msg) }]).then(
+          (r) => { if (r.type === "success" && r.result.value === false) closePort(key, false); },
+          () => closePort(key, false),
+        );
+      },
+      disconnect: () => closePort(key, true),
+    };
+    ports.set(key, { frame, port, heard, closed });
+    ev.connect.emit(port);
+  }) as Listener;
+  const onFrameGone = ((context: string) => {
+    for (const key of [...ports.keys()]) if (ports.get(key)!.frame.context === context) closePort(key, false);
+  }) as Listener;
+  b.events.port.addListener(onPort);
+  b.events.frameGone.addListener(onFrameGone);
+
   // storage.local, kept in a file; storage.session in memory.
   const area = (persist: boolean) => {
     let data: Record<string, unknown> = {};
@@ -668,7 +753,7 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
       id: EXTENSION_ID,
       getURL: (p: string) => `ladybird-harness://extension/${p.replace(/^\//, "")}`,
       getManifest: () => structuredClone(MANIFEST),
-      onMessage: ev.message, onConnect: ev.never, onInstalled: ev.never, onStartup: new Ev(),
+      onMessage: ev.message, onConnect: ev.connect, onInstalled: ev.never, onStartup: new Ev(),
       reload: () => ctx.reload(),
     },
     // The toolbar button Ladybird Harness shows while this bridge is attached
@@ -888,6 +973,9 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
   const dispose = () => {
     for (const off of forwarders) off();
     b.events.message.removeListener(onPageMessage);
+    b.events.port.removeListener(onPort);
+    b.events.frameGone.removeListener(onFrameGone);
+    for (const key of [...ports.keys()]) closePort(key, true);
     for (const t of alarms.values()) clearTimeout(t);
     alarms.clear();
   };
