@@ -143,20 +143,9 @@ try {
       const read = await invoke("extract", { tab: wall }) as { pageState?: { kind: string } };
       check(`a ${kind} is not reported as requested content`, read.pageState?.kind === kind, read.pageState);
     }
-    const values = await state(tab, "window.researchData") as { revenue: number; unit: string };
     const chart = await invoke("shot", { tab, ref: "#revenue-chart", out: join(dir, "chart.png") }) as EvidenceModule.CaptureResult;
     sourceReceipts.set("chart", chart.evidence);
     ocrPaths.add(chart.path);
-    const report = await invoke("report", {
-      out: join(dir, "report"), title: "Safari research smoke", answer: "the displayed revenue differs from the page's published value. the subscriber-only page was not checked.",
-      findings: [{ claim: "the chart displays 120 USD while its published data says 118 USD", evidence: chart.evidence.path, comparison: { visual: 120, data: values.revenue, unit: values.unit, tolerance: 0.5 } }],
-      unchecked: [{ url: `${base}/paywall`, reason: "a subscriber-only wall stood in for the article" }],
-    }) as { path: string; html: string; findings: number; unchecked: number; mismatches: number };
-    check("the report retains evidence, the mismatch and the unread page", report.findings === 1 && report.unchecked === 1 && report.mismatches === 1, report);
-    const reportFiles = await Promise.all([report.path, report.html].map((path) => readFile(path, "utf8")));
-    check("both report formats protect the user-filled code in source metadata", reportFiles.every((text) => !exposesCode(text)));
-    console.log(`report_html=${report.html}`);
-    console.log(`report_markdown=${report.path}`);
     const learningSite = `safari-research-${crypto.randomUUID()}.invalid`;
     const fact = "Synthetic research verification note.";
     await invoke("learn", { site: learningSite, fact, source: `https://${learningSite}/check?token=FictionalSignedTokenValue` });

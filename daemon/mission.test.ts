@@ -8,7 +8,7 @@ import { connect } from "./fake-safari.ts";
 import { saveCapture, verifyEvidence } from "./evidence.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import * as front from "./front.ts";
-import { admitNativeAction, admitPageObservation, admitSiteAction, finishNativeAction, missionCall, missionRoute, watched, withTaskCancellation, type Overview } from "./mission.ts";
+import { admitNativeAction, finishNativeAction, missionCall, missionRoute, watched, type Overview } from "./mission.ts";
 import { runAs, watchOwner } from "./owner.ts";
 import { passwords } from "./passwords.ts";
 import { callTool, endTurn } from "./tools.ts";
@@ -1232,26 +1232,6 @@ test("failed Safari listings leave task controls usable and mark only windows un
   }
 });
 
-test("stopping a task aborts its in-flight site action without starting another dispatch", async () => {
-  const a = agent();
-  const tab = await open(a.pid, "https://cancel-action.example/");
-  const entered = Promise.withResolvers<void>();
-  let dispatched = 0;
-  const result = observedCall(a.pid, "site_actions", { tab, do: "call", name: "add_item" }, async () => withTaskCancellation((signal) => {
-    dispatched++;
-    entered.resolve();
-    const pending = Promise.withResolvers<{ status: "unknown"; retry: false }>();
-    signal.addEventListener("abort", () => pending.resolve({ status: "unknown", retry: false }), { once: true });
-    return pending.promise;
-  }));
-  await entered.promise;
-  expect((await press(pageOf(tab), "stop")).status).toBe(200);
-  expect(await result).toEqual({ status: "unknown", retry: false });
-  expect(dispatched).toBe(1);
-  await expect(call(a.pid, "site_actions", { tab, do: "call", name: "add_item", input: {} })).rejects.toMatchObject({ code: "stopped" });
-  expect(dispatched).toBe(1);
-});
-
 test("inspect-only task controls block input and session requests without restricting another task's reads or actions", async () => {
   const [a, b] = [agent(), agent()];
   const tab = await open(a.pid, "https://inspect.example/");
@@ -1276,9 +1256,6 @@ test("inspect-only task controls block input and session requests without restri
     ["fetch", { tab, url: "https://inspect.example/update", method: "POST", body: "{}" }],
     ["cookies", { tab, do: "clear" }],
     ["download", { tab, url: "https://inspect.example/file" }],
-    ["site_actions", { tab, do: "call" }],
-    ["react", { tab, do: "enable" }],
-    ["video", { tab, do: "frames", ref: "#movie", times: [1] }],
     ["map", { urls: ["https://inspect.example/"], what: "eval", expression: "document.querySelector('button').click()" }],
   ] as const) await expect(call(a.pid, tool, args)).rejects.toMatchObject({ code: "blocked", effect: "none" });
   await expect(native(a.pid, { tab })).rejects.toMatchObject({ code: "blocked", effect: "none" });
@@ -1390,34 +1367,6 @@ test.each(["pause", "drive", "inspect_on", "stop"])("%s ends a gather running in
   } finally {
     s.ops.relay = relay!;
   }
-});
-
-test("an admitted site action cannot use an earlier permission after the user restricts the task", async () => {
-  const a = agent();
-  const tab = await open(a.pid, "https://inspect-admission.example/");
-  const page = pageOf(tab);
-  await watched(a.pid, "run", {}, () => runAs(a.pid, async () => {
-    const permit = await admitSiteAction(tab, { name: "remove_record", revision: "catalog-one", input: {} });
-    await press(page, "inspect_on");
-    expect(() => permit()).toThrow(HarnessError);
-  }));
-});
-
-test("a video lease refuses restoration after user takeover and cannot inspect another task's tab", async () => {
-  const [a, b] = [agent(), agent()];
-  const tab = await open(a.pid, "https://video-lease.example/");
-  const other = await open(b.pid, "https://other-video.example/");
-  await watched(a.pid, "video", { tab, do: "frames" }, () => runAs(a.pid, async () => {
-    await expect(admitPageObservation(other, true)).rejects.toMatchObject({ code: "blocked" });
-    const lease = await admitPageObservation(tab, true);
-    try {
-      lease.check();
-      await press(pageOf(tab), "drive");
-      expect(() => lease.check()).toThrow(HarnessError);
-      await press(pageOf(tab), "giveback");
-      expect(() => lease.check()).toThrow(HarnessError);
-    } finally { lease.release(); }
-  }));
 });
 
 test("native completion reads can settle during a user hold but cannot authorize another action", async () => {

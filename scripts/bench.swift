@@ -127,7 +127,6 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     let start: String
     let content: String
     let dialogs: String
-    let optional: [String: String]
     let web: WKWebView
     let window: NSWindow
     var waiting: [String] = []
@@ -150,11 +149,10 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     // answered for background.js to keep, which keeps it across a load.
     var kept: [String: [String: Any]] = [:]
 
-    init(start: String, content: String, dialogs: String, optional: [String: String]) {
+    init(start: String, content: String, dialogs: String) {
         self.start = start
         self.content = content
         self.dialogs = dialogs
-        self.optional = optional
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         // The bench stays inactive; keep page timers from being throttled.
@@ -178,31 +176,18 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchStart")
         scripts.add(self, contentWorld: .page, name: "bench")
         web.navigationDelegate = self
-        configureScripts([:])
+        configureScripts()
     }
 
-    func configureScripts(_ request: [String: Any]) {
+    func configureScripts() {
         let scripts = web.configuration.userContentController
         scripts.removeAllUserScripts()
-        func add(_ name: String, _ source: String, _ time: WKUserScriptInjectionTime, _ target: WKContentWorld, _ top: Bool = false) {
-            scripts.addUserScript(WKUserScript(source: extensionScript(name, source), injectionTime: time, forMainFrameOnly: top, in: target))
+        func add(_ name: String, _ source: String, _ time: WKUserScriptInjectionTime, _ target: WKContentWorld) {
+            scripts.addUserScript(WKUserScript(source: extensionScript(name, source), injectionTime: time, forMainFrameOnly: false, in: target))
         }
         add("dialogs.js", dialogs, .atDocumentStart, .page)
         add("bench shim", runtimeShim, .atDocumentStart, world)
         add("start.js", start, .atDocumentEnd, world)
-        if request["appChecks"] as? Bool == true {
-            add("axe", optional["vendor/axe-4.10.3.min.js"]!, .atDocumentStart, world)
-            add("app-checks", optional["app-checks.js"]!, .atDocumentStart, world)
-            add("react-hook", optional["vendor/react-hook-18.3.1.js"]!, .atDocumentStart, .page, true)
-            add("app-checks", optional["app-checks.js"]!, .atDocumentStart, .page, true)
-            if request["reactHook"] as? Bool == true {
-                add("react-enable", "window.__safariHarnessAppChecks.react.enable();", .atDocumentStart, .page, true)
-            }
-        }
-        if request["siteActions"] as? Bool == true {
-            add("site-actions", optional["site-actions.js"]!, .atDocumentStart, .page, true)
-            add("site-actions-start", optional["site-actions-start.js"]!, .atDocumentStart, .page, true)
-        }
     }
 
     func take(_ request: String) {
@@ -256,17 +241,17 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             let want = (request["frames"] as? NSNumber)?.intValue ?? 0
             let limit = ms ?? 10000
             after(limit) { [self] in reply(problem("\(target) did not load within \(limit) ms: \(loadState(want))")) }
-            configureScripts(request)
+            configureScripts()
             untouched = request["untouched"] as? Bool == true
             load(target, frames: want, reply: reply)
         } else if let op = request["op"] as? String {
             let limit = ms ?? 5000
             after(limit) { reply(problem("\(op) did not answer within \(limit) ms")) }
             send(op, request, reply: reply)
-        } else if request["appChecks"] is [String: Any] || request["siteActions"] is [String: Any] || request["pageEval"] is String {
+        } else if let source = request["pageEval"] as? String {
             let limit = ms ?? 15000
-            after(limit) { reply(problem("development inspection did not answer within \(limit) ms")) }
-            development(request, reply: reply)
+            after(limit) { reply(problem("the page's script did not answer within \(limit) ms")) }
+            pageEval(source, reply: reply)
         } else if request["takeover"] as? Bool == true {
             let limit = ms ?? 5000
             after(limit) { reply(problem("the fresh copy of content.js did not report in within \(limit) ms")) }
@@ -288,38 +273,20 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         }
     }
 
-    func development(_ request: [String: Any], reply: @escaping (Data) -> Void) {
-        let operation = request["appChecks"] as? [String: Any] ?? request["siteActions"] as? [String: Any] ?? [:]
-        let method = operation["method"] as? String ?? ""
-        let arguments: [String: Any] = [
-            "method": method,
-            "params": operation["args"] as? [Any] ?? [],
-            "source": request["pageEval"] as? String ?? "",
-            "mode": request["pageEval"] is String ? "eval" : request["appChecks"] is [String: Any] ? "checks" : "actions",
-        ]
+    func pageEval(_ source: String, reply: @escaping (Data) -> Void) {
         let script = """
-        let value;
-        if (mode === "eval") {
-            const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-            let run;
-            try { run = new AsyncFunction("return (" + source + "\\n)"); }
-            catch { run = new AsyncFunction(source); }
-            value = await run();
-        }
-        else if (mode === "actions") value = await window.__safariHarnessSiteActions[method](...params);
-        else {
-            const parts = method.split(".");
-            const bridge = window.__safariHarnessAppChecks;
-            value = parts.length === 1 ? await bridge[parts[0]](...params) : await bridge[parts[0]][parts[1]](...params);
-        }
+        const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+        let run;
+        try { run = new AsyncFunction("return (" + source + "\\n)"); }
+        catch { run = new AsyncFunction(source); }
+        const value = await run();
         return JSON.stringify({ value: value ?? null });
         """
-        let target = request["appChecks"] is [String: Any] && method == "audit" ? world : WKContentWorld.page
-        web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: target) { result in
+        web.callAsyncJavaScript(script, arguments: ["source": source], in: nil, in: .page) { result in
             switch result {
             case .success(let answer as String): reply(Data(answer.utf8))
-            case .success: reply(problem("development inspection returned no answer"))
-            case .failure(let error): reply(problem("development inspection failed: \(error.localizedDescription)"))
+            case .success: reply(problem("the page's script returned no answer"))
+            case .failure(let error): reply(problem("the page's script failed: \(error.localizedDescription)"))
             }
         }
     }
@@ -503,9 +470,7 @@ func source(_ name: String) -> String {
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-let optionalNames = ["vendor/axe-4.10.3.min.js", "vendor/react-hook-18.3.1.js", "app-checks.js", "site-actions.js", "site-actions-start.js"]
-let optional = Dictionary(uniqueKeysWithValues: optionalNames.map { ($0, source($0)) })
-let bench = Bench(start: source("start.js"), content: source("content.js"), dialogs: source("dialogs.js"), optional: optional)
+let bench = Bench(start: source("start.js"), content: source("content.js"), dialogs: source("dialogs.js"))
 Thread.detachNewThread {
     while let request = readLine() {
         DispatchQueue.main.async { bench.take(request) }

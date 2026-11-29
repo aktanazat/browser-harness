@@ -136,8 +136,10 @@ test("browser do's repeat action read holds the whole page", async () => {
   const code = `import { runAgent } from ${JSON.stringify(AGENT)};
 const hover = { role: "assistant", content: null, tool_calls: [{ id: "hover", type: "function", function: { name: "hover", arguments: JSON.stringify({ tab: ${tab}, ref: "1", snapshot: true }) } }] };
 const replies = [hover, hover, { role: "assistant", content: "done" }];
+const model = Bun.serve({ port: 0, fetch: () => Response.json({ choices: [{ message: replies.shift() }] }) });
 const messages = [{ role: "user", content: "check the shop" }];
-await runAgent(messages, { baseUrl: "", model: "test", maxSteps: 4, recall: false, onEvent() {}, complete: async () => replies.shift() });
+await runAgent(messages, { baseUrl: model.url.href, model: "test", maxSteps: 4, recall: false, onEvent() {} });
+model.stop(true);
 process.stdout.write(JSON.stringify(messages.filter((m) => m.role === "tool").map((m) => m.content)));`;
   const reads: string[] = JSON.parse(await output(Bun.spawn([process.execPath, "-e", code], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })));
   expect(reads).toHaveLength(2);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -22,7 +22,6 @@ let daemonLog = "";
 let base = "";
 let cleanup = false;
 const sentinels = new Map<string, Buffer>();
-const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 function sentinel(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const bytes = Buffer.from(`unrelated synthetic file ${randomUUID()}`);
@@ -126,27 +125,6 @@ try {
     try { const response = await request("/health"); assert.equal(object(response.value).pid, daemon.pid); assert.equal(object(response.value).root, candidate); break; }
     catch (error) { if (Date.now() >= deadline || daemon.exitCode !== null) throw new Error(`isolated daemon unavailable: ${String(error)}\n${daemonLog}`); await Bun.sleep(40); }
   }
-  const rpc = (args: Record<string, unknown>) => request("/rpc", { tool: "report", args, caller: owner.pid, own: true });
-  let sequence = 0;
-  const reportArgs = (finding: Record<string, unknown>, out = join(scratch, `report-${sequence++}`)) => ({ out, answer: "Synthetic answer.", findings: [{ claim: "Synthetic claim.", evidence: saved.evidence.path, ...finding }] });
-  await check("valid report verifies actual receipt, image, region and calculated comparison", async () => {
-    const response = await rpc(reportArgs({ region: { x: 0, y: 0, width: 1, height: 1 }, comparison: { visual: -2, data: -5, unit: "USD", tolerance: 1, mismatch: false } }));
-    assert.equal(response.status, 200); assert.equal(object(response.value).ok, true);
-    const value = object(object(response.value).value);
-    assert.equal(value.findings, 1); assert.equal(value.mismatches, 1);
-    const html = readFileSync(String(value.html), "utf8");
-    assert(html.includes(`data:image/png;base64,${image.toString("base64")}`));
-    const numbers: string[] = [];
-    let cell = "";
-    await new HTMLRewriter().on("tbody td", {
-      element(element) { cell = ""; element.onEndTag(() => { numbers.push(cell); }); },
-      text(chunk) { cell += chunk.text; },
-    }).transform(new Response(html)).text();
-    assert.deepEqual(numbers, ["-2", "-5", "3", "1"]);
-    assert(readFileSync(String(value.path), "utf8").includes(saved.evidence.sha256));
-    assert.deepEqual(readFileSync(join(dirname(String(value.path)), "evidence", `${saved.evidence.sha256}.png`)), image);
-    assert.equal(lstatSync(String(value.html)).mode & 0o777, 0o600);
-  });
   const overview = object((await request("/agents.json")).value);
   assert(Array.isArray(overview.agents));
   const live = object(overview.agents.find((value: unknown) => object(value).owner === owner.pid));
@@ -193,57 +171,21 @@ try {
       refused(await request(`/agents/picture?id=${encodeURIComponent(id)}&picture=${picture}`), 404);
     });
   }
-  const invalidRegions: [string, unknown][] = [["empty", {}], ["negative", { x: -1, y: 0, width: 1, height: 1 }], ["zero width", { x: 0, y: 0, width: 0, height: 1 }], ["fraction", { x: 0.5, y: 0, width: 1, height: 1 }], ["outside", { x: 1, y: 0, width: 1, height: 1 }], ["unsafe integer", { x: Number.MAX_SAFE_INTEGER, y: 0, width: 1, height: 1 }], ["string", "../outside"]];
-  for (const [name, region] of invalidRegions) await check(`report rejects ${name} region without writing`, async () => {
-    const args = reportArgs({ region }); refused(await rpc(args), 200); assert(!existsSync(args.out));
-  });
-  const invalidComparisons: [string, unknown][] = [["empty", {}], ["string number", { visual: "1", data: 2, unit: "USD" }], ["negative tolerance", { visual: 1, data: 2, unit: "USD", tolerance: -1 }], ["empty unit", { visual: 1, data: 2, unit: "" }], ["null unit", { visual: 1, data: 2, unit: "x\u0000" }], ["overflow", { visual: Number.MAX_VALUE, data: -Number.MAX_VALUE, unit: "USD" }]];
-  for (const [name, comparison] of invalidComparisons) await check(`report rejects ${name} comparison without writing`, async () => {
-    const args = reportArgs({ comparison }); refused(await rpc(args), 200); assert(!existsSync(args.out));
-  });
-  await check("report refuses wire-level infinity", async () => {
-    const args = reportArgs({ comparison: { visual: "INFINITY_MARKER", data: 1, unit: "USD" } });
-    const body = JSON.stringify({ tool: "report", args, caller: owner.pid, own: true }).replace('"INFINITY_MARKER"', "1e309");
-    refused(await request("/rpc", undefined, body), 200); assert(!existsSync(args.out));
-  });
-  for (const path of ["", "../outside", join(scratch, "unrelated.txt"), `${saved.evidence.path}\u0000`, saved.path]) await check(`report refuses arbitrary evidence ${JSON.stringify(path)}`, async () => {
-    const args = reportArgs({ evidence: path }); refused(await rpc(args), 200); assert(!existsSync(args.out));
-  });
-  await check("report output refuses final-directory, asset-directory and file symlinks", async () => {
-    for (const kind of ["folder", "assets", "file"]) {
-      const out = join(scratch, `linked-report-${kind}`), target = join(scratch, `target-${kind}`);
-      sentinel(join(target, "keep.txt"));
-      if (kind === "folder") symlinkSync(target, out);
-      else { mkdirSync(out); symlinkSync(kind === "assets" ? target : join(target, "keep.txt"), join(out, kind === "assets" ? "evidence" : "index.html")); }
-      refused(await rpc(reportArgs({}, out)), 200);
-    }
-  });
-  await check("corrupt receipt is refused by report and picture consumers", async () => {
+  await check("corrupt receipt is refused by picture consumers", async () => {
     const original = readFileSync(saved.evidence.path);
     try {
       writeFileSync(saved.evidence.path, Buffer.concat([original, Buffer.from(" ")]));
-      const args = reportArgs({}); refused(await rpc(args), 200); assert(!existsSync(args.out));
       refused(await request(`/agents/picture?id=${mission}&picture=${picture}`), 410);
     } finally { writeFileSync(saved.evidence.path, original); }
   });
-  await check("corrupt retained image is refused by report and picture consumers", async () => {
+  await check("corrupt retained image is refused by picture consumers", async () => {
     const manifest = JSON.parse(readFileSync(saved.evidence.path, "utf8")), path = String(manifest.image.path), original = readFileSync(path);
     try {
       writeFileSync(path, "synthetic corruption");
-      const args = reportArgs({}); refused(await rpc(args), 200); assert(!existsSync(args.out));
       refused(await request(`/agents/picture?id=${mission}&picture=${picture}`), 410);
     } finally { writeFileSync(path, original); }
   });
-  await check("rehashed receipt cannot redirect evidence reads to unrelated synthetic file", async () => {
-    const manifest = JSON.parse(readFileSync(saved.evidence.path, "utf8"));
-    manifest.image.path = join(scratch, "unrelated.txt");
-    const document = JSON.stringify(manifest), forged = join(dirname(saved.evidence.path), `capture-${hash(document)}.json`);
-    writeFileSync(forged, document);
-    const args = reportArgs({ evidence: forged }); refused(await rpc(args), 200); assert(!existsSync(args.out));
-  });
   await check("positive controls still succeed after malformed and corrupt requests", async () => {
-    const args = reportArgs({ comparison: { visual: 11, data: 10, tolerance: 1, unit: "USD", mismatch: true } });
-    const response = await rpc(args); assert.equal(object(response.value).ok, true); assert.equal(object(object(response.value).value).mismatches, 0);
     assert.equal((await control({ action: "resume" })).status, 200);
     assert.equal((await request("/health")).status, 200);
   });

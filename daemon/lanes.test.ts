@@ -172,30 +172,30 @@ test("a run's acting steps on one tab take its lane in turn", async () => {
   expect(page.sent).toEqual(["7 type 1", "7 select 2"]);
 });
 
-test("a composite video's own fixed evaluation runs while competing input remains queued", async () => {
+test("a composite gather's own nested evaluation runs while competing input remains queued", async () => {
   const page = safari();
   const entered = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  const observation = runAs(agent.pid, () => inLane("video", { tab: 7 }, async () => 7, async () => {
-    await as(agent.pid, "eval", { tab: 7, expression: "video.currentTime" });
+  const observation = runAs(agent.pid, () => inLane("harvest", { tab: 7 }, async () => 7, async () => {
+    await as(agent.pid, "eval", { tab: 7, expression: "document.title" });
     entered.resolve();
     await finish.promise;
   }));
   await entered.promise;
-  const competitor = as(other, "type", { tab: 7, ref: "1", text: "after video" });
+  const competitor = as(other, "type", { tab: 7, ref: "1", text: "after harvest" });
   await settled();
-  expect(page.sent).toEqual(["7 eval video.currentTime"]);
+  expect(page.sent).toEqual(["7 eval document.title"]);
   finish.resolve();
   await observation;
   await competitor;
-  expect(page.sent).toEqual(["7 eval video.currentTime", "7 type 1"]);
+  expect(page.sent).toEqual(["7 eval document.title", "7 type 1"]);
 });
 
 test("an inherited asynchronous continuation cannot reuse a composite lane after it has been released", async () => {
   const page = safari();
   const later = Promise.withResolvers<void>();
   let continuation: Promise<unknown> | undefined;
-  await runAs(agent.pid, () => inLane("video", { tab: 7 }, async () => 7, async () => {
+  await runAs(agent.pid, () => inLane("harvest", { tab: 7 }, async () => 7, async () => {
     continuation = later.promise.then(() => as(agent.pid, "type", { tab: 7, ref: "later", text: "not early" }));
   }));
   const holder = as(other, "click", { tab: 7, ref: "hold" });
