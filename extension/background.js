@@ -232,8 +232,10 @@ async function wentOn(tabId, deadline) {
 // may make. Anything else returns at once.
 const START_MS = { load: 3000, tab: 3000, script: 400 };
 // The page called window.open, and no tab came of it in START_MS.tab:
-// Safari blocks a popup a script asks for outside a real click.
-const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: Safari blocks a popup a scripted click opens; click the same ref with real_input";
+// Safari blocks a popup a script asks for outside a real click. Ladybird runs
+// this file too (ladybird/bridge.ts), so the text names neither: on 11-29 it
+// named Safari to an agent driving Ladybird.
+const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: the browser blocks a popup a scripted click opens; click the same ref with real_input";
 // How long a page gets to show its script is there. A page that answers
 // nothing (a dialog open on it, or one stuck loading) fails the request
 // then, not at the request's own limit; a heavy page starting up answers

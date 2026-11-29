@@ -8,7 +8,7 @@ import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks
 import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, splitNews, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { pageData } from "./pagedata.ts";
-import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show } from "./front.ts";
+import { BROWSER_NAME, httpPort, inFront, input, LADYBIRD, notify, raiseSafari, show } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -182,15 +182,18 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
   return now;
 }
 
-// An address Safari shows as a page the harness can read. Safari opens no
-// local file for the extension, and a tab opened on text that is no address
-// stays blank: 01a0efb9's file:// page failed with advice to reload it, and
-// 01a0f14c's JSON args, passed as the address, opened as if they worked.
+// An address the browser shows as a page the harness can read. Safari opens
+// no local file for the extension, and a tab opened on text that is no
+// address stays blank: 01a0efb9's file:// page failed with advice to reload
+// it, and 01a0f14c's JSON args, passed as the address, opened as if they
+// worked. Ladybird opens a local file as any page (the bridge's scripts run
+// in every document): the user asked for local pages there on 11-25, not a
+// server an agent has to start.
 function webAddress(url: unknown): string {
   const s = str(url, "url");
   const protocol = URL.parse(s)?.protocol;
-  if (protocol === "http:" || protocol === "https:" || s === "about:blank") return s;
-  if (protocol === "file:") throw new Error("Safari opens no local file for the harness: serve its folder over http (python3 -m http.server -d <folder> <port>) and open http://127.0.0.1:<port>/ (Safari fails to open localhost here)");
+  if (protocol === "http:" || protocol === "https:" || s === "about:blank" || (protocol === "file:" && LADYBIRD)) return s;
+  if (protocol === "file:") throw new Error("Safari opens no local file for the harness: open it in Ladybird (--browser ladybird), or serve its folder over http (python3 -m http.server -d <folder> <port>) and open http://127.0.0.1:<port>/ (Safari fails to open localhost here)");
   throw new Error(`${s.slice(0, 80) || "an empty url"} is not a web address; give a whole one, like https://example.com`);
 }
 

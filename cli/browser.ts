@@ -17,6 +17,7 @@ import "./choose.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
@@ -485,6 +486,13 @@ function outArg(argv: string[], tool?: string): string | undefined {
   const path = flag("out", argv, tool);
   if (path === undefined || path === "" || path.startsWith("--")) fail("--out needs a file's path after it", 2);
   return path;
+}
+
+// A page's address as open and goto take it: a file that exists here, given
+// by its path, is its file:// address (Ladybird opens local pages); any
+// other word goes as it is.
+function addressOf(word: string): string {
+  return !URL.canParse(word) && statSync(word, { throwIfNoEntry: false })?.isFile() ? pathToFileURL(resolve(word)).href : word;
 }
 
 // --save writes a read's whole output to a new file in the saved folder;
@@ -1429,6 +1437,10 @@ async function main() {
     if (typeof v === "string" && v !== "") args[key] = resolve(v);
     else if (Array.isArray(v)) args[key] = v.map((p) => resolve(String(p)));
   }
+  // A local page's path, as a word or --url, is its file:// address
+  // (addressOf), for open, goto, map and shots alike (review, 11-29).
+  if ((name === "open" || name === "goto") && typeof args.url === "string") args.url = addressOf(args.url);
+  if ((name === "map" || name === "shots") && Array.isArray(args.urls)) args.urls = args.urls.map((u) => (typeof u === "string" ? addressOf(u) : u));
   // eval's code from stdin, when no word, --expression, --file, or --reader gave it
   if (cmd === "eval" && args.reader === undefined) {
     if (args.expression === undefined || args.expression === "") args.expression = await readStdin();

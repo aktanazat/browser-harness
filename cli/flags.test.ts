@@ -342,3 +342,16 @@ test("map saves into a folder whose name has a dot or a closing slash, and into 
   await safariOut(["map", "https://shop.example/", "--out", `${domain}/`]);
   expect(calls).toEqual([{ tool: "map", args: { urls: ["https://shop.example/"], save: versioned } }, { tool: "map", args: { urls: ["https://shop.example/"], save: domain } }]);
 });
+
+// 11-29: Ladybird opens local pages; a path to one, however a command takes
+// its address, goes as the file's file:// address.
+test("a local page's path goes as its file:// address to open, goto --url, map and shots", async () => {
+  calls.length = 0;
+  const page = join(home, "report.html");
+  writeFileSync(page, "<h1>r</h1>");
+  const address = `file://${page}`;
+  await safari(["open", page, "--bg"]);
+  await safari(["goto", "--url", page, "--tab", "7"]);
+  await safari(["map", page]);
+  expect(calls.map((c) => c.args.url ?? c.args.urls)).toEqual([address, address, [address]]);
+});
