@@ -83,12 +83,13 @@ exec launchctl kickstart gui/\$(id -u)/$label" > "$helper"
   chmod +x "$helper"
 fi
 
-# The app holds the libraries it runs on, in Contents/Frameworks, and its
-# binaries find them there, so it starts with no build tree. Until 11-29 they
-# reached the build's lib and vcpkg lib folders through absolute rpaths, and
-# the app failed "Library not loaded" once that tree was gone, or as a copy on
-# another Mac (work Mac, 11-29). Contents/lib, a link into the build tree, is
-# left behind.
+# The app holds the libraries it runs on, in Contents/Frameworks, and Qt's
+# plugins, in Contents/PlugIns (Contents/Resources/qt.conf says so), and each
+# binary finds them there, so it starts with no build tree. Until 11-29 the
+# binaries reached the build's lib and vcpkg lib folders through absolute
+# rpaths, and Qt its plugins through the vcpkg folder; the app failed
+# "Library not loaded" once that tree was gone, or as a copy on another Mac
+# (work Mac, 11-29). Contents/lib, a link into the build tree, is left behind.
 rsync -a --delete --delete-excluded --exclude /Contents/lib "$src/" "$dst/"
 rpaths() { otool -l "$1" | awk '$1 == "cmd" && $2 == "LC_RPATH" { getline; getline; print $2 }'; }
 libs=(${(f)"$(rpaths "$src/Contents/MacOS/Ladybird" | grep '^/' || true)"})
@@ -97,16 +98,23 @@ mkdir -p "$dst/Contents/Frameworks"
 for dir in $libs; do
   [[ -d $dir ]] || { echo "no library folder $dir: the build tree moved; rebuild, then install" >&2; exit 1; }
   rsync -a --copy-unsafe-links --include '*.dylib' --exclude '*' "$dir/" "$dst/Contents/Frameworks/"
+  [[ -d ${dir:h}/Qt6/plugins ]] || continue
+  rsync -a --copy-unsafe-links --include '*/' --include '*.dylib' --exclude '*' --prune-empty-dirs "${dir:h}/Qt6/plugins/" "$dst/Contents/PlugIns/"
+  mkdir -p "$dst/Contents/Resources"
+  print -r -- $'[Paths]\nPlugins = PlugIns' > "$dst/Contents/Resources/qt.conf"
 done
-for f in "$dst"/Contents/MacOS/*(.) "$dst"/Contents/Frameworks/*.dylib(.); do
+# Each binary keeps one rpath, to Contents/Frameworks.
+for f in "$dst"/Contents/MacOS/*(.) "$dst"/Contents/Frameworks/*.dylib(.) "$dst"/Contents/PlugIns/**/*.dylib(.N); do
+  case $f in
+    */MacOS/*) want=@executable_path/../Frameworks ;;
+    */Frameworks/*) want=@loader_path ;;
+    *) want=@loader_path/../../Frameworks ;;
+  esac
   for r in ${(f)"$(rpaths "$f")"}; do
-    [[ $r == /* ]] && install_name_tool -delete_rpath "$r" "$f"
+    [[ $r == "$want" ]] || install_name_tool -delete_rpath "$r" "$f"
   done
-  [[ $f == */MacOS/* ]] && want=@executable_path/../Frameworks || want=@loader_path
   rpaths "$f" | grep -xF "$want" >/dev/null || install_name_tool -add_rpath "$want" "$f"
 done
-left=$(for f in "$dst"/Contents/MacOS/*(.) "$dst"/Contents/Frameworks/*.dylib(.); do rpaths "$f" | { grep '^/' || true; } | sed "s|^|${f:t}: |"; done)
-[[ -z $left ]] || { print -r -- "rpaths outside the app remain:"$'\n'"$left" >&2; exit 1; }
 /usr/libexec/PlistBuddy \
   -c "Set :CFBundleIdentifier $bundle" \
   -c "Set :CFBundleName $name" \
