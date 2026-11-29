@@ -459,7 +459,6 @@ test.each([
   { tool: "shot", args: { ifChanged: true }, value: { unchanged: true, previous: { path: "/a/previous.png" } } },
   { tool: "extract", args: { selector: "main" }, value: { text: "Continue" } },
   { tool: "extract", args: { as: "table" }, value: { tables: [] } },
-  { tool: "data", args: {}, value: { meta: { title: "Continue" } } },
 ])("a partial $tool result does not release old target assumptions", async ({ tool, args, value }) => {
   const a = agent();
   const tab = await open(a.pid, "https://partial.example/");

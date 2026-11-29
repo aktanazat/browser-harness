@@ -145,8 +145,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              as objects with those keys, and the column each
                                              came from ('{"price":"span.price"}' names one)
   browser extract --as chat --tab N          a chat's messages, each with who wrote it
-  browser data --tab N [--pick path] [--max bytes]
-                                             the page's own data as JSON (JSON-LD, Next.js, ...)
   browser info --tab N                       url/title/scroll
   browser wait [ms] --tab N                  until the page goes quiet, ms (10000) at most
   browser wait [--selector s] [--text t] [--ms timeout | --timeout secs] --tab N [--front]

@@ -442,9 +442,10 @@ Escalate in this order:
 1. `snapshot` with a `query` for the lines you need (`browser guide snapshot`)
 2. `extract` for the readable text of a long page, `selector` to narrow it,
    `as: "table"` for rows (`browser guide extract`)
-3. `data` for what the page declares: JSON-LD, Next.js, Nuxt, Apollo, or
-   Redux state. Read a framework's state with `data`, never by pulling
-   `outerHTML` or a `<script>` through `eval` (`browser guide data`)
+3. A site's own reader where its guide names one (`eval {tab, reader}`,
+   `browser guide <site>`); `sh.jsonld()` in `eval` for the page's JSON-LD;
+   a framework's state through `eval` with `page: true`, returning only
+   the part you need (`window.__INITIAL_STATE__.$_search.gridData.data`)
 4. `shot` for visual proof, `shots` for one page at several widths
 5. `eval` only when you know the exact code you need (`browser guide eval`)
 6. Many pages of the same kind: one `map` call, never a loop (`browser guide map`)
@@ -762,7 +763,7 @@ A secret the harness types into a tab (`{{code}}`, `type`'s
 `secret: true`, a `passwords` fill, code, change, or card-fill)
 is cut to `...` from everything that tab answers after, errors too, however
 the page shows it again: snapshots and their changes, `extract`,
-`element`, `data`, `wait`, `eval` (`page: true` too), `net`, `console`,
+`element`, `wait`, `eval` (`page: true` too), `net`, `console`,
 `dialog`, and a `repl` on the tab. A secret of digits is cut only where it
 stands alone, so a total of `$1,234.56` stays whole beside a code of
 `234`. The list lives in the harness's memory until it closes the tab. A
@@ -1836,27 +1837,6 @@ its address asks for) and repeats are left out. Without
 naming which. `query` and `maxBytes` narrow the list. `map` with `as:
 "images"` reads it per page.
 
-## data
-
-`data` returns what the page itself declares, as JSON: JSON-LD, microdata,
-meta and OpenGraph tags, JSON in script tags and `data-` attributes, and the
-state a framework left in the page (Next.js, Nuxt, Remix, Apollo, Redux). On
-a shop, recipe, or article page it often holds the price, stock, or author
-without a snapshot. Values under names like token or csrf read `[hidden]`.
-Past `max` bytes (default 20000) the sources that fit come back whole and
-the rest are listed with their size and top keys; call again with `pick`, a
-path such as `next.props.pageProps.items[0]`, to read one part. `..key` in
-a path takes every value under that key at any depth, as a list:
-`flight..price[0]`.
-
-Read a page's framework state (Next.js, Nuxt, Apollo, Redux) with `data`
-and `pick`, never by pulling `outerHTML` or a `<script>` through `eval`:
-`browser data --tab N --pick 'state.$_search.gridData.data'` read
-Poshmark's listings. A Next.js app-router page has no `__NEXT_DATA__`; its
-`self.__next_f` stream comes back as `flight`, the props of each client
-component in page order (Depop's price and shipping are in
-`flight..price`).
-
 ## eval
 
 `eval {tab, expression}` runs JavaScript in the page; use it only when
@@ -1872,7 +1852,7 @@ frame. A page whose security policy forbids eval runs it in its own
 world instead. There, a policy that forbids eval but lets the page add
 a script tag carrying its scripts' nonce, or one from a `blob:` address
 (Robinhood, Slack), runs it as such a tag; where that is refused too,
-the error says to read with `snapshot`, `extract`, or `data`. A page
+the error says to read with `snapshot` or `extract`. A page
 that refuses `page: true` may allow eval without it, which sees the
 DOM, localStorage, and `fetch` with the page's cookies: the error says
 so. Outside `page: true`, `sh` has

@@ -157,8 +157,8 @@ function droppedMessage(why: DropCause, code: number | undefined, reason: string
 // counts by its page op. A full-page shot scrolls the page and a file may
 // be one to fetch once, so neither goes again, nor does any action. From
 // 10-28 to 10-29 each drop failed 4.6 requests on average (StormRootCause).
-const REPEATABLE: Record<string, true> = { "tabs.list": true, "tabs.url": true, probe: true, pageData: true, cookies: true, "cookies.count": true, "windows.resolve": true };
-const PAGE_READS: Record<string, true> = { snapshot: true, extract: true, tabInfo: true, locate: true, element: true, painted: true, data: true, lookalikes: true, netBody: true };
+const REPEATABLE: Record<string, true> = { "tabs.list": true, "tabs.url": true, probe: true, cookies: true, "cookies.count": true, "windows.resolve": true };
+const PAGE_READS: Record<string, true> = { snapshot: true, extract: true, tabInfo: true, locate: true, element: true, painted: true, lookalikes: true, netBody: true };
 
 // How many requests of each kind a drop failed (a relay by its page op).
 function byOp(lost: Pending[]): Record<string, number> {
@@ -277,11 +277,11 @@ type Run = { misses: number; since: number; last: number; ids: Set<string>; tria
 type Said = { ua?: string; started?: number; closed?: number; ticks: boolean; windowPlacement?: boolean; renumbered?: TabEvent };
 
 // The requests a tab's page answers, the tab first among their arguments:
-// its content script (relay), its own world's script (evalPage, pageData),
+// its content script (relay), its own world's script (evalPage),
 // its dialogs, and its frames (probe). Each answer has what the harness
 // typed there as a secret cut (redact.ts): a request log, a console, and
 // the page's own script answer here without passing content.js's cut.
-const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, pageData: true, dialogs: true, probe: true, "upgrade.native": true };
+const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, dialogs: true, probe: true, "upgrade.native": true };
 
 // The requests whose time is a page's or a site's, not the extension's: a
 // tab's (FROM_TAB, and shot, window, storage.clear, which reach into its
