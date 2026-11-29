@@ -46,6 +46,12 @@ test("the installed app and its Qt plugin start with the build tree moved aside"
     ]);
     expect(readFileSync(join(contents, "Resources", "qt.conf"), "utf8")).toBe("[Paths]\nPlugins = PlugIns\n");
     expect(run(["codesign", "--verify", "--deep", "--strict", join(dest, "Ladybird Harness Test.app")]).code).toBe(0);
+    // Another Mac installs from a zip of the installed app, with no build.
+    const again = join(root, "again");
+    mkdirSync(again);
+    const reinstall = run(["/bin/zsh", join(import.meta.dir, "install-app.sh"), "--test", again, join(dest, "Ladybird Harness Test.app")]);
+    expect({ code: reinstall.code, err: reinstall.code === 0 ? "" : reinstall.err }).toEqual({ code: 0, err: "" });
+    expect(run([join(again, "Ladybird Harness Test.app", "Contents", "MacOS", "Ladybird")])).toEqual({ code: 0, out: "8\n", err: "" });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
