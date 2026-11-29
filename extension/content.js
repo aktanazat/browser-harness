@@ -2883,6 +2883,7 @@
   async function typeText(ref, text, opts = {}) {
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
+    if (!el.isContentEditable && el.localName !== "input" && el.localName !== "textarea") return { error: `that is a ${el.localName}, not a text field: click it, or choose its option with select`, failure: UNSENT };
     if (el.matches(":disabled")) return { error: "that field is disabled, so the page would ignore text typed into it", failure: UNSENT };
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (!(await focusField(el))) return { ...untaken("the field"), failure: UNSENT };
@@ -2903,10 +2904,8 @@
       }
     } else if (el.isContentEditable) {
       replaceEditable(el, text, opts.append);
-    } else if ("value" in el) {
-      setValue(el, (opts.append ? before : "") + text, text);
     } else {
-      return { error: "element is not editable" };
+      setValue(el, (opts.append ? before : "") + text, text);
     }
     if (opts.secret) keepSecret(row.includes(el) ? row : [el], text);
     // Whether the field holds the text once the page has had a moment with

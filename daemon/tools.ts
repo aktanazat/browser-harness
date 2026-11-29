@@ -107,8 +107,8 @@ export function recentTabs(maxAgeMs: number, options: RequestOptions = {}): Prom
 }
 
 // One tab's address, as Safari has it, for a guard that reads only its
-// host: the Slack send guard (slackSend) and an uncertain site-wide
-// action's site (mission.ts siteOf). Each listed every tab for it, a
+// host: the Slack send guard (slackSend), an uncertain site-wide
+// action's site (mission.ts siteOf) and real_site. Each listed every tab for it, a
 // tabs.list for every click, key, text, and eval, Safari's slowest call,
 // which grows with the user's tabs (11-23). An answer is as fresh as the
 // list those guards shared (recentTabs): the guards of one eval ask three
@@ -4431,7 +4431,7 @@ export const TOOLS: Record<string, Tool> = {
       const marked = realInputSites();
       if (marked.size === 0) return null;
       const tab = await resolveTab(a.tab);
-      return realInputSite((await listTabs()).find((t) => t.id === tab)?.url, marked) ?? null;
+      return realInputSite(await tabUrl(tab), marked) ?? null;
     },
   },
   // real_input's click on a tab not in front (input.ts) goes through

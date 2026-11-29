@@ -405,6 +405,15 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "typing into a button or a list is refused as unsent before the control is focused, naming what it is",
+    page: "type-button.html",
+    steps: [
+      { op: "type", args: ["#act", "hello", { noWaitAfter: true }], answer: { error: expect.stringContaining("is a button, not a text field"), failure: { code: "stale_view", effect: "none" } } },
+      { op: "type", args: ["#size", "Large", { noWaitAfter: true }], answer: { error: expect.stringContaining("is a select, not a text field"), failure: { code: "stale_view", effect: "none" } } },
+      { pageEval: "document.body.dataset.focused ?? 'no'", answer: { value: "no" } },
+    ],
+  },
+  {
     name: "a confirm the page raises as an agent clicks, in a tab it came to after it loaded, is answered and reported",
     page: "confirm.html",
     untouched: true,
