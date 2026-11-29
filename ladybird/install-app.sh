@@ -127,6 +127,15 @@ done
 # test copy, which tests install over ssh with the keychain locked, is ad hoc.
 signer=-
 (( ${#test_opt} )) || signer=$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / { print $2; exit }')
-codesign --force --deep --preserve-metadata=entitlements --sign "${signer:--}" "$dst"
+# The nested code first, with no secure timestamp: the bundled libraries
+# made one --deep signing ask Apple's timestamp server about 430 times, and
+# a run failed now and then "A timestamp was expected but was not found"
+# (11-29), leaving the app half signed. The bundle's own signature keeps its
+# timestamp.
+main=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist")
+for f in "$dst"/Contents/Frameworks/*.dylib(.N) "$dst"/Contents/PlugIns/**/*.dylib(.N) "$dst"/Contents/MacOS/*(.); do
+  [[ ${f:t} == "$main" ]] || codesign --force --preserve-metadata=entitlements --timestamp=none --sign "${signer:--}" "$f"
+done
+codesign --force --preserve-metadata=entitlements --sign "${signer:--}" "$dst"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dst"
 echo "installed $dst ($(git -C "${src%/Build/*}" rev-parse --short HEAD 2>/dev/null || echo unknown)), signed $(codesign -dvv "$dst" 2>&1 | awk -F= '/^Authority=/ && !n++ { print $2 }' | grep . || echo ad hoc)${helper:+, starting the bridge for the daemon on $port}"
