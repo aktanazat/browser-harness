@@ -2671,6 +2671,28 @@ test("full-page capture returns no image when the document changes height", asyn
   expect(page.y).toBe(0);
 });
 
+// 11-29: Safari lays a background tab out at another height until it shows
+// it (1358 px hidden, 1320 px shown), and every full shot of a background
+// tab failed as a page that changed size.
+test("a full-page capture of a background tab measures the page once its tab is in front", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/private");
+  const front = b.open("https://example.com/front");
+  const page = shotPage(tab);
+  const does = tab.doc.does;
+  tab.doc.does = (op, msg) => {
+    const answer = does(op, msg);
+    return op === "capturePrivacy" && msg.args?.[1] === "start" ? { ...answer, source: { ...answer.source, viewport: { width: 8, height: 7, devicePixelRatio: 1 } }, page: { ...answer.page, height: 11 } } : answer;
+  };
+  b.focus(front);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (_x, y) => page.y + y + 10))}`);
+  const answer = await b.request("shot", [tab.id, { fullPage: true }]);
+  expect(answer.error).toBeUndefined();
+  const image = readRaster((answer.value as ShotResult).data);
+  expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  expect(b.active()).toBe(front.id);
+});
+
 test("a crop reports retained CSS coordinates and raster dimensions at the captured pixel scale", async () => {
   const b = await start();
   const tab = b.open("https://example.com/private");
