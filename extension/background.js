@@ -304,13 +304,17 @@ const LOAD = crypto.randomUUID();
 // Asks the content script in the tab's frame to run op, and settles within
 // timeoutMs, whatever the page does: the daemon gives up 2 s later. kept
 // goes with an op sent again after a stale ref (see "refs across a load").
-async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null) {
+// act: the message is an action an agent asked for (act), which Ladybird's
+// bridge delivers as a user's gesture, so a popup it opens is not blocked
+// (11-29: claude.ai's "Continue with Google" opened nothing). Safari takes
+// no such mark; its content script ignores the field.
+async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false) {
   const began = Date.now();
   const deadline = began + timeoutMs;
   const left = () => Math.max(deadline - Date.now(), 500);
   const file = frameId === 0 && files.get(tabId);
   if (file) throw new Error(fileText(file));
-  const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }) };
+  const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }), ...(act && { act: true }) };
   let refused = false;
   if (op !== "memoryPage") keepAwake(tabId);
   // A wait the page navigated under is sent again to the new page, whose
@@ -609,7 +613,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
   acting.set(tabId, claim);
   api.tabs.onUpdated.addListener(onUpdated);
   try {
-    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept);
+    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, true);
     if (res && res.error) return res;
     // an action answers an object; anything else is passed on as it came
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;

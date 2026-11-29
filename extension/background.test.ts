@@ -707,6 +707,23 @@ test("a new page that reported in takes its first request in one trip", async ()
   expect(b.trips).toEqual(["message tabInfo"]);
 });
 
+// 11-29: Ladybird blocked the popup an agent's click opened (claude.ai's
+// "Continue with Google"); its bridge delivers a message marked as an
+// action as a user's gesture.
+test("an action goes to the page marked as one, and a read does not", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  const marks: Record<string, unknown> = {};
+  const does = tab.doc.does;
+  tab.doc.does = (op, msg) => {
+    marks[op] = msg.act;
+    return op === "click" ? { ok: true } : does(op, msg);
+  };
+  await b.ask(tab, "tabInfo");
+  await b.ask(tab, "click", ["1"]);
+  expect(marks).toEqual({ tabInfo: undefined, click: true });
+});
+
 test("after a new load, a page Safari put no script in still answers its first request", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");
