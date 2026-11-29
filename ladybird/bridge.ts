@@ -827,7 +827,10 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
       async sendMessage(id: number, msg: unknown, opts: { frameId?: number } = {}) {
         const [frame] = b.targets({ tabId: id, frameIds: [opts.frameId ?? 0] });
         const deliver = `(json) => { const shim = window[${JSON.stringify(KEY)}]; if (!shim) throw new Error("Could not establish connection. Receiving end does not exist."); return shim.deliver(json); }`;
-        const r = await b.lb.call<CallResult>("script.callFunction", { functionDeclaration: deliver, arguments: [{ type: "string", value: JSON.stringify(msg) }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: true });
+        // An action an agent asked for (background.js act) comes as a user's
+        // gesture, so the popup a click opens is not blocked (11-29).
+        const act = typeof msg === "object" && msg !== null && "act" in msg && msg.act === true;
+        const r = await b.lb.call<CallResult>("script.callFunction", { functionDeclaration: deliver, arguments: [{ type: "string", value: JSON.stringify(msg) }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: true, ...(act ? { userActivation: true } : {}) });
         if (r.type === "exception") throw new Error(r.exceptionDetails.text);
         return JSON.parse(String(r.result.value)) ?? undefined;
       },
