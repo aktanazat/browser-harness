@@ -213,7 +213,7 @@ function nextId() { nextId.n = (nextId.n || 0) + 1; return `r${nextId.n}`; }
 // (a redirect, or a chain of them), it is asked again of each new page. Any
 // other op may act on the page, so a navigation while it is pending is what
 // it caused: act reports that instead of sending it again (never act twice).
-const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "data", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "sendButton", "netBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
+const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "sendButton", "netBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
 // extract with expand or scroll, and harvest, click and scroll the page as
 // they read it. One whose page goes on is not asked again of the new page,
 // which it would gather too: it fails, naming where the page went.
@@ -1367,40 +1367,6 @@ async function pageEval(src) {
   }
 }
 
-// Runs in the page's own world, so it must be self-contained: the state a
-// framework leaves in page globals, for the data tool, each as plain JSON
-// (Safari aborts on a NaN passed on, as for pageEval). One answer must stay
-// well under what a message to the daemon may hold (MESSAGE_MAX in
-// bridge.ts), so a value past what is left of 4 million characters is only
-// measured.
-function pageGlobals() {
-  const read = {
-    next: () => window.__NEXT_DATA__,
-    nuxt: () => window.__NUXT__,
-    remix: () => window.__remixContext?.state,
-    apollo: () => window.__APOLLO_STATE__ ?? window.__APOLLO_CLIENT__?.cache?.extract(),
-    state: () => window.__INITIAL_STATE__ ?? window.__PRELOADED_STATE__,
-  };
-  const values = {};
-  const tooBig = {};
-  let room = 4e6;
-  for (const [name, get] of Object.entries(read)) {
-    try {
-      const json = JSON.stringify(get());
-      if (json === undefined) continue;
-      if (json.length > room) {
-        tooBig[name] = new Blob([json]).size;
-      } else {
-        values[name] = JSON.parse(json);
-        room -= json.length;
-      }
-    } catch {
-      // a value that holds itself, or a getter that throws, is no data
-    }
-  }
-  return { values, tooBig };
-}
-
 // Safari gives a page its address as a title until the page names itself,
 // and a new page's script may name it just after it loads: a web page gets
 // a moment for a title of its own, and without one it reports none.
@@ -2044,12 +2010,6 @@ async function handle(msg) {
         return r.result;
       };
       return source ? sourcedEval(tabId, source, timeoutMs, run) : run(timeoutMs);
-    }
-    case "pageData": {
-      const [tabId] = args;
-      const [r] = await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "MAIN", func: pageGlobals });
-      if (!r) throw new Error("the page did not run it");
-      return r.result;
     }
     case "upgrade.native":
       return upgradeNativePreflight(args[0], args[1]);

@@ -70,11 +70,11 @@ test("browser guide <tool> prints that tool's reference section and no other, fo
 });
 
 // A bare name also finds every noted site with that label (geico above),
-// so a site with notes must not take a tool's name: data.gov and data.
+// so a site with notes must not take a tool's name: map.gov and map.
 test("a tool's name prints its section even when a noted site carries that name", async () => {
-  await learn("data.gov", "Downloads are under each dataset's Access button");
-  expect(headings(await guide("data"))).toEqual(["## data"]);
-  expect(learned(await guide("data.gov"))).toEqual(["## Learned notes for data.gov"]);
+  await learn("map.gov", "Downloads are under each dataset's Access button");
+  expect(headings(await guide("map"))).toEqual(["## map"]);
+  expect(learned(await guide("map.gov"))).toEqual(["## Learned notes for map.gov"]);
 });
 
 test("a tool named with a hyphen, as the CLI spells it, finds its section", async () => {

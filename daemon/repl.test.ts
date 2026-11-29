@@ -11,7 +11,7 @@ import { ReplSession, type ReplResult } from "./repl.ts";
 import { callTool } from "./tools.ts";
 import { BrowserMemory } from "./browser-memory.ts";
 
-const BLOCKED = "this page's security policy blocks eval; use snapshot, extract, or data";
+const BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const WEBKIT = "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".";
 
 // A session over a stand-in Safari with one tab, 7, on a page whose policy

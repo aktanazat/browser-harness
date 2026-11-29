@@ -7,7 +7,6 @@ import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesBy
 import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
 import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, splitNews, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
-import { pageData } from "./pagedata.ts";
 import { BROWSER_NAME, httpPort, inFront, input, LADYBIRD, notify, raiseSafari, show } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
@@ -1827,7 +1826,7 @@ export async function history(opts: { tab?: number; do: string }) {
 // Robinhood were refused and told only to use snapshot, extract, or data,
 // where the extension's world, which read its localStorage and fetched its
 // API for another agent that night, would have done.
-const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot, extract, or data";
+const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own world (page: true). Without page, eval runs in the extension's world, which this page allows: it sees the DOM, localStorage, and fetch with the page's cookies, not the page's script variables. net lists the page's own requests with their bodies";
 
 // eval's code has 30 s, or timeoutMs, 5 minutes at most: on 10-09 an
@@ -1857,7 +1856,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
   const sourceArgs = opts.source === undefined ? [] : [opts.source];
   const inPage = (refused: string) => bridge.request("evalPage", [tab, code, Number(frame), limit, ...sourceArgs], limit + 2000).catch((e: unknown) => {
     throw e instanceof HarnessError && e.code === "blocked" && e.effect === "none"
-      ? new HarnessError("blocked", refused, { next: "use snapshot, extract, or data, or eval without page if only the page's own world refused it" }) : e;
+      ? new HarnessError("blocked", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
   });
   const answer = opts.page ? inPage(PAGE_EVAL_BLOCKED) : bridge.tab(tab, "eval", [code, ...sourceArgs], limit, Number(frame)).catch((e: unknown) => {
     if (e instanceof Error && e.message === EVAL_BLOCKED) return inPage(EVAL_BLOCKED);
@@ -4255,12 +4254,6 @@ export const TOOLS: Record<string, Tool> = {
       if (a.snapshot === undefined || (result && typeof result === "object" && "unanswered" in result)) return result;
       return withPage(result, tab ?? (await resolveTab(o.tab)), a.snapshot);
     },
-  },
-  data: {
-    desc: "Page data as JSON-LD, meta, microdata, Next/Nuxt/Apollo. If over max, get the source key, then pick its path.",
-    params: { tab: TAB, pick: { type: "string", description: "e.g. next.props.pageProps" }, max: { type: "number", description: "bytes, default 20000" } },
-    required: ["tab"],
-    run: async (a) => pageData(await resolveTab(a.tab), { pick: a.pick === undefined ? undefined : str(a.pick, "pick"), max: a.max === undefined ? undefined : num(a.max, "max") }),
   },
   // The daemon's half of handoff (handoff.ts runs in the caller). away says
   // the caller found the user away; alerted reports how its alert went; id

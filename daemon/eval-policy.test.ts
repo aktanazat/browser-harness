@@ -7,7 +7,7 @@ import { callTool } from "./tools.ts";
 // extension's world refuses code that mentions "strict" before running it
 // (as content.js answers), and the page's world refuses code that mentions
 // "csp" in WebKit's own words. Each world notes that it ran code.
-const BLOCKED = "this page's security policy blocks eval; use snapshot, extract, or data";
+const BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const WEBKIT = "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".";
 const ran: string[] = [];
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string; failure?: unknown } {
