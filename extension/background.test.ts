@@ -16,9 +16,21 @@ type Sender = { tab: { id: number; windowId: number }; frameId: number };
 type Inject = { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...args: unknown[]) => unknown; args?: unknown[]; files?: string[] };
 type Cookie = { name: string; value: string; domain: string; path: string; secure: boolean };
 
+// A fake picture: a PNG's first 24 bytes (signature and IHDR's size, which
+// background.js reads without decoding), then the pixels as JSON.
 type Raster = { width: number; height: number; pixels: number[] | Uint8Array };
-const rasterData = (image: Raster) => Buffer.from(JSON.stringify({ ...image, pixels: Array.from(image.pixels) })).toString("base64");
-const readRaster = (data: string): Raster => JSON.parse(Buffer.from(data, "base64").toString());
+function rasterBytes(image: Raster): Buffer {
+  const head = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head);
+  head.writeUInt32BE(13, 8);
+  head.write("IHDR", 12, "ascii");
+  head.writeUInt32BE(image.width, 16);
+  head.writeUInt32BE(image.height, 20);
+  return Buffer.concat([head, Buffer.from(JSON.stringify({ ...image, pixels: Array.from(image.pixels) }))]);
+}
+const rasterOf = (bytes: Buffer): Raster => JSON.parse(bytes.subarray(24).toString());
+const rasterData = (image: Raster) => rasterBytes(image).toString("base64");
+const readRaster = (data: string): Raster => rasterOf(Buffer.from(data, "base64"));
 const rasterImage = (width: number, height: number, pixel: (x: number, y: number) => number): Raster => ({
   width, height, pixels: Array.from({ length: width * height }, (_, i) => pixel(i % width, Math.floor(i / width))),
 });
@@ -41,7 +53,7 @@ class RasterCanvas {
       },
     };
   }
-  async convertToBlob() { return new Blob([Buffer.from(rasterData(this), "base64")]); }
+  async convertToBlob() { return new Blob([rasterBytes(this)]); }
 }
 
 class RasterReader {
@@ -50,7 +62,7 @@ class RasterReader {
   onload = () => {};
   onerror = () => {};
   readAsDataURL(blob: Blob) {
-    blob.text().then((text) => { this.result = `data:image/png;base64,${Buffer.from(text).toString("base64")}`; this.onload(); }, (error: Error) => { this.error = error; this.onerror(); });
+    blob.arrayBuffer().then((bytes) => { this.result = `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`; this.onload(); }, (error: Error) => { this.error = error; this.onerror(); });
   }
 }
 
@@ -452,7 +464,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       fetched.push(url);
       return served.has(url) ? { ok: true, url, headers: served.get(url) } : { blob: async () => new Blob([Buffer.from(url.split(",")[1], "base64")]) };
     },
-    async (blob: Blob) => ({ ...JSON.parse(await blob.text()), close() {} }),
+    async (blob: Blob) => ({ ...rasterOf(Buffer.from(await blob.arrayBuffer())), close() {} }),
   );
   await settle();
   const [open] = sockets;
@@ -2444,7 +2456,7 @@ type ShotResult = {
   tiles?: { data: string; region: { x: number; y: number; width: number; height: number } }[];
 };
 
-function shotPage(tab: Tab, viewport = { width: 8, height: 6, devicePixelRatio: 1 }, height = 10) {
+function shotPage(tab: Tab, viewport = { width: 8, height: 6, devicePixelRatio: 1 }, height = 10, regions = [{ x: 2, y: 1, width: 2, height: 2 }]) {
   let y = 0, savedY = 0;
   const page = { protected: false, annotated: false, finished: 0, refusePrepare: false, changeDuringCapture: false, stillsChange: false, still: false, get y() { return y; } };
   const geometry = { get height() { return height; }, set height(value: number) { height = value; }, rounding: 0 };
@@ -2453,8 +2465,8 @@ function shotPage(tab: Tab, viewport = { width: 8, height: 6, devicePixelRatio: 
     ok: true,
     source: { url: tab.doc.url, title: tab.doc.title, viewport },
     page: { x: 0, y, height },
-    regions: [{ x: 2, y: 1, width: 2, height: 2 }],
-    masked: 1,
+    regions,
+    masked: regions.length,
   });
   tab.doc.does = (op, msg) => {
     if (op === "capturePrivacy") {
@@ -2543,6 +2555,20 @@ test("a raw capture exception restores protection and selection without disguisi
   expect((await b.request("shot", [tab.id, {}])).error).toBeUndefined();
   expect(page.protected).toBe(false);
   expect(b.active()).toBe(front.id);
+});
+
+test("a screen with nothing to mask comes back as the picture Safari took, never decoded and encoded again", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/plain");
+  shotPage(tab, undefined, undefined, []);
+  b.focus(tab);
+  const taken = rasterData(rasterImage(8, 6, () => 9));
+  b.captureWith(() => `data:image/png;base64,${taken}`);
+  const answer = await b.request("shot", [tab.id, {}]);
+  const result = answer.value as ShotResult;
+  expect(result.data).toBe(taken);
+  expect(result.source).toMatchObject({ width: 8, height: 6, privacy: { masked: 0 } });
+  expect(b.fetched.filter((url) => url.startsWith("data:image/png"))).toEqual([]);
 });
 
 test("a page that keeps changing while Safari captures, its video and animations paused, returns no image bytes", async () => {

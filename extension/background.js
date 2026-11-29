@@ -1445,6 +1445,27 @@ async function pngOf(canvas) {
   });
 }
 
+// A PNG's pixel size from its header (IHDR's width and height, bytes
+// 16-23), read without decoding the picture.
+function pngSize(base64) {
+  const head = atob(base64.slice(0, 32));
+  const at = (i) => ((head.charCodeAt(i) << 24) | (head.charCodeAt(i + 1) << 16) | (head.charCodeAt(i + 2) << 8) | head.charCodeAt(i + 3)) >>> 0;
+  return { width: at(16), height: at(20) };
+}
+
+// A screen as a canvas, decoded only for a crop, a stitch or tiles.
+async function canvasOf(shot) {
+  if (shot.canvas) return shot.canvas;
+  const bitmap = await dataUrlBitmap(`data:image/png;base64,${shot.png}`);
+  try {
+    shot.canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    shot.canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    return shot.canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function pageValue(tabId, op, args) {
   const res = await toTab(tabId, op, args, 10000);
   if (res && res.error) throw new Error(res.error);
@@ -1500,6 +1521,13 @@ async function privateGrab(tabId, windowId, mark, secrets) {
     const raw = await api.tabs.captureVisibleTab(windowId, { format: "png" });
     await protectedCapture(tabId, mark, "check", secrets);
     if (changed || !(await active())) throw screenshotPrivacyError("the protected tab changed during capture");
+    // A screen with nothing to mask keeps the PNG Safari took: decoding
+    // and encoding it again took Ladybird's bridge 320-420 ms a retina
+    // shot (11-29).
+    if (state.regions.length === 0) {
+      const png = raw.replace(/^data:[^,]*,/, "");
+      return { png, ...pngSize(png), state, capturedAt };
+    }
     bitmap = await dataUrlBitmap(raw);
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const ctx = canvas.getContext("2d");
@@ -1510,7 +1538,7 @@ async function privateGrab(tabId, windowId, mark, secrets) {
       const x = Math.floor(r.x * sx), y = Math.floor(r.y * sy);
       ctx.fillRect(x, y, Math.ceil((r.x + r.width) * sx) - x, Math.ceil((r.y + r.height) * sy) - y);
     }
-    return { canvas, state, capturedAt };
+    return { canvas, width: canvas.width, height: canvas.height, state, capturedAt };
   } finally {
     bitmap?.close();
     api.tabs.onUpdated.removeListener(onUpdated);
@@ -1640,7 +1668,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
         const actualY = shot.state.page?.y;
         if (!Number.isFinite(actualY) || actualY < 0 || !Number.isFinite(shot.state.page.height) ||
             shot.state.source.url !== page.source.url || shot.state.source.viewport.width !== viewport.width || shot.state.source.viewport.height !== viewport.height ||
-            (shots.length > 1 && (shot.canvas.width !== shots[0].canvas.width || shot.canvas.height !== shots[0].canvas.height))) throw new Error("the page changed size or left a gap during full-page capture");
+            (shots.length > 1 && (shot.width !== shots[0].width || shot.height !== shots[0].height))) throw new Error("the page changed size or left a gap during full-page capture");
         page = shot.state;
         const moved = Number.isFinite(seam) ? (await pageValue(tabId, "seam", []))?.top : undefined;
         const shift = Number.isFinite(moved) ? Math.round(seam - moved) : 0;
@@ -1684,33 +1712,36 @@ async function screenshotInWindow(tabId, windowId, opts) {
   const afterDocument = await upgradeDocumentId(tabId);
   if (beforeDocument && beforeDocument !== afterDocument) throw new Error("screenshot privacy: a page document changed during capture");
   const first = shots[0];
-  let canvas = first.canvas;
-  const source = { ...first.state.source, capturedAt: first.capturedAt, width: canvas.width, height: canvas.height, privacy: { masked: shots.reduce((sum, shot) => sum + shot.state.masked, 0) } };
+  let canvas = first.png === undefined ? first.canvas : undefined;
+  const source = { ...first.state.source, capturedAt: first.capturedAt, width: first.width, height: first.height, privacy: { masked: shots.reduce((sum, shot) => sum + shot.state.masked, 0) } };
   const result = {};
   if (box) {
-    const sx = canvas.width / source.viewport.width, sy = canvas.height / source.viewport.height;
+    const whole = await canvasOf(first);
+    const sx = whole.width / source.viewport.width, sy = whole.height / source.viewport.height;
     const x = Math.max(0, Math.floor(box.x * sx)), y = Math.max(0, Math.floor(box.y * sy));
-    const right = Math.min(canvas.width, Math.ceil((box.x + box.width) * sx)), bottom = Math.min(canvas.height, Math.ceil((box.y + box.height) * sy));
+    const right = Math.min(whole.width, Math.ceil((box.x + box.width) * sx)), bottom = Math.min(whole.height, Math.ceil((box.y + box.height) * sy));
     if (right <= x || bottom <= y) throw new Error("the screenshot target is outside the captured viewport");
-    const crop = new OffscreenCanvas(right - x, bottom - y);
-    crop.getContext("2d").drawImage(canvas, x, y, crop.width, crop.height, 0, 0, crop.width, crop.height);
-    canvas = crop;
+    canvas = new OffscreenCanvas(right - x, bottom - y);
+    canvas.getContext("2d").drawImage(whole, x, y, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
     source.crop = { x: x / sx, y: y / sy, width: canvas.width / sx, height: canvas.height / sy };
   } else if (page) {
-    const scale = canvas.height / source.viewport.height;
+    const scale = first.height / source.viewport.height;
     const last = shots[shots.length - 1];
     const pageHeight = Math.ceil(page.page.height * scale);
-    const height = Math.min(pageHeight, Math.round(last.y * scale) + last.canvas.height);
-    const stitched = new OffscreenCanvas(canvas.width, height);
-    const ctx = stitched.getContext("2d");
-    for (const shot of shots) ctx.drawImage(shot.canvas, 0, Math.round(shot.y * scale));
-    canvas = stitched;
+    const height = Math.min(pageHeight, Math.round(last.y * scale) + last.height);
+    canvas = new OffscreenCanvas(first.width, height);
+    const ctx = canvas.getContext("2d");
+    for (const shot of shots) ctx.drawImage(await canvasOf(shot), 0, Math.round(shot.y * scale));
     result.screens = shots.length;
     result.cut = height < pageHeight;
+  } else if (opts.tiles) {
+    canvas ??= await canvasOf(first);
   }
-  source.width = canvas.width;
-  source.height = canvas.height;
-  return { data: await pngOf(canvas), ...result, source, ...(beforeDocument ? { document: beforeDocument } : {}), ...(opts.tiles ? { tiles: await captureTiles(canvas, tileHeight) } : {}) };
+  if (canvas) {
+    source.width = canvas.width;
+    source.height = canvas.height;
+  }
+  return { data: canvas ? await pngOf(canvas) : first.png, ...result, source, ...(beforeDocument ? { document: beforeDocument } : {}), ...(opts.tiles ? { tiles: await captureTiles(canvas, tileHeight) } : {}) };
 }
 
 // Runs in the page: empties what its origin keeps, and says the origin
