@@ -333,12 +333,14 @@ function quietAdvice(sub: string): string {
   return `\`browser ${sub}\` sends its output to /dev/null, which hides a failed call. The card says: ${CARD_QUIET} Give \`browser ${sub}\` -q instead.`;
 }
 
+const FILTER_WORD = String.raw`(?:'[^'\n]*'|"[^"$\x60\\\n]*"|[\w.:,+=/^][-\w.:,+=/^]*)`;
+const COUNT_FILTER = /^(?:head|tail)(?:[ \t]+(?:-\d+|(?:-[nc][ \t]*|--(?:lines|bytes)[= \t])[+-]?\d+))*$/;
+const CUT_FILTER = new RegExp(String.raw`^cut(?=.*[ \t]-[bcf][ \t]*[-\d,])(?:[ \t]+(?:-[bcf][ \t]*[-\d,]+|-d[ \t]*${FILTER_WORD}|-s))+$`);
+const GREP_FILTER = new RegExp(String.raw`^grep(?:[ \t]+-[EFGivnwxoa]+)*(?:[ \t]+(?:--|-e))?[ \t]+${FILTER_WORD}$`);
+
 function displayFilter(text: string, last: boolean): boolean {
-  if (/^grep(?:\s|$)/.test(text)
-    && (last || /\s(?:--(?:quiet|silent)|-[A-Za-z]*q[A-Za-z]*)(?:\s|$)/.test(text))) return false;
-  if (/^sed\s+-n\s+['"]\d+(?:,\d+)?p['"]$/.test(text)) return true;
-  return /^(?:head|tail|grep|cut)(?:[ \t]+(?:'[^'\n]*'|"[^"$`\\\n]*"|[-\w.:,+=/^]+))*$/.test(text)
-    && !/^tail\b.*\s(?:-\w*[fF]\w*|--follow(?:=\w+)?)(?:\s|$)/.test(text);
+  return COUNT_FILTER.test(text) || CUT_FILTER.test(text) || /^sed\s+-n\s+['"]\d+(?:,\d+)?p['"]$/.test(text)
+    || (!last && GREP_FILTER.test(text));
 }
 
 function guardShell(input: Record<string, unknown>): ToolCallResult | undefined {
@@ -352,7 +354,7 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
   const pipelines = pipelinesOf(command);
   // Only rewrite straight-line output. A filter in shell control flow may decide what runs next.
   const readsShellStatus = /\$(?:\?|\{\?\}|\{?PIPESTATUS\b)|\bpipefail\b/.test(command);
-  const compound = pipelines.some(({ top, commands }) => top && commands.some((words) => words.some((word) => /^(?:if|then|else|elif|fi|case|esac|for|while|until|select|do|done|[{}])$/.test(word))));
+  const compound = pipelines.some(({ top, commands }) => top && commands.some(([word]) => /^(?:if|then|else|elif|fi|case|esac|for|while|until|select|do|done|[{}])$/.test(word)));
   for (const { commands, pipes, start, end, top } of pipelines) {
     let ran: string | undefined;
     for (const words of commands) {
@@ -382,7 +384,7 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
       }
     }
     if (!top || compound || pipes.length === 0 || pipes.length !== commands.length - 1) continue;
-    const terminal = /^\s*;?\s*$/.test(command.slice(end));
+    const terminal = /^;?(?:\s|#[^\n]*)*$/.test(command.slice(end));
     if (!terminal && (readsShellStatus || !/[;\n]/.test(command[end] ?? ""))) continue;
     const first = ownWords(commands[0]);
     if (ran === undefined || !/^(browser|safari)$/.test(first[0] ?? "") || first[1] !== ran
