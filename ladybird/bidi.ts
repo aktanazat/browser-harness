@@ -8,6 +8,12 @@ import { spawn, type Subprocess } from "bun";
 // The fork install-app.sh installs; a stock Ladybird takes launch and headless only.
 const APP = process.env.LADYBIRD_APP ?? "/Applications/Ladybird Harness.app";
 
+// Whether the user's Ladybird (APP) still runs: its main process, by the executable's full path.
+export function appRunning(): boolean {
+  const exe = `${APP}/Contents/MacOS/Ladybird`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return Bun.spawnSync(["pgrep", "-f", `^${exe}( |$)`]).exitCode === 0;
+}
+
 export type BidiEvent = { method: string; params: Record<string, unknown> };
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 type Wire = { id?: number; type?: string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: string; message?: string };

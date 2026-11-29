@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { LADYBIRD_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
-import { Ladybird, type BidiEvent } from "./bidi.ts";
+import { appRunning, Ladybird, type BidiEvent } from "./bidi.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
 const EXT = new URL("../extension/", import.meta.url).pathname;
@@ -972,16 +972,20 @@ async function main() {
   };
   await load(true);
 
-  const stop = async (why: string) => {
+  const stop = async (why: string, code = 0) => {
     console.log(`[ladybird] stopping: ${why}`);
     unload?.();
     current?.dispose();
     await lb.close();
-    process.exit(0);
+    process.exit(code);
   };
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("SIGTERM", () => void stop("SIGTERM"));
   console.log(`[ladybird] ${await lb.closed}`);
+  // An attached browser can outlive its WebDriver socket (11-28: closed at 18:34, Ladybird Harness still running, no
+  // agent tab worked until the bridge was started by hand). Exiting as a failure has launchd (KeepAlive, restarted
+  // only on failure) start the bridge again, which attaches anew; a browser that really closed exits cleanly.
+  if (browser === "attach" && appRunning()) await stop("the WebDriver socket closed while Ladybird Harness still runs", 1);
   await stop("browser closed");
 }
 
