@@ -387,7 +387,7 @@ test("map keeps a safe read pending through a reconnect, but never retries a fir
   jest.useFakeTimers();
   const url = urls(1)[0];
   const disconnected = "the Safari extension disconnected before it answered (Safari quit, or the extension reloaded); try again";
-  const notConnected = "Safari extension not connected — enable the Safari Harness extension (Safari ▸ Settings ▸ Extensions; turning it on asks for the Mac's password or Touch ID)";
+  const notConnected = "Safari extension not connected — run browser doctor to check Safari Harness Bridge";
   let opens = 0;
   const recovered = await waited(mapPages({ urls: [url], what: "extract", fresh: true }, async (tool) => {
     if (tool === "open") {

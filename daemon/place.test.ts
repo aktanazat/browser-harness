@@ -171,7 +171,8 @@ test("hidden window creation refuses an extension that cannot place it at creati
   bridge.extensionInfo!.windowPlacement = false;
   // This case needs its own empty window registry.
   const fresh = (await import("./spaces.ts?old-window-extension")) as typeof spaces;
-  await expect(runAs(process.pid, () => fresh.spaceWindow("old extension"))).rejects.toThrow("must finish updating");
+  await expect(runAs(process.pid, () => fresh.spaceWindow("old extension", undefined, false, { start: false })))
+    .rejects.toMatchObject({ code: "unavailable", effect: "none" });
   expect(windows).toEqual([HIS]);
 });
 

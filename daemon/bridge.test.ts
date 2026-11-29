@@ -1,6 +1,7 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { Bridge, MESSAGE_MAX, type ExtSocket } from "./bridge.ts";
 import { failureOf } from "./failures.ts";
+import * as front from "./front.ts";
 import { recent } from "./journal.ts";
 
 // An extension socket that answers every request with value, or never. Its
@@ -45,6 +46,58 @@ test("an extension whose socket stopped answering is replaced: that socket's act
   await expect(lost).rejects.toThrow("restarted before it answered");
   bridge.detach(old.sock);
   expect(await bridge.request("tabs.list")).toBe("answered by the new socket");
+});
+
+test("a hidden window waits for the extension's placement handshake without sending an open early", async () => {
+  const bridge = new Bridge();
+  const ext = extension(bridge, "hidden window");
+  bridge.attach(ext.sock);
+  const opened = bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }]).catch((error: unknown) => error);
+  expect(await bridge.request("tabs.list")).toBe("hidden window");
+  expect(ext.asked).toEqual(["tabs.list"]);
+  ext.says({ op: "hello", windowPlacement: true });
+  expect(await opened).toBe("hidden window");
+  expect(ext.asked).toEqual(["tabs.list", "limit", "windows.open"]);
+});
+
+test("a hidden window is never sent to an extension without placement support", async () => {
+  jest.useFakeTimers();
+  try {
+    const bridge = new Bridge();
+    const ext = extension(bridge);
+    bridge.attach(ext.sock);
+    ext.says({ op: "hello" });
+    const opened = bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }]).catch((error: unknown) => error);
+    jest.advanceTimersByTime(60_000);
+    expect(await opened).toMatchObject({ code: "unavailable", effect: "none", retryable: true });
+    expect(ext.asked).toEqual(["limit"]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a hidden open with no extension returns a reconnect error within the usual connect window", async () => {
+  const running = spyOn(front, "browserRunning").mockResolvedValue(true);
+  jest.useFakeTimers();
+  try {
+    const bridge = new Bridge();
+    let error: unknown;
+    const attempt = bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }])
+      .catch((e: unknown) => { error = e; });
+    jest.advanceTimersByTime(10_000);
+    await settled();
+    expect(error).toMatchObject({ message: expect.stringMatching(/^Safari extension not connected\b/) });
+    await attempt;
+  } finally {
+    running.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("a hidden open that must not start Safari reports a missing connection", async () => {
+  const bridge = new Bridge();
+  await expect(bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }], undefined, { start: false }))
+    .rejects.toThrow("Safari extension not connected");
 });
 
 // "restarted before it answered; try again" must say retryable for a read,

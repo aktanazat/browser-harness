@@ -27,8 +27,8 @@
 #     wait for the new daemon (rpc.ts). A failed start can return to the
 #     previous release only without losing newer checkpoint metadata.
 #   - The app and extension, when extension/ or "Safari Harness/" differ
-#     from the installed ones, or the extension is not connected. In Safari
-#     mode Safari reloads the extension, which reconnects to the daemon;
+#     from the installed ones, or the installed app is missing or invalid.
+#     In Safari mode Safari reloads the extension, which reconnects to the daemon;
 #     Safari gives every tab a new id then, and the extension tells the
 #     daemon each old id's new one, so agents keep their tabs. In Ladybird
 #     mode the bridge, which runs the extension, starts again.
@@ -379,7 +379,7 @@ bun "$CHECKPOINTS" check "$DATA" "$BASE" "$previous" "$REL"
 # The app is built before anything changes, so a failed build changes nothing.
 key="$(cat "$REL/.extension")"
 app=""
-if [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || [ -z "$(health .extension.connectedAt)" ]; then
+if [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
   app="$DATA/apps/$key.zip"
   if [ ! -f "$app" ]; then
     # Products is made anew, so the app holds only this release's files,
@@ -532,7 +532,6 @@ if [ -n "$app" ]; then
     for i in $(seq 1 60); do
       now="$(health .extension.connectedAt)"
       if [ -n "$now" ] && [ "$now" != "$was" ]; then echo "extension: installed; it reconnected after $((i / 2)) s"; break; fi
-      [ "$i" = 30 ] && [ ${#bridges[@]} -eq 0 ] && pluginkit -a "$APPEX"
       sleep 0.5
     done
     [ -n "$now" ] && [ "$now" != "$was" ] || { echo "extension: installed, but it has not reconnected after 30 s (is $([ "$(mode)" = ladybird ] && echo "Ladybird Harness" || echo Safari) running?)" >&2; exit 1; }

@@ -26,7 +26,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { note } from "./journal.ts";
 import { redactUrl, unsecret } from "./redact.ts";
 import { noteLoad } from "./loads.ts";
-import { answeredError } from "./failures.ts";
+import { answeredError, HarnessError } from "./failures.ts";
 import { currentOwner, currentTask } from "./owner.ts";
 import { BROWSER, BROWSER_NAME, browserRunning, LADYBIRD } from "./front.ts";
 
@@ -54,6 +54,7 @@ const TICK_MS = 50;
 // reload (its retries back off to 10 s at most); a Safari that was not
 // running starts hidden and connects in about 5 s.
 const CONNECT_MS = 10000;
+const PLACEMENT_CONNECT_MS = 60_000;
 
 // How long the connected extension has to answer a ping before a socket
 // that opened after it takes its place (see attach).
@@ -303,6 +304,17 @@ const PAGE_WAIT_MS: Record<string, number> = { "tabs.open": 15000, "tabs.navigat
 // windows each named "window 3", each holding only its page.
 const OPENS: Record<string, true> = { "windows.open": true, "tabs.open": true };
 
+function needsWindowPlacement(op: string, args: unknown[]): boolean {
+  return Boolean(op === "windows.open" ? args[2] : op === "window" && args[3]);
+}
+
+function placementUnavailable(): HarnessError {
+  return new HarnessError("unavailable", "The browser extension is not ready to place a hidden window; no window was opened.", {
+    effect: "none",
+    next: "run browser doctor to check the extension before trying again",
+  });
+}
+
 export class Bridge {
   private sock: ExtSocket | null = null;
   private seq = 0;
@@ -310,6 +322,7 @@ export class Bridge {
   // Opens no one waits on any longer (OPENS), until their late answer.
   private abandoned = new Map<string, Opening & { op: string; sock: ExtSocket }>();
   private ticker: Timer | undefined;
+  private waitingForPlacement = new Set<() => void>();
   private waiting = new Set<() => void>(); // requests waiting for a socket, and a reload for the next one
   // Sockets that opened while another was connected, each waiting to learn
   // whether that one still answers.
@@ -425,6 +438,7 @@ export class Bridge {
   // again, where a socket that dropped keeps its page.
   private hello(said: Said) {
     this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, windowPlacement: said.windowPlacement };
+    if (said.windowPlacement) for (const wake of this.waitingForPlacement) wake();
     if (said.started === undefined) return;
     if (this.pageStarted !== undefined && said.started !== this.pageStarted) note("restarted", { started: new Date(said.started).toISOString() });
     this.pageStarted = said.started;
@@ -588,34 +602,41 @@ export class Bridge {
   // opened it. Without start (timer, keeper, and page work), no socket
   // fails at once: the user may have quit Safari since that work looked
   // (connected), and only a caller's own call may start it again.
-  private async socket(start: boolean): Promise<ExtSocket> {
-    if (this.sock) return this.sock;
-    if (!start) throw new Error(`${BROWSER_NAME} extension not connected`);
-    const taken = this.taken(CONNECT_MS);
-    const running = await browserRunning();
-    if (!running && !this.sock) Bun.spawn(["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
-    await taken;
-    if (this.sock) return this.sock;
+  private async socket(start: boolean, placement: boolean): Promise<ExtSocket> {
+    let running = true;
+    if (!this.sock) {
+      if (!start) throw new Error(`${BROWSER_NAME} extension not connected`);
+      const taken = this.taken(CONNECT_MS);
+      running = await browserRunning();
+      if (!running && !this.sock) Bun.spawn(["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
+      await taken;
+    }
+    if (this.sock && placement && this.extensionInfo?.windowPlacement !== true && start) {
+      await this.taken(PLACEMENT_CONNECT_MS, this.waitingForPlacement);
+    }
+    if (this.sock) {
+      if (placement && this.extensionInfo?.windowPlacement !== true) throw placementUnavailable();
+      return this.sock;
+    }
     throw new Error(running
       ? LADYBIRD
         ? "the Ladybird bridge is not connected: Ladybird Harness starts it as it starts when installed with ladybird/install-app.sh --bridge; quit Ladybird Harness and open it again, and read the bridge.log in its state folder if it still does not connect"
-        : "Safari extension not connected — enable the Safari Harness extension (Safari ▸ Settings ▸ Extensions; turning it on asks for the Mac's password or Touch ID)"
+        : "Safari extension not connected — run browser doctor to check Safari Harness Bridge"
       : `${LADYBIRD ? "Ladybird Harness" : "Safari"} was not running: it is starting in the background, and its extension did not connect within ${CONNECT_MS / 1000} s; try again`);
   }
 
-  // Waits until a socket takes over (take), ms at most.
-  private async taken(ms: number): Promise<void> {
+  // Waits for a new socket, or for the active socket to advertise placement.
+  private async taken(ms: number, waiting = this.waiting): Promise<void> {
     const { promise, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, ms);
-    this.waiting.add(resolve);
+    waiting.add(resolve);
     await promise;
     clearTimeout(timer);
-    this.waiting.delete(resolve);
+    waiting.delete(resolve);
   }
 
   async request(op: string, args: unknown[] = [], timeoutMs = op === "tabs.list" ? LIST_MS : 30000, { start = true }: RequestOptions = {}): Promise<unknown> {
-    const sock = await this.socket(start);
-    if (((op === "windows.open" && args[2]) || (op === "window" && args[3])) && this.extensionInfo?.windowPlacement !== true) throw new Error("Safari's extension must finish updating before a hidden window can open; no window was opened.");
+    const sock = await this.socket(start, needsWindowPlacement(op, args));
     const reads = op === "relay" ? Object.hasOwn(PAGE_READS, String(args[1])) : Object.hasOwn(REPEATABLE, op);
     const answer = this.ask(sock, op, args, timeoutMs).catch((e: unknown) => {
       if (!reads || !(e instanceof Dropped) || e.why === "quit") throw e;
@@ -682,6 +703,7 @@ export class Bridge {
   // JOIN_MS; the caller waits until timeoutMs. A stuck kind's request fails
   // at once, but for one each TRIAL_MS.
   private ask(sock: ExtSocket, op: string, args: unknown[], timeoutMs: number): Promise<unknown> {
+    if (needsWindowPlacement(op, args) && (sock !== this.sock || this.extensionInfo?.windowPlacement !== true)) throw placementUnavailable();
     const now = Date.now();
     const list = op === "tabs.list" && args.length === 0;
     const run = this.runs.get(op);
@@ -839,7 +861,7 @@ export class Bridge {
     }
     return this.reloading.then((fresh) => {
       heal.reloadedMs = Date.now() - now;
-      return this.ask(fresh, op, args, timeoutMs);
+      return needsWindowPlacement(op, args) ? this.request(op, args, timeoutMs) : this.ask(fresh, op, args, timeoutMs);
     }, (e: unknown) => {
       throw new Error(`${stuck}, and reloading it did not help: ${e instanceof Error ? e.message : String(e)}`);
     });

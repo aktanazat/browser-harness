@@ -617,7 +617,7 @@ async function visit(url: string, job: Job, warm: Warm, recovering = false, barr
     answer = await readTab(opened, url, job, address(url) === warm.at ? undefined : warm.at);
   } catch (e) {
     const error = messageOf(e);
-    disconnected = DISCONNECTED.test(error) || recovering && error === "Safari extension not connected — enable the Safari Harness extension (Safari ▸ Settings ▸ Extensions; turning it on asks for the Mac's password or Touch ID)";
+    disconnected = DISCONNECTED.test(error) || recovering && error.startsWith("Safari extension not connected");
     answer = { ok: false, error, failure: failureOf(e, { effectful }) };
     closeError = await drop(warm, job.call);
     if (!barred && !effectful && BARRED.test(error)) return visit(url, job, warm, recovering, { started, ...(closeError === undefined ? {} : { closeError }) });
