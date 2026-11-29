@@ -1,18 +1,15 @@
 import { jest } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
-import { files } from "./groups.ts";
 
 const [directory, mode, who] = process.argv.slice(2);
 const owner = Number(who);
 const task = `late-${mode}`;
 const file = join(directory, "tabs.json");
-Object.assign(files, { queue: join(directory, "groups.json"), off: join(directory, "off.json"), keeper: join(directory, "keeper.pid"), log: join(directory, "keeper.log") });
-writeFileSync(files.off, JSON.stringify({ why: "isolated late-open fixture" }));
 type SavedTab = { owner?: number | null; task?: string; url?: string; done?: true };
 const savedTabs = () => {
   const saved: { tabs: Record<string, SavedTab> } = JSON.parse(readFileSync(file, "utf8"));

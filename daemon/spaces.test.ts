@@ -5,18 +5,15 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
-import { changeQueue, files, readQueue } from "./groups.ts";
 import { recent } from "./journal.ts";
 import { tracksOwner } from "./mission.ts";
 import { alive, runAs } from "./owner.ts";
-import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, spaceNote, spaceTool, turnEnded } from "./spaces.ts";
+import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, spaceTool, turnEnded } from "./spaces.ts";
 import type * as Spaces from "./spaces.ts";
 import { callTool, endTurn, openTab } from "./tools.ts";
 
-// The keeper's files, away from the real ones (groups-off.json there would
-// make every window plain).
+// The saved windows of this file's restarted daemons.
 const dir = mkdtempSync(join(tmpdir(), "spaces-test-"));
-Object.assign(files, { queue: join(dir, "groups.json"), off: join(dir, "groups-off.json"), keeper: join(dir, "keeper.pid"), log: join(dir, "keeper.log") });
 process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
 
 type Tab = { id: number; url: string; windowId: number; active: boolean; history?: unknown };
@@ -30,8 +27,6 @@ function safari() {
   const tabs = new Map<number, Tab>([[1, { id: 1, url: "https://his.example/", windowId: 1, active: true }]]);
   const closed: number[] = [];
   const owned = new Set<number>();
-  // Windows the extension holds the keeper to be making a tab group of.
-  const regrouping = new Set<number>();
   // What the extension maps the ids it had before a reload to (adopt in
   // background.js).
   const oldTabs = new Map<number, number>();
@@ -77,11 +72,6 @@ function safari() {
     "tabs.toHis": ([id]) => {
       tabs.get(id as number)!.windowId = 1;
       return { windowId: 1 };
-    },
-    "windows.regrouping": ([id, on]) => {
-      if (on) regrouping.add(id as number);
-      else regrouping.delete(id as number);
-      return { ok: true };
     },
     // the page ops open waits on (afterWall): a plain page, no bot check
     probe: () => [],
@@ -145,7 +135,7 @@ function safari() {
       tabs.set(id, { ...t, id, windowId: windows.get(t.windowId)! });
     }
   };
-  return { tabs, closed, sock, ops, reload, relaunch, oldTabs, regrouping, sized, silent, held };
+  return { tabs, closed, sock, ops, reload, relaunch, oldTabs, sized, silent, held };
 }
 
 test("an untracked living agent loses its disposable tabs and status page but not kept or personal pages", async () => {
@@ -404,7 +394,7 @@ test("an older task window still recovers its tabs beside a new helper window", 
   const helper = JSON.stringify(["mixed-helper", "Helper", "mixed-project"]);
   const window = next++;
   const marker = next++;
-  const space: Spaces.Space = { key: JSON.stringify([a.pid, main, ""]), id: "mixed-legacy", window, name: "mixed-legacy", size: { width: 1100, height: 800 }, owner: a.pid, task: main, group: "plain" };
+  const space: Spaces.Space = { key: JSON.stringify([a.pid, main, ""]), id: "mixed-legacy", window, name: "mixed-legacy", size: { width: 1100, height: 800 }, owner: a.pid, task: main };
   s.tabs.set(marker, { id: marker, url: "http://127.0.0.1:37334/space?id=mixed-legacy&name=mixed-legacy&size=1100x800", windowId: window, active: false });
   const path = join(dir, "mixed-legacy.json");
   writeFileSync(path, JSON.stringify({ version: 2, spaces: [space] }));
@@ -467,15 +457,6 @@ test("an exited agent's window that holds only its page closes without a turn en
   await until(() => s.closed.includes(page.id), 8000);
   expect(s.tabs.has(page.id)).toBe(false);
 }, 15_000);
-
-test("a copied marker URL does not authorize adopting or deleting an unknown group", async () => {
-  const s = safari();
-  const copied = { id: next++, url: `http://127.0.0.1:37334/space?title=foreign&owner=999999&id=unregistered`, windowId: next++, active: true };
-  s.tabs.set(copied.id, copied);
-  expect(await spaceTool({ op: "release", name: "foreign (agent 999999)" })).toEqual({ ok: false });
-  expect(s.tabs.get(copied.id)).toEqual(copied);
-  expect(s.closed).toEqual([]);
-});
 
 // 09-30: the windows of agents the user had stopped stayed open, each with
 // only its page, for two minutes after their tabs had closed.
@@ -604,25 +585,24 @@ test("an agent's window called every 30 s keeps its last use in the daemon's fil
 });
 
 // 10-07: an agent sizing its tab for a screenshot split it from its window
-// into one that named no agent. Its own window takes the size, and the
-// keeper, which finds the window by size, is told the size Safari gave it.
-test("an agent sizing its tab sizes its own window, which the keeper then looks for at Safari's size; a user's tab leaves his window alone", async () => {
+// into one that named no agent. Its own window takes the size, and a caller
+// cancelling a sheet, which finds the window by size, is told the size
+// Safari gave it.
+test("an agent sizing its tab sizes its own window, which a sheet's caller then looks for at Safari's size; a user's tab leaves his window alone", async () => {
   const s = safari();
   const h = agent();
   const t = await runAs(h.pid, () => openTab("https://h.example/", true));
-  // the keeper looks only for a window holding several tabs
-  for (const site of ["h2", "h3"]) await runAs(h.pid, () => openTab(`https://${site}.example/`, true));
   await runAs(h.pid, () => callTool("window", { tab: t.id, width: 390, height: 844 }));
   await callTool("window", { tab: 1, width: 390, height: 844 });
-  const { spaces } = (await spaceTool({ op: "state" })) as { spaces: { name: string; width: number; height: number }[] };
-  expect(spaces.find((x) => x.name === t.space.name)).toMatchObject({ width: 390, height: 845 });
+  const { windows } = (await spaceTool({ op: "windows" })) as { windows: { width: number; height: number }[] };
+  expect(windows).toContainEqual({ width: 390, height: 845 });
   expect(s.sized).toEqual([{ tab: t.id, whole: true }, { tab: 1, whole: false }]);
   h.kill();
 });
 
 // 11-11: a window left from the morning had the size a new agent window
-// was given. Safari opens the new one taller, and the keeper looks for it
-// at that size.
+// was given. Safari opens the new one taller, and a sheet's caller looks
+// for it at that size.
 test("an agent's window Safari opened taller than asked is looked for at Safari's size", async () => {
   const s = safari();
   const open = s.ops["windows.open"]!;
@@ -633,32 +613,11 @@ test("an agent's window Safari opened taller than asked is looked for at Safari'
     return { ...(open(args) as object), size: { width: size.width, height: size.height + 1 } };
   };
   const h = agent();
-  const t = await runAs(h.pid, () => openTab("https://h.example/", true));
-  for (const site of ["h2", "h3"]) await runAs(h.pid, () => openTab(`https://${site}.example/`, true));
-  const { spaces } = (await spaceTool({ op: "state" })) as { spaces: { name: string; width: number; height: number }[] };
+  await runAs(h.pid, () => openTab("https://h.example/", true));
+  const { windows } = (await spaceTool({ op: "windows" })) as { windows: { width: number; height: number }[] };
   expect(asked).toHaveLength(1);
-  expect(spaces.find((x) => x.name === t.space.name)).toMatchObject({ width: asked[0]!.width, height: asked[0]!.height + 1 });
+  expect(windows).toContainEqual({ width: asked[0]!.width, height: asked[0]!.height + 1 });
   h.kill();
-});
-
-// 10-07: every agent window became a tab group, a one-page look included,
-// and the keeper missed 55 of 91 deletes as the user worked, each miss an
-// empty window left in his Safari. A window with fewer tabs stays plain and
-// closes with them.
-test("an agent's window is the keeper's to make a tab group of only once it holds three of the agent's tabs", async () => {
-  safari();
-  const g = agent();
-  const offered = async () => {
-    // the keeper's view of the windows (spaceTool state, spaces.ts)
-    const state = (await spaceTool({ op: "state" })) as { spaces: { name: string }[] };
-    return state.spaces.map((x) => x.name);
-  };
-  const first = await runAs(g.pid, () => openTab("https://g1.example/", true));
-  await runAs(g.pid, () => openTab("https://g2.example/", true));
-  expect(await offered()).not.toContain(first.space.name);
-  await runAs(g.pid, () => openTab("https://g3.example/", true));
-  expect(await offered()).toContain(first.space.name);
-  g.kill();
 });
 
 // A deploy reloads the extension, and Safari renumbers every window: before,
@@ -729,203 +688,6 @@ test("restored tabs retain exact ownership across admitted cleanup and later mod
   await until(() => s.closed.includes(mine));
 });
 
-// A kept page blocks group deletion. Cleanup cannot move protected or
-// foreign tabs merely to make the remaining window disposable.
-test("a grouped window containing a kept page remains intact and cannot be adopted for deletion", async () => {
-  const s = safari();
-  const g = agent();
-  const his = await runAs(g.pid, () => openTab("https://hotel.example/booking", false, "trip"));
-  const { name } = his.space;
-  expect(his.space).toEqual({ name: `trip (agent ${g.pid})`, group: "waiting" });
-  await spaceTool({ op: "grouped", name });
-  const page = pageIn(s.tabs, his.windowId)!;
-  g.kill();
-  await g.exited;
-  await turnEnded(g.pid);
-  const { spaces } = (await spaceTool({ op: "state" })) as { spaces: { name: string; ended: boolean }[] };
-  expect(spaces.filter((x) => x.name === name)).toMatchObject([{ ended: false }]);
-  expect(await spaceTool({ op: "release", name })).toEqual({ ok: false });
-  expect(s.tabs.get(his.id)!.windowId).toBe(his.windowId!);
-  expect(s.closed).not.toContain(page.id);
-  expect(s.tabs.get(page.id)!.windowId).toBe(his.windowId!);
-});
-
-test("an ended narrow grouped window closes before the keeper removes its tab group", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => openTab("https://m.example/", true, "phone"));
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  await runAs(g.pid, () => callTool("window", { tab: t.id, width: 390, height: 844 }));
-  const page = pageIn(s.tabs, t.windowId)!;
-  g.kill();
-  await g.exited;
-  await callTool("close", { tab: t.id });
-  await turnEnded(g.pid);
-  expect(s.tabs.has(page.id)).toBe(false);
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 0, left: 0 });
-  await spaceTool({ op: "gone", name });
-});
-
-// 10-30: Safari keeps a tab group from emptying, so closing an ended
-// group's page left a blank tab, which release counted as a page left; six
-// groups stood in his sidebar for hours.
-test("an ended group holding only the blank tab Safari leaves releases as empty, and a blank beside another tab does not", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => openTab("https://blank.example/", true, "blank"));
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  g.kill();
-  await g.exited;
-  await callTool("close", { tab: t.id });
-  await turnEnded(g.pid);
-  expect(pageIn(s.tabs, t.windowId)).toBeUndefined();
-  s.tabs.set(990001, { id: 990001, url: "", windowId: t.windowId, active: true });
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 1, left: 0 });
-  s.tabs.set(990002, { id: 990002, url: "https://other.example/", windowId: t.windowId, active: false });
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 2, left: 2 });
-  await spaceTool({ op: "gone", name });
-});
-
-// 11-18: Safari would not let the extension close agent 99234's tabs in its
-// window made a tab group; each close sent the tab, and the window's page,
-// to a blank page with no address, and the group, held for those as for
-// pages of the user's, stood on the Agents display for 7 hours.
-test("an ended group holding only its agent's tabs Safari would not close releases them to go with it, and a page of the user's still holds it", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => callTool("open", { url: "https://stuck.example/", background: true })) as { id: number; windowId: number; space: { name: string } };
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  const page = pageIn(s.tabs, t.windowId)!;
-  const close = s.ops["tabs.close"];
-  s.ops["tabs.close"] = (args) => {
-    if (args[0] !== t.id && args[0] !== page.id) return close(args);
-    throw new Error("Safari did not close the tab: a native sheet (a sign-in or permission prompt) or a window off screen holds it. Tell the user; closing again will not help");
-  };
-  g.kill();
-  await g.exited;
-  await endTurn(g.pid);
-  // what the extension's close leaves of each (tabs.close in background.js)
-  for (const id of [t.id, page.id]) s.tabs.get(id)!.url = "";
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 2, left: 0, pages: true });
-  s.tabs.set(990004, { id: 990004, url: "https://his.example/", windowId: t.windowId!, active: false });
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 3, left: 1 });
-  s.ops["tabs.close"] = close;
-  await spaceTool({ op: "gone", name });
-});
-
-// Review of 11-18: a Safari that started again may give an old tab id to a
-// tab of the user's; the group's delete would close it with the agent's.
-test("an ended group's finished tabs and blank page, unseen since the extension connected again, hold the group", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => callTool("open", { url: "https://stuck-again.example/", background: true })) as { id: number; windowId: number; space: { name: string } };
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  const page = pageIn(s.tabs, t.windowId)!;
-  const close = s.ops["tabs.close"];
-  s.ops["tabs.close"] = (args) => {
-    if (args[0] !== t.id && args[0] !== page.id) return close(args);
-    throw new Error("Safari did not close the tab: a native sheet (a sign-in or permission prompt) or a window off screen holds it. Tell the user; closing again will not help");
-  };
-  g.kill();
-  await g.exited;
-  await endTurn(g.pid);
-  for (const id of [t.id, page.id]) s.tabs.get(id)!.url = "";
-  setSystemTime(new Date(Date.now() + 1000));
-  connect(s.sock);
-  setSystemTime();
-  s.tabs.get(t.id)!.url = "https://his.example/inbox";
-  expect(await spaceTool({ op: "release", name })).toMatchObject({ ok: true, tabs: 2, left: 2 });
-  s.ops["tabs.close"] = close;
-  await spaceTool({ op: "gone", name });
-});
-
-// Review of 11-15: the keeper deletes an ended group with its pages once
-// its window has gone unused 8 hours, and the user's own browsing there
-// moved no agent's call.
-test("an ended group's release reports its window used again when the pages in it change, and not when they stand", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => openTab("https://kept.example/", true, "kept"));
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  g.kill();
-  await g.exited;
-  await callTool("close", { tab: t.id });
-  await turnEnded(g.pid);
-  s.tabs.set(990003, { id: 990003, url: "https://his.example/a", windowId: t.windowId, active: false });
-  const start = Date.now();
-  try {
-    const first = (await spaceTool({ op: "release", name })) as { used: number };
-    setSystemTime(new Date(start + 60 * 60_000));
-    expect(await spaceTool({ op: "release", name })).toMatchObject({ left: 1, used: first.used });
-    s.tabs.get(990003)!.url = "https://his.example/b";
-    expect(await spaceTool({ op: "release", name })).toMatchObject({ left: 1, used: start + 60 * 60_000 });
-  } finally {
-    setSystemTime();
-  }
-  await spaceTool({ op: "gone", name });
-});
-
-// An agent that finishes in a second exits while the keeper makes its
-// window's group: before, the daemon closed the window under the steps, and
-// a group named for the task, or Untitled, stayed in the sidebar.
-test("an admitted empty cleanup during group creation waits for the keeper's result", async () => {
-  const s = safari();
-  const [g, p] = [agent(), agent()];
-  const made = await runAs(g.pid, () => openTab("https://made.example/", true, "made"));
-  const failed = await runAs(p.pid, () => openTab("https://failed.example/", true, "failed"));
-  const pages = [made, failed].map((t) => pageIn(s.tabs, t.windowId)!.id);
-  for (const t of [made, failed]) expect(await spaceTool({ op: "making", name: t.space.name })).toEqual({ ok: true });
-  g.kill();
-  p.kill();
-  await Promise.all([g.exited, p.exited]);
-  await callTool("close", { tab: made.id });
-  await callTool("close", { tab: failed.id });
-  await Promise.all([turnEnded(g.pid), turnEnded(p.pid)]);
-  expect(pages.map((id) => s.closed.includes(id))).toEqual([false, false]);
-  await spaceTool({ op: "grouped", name: made.space.name });
-  await spaceTool({ op: "plain", name: failed.space.name, why: "the new group took no name" });
-  expect(pages.map((id) => s.closed.includes(id))).toEqual([true, true]);
-  const { spaces } = (await spaceTool({ op: "state" })) as { spaces: { name: string; ended: boolean }[] };
-  expect(spaces.filter((x) => x.name === made.space.name || x.name === failed.space.name)).toMatchObject([{ name: made.space.name, ended: true }]);
-  await spaceTool({ op: "gone", name: made.space.name });
-});
-
-// 09-30: a blank tab Safari made while the keeper made a window's tab group
-// went to an agent as a page's popup (01a0f14c). The extension leaves out
-// tabs made in that window while it holds the keeper to be at work there.
-test("the extension hears a window's tab group is being made from making until the keeper says how that went", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => openTab("https://grouping.example/", true, "grouping"));
-  const { name } = t.space;
-  expect(await spaceTool({ op: "making", name })).toEqual({ ok: true });
-  expect([...s.regrouping]).toEqual([t.windowId]);
-  await spaceTool({ op: "plain", name, why: "the new group took no name" });
-  expect([...s.regrouping]).toEqual([]);
-  const page = pageIn(s.tabs, t.windowId)!;
-  g.kill();
-  await callTool("close", { tab: t.id });
-  await turnEnded(g.pid);
-  await until(() => s.closed.includes(page.id));
-});
-
-// A deploy restarts the daemon while a long-lived agent's window is its
-// group: the agent's next window was named alike, the keeper waited on the
-// old group for good, and the old group's queue entry went with the wait.
-test("an agent's window takes a name no group still to be deleted has", async () => {
-  safari();
-  const q = agent();
-  changeQueue((x) => (x[`agent ${q.pid}`] = { owner: q.pid, since: 0 }));
-  const t = await runAs(q.pid, () => openTab("https://q.example/", true));
-  expect(t.space.name).toBe(`agent ${q.pid}, window 2`);
-  q.kill();
-});
-
 // A deploy restarts the daemon. It forgot every agent window: the agent's
 // next tab opened a second window, and the first stayed open for good,
 // its page left behind when the agent exited.
@@ -947,7 +709,7 @@ test("a restarted daemon puts an agent's next tab in the window it already had",
   await until(() => !pageIn(s.tabs, before.window));
 });
 
-test.each(["spaces", "closing", "ended"] as const)("a saved %s window without admitted completion preserves a living owner's work", async phase => {
+test.each(["spaces", "ended"] as const)("a saved %s window without admitted completion preserves a living owner's work", async phase => {
   const s = safari();
   const q = agent();
   const path = join(dir, `admission-${phase}.json`);
@@ -958,35 +720,27 @@ test.each(["spaces", "closing", "ended"] as const)("a saved %s window without ad
     const owned = await runAs(q.pid, () => first.spaceWindow());
     const page = pageIn(s.tabs, owned.window)!;
     const stored = JSON.parse(readFileSync(path, "utf8")) as { spaces: Spaces.Space[] };
-    const record: Spaces.Space = { ...stored.spaces[0], group: phase === "closing" ? "grouped" : "plain" };
-    writeFileSync(path, JSON.stringify({ version: 2, spaces: [], closing: [], ended: [], [phase]: [record] }));
+    const record = stored.spaces[0];
+    writeFileSync(path, JSON.stringify({ version: 2, spaces: [], ended: [], [phase]: [record] }));
     const content = { id: next++, url: "https://working.example/", windowId: owned.window, active: false };
     s.tabs.set(content.id, content);
     restarted.loadSpaces(path, tracksOwner);
     await restarted.turnEnded(q.pid + 1);
     expect(s.tabs.has(page.id)).toBe(true);
     expect(s.closed).not.toContain(page.id);
-    expect(await restarted.spaceTool({ op: "release", name: owned.name })).toEqual({ ok: false });
     const retained = JSON.parse(readFileSync(path, "utf8")) as Record<typeof phase, Spaces.Space[]>;
     const expected: Spaces.Space = { ...record };
     expect(retained[phase]).toStrictEqual([expected]);
     s.tabs.delete(content.id);
     await restarted.turnEnded(q.pid);
-    if (phase === "closing") {
-      expect(await restarted.spaceTool({ op: "release", name: owned.name })).toMatchObject({ ok: true, left: 0 });
-      restarted.turnResumed(q.pid);
-      expect(await restarted.spaceTool({ op: "release", name: owned.name })).toEqual({ ok: false });
-      expect(s.tabs.has(page.id)).toBe(true);
-    } else {
-      expect(s.tabs.has(page.id)).toBe(false);
-    }
+    expect(s.tabs.has(page.id)).toBe(false);
   } finally {
     q.kill();
     await q.exited;
   }
 });
 
-test.each(["spaces", "closing", "ended"] as const)("a restart closes an empty untracked %s window while its owner is still alive", async phase => {
+test.each(["spaces", "ended"] as const)("a restart closes an empty untracked %s window while its owner is still alive", async phase => {
   const s = safari();
   const owner = agent();
   const path = join(dir, `empty-untracked-${phase}.json`);
@@ -997,8 +751,8 @@ test.each(["spaces", "closing", "ended"] as const)("a restart closes an empty un
     const owned = await runAs(owner.pid, () => first.spaceWindow());
     const page = pageIn(s.tabs, owned.window)!;
     const stored = JSON.parse(readFileSync(path, "utf8")) as { spaces: Spaces.Space[] };
-    const record: Spaces.Space = { ...stored.spaces[0], group: phase === "closing" ? "grouped" : "plain" };
-    writeFileSync(path, JSON.stringify({ version: 2, spaces: [], closing: [], ended: [], [phase]: [record] }));
+    const record = stored.spaces[0];
+    writeFileSync(path, JSON.stringify({ version: 2, spaces: [], ended: [], [phase]: [record] }));
     restarted.loadSpaces(path, tracksOwner);
     await restarted.turnEnded(owner.pid + 1);
     expect(s.tabs.has(page.id)).toBe(false);
@@ -1022,25 +776,19 @@ test("a restarted daemon closes an untracked status page without closing other p
   expect(s.closed).toEqual([900]);
 });
 
-test("untracked status cleanup closes copied and queued status pages without claiming their other tabs", async () => {
+test("untracked status cleanup closes copied and unknown status pages without claiming their other tabs", async () => {
   const s = safari();
   const daemon = await daemonOn(47342, "kept");
   const page = (id: number, query: string, windowId: number) => s.tabs.set(id, { id, url: `http://127.0.0.1:47342/space?${query}`, windowId, active: true });
-  changeQueue((q) => (q["trip (agent 4242)"] = { since: 0 }));
-  try {
-    page(910, "id=his&name=agent%204241", 1);
-    page(911, "id=queued&name=trip%20(agent%204242)&size=1100x800", 912);
-    page(913, "id=lost&name=agent%204243&size=1101x800", 914);
-    s.tabs.set(915, { id: 915, url: "https://example.com/kept", windowId: 912, active: false });
-    daemon.loadSpaces(join(dir, "kept.json"), () => false);
-    await daemon.turnEnded(process.pid);
-    expect(s.closed).toEqual([910, 911, 913]);
-    expect([1, 915].map(id => s.tabs.has(id))).toEqual([true, true]);
-    expect([910, 911, 913].map(id => s.tabs.has(id))).toEqual([false, false, false]);
-    expect(readQueue()["trip (agent 4242)"]).toBeDefined();
-  } finally {
-    changeQueue((q) => delete q["trip (agent 4242)"]);
-  }
+  page(910, "id=his&name=agent%204241", 1);
+  page(911, "id=unknown&name=trip%20(agent%204242)&size=1100x800", 912);
+  page(913, "id=lost&name=agent%204243&size=1101x800", 914);
+  s.tabs.set(915, { id: 915, url: "https://example.com/kept", windowId: 912, active: false });
+  daemon.loadSpaces(join(dir, "kept.json"), () => false);
+  await daemon.turnEnded(process.pid);
+  expect(s.closed).toEqual([910, 911, 913]);
+  expect([1, 915].map(id => s.tabs.has(id))).toEqual([true, true]);
+  expect([910, 911, 913].map(id => s.tabs.has(id))).toEqual([false, false, false]);
 }, 15_000);
 
 // A turn's end with no window to watch asked Safari for its tabs, and
@@ -1083,29 +831,6 @@ test("a window closed before its agent's turn ended leaves the sweep asking Safa
     await daemon.turnEnded(q.pid);
     q.kill();
   }
-});
-
-test("the tab group keeper's questions ask nothing of a quit Safari", async () => {
-  const s = safari();
-  const h = agent();
-  const t = await runAs(h.pid, () => openTab("https://h.example/", true, "quit"));
-  bridge.detach(s.sock);
-  const request = bridge.request;
-  const asked: unknown[] = [];
-  bridge.request = (...args: Parameters<typeof request>) => {
-    asked.push(args[0]);
-    return Promise.reject(new Error("Safari is quit"));
-  };
-  try {
-    expect(await spaceTool({ op: "state" })).toMatchObject({ connected: false });
-    expect(await spaceTool({ op: "release", name: t.space.name })).toEqual({ ok: false });
-    expect(await spaceTool({ op: "scratch" })).toEqual({ ok: false });
-    expect(asked).toEqual([]);
-  } finally {
-    bridge.request = request;
-    connect(s.sock);
-  }
-  h.kill();
 });
 
 // He quit Safari: asking it anything would start it again. An exited
@@ -1373,23 +1098,6 @@ test("a window whose page would not close while it holds a page kept for the use
   }
 });
 
-// A stuck extension (bridge.ts) answers no list; the keeper stopped at
-// the error, where it waits for a quit Safari.
-test("the keeper's look at the windows tells it Safari is away while the extension answers no list", async () => {
-  safari();
-  const k = agent();
-  await runAs(k.pid, () => openTab("https://stuck.example/", true));
-  const request = bridge.request;
-  bridge.request = () => Promise.reject(new Error("extension stuck: the Safari extension has answered none of the last 2 tabs.list requests (for 10 s); try again in a minute"));
-  try {
-    expect(await spaceTool({ op: "state" })).toMatchObject({ connected: false });
-  } finally {
-    bridge.request = request;
-  }
-  expect(await spaceTool({ op: "state" })).toMatchObject({ connected: true });
-  k.kill();
-});
-
 // On 10-16 an open failed "extension request tabs.list timed out after
 // 5000ms" as it looked for its agent's window, on a Mac too loaded for
 // Safari to list its tabs in 5 s (smoke run after the deploy).
@@ -1528,20 +1236,15 @@ test("close {window} asks first, then closes an untracked agent's window with it
 
 // Every window state, restart, and owner kind, and what cleanup leaves of
 // the window once its agent's task ends: on 10-23 an ended agent's windows
-// stayed open through a daemon restart and an extension reload, and a
-// window closed under the keeper while it made the window's group (HD-3).
+// stayed open through a daemon restart and an extension reload (HD-3).
 // Each case writes the saved records itself, so no other daemon's sweep
 // closes its page first.
-const STATES = ["making", "active", "closing", "ended", "kept"] as const;
+const STATES = ["active", "ended", "kept"] as const;
 const RESTARTS = ["none", "daemon", "Safari", "extension"] as const;
 const OWNERS = ["main", "helper", "CLI", "untracked"] as const;
-type Outcome = "closed" | "open" | "released" | "closed by the keeper";
+type Outcome = "closed" | "open";
 const OUTCOMES: Record<(typeof STATES)[number], Record<(typeof OWNERS)[number], Outcome>> = {
-  // The keeper's step on the window goes on; its answer ends the window.
-  making: { main: "closed by the keeper", helper: "closed by the keeper", CLI: "closed by the keeper", untracked: "closed by the keeper" },
   active: { main: "closed", helper: "closed", CLI: "closed", untracked: "closed" },
-  // The group goes to the keeper, which deletes it.
-  closing: { main: "released", helper: "released", CLI: "released", untracked: "released" },
   ended: { main: "closed", helper: "closed", CLI: "closed", untracked: "closed" },
   // A page kept for the user holds a living agent's window; an exited
   // agent's label closes beside it.
@@ -1556,7 +1259,7 @@ test.each(CASES)("a $state window of a $owner agent after a $restart restart: $o
   const pid = proc.pid;
   const task = kind === "main" ? "main" : kind === "helper" ? "helper" : undefined;
   const lost = restart === "daemon" || kind === "untracked";
-  const window = (task: string | undefined, group: Spaces.Space["group"], extra: string[] = []) => {
+  const window = (task: string | undefined, extra: string[] = []) => {
     const id = `table-${port}-${task ?? "cli"}`;
     const windowId = next++;
     const size = { width: 1000 + (port % 250), height: task === "main" && kind === "helper" ? 900 : 800 };
@@ -1568,20 +1271,18 @@ test.each(CASES)("a $state window of a $owner agent after a $restart restart: $o
       const t = { id: next++, url, windowId, active: false };
       s.tabs.set(t.id, t);
     }
-    const record: Spaces.Space = { key: task === undefined ? `${pid}:` : JSON.stringify([pid, task, ""]), id, window: windowId, name, size, owner: pid, ...(task === undefined ? {} : { task }), group, used: Date.now(), proof };
+    const record: Spaces.Space = { key: task === undefined ? `${pid}:` : JSON.stringify([pid, task, ""]), id, window: windowId, name, size, owner: pid, ...(task === undefined ? {} : { task }), used: Date.now(), proof };
     return record;
   };
-  const saved: { spaces: Spaces.Space[]; closing: Spaces.Space[]; ended: Spaces.Space[] } = { spaces: [], closing: [], ended: [] };
-  if (kind === "helper") saved.spaces.push(window("main", "waiting", ["https://main.example/working"]));
-  const own = window(task, state === "making" ? "making" : state === "closing" ? "grouped" : "waiting", state === "kept" ? ["https://kept.example/"] : []);
-  if (state === "closing") saved.closing.push(own);
-  else if (state === "ended") saved.ended.push(own);
+  const saved: { spaces: Spaces.Space[]; ended: Spaces.Space[] } = { spaces: [], ended: [] };
+  if (kind === "helper") saved.spaces.push(window("main", ["https://main.example/working"]));
+  const own = window(task, state === "kept" ? ["https://kept.example/"] : []);
+  if (state === "ended") saved.ended.push(own);
   else saved.spaces.push(own);
   const pages = [...s.tabs.values()].filter((t) => t.url.includes("/space?")).map((t) => t.url);
   const open = (url: string) => [...s.tabs.values()].some((t) => t.url === url);
   const path = join(dir, `table-${port}.json`);
   writeFileSync(path, JSON.stringify({ version: 2, ...saved }));
-  if (state === "making") writeFileSync(files.keeper, String(process.pid));
   const daemon = await daemonOn(port, `table-${port}`);
   try {
     daemon.loadSpaces(path, (o) => (o !== pid ? true : !alive(pid) ? false : lost ? undefined : true));
@@ -1592,17 +1293,11 @@ test.each(CASES)("a $state window of a $owner agent after a $restart restart: $o
       await proc.exited;
     }
     await daemon.turnEnded(kind === "untracked" ? pid + 1 : pid, task);
-    if (outcome === "closed by the keeper") {
-      expect(open(pages.at(-1)!)).toBe(true);
-      expect(await daemon.spaceTool({ op: "plain", name: own.name, why: "the group took no name" })).toEqual({ ok: true });
-    }
-    if (outcome === "released") expect(await daemon.spaceTool({ op: "release", name: own.name })).toMatchObject({ ok: true, left: 0 });
-    else expect(open(pages.at(-1)!)).toBe(outcome === "open");
+    expect(open(pages.at(-1)!)).toBe(outcome === "open");
     expect(open("https://his.example/")).toBe(true);
     if (state === "kept") expect(open("https://kept.example/")).toBe(true);
     if (kind === "helper") expect(open(pages[0]) && open("https://main.example/working")).toBe(true);
   } finally {
-    rmSync(files.keeper, { force: true });
     proc.kill();
     await proc.exited;
     await daemon.turnEnded(pid);
@@ -1641,34 +1336,6 @@ test("a tab Safari will not close keeps its wait through its agent's calls and t
   }
 });
 
-// 11-06: the agents page, polled every 2 s, asked Safari to resolve the gone
-// window of each of 18 ended groups every time.
-test("an ended group's window Safari said is gone is not asked after again while no listing shows it", async () => {
-  const s = safari();
-  const g = agent();
-  const t = await runAs(g.pid, () => openTab("https://gone.example/", true, "gone"));
-  const { name } = t.space;
-  await spaceTool({ op: "grouped", name });
-  g.kill();
-  await g.exited;
-  await callTool("close", { tab: t.id });
-  await turnEnded(g.pid);
-  expect(pageIn(s.tabs, t.windowId)).toBeUndefined();
-  const resolve = s.ops["windows.resolve"];
-  let asked = 0;
-  s.ops["windows.resolve"] = (args) => {
-    if (args[0] === t.windowId) asked++;
-    return resolve(args);
-  };
-  try {
-    for (let i = 0; i < 3; i++) expect((await managedWindows()).some((w) => w.name === name)).toBe(false);
-    expect(asked).toBe(1);
-  } finally {
-    s.ops["windows.resolve"] = resolve;
-    await spaceTool({ op: "gone", name });
-  }
-});
-
 // Timer work checks that the extension is there, then waits on Safari: a
 // Safari the user quit meanwhile was started again by the sweep's next
 // request (11-05 20:55, 3.6 s after he quit it, no call in between).
@@ -1701,18 +1368,3 @@ test("a sweep whose Safari quit after it looked never starts Safari again", asyn
   await endTurn(a.pid);
   expect(s.tabs.has(t.id)).toBe(false);
 }, 20_000);
-
-// On 11-16 and 11-17, 31 CLI opens, each an agent of its own, repeated one
-// day-old reason for windows staying plain.
-test("a window's reason for staying plain goes to one agent an hour, not to every agent", () => {
-  const window = (owner: number) => ({ key: "k", id: "w", window: 1, size: { width: 1, height: 1 }, name: `agent ${owner}`, group: "plain", why: "tab groups are off: fixture reason", owner }) as Spaces.Space;
-  const start = Date.now();
-  try {
-    expect(spaceNote(window(990001)).why).toBe("tab groups are off: fixture reason");
-    expect(spaceNote(window(990002)).why).toBeUndefined();
-    setSystemTime(new Date(start + 61 * 60_000));
-    expect(spaceNote(window(990003)).why).toBe("tab groups are off: fixture reason");
-  } finally {
-    setSystemTime();
-  }
-});

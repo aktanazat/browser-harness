@@ -29,9 +29,6 @@ await Promise.all(probes.map((s) => s.stop(true)));
 const home = mkdtempSync(join(tmpdir(), "repeat-read-"));
 const state = join(home, ".local/share/browser-harness");
 mkdirSync(join(state, "tasks"), { recursive: true });
-// A keeper counts as running, so no call starts one in the real Safari
-// (claimSpaces in call.ts).
-writeFileSync(join(state, "keeper.pid"), String(process.pid));
 writeFileSync(join(state, "tasks", "session"), TASK);
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
   env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },

@@ -99,7 +99,7 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   For calls without a task identity, each `group` gets its own window and
   ungrouped tabs share one. The window opens on a page titled with its first
   group's name (or "agent") and your process id; ", window 2" and up
-  distinguish a group of that name still awaiting deletion. This labels
+  distinguish a second window of that name. This labels
   the window for the user, keeps it yours when the extension reloads or
   the browser starts again, and lets the user pause or stop you
   (`browser guide reference mission control`). The daemon keeps its windows
@@ -107,34 +107,6 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   starts again, the harness reconnects only tabs whose helper it can identify.
   If two helpers had the same address, both tabs stay open rather than being
   assigned to the wrong helper.
-- Once that window holds three of the project's tabs, it becomes a Safari
-  tab group of the same name the first time the user has left the keyboard
-  and mouse alone for 30 seconds; a window with fewer stays plain and closes
-  with its tabs.
-  `open`'s answer says which under `space` (printed only on the first open
-  that meets a reason the window stays plain; `--json` always has it): `group` is `waiting`,
-  `making` (the keeper is turning it into a group now), `grouped`, or
-  `plain` with `why` (the terminal lacks Accessibility permission,
-  `bun run helpers` has not built scripts/spaces, or groups are off); a
-  window says each `why` on one open, not on every open after. Your terminal
-  makes and deletes the groups, through a keeper process `open` starts:
-  each step waits until he is idle, the screen unlocked and Safari behind,
-  and stops if his front app changes. A menu that will not
-  close turns groups off for a day; a make that fails and leaves its group
-  turns off only new groups, and ended agents' groups still go. An ended
-  group that still holds pages (kept for him, a handoff, a tab the harness
-  never saw) stays until its window has gone unused for 8 hours (a change
-  to those pages counts as use), then goes with them. The ended agent's
-  own finished tabs, which Safari sometimes will not let the extension
-  close, do not hold it while Safari has listed them since the extension
-  last connected: the group goes with them at once, from its own window,
-  if just before the confirm they are still all it holds and the sheet
-  names that many tabs, unless its window is shown to him or he moved
-  it. An exited agent's group whose window is gone and that three
-  deletes could not remove stays in his sidebar for him to delete.
-  `~/.local/share/browser-harness/groups-off.json` says why, and removing it
-  turns them on sooner. `browser doctor` warns while it is there, and each
-  agent is told why once, not on every open.
 - A finished task needs no `close` call. The [cleanup and recovery
   rules](#cleanup-authority) apply to agent tabs opened through MCP, the
   CLI, a `repl --session`, or site globals. Empty project windows close
@@ -206,15 +178,12 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   the browser starting again), an agent's tab the browser does not list is held, not
   let go: a late page's new id, or a window the browser restores, can still be
   matched to it, and it closes with its agent as before.
-  A protected or foreign tab keeps its window intact; cleanup does not
-  move it to make a group deletable. In a tab group that protection ends
-  once the window has gone unused for 8 hours: the group goes with its
-  pages. Use `keep` for a page he still needs, not to preserve an agent's
-  finished work.
+  A protected or foreign tab keeps its window intact. Use `keep` for a page
+  he still needs, not to preserve an agent's finished work.
   Background handoff polling continues without holding a finished call's
   cleanup open. A handoff tab whose agent exits before he finishes is his:
   the harness lets go of it (`tab released` in the journal) and never
-  closes it, except with its tab group as above.
+  closes it.
 - Idle cleanup is strict: eligible unused pages close after 2 minutes, and
   each agent session keeps at most 4 tabs, a fifth closing its least
   recently used eligible one. Site-global tabs, kept pages, pending handoffs
@@ -920,9 +889,7 @@ things unless its saved task explicitly says to.
   or request bodies.
 - No bookmarks, top sites, download list, or tab groups API: Safari gives
   its web extensions none (a file an agent's own click saves is found in
-  `~/Downloads` instead). Agent tab groups go through the window's own
-  controls with Accessibility instead, so they need the terminal's
-  permission and wait for the user to leave the keys alone.
+  `~/Downloads` instead).
 - Screenshots need the tab's window on screen (not minimized).
 - No reach inside closed shadow DOM.
   automatic hiding cannot catch private text inside every image or part of
@@ -3006,8 +2973,8 @@ plain sentence of at most 300 characters.
   is not a second preference store. Secret-looking values and instructions
   addressed to an AI are refused before either notes or history changes.
 - Notes come to you by themselves: your first `open`, `goto`, or
-  `snapshot` on a site with notes carries `notes`, a line per site, ahead
-  of `space` (a snapshot prints it under its header). A site's notes come
+  `snapshot` on a site with notes carries `notes`, a line per site (a
+  snapshot prints it under its header). A site's notes come
   in full while they run to 900 characters in all (three notes at their
   longest); more come as a count, `site notes for cvs.com: 5; read them
   with learn {site: "cvs.com"}` (`browser learn cvs.com` in a shell). Each

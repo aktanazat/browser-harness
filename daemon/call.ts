@@ -3,10 +3,7 @@
 // here, the rest in the daemon over its RPC port. On another Mac (safari
 // host), those tools run on that Mac over ssh.
 
-import { spawn } from "node:child_process";
-import { join } from "node:path";
 import { CALLER_TOOLS } from "./caller.ts";
-import { keeperRunning, readQueue } from "./groups.ts";
 import { beside, checkCall, checkStep, nameIn } from "./guard.ts";
 import { quietly, rpc, takesNews } from "./rpc.ts";
 import { remoteCall } from "./host.ts";
@@ -15,7 +12,7 @@ import { TOOLS, pageRead, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
 import { HarnessError } from "./failures.ts";
 import { cancelCertificatePrompts, cancelLeftSheets } from "./sheets.ts";
-import { BROWSER, BROWSER_NAME } from "./front.ts";
+import { BROWSER_NAME } from "./front.ts";
 
 // A call that never reached Safari's extension (bridge.ts): its kind is
 // stuck, none is connected, or its reload did not connect again. Nothing
@@ -97,7 +94,6 @@ async function invokeInner(tool: string, args: Record<string, unknown>, model: b
         if (cancelled.length === 0) throw e;
         throw new HarnessError("unavailable", `${e.message}; a client certificate prompt held Safari and is cancelled now (${cancelled.join("; ")})`, { effect: "none", retryable: true, next: "call again, and do not open that site again: it asks for a client certificate, which no agent presents" });
       });
-      claimSpaces(name, result);
       return result;
     } finally {
       // a print sheet the closed tab's page left on its window, which may
@@ -146,28 +142,4 @@ async function runHere(tool: string, args: Record<string, unknown>, model: boole
   const run = (a: Record<string, unknown>) => (remote ? remoteCall(remote, call.tool, a) : CALLER_TOOLS[call.tool].run(a));
   const result = await (coded ? typeSecret(call.args, model, (text) => run({ ...rest, text }), caller) : run(call.args));
   return call.notes.length ? beside(result, "note", call.notes.join("; ")) : result;
-}
-
-// The windows an open, or a run's open steps, went in (spaces.ts).
-function spacesIn(tool: string, result: unknown): unknown[] {
-  if (!result || typeof result !== "object") return [];
-  if (tool === "open") return "space" in result ? [result.space] : [];
-  if (tool !== "run" || !("steps" in result) || !Array.isArray(result.steps)) return [];
-  return result.steps.flatMap((s: unknown) => spacesIn("open", s && typeof s === "object" && "value" in s ? s.value : undefined));
-}
-
-// Tab groups are made and deleted from here, where the terminal's
-// Accessibility permission is (the daemon has none): after an open whose
-// window is to be its task's group, or is one, a keeper (keeper.ts) watches
-// it, unless one already does. A plain window starts one too while groups
-// are queued: with new groups off, ended agents' groups still go. Another
-// Mac's Safari needs a keeper on that Mac, so none starts here then. Only
-// Safari has tab groups.
-function claimSpaces(tool: string, result: unknown) {
-  if (process.env.BROWSER_HARNESS_REMOTE || BROWSER !== "com.apple.Safari") return;
-  const opened = spacesIn(tool, result);
-  if (opened.length === 0) return;
-  if (!opened.some((s) => !!s && typeof s === "object" && "group" in s && s.group !== "plain") && Object.keys(readQueue()).length === 0) return;
-  if (keeperRunning()) return;
-  spawn(process.execPath, [join(import.meta.dir, "keeper.ts")], { detached: true, stdio: "ignore" }).unref();
 }

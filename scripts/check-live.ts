@@ -13,8 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
-import { inFront, SAFARI } from "../daemon/front.ts";
-import { groupsOff } from "../daemon/groups.ts";
+import { inFront } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
 
 const HTTP = "http://127.0.0.1:37334/rpc";
@@ -1266,29 +1265,6 @@ try {
   for (const a of agents) stopProgram(a.pid);
 }
 
-// ---------- each task's own tab group ----------
-
-// Two agents, each a program that opens three background tabs for a task
-// through the CLI and keeps running: once the user has left the keyboard
-// and mouse alone 30 s, each window becomes a Safari tab group named for
-// its task, and the app he has in front never changes. Once an agent exits,
-// its group goes. While he works the groups wait, and the check says so,
-// not failing. A window is the keeper's only once it holds three of its
-// agent's tabs (GROUP_AT in spaces.ts, since 10-07); with one tab, this
-// check skipped every run from then to 11-11, so a window never offered to
-// the keeper now fails it.
-type SpaceRow = { name: string; group: string; ended: boolean };
-async function agentWithGroup(task: string) {
-  const argv = [process.execPath, CLI, "open", HOME, "--bg", "--group", task, "--json", "--new"];
-  const { pid, lines } = await agentProgram(`for (let i = 0; i < 3; i++) process.stdout.write(Bun.spawnSync(${JSON.stringify(argv)}).stdout.toString().trim() + "\\n"); await Bun.sleep(600000);`, 3);
-  for (const line of lines) openedTab(line);
-  const opened: unknown = lines[0]?.startsWith("{") ? JSON.parse(lines[0]) : null;
-  const space = opened && typeof opened === "object" && "space" in opened ? opened.space : null;
-  if (!space || typeof space !== "object" || !("name" in space) || typeof space.name !== "string" || !("group" in space) || typeof space.group !== "string") throw new Error(`browser open --group failed: ${lines[0]}`);
-  return { pid, space: { name: space.name, group: space.group, why: "why" in space && typeof space.why === "string" ? space.why : undefined } };
-}
-const spaceState = async () => (await call("space", { op: "state" })) as { connected: boolean; spaces: SpaceRow[] };
-const spaceRows = async () => (await spaceState()).spaces;
 // Whether done comes true within ms, looked at once a second.
 async function within(ms: number, done: () => Promise<boolean>) {
   for (let waited = 0; waited < ms; waited += 1000) {
@@ -1296,45 +1272,6 @@ async function within(ms: number, done: () => Promise<boolean>) {
     await Bun.sleep(1000);
   }
   return done();
-}
-const groupApp = await frontNow();
-const tasks = await Promise.all([agentWithGroup("check-live-a"), agentWithGroup("check-live-b")]);
-try {
-  const names = tasks.map((t) => t.space.name);
-  check("each agent's window is named for its task", tasks.every((t) => t.space.name.startsWith("check-live-")) && names[0] !== names[1], tasks.map((t) => t.space));
-  const off = tasks.find((t) => t.space.group === "plain")?.space.why;
-  // The state lists no window the keeper refused and made plain (its gate
-  // failed: no Accessibility, or no scripts/spaces; or a make stopped, as
-  // keeper.log says), and a state whose tab listing failed lists no waiting
-  // one, so only a connected state says which are still the keeper's.
-  const offered = new Set<string>();
-  let listed = new Set<string>();
-  const grouped = off === undefined && (await within(120_000, async () => {
-    const state = await spaceState();
-    const rows = state.spaces.filter((r) => names.includes(r.name));
-    for (const r of rows) offered.add(r.name);
-    if (state.connected) listed = new Set(rows.map((r) => r.name));
-    return rows.filter((r) => r.group === "grouped").length === 2;
-  }));
-  const offNow = grouped ? undefined : (off ?? groupsOff());
-  if (offNow !== undefined) console.log(`SKIP tab groups: ${offNow}`);
-  else if (!grouped) {
-    const kept = names.every((n) => listed.has(n));
-    check("each task's window of three tabs is offered to the keeper, which keeps it till its group is made", kept, { offered: [...offered], listed: [...listed], names });
-    if (kept) {
-      // The keeper waits, logging nothing, while Safari is in front (11-11).
-      const why = (await frontNow()).app === SAFARI ? "Safari is in front, and the keeper makes no group while it is" : "the user was at the keys, or keeper.log says why";
-      console.log(`SKIP tab groups: none made within 2 min (${why}): ${JSON.stringify(await spaceRows())}`);
-    }
-  } else {
-    await checkFront("each task's window becomes a tab group of its own, with the user's front app unchanged", true, groupApp, await frontNow());
-    for (const t of tasks) stopProgram(t.pid);
-    const gone = await within(120_000, async () => !(await spaceRows()).some((r) => names.includes(r.name)));
-    if (gone) await checkFront("a task's tab group goes once its agent exits, with the user's front app unchanged", true, groupApp, await frontNow());
-    else console.log(`SKIP tab group delete: not done within 2 min (the user was at the keys): ${JSON.stringify(await spaceRows())}`);
-  }
-} finally {
-  for (const t of tasks) stopProgram(t.pid);
 }
 
 // ---------- snapshot size ----------

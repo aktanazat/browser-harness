@@ -136,12 +136,6 @@ export async function input(args: string[], timeout = 10000, stdin?: string, com
 
 export type TabOps = { tabs(): Promise<TabInfo[]>; activate(tab: number): Promise<unknown> };
 
-// When this process last brought Safari to the front for a call (activate,
-// a handoff). The daemon's answers the tab group keeper (the space tool):
-// Safari in front after one of its steps is then no fault of the step.
-let raisedAt = 0;
-export const lastRaised = () => raisedAt;
-
 // Who hears of each time: the daemon's flight records (mission.ts) count it
 // for the agent of the call. On 10-07 Safari came in front about 30 times
 // in 30 minutes over his terminal, and no record said for whom. Real input
@@ -156,7 +150,6 @@ export async function raiseSafari(): Promise<void> {
   await input(["activate", BROWSER]).catch((e: unknown) => {
     throw new HarnessError("unavailable", e instanceof Error ? e.message : String(e), { effect: "none", next: "nothing was sent to the page; try again in a moment." });
   });
-  raisedAt = Date.now();
   heard();
 }
 
@@ -190,8 +183,7 @@ export function notify(text: string): void {
 // mid-reply, and giving back raised Safari again before his app. A prompt
 // is no app he brought forward: on 11-11 SecurityAgent asked for a
 // keychain password as real input raised Safari, nothing was given back,
-// and once the prompt went Safari stayed in front over his terminal, where
-// the tab group keeper makes no group.
+// and once the prompt went Safari stayed in front over his terminal.
 export async function show(tab: number, ops: TabOps, check?: () => void): Promise<() => Promise<void>> {
   const [bundleId, tabs] = await Promise.all([frontApp(), ops.tabs()]);
   const target = tabs.find((t) => t.id === tab);

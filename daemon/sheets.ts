@@ -7,11 +7,47 @@
 // other sheet stays, and so does a window whose size another shares. A
 // look the helper could not make (no permission, Safari not running) is
 // left for the next caller.
-import { startHelper, type Helper } from "./groups.ts";
-import type { Daemon } from "./keeper.ts";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { quietly, rpc } from "./rpc.ts";
 
+export type Answer = Record<string, unknown> & { ok: boolean; error?: string };
+export type Helper = (op: string, args?: Record<string, unknown>) => Promise<Answer>;
+type Daemon = (op: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Look = { id: string; width: number; height: number; look: number };
+
+const HELPER = join(import.meta.dir, "..", "scripts", "spaces");
+
+// scripts/spaces serve: answers come back one per line, in request order.
+function startHelper(): { helper: Helper; stop: () => void } {
+  const child = spawn(HELPER, ["serve"], { stdio: ["pipe", "pipe", "ignore"] });
+  const waiting: ((a: Answer) => void)[] = [];
+  let failed: string | undefined;
+  const fail = (why: string) => {
+    failed ??= why;
+    for (const resolve of waiting.splice(0)) resolve({ ok: false, error: failed });
+  };
+  child.on("error", (e) => fail("code" in e && e.code === "ENOENT" ? "the sheet helper is not built (bun run helpers)" : e.message));
+  child.on("exit", (code) => fail(`the sheet helper exited with ${code}`));
+  child.stdin.on("error", (e) => fail(e.message));
+  // one line per answer, split here: node:readline cost 1 ms of every
+  // process start that imports this file (11-23)
+  let rest = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) waiting.shift()?.(JSON.parse(line) as Answer);
+  });
+  const helper: Helper = (op, args = {}) => {
+    if (failed) return Promise.resolve({ ok: false, error: failed });
+    const { promise, resolve } = Promise.withResolvers<Answer>();
+    waiting.push(resolve);
+    child.stdin.write(`${JSON.stringify({ ...args, op })}\n`);
+    return promise;
+  };
+  return { helper, stop: () => child.stdin.end() };
+}
 
 export async function cancelSheets(daemon: Daemon, start: () => { helper: Helper; stop: () => void }): Promise<void> {
   const { windows } = (await daemon("sheets")) as { windows: Look[] };

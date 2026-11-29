@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,9 +46,6 @@ await Promise.all(probes.map((s) => s.stop(true)));
 const home = mkdtempSync(join(tmpdir(), "turn-end-"));
 const state = join(home, ".local/share/browser-harness");
 mkdirSync(state, { recursive: true });
-// A keeper counts as running, so none starts to group a window in the real
-// Safari (claimSpaces in call.ts).
-writeFileSync(join(state, "keeper.pid"), String(process.pid));
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
   env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },
   stdout: "pipe",

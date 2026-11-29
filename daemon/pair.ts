@@ -101,7 +101,7 @@ export async function askCode(): Promise<{ code: string } | { why: string }> {
 // ---------- the pairing's own process ----------
 
 // The pairing runs in a process of its own, started detached from the
-// caller's as the tab group keeper is (keeper.ts), so it keeps the
+// caller's, so it keeps the
 // terminal's Accessibility permission that reading the code needs, and
 // outlives the call that started it. A CLI call used to run it itself and
 // wait it out, since its prompt went down with the call's answer: on

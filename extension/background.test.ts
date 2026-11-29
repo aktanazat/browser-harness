@@ -298,9 +298,9 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       // that made it answers; here it always does, makeMs on.
       create: async ({ url, windowId = 1 }: { url: string; windowId?: number }) => {
         await made();
-        // A window Safari is turning into a tab group loses a tab made in
-        // it to the window focused last (work Mac, 11-18).
-        const window = grouping.has(windowId) || misplace ? focused : windowId;
+        // Safari may put a tab made in one window into the window focused
+        // last (work Mac, 11-18).
+        const window = misplace ? focused : windowId;
         misplace = false;
         const tab = { id: nextTab++, doc: pages.get(url) ?? new Doc(url), window };
         tabs.set(tab.id, tab);
@@ -477,9 +477,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   // How long Safari takes to make a tab or window the harness asks for.
   let makeMs = 0;
   const made = () => new Promise<void>((resolve) => (makeMs ? clock.setTimeout(resolve, makeMs) : resolve()));
-  // Windows Safari is making a tab group of (the keeper pressed New Tab
-  // Group), and whether it puts the next tab made elsewhere than asked.
-  const grouping = new Set<number>();
+  // Whether Safari puts the next tab made elsewhere than asked.
   let misplace = false;
   // A request as the daemon sends it (bridge.request).
   const request = (op: string, args: unknown[]): Promise<Answer> => {
@@ -500,11 +498,6 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     // Safari takes ms to make each tab or window the harness asks for.
     slowMakes(ms: number) {
       makeMs = ms;
-    },
-    // Safari begins or ends making window's tabs a tab group.
-    grouping(window: number, on: boolean) {
-      if (on) grouping.add(window);
-      else grouping.delete(window);
     },
     // Safari puts the next tab the harness makes in the window focused last.
     misplaceNext() {
@@ -1374,7 +1367,7 @@ test("closing the recorded tab ends its recording, and one ended while the daemo
 test("a tab that appears while a click runs is not the click's unless its page says one is coming", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");
-  // the tab group keeper's New Tab Group makes a tab mid-click
+  // Safari makes a tab of its own mid-click
   tab.doc.does = (op) => (op === "click" ? (b.create(), { ok: true }) : {});
   const answer = b.ask(tab, "click", ["1"]);
   await b.clock.advance(5000);
@@ -1460,10 +1453,9 @@ test("a tab Safari puts in an agent window unasked goes to the user's window, in
   ]);
 });
 
-// Safari never lets a tab group empty: closing its last page leaves a tab of
-// its own in the agent's window, blank or its Start Page, which is no link
-// of his. On 11-20 a Start Page left in check-live's ended window went to
-// his window.
+// A window whose last page closes may keep a tab of Safari's own, blank or
+// its Start Page, which is no link of his. On 11-20 a Start Page left in
+// check-live's ended window went to his window.
 test.each(["", "favorites://"])("a tab Safari makes in an agent window at %p stays there", async (url) => {
   const b = await start();
   const his = b.open("https://x.com/home");
@@ -1565,88 +1557,11 @@ test.each(harnessMakes)("a tab the harness makes for %s is no page's popup, and 
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([{ op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" }]);
 });
 
-// 09-30: a blank tab Safari made while the keeper made a window's tab group
-// went to an agent as an owned page's popup (01a0f14c).
-test("a tab Safari makes in a window while the keeper makes its tab group is no page's popup, and once that step ends one is again", async () => {
-  const b = await start();
-  const opener = b.open("https://example.com/");
-  await b.own(opener);
-  await b.request("windows.regrouping", [1, true]);
-  b.announce(opener);
-  b.create(undefined, true);
-  await b.clock.advance(10_000);
-  await b.request("windows.regrouping", [1, false]);
-  b.announce(opener);
-  const popup = b.create();
-  await b.clock.advance(10_000);
-  expect(b.told.filter((m) => m.kind === "popup")).toEqual([{ op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" }]);
-});
-
-// A keeper stopped midway never says its step ended; the window's pages
-// must not lose their popups to the user for good.
-test("a window whose tab group step never ends takes a page's tab again a minute on", async () => {
-  const b = await start();
-  const opener = b.open("https://example.com/");
-  await b.own(opener);
-  await b.request("windows.regrouping", [1, true]);
-  await b.clock.advance(60_000);
-  b.announce(opener);
-  const popup = b.create();
-  await b.clock.advance(10_000);
-  expect(b.told.filter((m) => m.kind === "popup")).toEqual([{ op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" }]);
-});
-
-// The window each answer's tab is in, or its error.
-const placed = (answers: Answer[]) => answers.map((a) => a.error ?? (a.value && typeof a.value === "object" && "windowId" in a.value ? a.value.windowId : a.value));
+// The window of each tab Safari lists.
 const windowsOf = async (b: { request(op: string, args: unknown[]): Promise<Answer> }) => {
   const { value } = await b.request("tabs.list", []);
   return Array.isArray(value) ? value.map((t: { windowId?: number }) => t.windowId) : value;
 };
-
-// 11-18, work Mac: six site-global tabs opened while the keeper made their
-// agent window a tab group went into the user's window, beside his X tab.
-test("opens into a window the keeper is making a tab group of wait for its step, and none lands in the user's window", async () => {
-  const b = await start();
-  b.open("https://x.com/home");
-  const window = await b.agentWindow();
-  await b.request("windows.regrouping", [window, true]);
-  b.grouping(window, true);
-  const opens = [1, 2, 3, 4, 5, 6].map((i) => b.request("tabs.open", [`https://app.slack.com/client/${i}`, true, window]));
-  await b.clock.advance(2000);
-  b.grouping(window, false);
-  await b.request("windows.regrouping", [window, false]);
-  await b.clock.advance(15_000);
-  expect(placed(await Promise.all(opens))).toEqual(Array(6).fill(window));
-  expect(await windowsOf(b)).toEqual([1, ...Array(7).fill(window)]);
-});
-
-test("the keeper's tab group step begins only once the opens under way in its window are made", async () => {
-  const b = await start();
-  const window = await b.agentWindow();
-  b.slowMakes(1000);
-  const open = b.request("tabs.open", ["https://app.slack.com/", true, window]);
-  await b.clock.advance(0);
-  let began = false;
-  b.request("windows.regrouping", [window, true]).then(() => { began = true; });
-  await b.clock.advance(500);
-  expect(began).toBe(false);
-  await b.clock.advance(600);
-  expect(began).toBe(true);
-  b.grouping(window, true);
-  await b.clock.advance(15_000);
-  expect(placed([await open])).toEqual([window]);
-});
-
-test("an open into a window whose group step never ends fails in words before the daemon gives up, and makes no tab", async () => {
-  const b = await start();
-  const window = await b.agentWindow();
-  await b.request("windows.regrouping", [window, true]);
-  let answer: Answer | undefined;
-  b.request("tabs.open", ["https://app.slack.com/", true, window]).then((a) => { answer = a; });
-  await b.clock.advance(25_000);
-  expect(answer?.error).toMatch(/is still becoming a tab group after 20 s/);
-  expect(await windowsOf(b)).toEqual([window]);
-});
 
 test("an open with no window or into one the harness did not make for an agent makes no tab", async () => {
   const b = await start();
@@ -2156,7 +2071,7 @@ test("automatic cleanup never replaces a page with a blank page when Safari refu
 
 // 10-07: each size an agent asked for split its tab out of its window into
 // one that named no agent, and the user saw one agent's work in two
-// windows. Its keeper finds the window by a size no other window has.
+// windows. A sheet's caller finds the window by a size no other window has.
 test("sizing a tab in its agent's window sizes that window, at a size no other window has, and the tab stays in it", async () => {
   const b = await start();
   const his = b.open("https://example.org/");
@@ -2172,8 +2087,8 @@ test("sizing a tab in its agent's window sizes that window, at a size no other w
 });
 
 // 11-11: a window left from the morning had the size a new agent window
-// was given, and its keeper, finding two windows of that size, left the
-// new one plain.
+// was given, and a sheet's caller would have found two windows of that
+// size.
 test("an agent's window opens at a size no other window has, and the daemon is told the size Safari gave it", async () => {
   const b = await start();
   const his = b.open("https://example.org/");

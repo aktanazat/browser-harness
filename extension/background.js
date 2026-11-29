@@ -274,10 +274,10 @@ function bounded(step, phase, until) {
     if (ms >= SLOW_MS) send({ op: "note", kind: "slow-phase", phase, ms });
   });
 }
-// dims, a point taller at a time while another window has its size: the
-// keeper finds an agent's window by its size (spaces.swift find). On 11-11
-// a window left from the morning had the size a new one was given, and the
-// keeper left the new one plain. A window list Safari does not give within
+// dims, a point taller at a time while another window has its size: a
+// caller cancelling a print sheet finds an agent's window by its size
+// (spaces.swift cancelPrint). On 11-11 a window left from the morning had
+// the size a new one was given. A window list Safari does not give within
 // LIST_MS leaves the size as asked.
 async function untakenSize(dims, own) {
   const all = await bounded(api.windows.getAll(), "windows.getAll", Date.now() + LIST_MS).catch(() => []);
@@ -1742,8 +1742,8 @@ async function emptyStorage() {
 async function handle(msg) {
   const { op, args = [] } = msg;
   // A tab id from before the extension reloaded names its tab's new id.
-  // Every op with a number first takes a tab id, but these four.
-  if (typeof args[0] === "number" && op !== "daemonPort" && op !== "windows.focus" && op !== "windows.resolve" && op !== "windows.regrouping") args[0] = await resolveTab(args[0]);
+  // Every op with a number first takes a tab id, but these three.
+  if (typeof args[0] === "number" && op !== "daemonPort" && op !== "windows.focus" && op !== "windows.resolve") args[0] = await resolveTab(args[0]);
   switch (op) {
     case "memory.configure": {
       const [config, revision, captureCurrent = true] = args;
@@ -2032,8 +2032,8 @@ async function handle(msg) {
     // takes the size with the agent's other tabs and its name: on 10-07
     // each size an agent asked for split its tab into a window of its own,
     // which named no agent. That window keeps a size no other window has,
-    // by which its keeper finds it. A tab in a window of the user's goes to
-    // one of its own, and his keeps its size.
+    // by which a caller cancelling its sheets finds it. A tab in a window
+    // of the user's goes to one of its own, and his keeps its size.
     case "window": {
       const [tabId, size, whole, bounds] = args;
       const t = await api.tabs.get(tabId);
@@ -2059,8 +2059,8 @@ async function handle(msg) {
       return { ok: true, windowId: sized.id, size: { width: sized.width, height: sized.height }, viewport };
     }
     // A window of an agent's own (daemon/spaces.ts), made behind the user's
-    // without focus, of a size no other window has: its keeper, which sees
-    // windows only through Accessibility, finds it by size.
+    // without focus, of a size no other window has: a caller cancelling its
+    // sheets, which sees windows only through Accessibility, finds it by size.
     case "windows.open": {
       const [url, size, bounds] = args;
       const dims = size ? await untakenSize({ width: Math.round(size.width), height: Math.round(size.height) }) : {};
@@ -2089,24 +2089,6 @@ async function handle(msg) {
     case "windows.resolve": {
       const id = await resolveWindow(args[0]);
       return (await api.windows.get(id).then(() => true, () => false)) ? id : null;
-    }
-    // The tab group keeper begins, or is done, making a window's tab group
-    // (spaces.ts); a tab Safari makes in the window meanwhile is its own.
-    // The keeper presses New Tab Group only once the opens under way in the
-    // window are in it, and later opens there wait for its step to end
-    // (createInAgentWindow).
-    case "windows.regrouping": {
-      const [windowId, on] = args;
-      const id = await resolveWindow(windowId);
-      if (!on) {
-        regrouping.get(id)?.resolve();
-        regrouping.delete(id);
-        return { ok: true };
-      }
-      regrouping.get(id)?.resolve();
-      regrouping.set(id, { at: Date.now(), ...Promise.withResolvers() });
-      await bounded(Promise.allSettled(creatingIn.get(id) ?? []), "opens under way", Date.now() + OPEN_MS).catch(() => {});
-      return { ok: true };
     }
     case "tabs.toHis":
       return toHis(args[0]);
@@ -2481,21 +2463,10 @@ function markAgentWindow(id) {
 // Every tab the harness opens goes into a window it made for an agent,
 // never into one of the user's (his order of 11-18): this is the one place
 // it makes a tab in a window that is already open. On 11-18 six tabs an
-// agent's scripts opened on the work Mac, in the two seconds the keeper
-// made their window a tab group, went into the window he had in front,
-// beside his own tab: Safari does not keep a tab made in a window while it
-// turns that window's tabs into a group. So a window not on the list is
-// refused, an open waits out its window's group step (windows.regrouping),
-// and a tab Safari puts in any other window is closed at once.
+// agent's scripts opened on the work Mac went into the window he had in
+// front, beside his own tab. So a window not on the list is refused, and a
+// tab Safari puts in any other window is closed at once.
 const NOT_AGENT = "is not an agent window";
-// Longer than Safari takes to make a tab: on the work Mac on 11-18 opens
-// took up to 7.4 s while it was busy.
-const OPEN_MS = 15_000;
-// How long an open waits out its window's group step, which takes seconds:
-// less than the daemon gives tabs.open (bridge.ts, 30 s), so a keeper
-// stopped midway fails the open in words, not a time-out.
-const GROUP_WAIT_MS = 20_000;
-const creatingIn = new Map(); // windowId -> the tab creates under way in it
 
 async function agentWindow(windowId) {
   if (typeof windowId !== "number") {
@@ -2513,22 +2484,7 @@ async function agentWindow(windowId) {
 
 async function createInAgentWindow(windowId, props) {
   const id = await agentWindow(windowId);
-  // A keeper stopped midway never says its step ended (REGROUP_MS).
-  const until = Date.now() + GROUP_WAIT_MS;
-  for (let step = regrouping.get(id); step && Date.now() - step.at < REGROUP_MS; step = regrouping.get(id)) {
-    if (Date.now() >= until) throw new Error(`agent window ${id} is still becoming a tab group after ${GROUP_WAIT_MS / 1000} s, so no tab opened in it; open again in a minute`);
-    await bounded(step.promise, "tab group", Math.min(step.at + REGROUP_MS, until)).catch(() => {});
-  }
-  const made = harnessMade(async () => [await api.tabs.create({ ...props, windowId: id })]);
-  const under = creatingIn.get(id) ?? new Set();
-  creatingIn.set(id, under.add(made));
-  let tab;
-  try {
-    [tab] = await made;
-  } finally {
-    under.delete(made);
-    if (under.size === 0 && creatingIn.get(id) === under) creatingIn.delete(id);
-  }
+  const [tab] = await harnessMade(async () => [await api.tabs.create({ ...props, windowId: id })]);
   const placed = await api.tabs.get(tab.id).catch(() => tab);
   void notePlaced(placed, id);
   if (placed.windowId === id) return placed;
@@ -2562,8 +2518,6 @@ api.windows.onFocusChanged.addListener((id) => {
 api.windows.onRemoved.addListener((id) => {
   updateList("agentWindows", (ids) => ids.filter((w) => w !== id));
   updateList("focusOrder", (ids) => ids.filter((w) => w !== id));
-  regrouping.get(id)?.resolve();
-  regrouping.delete(id);
   api.storage.local.get("windowAliases").then(({ windowAliases }) => {
     if (!windowAliases) return;
     for (const k of Object.keys(windowAliases)) if (windowAliases[k] === id) delete windowAliases[k];
@@ -2716,9 +2670,7 @@ if (api.tabs.onReplaced) {
 // coming: a window.open (dialogs.js), or an action whose link or form opens
 // a tab (withOutcome in content.js). The tab made with no opener within a
 // second of that, before or after, is that page's (pairIn). One nothing
-// announced is nobody's: Safari makes tabs of its own (the tab group
-// keeper's New Tab Group made one while a replay clicked, and the click
-// took it).
+// announced is nobody's: Safari makes tabs of its own.
 const POPUP_MS = 1000;
 const acting = new Map(); // tabId -> act's claim, while an action on it runs
 // Each page's word and each tab made with no opener, with its window. With
@@ -2727,17 +2679,9 @@ const acting = new Map(); // tabId -> act's claim, while an action on it runs
 // another agent's (09-30).
 const announced = new Map(); // opener tabId -> { windowId, at }
 const unclaimed = new Map(); // tabId -> { tab, windowId, at }
-// Tabs the harness makes (tabs.open, windows.open), and those Safari makes
-// in a window while the keeper makes its tab group (spaces.ts), are no
-// page's. On 09-30 a blank tab made while the keeper made a window's group
-// went to an agent as a popup, which it could neither read nor close
-// (01a0f14c); the page of an agent's window could go the same way.
+// Tabs the harness makes (tabs.open, windows.open) are no page's.
 const harnessTabs = new Set();
 const creating = new Set(); // calls making tabs, each settled once they are in harnessTabs
-const regrouping = new Map(); // windowId -> { at: when the keeper began making its tab group, promise: settled as it ends }
-// A step that never tells its end (a keeper stopped midway) leaves the
-// window's tabs a page's again after this; one takes seconds.
-const REGROUP_MS = 60_000;
 
 // Makes tabs through Safari, which may tell of one (onCreated) before the
 // call that made it answers: a tab made while one runs waits for it.
@@ -2824,8 +2768,6 @@ api.tabs.onCreated.addListener(async (t) => {
   // As of when Safari told of the tab, not after the wait on the harness's
   // own calls below: a page's word could expire meanwhile.
   const at = Date.now();
-  const since = regrouping.get(t.windowId)?.at;
-  if (since !== undefined && at - since < REGROUP_MS) harnessTabs.add(t.id);
   if (creating.size) await Promise.all(creating);
   if (harnessTabs.has(t.id)) return;
   const opener = t.openerTabId ?? pairIn(recent(announced, at), t.windowId, recent(unclaimed, at).length === 0);
@@ -2845,7 +2787,7 @@ api.tabs.onCreated.addListener(async (t) => {
 // can claim it, it goes to his window (toHis), showing there if it showed
 // where it landed, and his window comes to the front if that one was. Only
 // a tab at a web or file address goes, as a link does: Safari leaves a
-// blank tab or its Start Page (favorites://) in a tab group whose last page
+// blank tab or its Start Page (favorites://) in a window whose last page
 // closed, and on 11-20 one left in check-live's ended window went to his.
 // A link may show no address yet: on 11-20 the work Mac's showed none for
 // over 740 ms after its tab appeared, and one by 1.5 s. A tab with none is
