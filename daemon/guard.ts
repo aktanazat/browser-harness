@@ -15,8 +15,8 @@
 // with that page. A model's call that meets a stuck extension has it
 // reloaded inside the call (healing in bridge.ts), and its answer says so.
 //
-// Calls the harness makes itself (the REPL's locators, the tab group
-// keeper, the site kits) poll on purpose and name their options exactly,
+// Calls the harness makes itself (the REPL's locators, the site kits)
+// poll on purpose and name their options exactly,
 // so neither applies to them.
 
 import { AsyncLocalStorage } from "node:async_hooks";

@@ -290,7 +290,7 @@ const listed = async (owner: number) => ((await (await ask("http://127.0.0.1:373
 
 test("window housekeeping does not announce a working browser task", async () => {
   const a = agent();
-  await call(a.pid, "space", { op: "state" });
+  await call(a.pid, "space", { op: "sheets" });
   expect(await listed(a.pid)).toBeUndefined();
 });
 
@@ -301,7 +301,7 @@ test("window housekeeping cannot revive a completed window beside a kept page", 
   const marker = [...s.tabs.values()].find(tab => tab.url === pageOf(kept).href)!.id;
   await call(a.pid, "keep", { tab: kept });
   await endTurn(a.pid);
-  await call(a.pid, "space", { op: "state" });
+  await call(a.pid, "space", { op: "sheets" });
   s.tabs.delete(kept);
   await endTurn(finished.pid);
   expect(s.tabs.has(marker)).toBe(false);
@@ -309,10 +309,10 @@ test("window housekeeping cannot revive a completed window beside a kept page", 
   expect(s.tabs.has(1)).toBe(true);
 });
 
-test("window housekeeping inside a scripted run reports Safari's connection state", async () => {
+test("window housekeeping inside a scripted run answers", async () => {
   const a = agent();
-  expect(await call(a.pid, "run", { steps: [{ tool: "space", args: { op: "state" } }] })).toMatchObject({
-    steps: [{ step: 1, tool: "space", value: { connected: true } }],
+  expect(await call(a.pid, "run", { steps: [{ tool: "space", args: { op: "sheets" } }] })).toMatchObject({
+    steps: [{ step: 1, tool: "space", value: { windows: [] } }],
     notRun: 0,
   });
 });

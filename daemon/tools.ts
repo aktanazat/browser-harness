@@ -13,7 +13,7 @@ import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
-import { closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceNote, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space, type SpaceNote } from "./spaces.ts";
+import { closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
 import { agentPlacement, uncover } from "./place.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
@@ -201,10 +201,10 @@ function withoutHash(url: string): string {
   return u.href;
 }
 
-// Every tab opens in a window of the calling agent's own (spaces.ts), which
-// the result names. The extension answers an owned tab's dialogs, keeps it
-// running while hidden, and lets the daemon close it (background.js).
-export async function openTab(url: string, background = false, group?: string, owned = background, isolated = false): Promise<TabInfo & { space: SpaceNote }> {
+// Every tab opens in a window of the calling agent's own (spaces.ts). The
+// extension answers an owned tab's dialogs, keeps it running while hidden,
+// and lets the daemon close it (background.js).
+export async function openTab(url: string, background = false, group?: string, owned = background, isolated = false): Promise<TabInfo> {
   const address = webAddress(url);
   return openIn(group, await spaceWindow(group, undefined, isolated), address, background, owned, isolated);
 }
@@ -255,7 +255,7 @@ function daemonPage(address: string): boolean {
 // once more. A window the extension does not hold as an agent's (a Safari
 // that started again restored it under a new id, which its page then gave
 // the space) ends, and the open goes to a new one.
-async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false): Promise<TabInfo & { space: SpaceNote }> {
+async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false): Promise<TabInfo> {
   let t: TabInfo;
   try {
     t = (await bridge.request("tabs.open", [address, background, space.window, owned])) as TabInfo;
@@ -265,7 +265,7 @@ async function openIn(group: string | undefined, space: Space, address: string, 
     space = await spaceWindow(group, space, isolated);
     t = (await bridge.request("tabs.open", [address, background, space.window, owned])) as TabInfo;
   }
-  return { ...t, space: spaceNote(space) };
+  return t;
 }
 
 // The calling agent's other tabs on the site of the address it just opened
@@ -301,7 +301,7 @@ async function alsoOn(tab: number, url: string): Promise<string | undefined> {
 // which may take a tab named in again.
 const loading = new Set<number>();
 
-async function reuseTab(address: string, space: Space, among?: Set<number>): Promise<{ tab: TabInfo & { space: SpaceNote }; was: string } | undefined> {
+async function reuseTab(address: string, space: Space, among?: Set<number>): Promise<{ tab: TabInfo; was: string } | undefined> {
   const owner = currentOwner();
   const host = pageHost(address);
   const free = (id: number) => {
@@ -322,7 +322,7 @@ async function reuseTab(address: string, space: Space, among?: Set<number>): Pro
       loading.delete(pick.id);
       return undefined;
     }
-    return { tab: { ...t, space: spaceNote(space) }, was: pick.url };
+    return { tab: t, was: pick.url };
   } catch (e) {
     loading.delete(pick.id);
     throw e;
@@ -1001,22 +1001,6 @@ export function heldTab(tab: number): boolean {
   return harnessTabs.has(tab);
 }
 
-// Whether tab is one a sweep closes as finished: its agent's turn ended or
-// the agent exited, no handoff or call is on it, Safari listed it on the
-// extension's current connection (a Safari that started again may give its
-// id to a tab of the user's), and no close of it was refused or failed but
-// by Safari's own refusal. Safari may refuse the extension that close for
-// good: on 11-18 agent 99234's four tabs, in its window made a tab group,
-// failed it 29 times each over 7 hours, and held the group on the Agents
-// display (release in spaces.ts).
-export function finishedTab(tab: number): boolean {
-  const t = harnessTabs.get(tab);
-  if (!t || t.search || t.closing || t.calls?.size || reconnectedSince(t) || (t.retry !== undefined && !t.retry.stuck)) return false;
-  const handoff = handoffs.get(tab);
-  if (t.handoff || (handoff && !handoff.done && handoff.error === undefined)) return false;
-  return t.done === true || (t.orphan === true && t.owner !== undefined && !alive(t.owner));
-}
-
 async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reason?: string): Promise<void> {
   if (harnessTabs.get(tab) !== t || t.closing || reconnectedSince(t)) return;
   t.closing = true;
@@ -1360,7 +1344,7 @@ type Rect = { x: number; y: number; width: number; height: number };
 
 // Moves an agent window, found by its size (scripts/input window), inside
 // the part of the main display the menu bar and Dock leave free: no further
-// than that takes, and at its own size, by which its keeper finds it
+// than that takes, and at its own size, by which sheets.ts finds it
 // (spaces.ts); a window of no size gets 1000 by 800. Safari counts left and
 // top from the top-left of the screen the window is on. Answers where the
 // window is, in global points from the main display's top-left.
@@ -1411,10 +1395,10 @@ function unwalled(url: string, fresh: unknown): void {
 // open, goto, and snapshot also carry what agents have learned about the
 // site: on the first result on it for each agent (notes.ts), and again on a
 // page not found, which a note may explain. The first result on a host
-// with a bundled guide names it (site-guides.ts). Both go before the window's
-// details (space), which run long: on 09-29 an agent cut an open of
-// Robinhood at 400 bytes (head -c) and lost its note that the Gold Card is
-// app-only, then opened three pages not found that did not repeat it.
+// with a bundled guide names it (site-guides.ts). On 09-29 an agent cut an
+// open of Robinhood at 400 bytes (head -c) and lost its note that the Gold
+// Card is app-only, then opened three pages not found that did not repeat
+// it.
 const NOT_FOUND = /\bnot found\b|\b404\b/i;
 function withNotes(result: object): object {
   const title = "title" in result && typeof result.title === "string" ? result.title : "";
@@ -1422,8 +1406,7 @@ function withNotes(result: object): object {
   const { notes, first } = firstNotes(url, NOT_FOUND.test(title));
   const slug = first && url !== undefined ? guideFor(url) : undefined;
   if (notes === undefined && slug === undefined) return result;
-  const { space, ...rest }: { space?: unknown } = result;
-  return { ...rest, ...(slug === undefined ? {} : { guide: `browser guide ${slug}` }), ...(notes === undefined ? {} : { notes }), ...(space === undefined ? {} : { space }) };
+  return { ...result, ...(slug === undefined ? {} : { guide: `browser guide ${slug}` }), ...(notes === undefined ? {} : { notes }) };
 }
 
 // A page a site guide names as the site's error page (error-titles) is not
@@ -3402,8 +3385,8 @@ async function pdfRead(path: string, maxBytes: number | undefined, note?: string
 }
 
 // A tab in its agent's window sizes that window, the agent's other tabs and
-// all (background.js "window"), and the window's keeper finds it at the
-// size Safari gave it. A tab opened again is reached by its old id
+// all (background.js "window"), and sheets.ts finds it at the size Safari
+// gave it. A tab opened again is reached by its old id
 // (followTab), as every page tool reaches it.
 export async function viewport(opts: { tab: number; width: number; height: number }) {
   const tab = followTab(num(opts.tab, "tab"));
@@ -3979,12 +3962,11 @@ export const TOOLS: Record<string, Tool> = {
       }
     },
   },
-  // Agent windows and their tab groups, for the keeper (keeper.ts), and the
-  // windows a print sheet may hold, for the caller that cancels it
-  // (sheets.ts).
+  // The windows a print sheet or a client certificate prompt may hold, for
+  // the caller that cancels it (sheets.ts).
   space: {
-    desc: "Agent windows and their tab groups, for the tab group keeper, and the windows a print sheet may hold.",
-    params: { op: { type: "string", description: "state, making, grouped, plain, waiting, release, gone, scratch, raised, sheets, or looked" }, name: { type: "string", description: "the window's name" }, why: { type: "string", description: "why it stays plain" }, id: { type: "string", description: "looked: the window's id from sheets" }, look: { type: "number", description: "looked: the window's look from sheets" }, cancelled: { type: "boolean", description: "looked: a print sheet was cancelled" } },
+    desc: "The agent windows a print sheet or a certificate prompt may hold.",
+    params: { op: { type: "string", description: "sheets, looked, or windows" }, id: { type: "string", description: "looked: the window's id from sheets" }, look: { type: "number", description: "looked: the window's look from sheets" }, cancelled: { type: "boolean", description: "looked: a print sheet was cancelled" } },
     required: ["op"],
     hidden: true,
     run: spaceTool,
@@ -4639,14 +4621,12 @@ function receiptLine(value: object): string {
   return "memoryReceipt" in value && value.memoryReceipt && typeof value.memoryReceipt === "object" && "id" in value.memoryReceipt ? `\nmemoryReceipt: ${String(value.memoryReceipt.id)}` : "";
 }
 
-// What open, goto, and info say of a tab, on one line, without what no
-// agent acts on: the window's name and group state (the keeper reads them
-// from the value; why it stays plain is kept) and a page state that judges
-// nothing. Printed whole, 27 opens of 11-04 to 11-08 took 104 tokens at
-// the median.
+// What open, goto, and info say of a tab, on one line, without a page
+// state that judges nothing. Printed whole, 27 opens of 11-04 to 11-08
+// took 104 tokens at the median.
 function tabLine(value: object): string {
-  const { space, pageState, ...rest } = value as { space?: SpaceNote; pageState?: unknown };
-  return JSON.stringify({ ...rest, ...(pageState === undefined || plainState(value) ? {} : { pageState }), ...(space?.why ? { space: { group: space.group, why: space.why } } : {}) });
+  const { pageState, ...rest } = value as { pageState?: unknown };
+  return JSON.stringify({ ...rest, ...(pageState === undefined || plainState(value) ? {} : { pageState }) });
 }
 
 // One text form for every consumer (CLI, MCP, agent loop): trees and page

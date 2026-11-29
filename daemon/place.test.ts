@@ -281,8 +281,8 @@ test("a done agent's window moved to his display for his tab goes back to the Ag
   expect([again.window, shown, onAgents(byId(windows, space.window))]).toEqual([space.window, false, true]);
 });
 
-// 11-20: check-live's ended tab group window held only the Start Page
-// Safari leaves in a group, and a sweep moved it onto his screen.
+// 11-20: check-live's ended window held only the Start Page Safari leaves
+// in a window whose last page closed, and a sweep moved it onto his screen.
 test("a done agent's window holding only Safari's Start Page stays on the Agents display", async () => {
   const tabs: Record<number, number> = { 11: 1 };
   const windows = mac([{ ...HIS }], tabs, {}, undefined, 0, [MAIN, ABOVE, AGENTS], { 96: "favorites://" });

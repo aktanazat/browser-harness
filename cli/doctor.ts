@@ -13,7 +13,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { BROWSER_NAME, browserRunning, DAEMONS, input, LADYBIRD, MODE } from "../daemon/front.ts";
-import { files, groupsOff } from "../daemon/groups.ts";
 import { openChatDb } from "../daemon/imessage.ts";
 import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
 import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
@@ -74,7 +73,6 @@ export type Probes = {
   remoteAutomation: () => Promise<boolean>;
   freeBytes: () => Promise<number>;
   swapMb: () => Promise<number | undefined>;
-  groupsOff: () => string | undefined;
   alerts: () => AlertHealth;
   // seconds a deploy that restarts the daemon still expects to take
   deploying: () => number | undefined;
@@ -175,7 +173,6 @@ const LIVE: Probes = {
     if (reading && typeof reading === "object" && "host" in reading && reading.host && typeof reading.host === "object" && "swap_used_mb" in reading.host && typeof reading.host.swap_used_mb === "number") return reading.host.swap_used_mb;
     throw new Error("its answer has no host.swap_used_mb");
   },
-  groupsOff,
   alerts: alertHealth,
   deploying: deployingFor,
 };
@@ -268,15 +265,6 @@ function vaultCheck(got: Outcome<Pairing> | undefined): Check {
   return { name, status: "fail", detail: `${vault.detail}; passwords fill, code, and change fail until it opens`, fix: "the daemon's PATH (its launchd plist) must reach mem-secret, and mem-secret doctor must find this Mac's age key" };
 }
 
-// Group work turns off for good once Safari's menu stays open or it comes
-// to the front (groups.ts), until someone who has looked removes the flag:
-// agents only see it as a plain window, so the owner reads it here.
-function groupsCheck(off: string | undefined): Check {
-  if (LADYBIRD) return { name: "tab groups", status: "ok", detail: "Ladybird has none: each agent window is named for its task instead" };
-  if (off === undefined) return { name: "tab groups", status: "ok", detail: "each agent window becomes a tab group once the user leaves the keys alone" };
-  return { name: "tab groups", status: "warn", detail: off, fix: `look over Safari's tab groups, then: rm ${files.off}` };
-}
-
 function swapCheck(got: Outcome<number | undefined>): Check {
   if ("error" in got) return { name: "swap", status: "skip", detail: `host-headroom failed: ${got.error}` };
   if (got.value === undefined) return { name: "swap", status: "skip", detail: "host-headroom is not on this Mac" };
@@ -362,7 +350,6 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
       ? { name: "disk", status: "fail", detail: `${(free / 1024 ** 3).toFixed(1)} GB free`, fix: "free up space: downloads, saved PDFs, and deploys need it" }
       : { name: "disk", status: "ok", detail: `${(free / 1024 ** 3).toFixed(1)} GB free` },
     swapCheck(swap),
-    groupsCheck(probe.groupsOff()),
     laneCheck(mcp, remote),
   ];
 }

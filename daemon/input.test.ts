@@ -475,7 +475,7 @@ test("when Safari does not come to the front, no key is sent, and trying again n
 // On 11-11 SecurityAgent asked for a keychain password as real input raised
 // Safari, and the raise failed. Seeing an app other than Safari in front,
 // giving back gave nothing back, and once the prompt went Safari stayed in
-// front over his terminal, where the tab group keeper makes no group.
+// front over his terminal.
 test("a prompt that takes the front as Safari comes forward leaves the user's app in front once it goes", async () => {
   const m = mac({ promptOnRaise: "com.apple.SecurityAgent" });
   await expect(INPUT_TOOLS.real_input.run({ tab: 21, do: "key", key: "Enter" })).rejects.toMatchObject({ code: "unavailable", effect: "none" });

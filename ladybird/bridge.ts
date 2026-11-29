@@ -285,8 +285,7 @@ class Browser {
   }
 
   // An agent's window, the one showing a daemon space page (daemon/spaces.ts),
-  // takes its task's name, as Safari makes such a window a tab group of that
-  // name; the name goes with the page.
+  // takes its task's name; the name goes with the page.
   #named = new Map<string, string>();
   #nameWindows() {
     const want = new Map<string, string>();

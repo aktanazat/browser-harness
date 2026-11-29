@@ -54,11 +54,6 @@ daemon/
   place.ts          briefly moves a covered owned window for a screenshot,
                     then restores its place; puts agent windows on the
                     "Agents" display when the Mac has one
-  groups.ts         makes a window its task's Safari tab group, and deletes
-                    the group after, only while the user is away from the keys
-  keeper.ts         runs groups.ts from the agent's terminal, which has the
-                    Accessibility permission the daemon lacks; call.ts starts
-                    it after an open
   sheets.ts         cancels a print sheet a page left on an agent window once
                     its tab closed, from the agent's terminal: call.ts after a
                     close, the omp extension as a turn ends
@@ -177,10 +172,9 @@ scripts/
                     for place.ts and needs none
   pairing.swift     helper: the pairing code read off Apple's window, and
                     its Save Password button; needs Accessibility permission
-  spaces.swift      helper: works an agent window's tab group sidebar through
-                    Accessibility, Safari left in the background, and cancels
-                    a print sheet a closed tab left; needs Accessibility
-                    permission
+  spaces.swift      helper: cancels a print sheet a closed tab left, or a
+                    client certificate prompt, on an agent window; needs
+                    Accessibility permission
   bench.swift       test bench: content.js, start.js, and dialogs.js in a
                     WebKit view no window shows, sent what background.js sends
   dev-install.sh    deploy a commit: make it a release, switch to it, and
@@ -234,9 +228,8 @@ browser mode ladybird             # only to make Ladybird the default
 
 Ladybird Harness then starts its bridge whenever it starts, and the daemon,
 its routines and its helpers (`scripts/*.swift`) drive it. `browser doctor`
-names Ladybird. Differences from Safari: agent windows are named for their
-task instead of becoming tab groups (Ladybird has none), and the
-safaridriver lane is Safari's only.
+names Ladybird. Differences from Safari: agent windows take their task's
+name, and the safaridriver lane is Safari's only.
 
 `browser mode` prints the default browser. `browser mode safari` or
 `browser mode ladybird` saves it in

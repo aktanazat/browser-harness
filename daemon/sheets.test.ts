@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { invoke } from "./call.ts";
-import type { Answer, Helper } from "./groups.ts";
+import type { Answer, Helper } from "./sheets.ts";
 import * as daemonRpc from "./rpc.ts";
 import * as sheets from "./sheets.ts";
 import { cancelSheets } from "./sheets.ts";
