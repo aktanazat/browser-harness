@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
@@ -56,6 +56,15 @@ test("a saved read holds the whole output, past the limit a reply is cut at", as
   const path = join(dir, "whole.txt");
   await callTool("extract", { tab: 1, save: path });
   expect(readFileSync(path, "utf8")).toBe(TEXT);
+});
+
+// On 11-28 eval --save <folder> failed EISDIR.
+test("a read saved to a folder that exists writes a new file in it", async () => {
+  const folder = join(dir, "into");
+  mkdirSync(folder);
+  const reply = (await callTool("eval", { tab: 1, expression: "html", save: folder })) as { saved: string };
+  expect(dirname(reply.saved)).toBe(folder);
+  expect(readFileSync(reply.saved, "utf8")).toBe("<p>hi</p>");
 });
 
 test("a saved read summarizes the file's path, page address, byte size, and first 500 characters without returning the full content", async () => {

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -85,7 +85,7 @@ test("an unsupported flag is rejected before any call", async () => {
 // and repl dropped the flag it did not know.
 test("repl refuses a flag it does not know, naming the near one and its flags", async () => {
   calls.length = 0;
-  expect(await safari(["repl", "--close-all"])).toEqual({ err: "error: repl takes no --close-all; did you mean --close? (flags: --session --list --close --file --host --json --quiet; browser repl --list lists the sessions running, browser repl --close <name> ends one)", code: 2 });
+  expect(await safari(["repl", "--close-all"])).toEqual({ err: "error: repl takes no --close-all; did you mean --close? (flags: --session --list --close --file --host --json --quiet --save --out; browser repl --list lists the sessions running, browser repl --close <name> ends one)", code: 2 });
   expect(calls).toEqual([]);
 });
 
@@ -255,4 +255,47 @@ test("open --help lists --fresh and type --help lists --sender", async () => {
   const typeHelp = await safariOut(["type", "--help"]);
   expect(typeHelp.code).toBe(0);
   expect(typeHelp.out).toContain("--sender");
+});
+
+// On 11-28 agents gave fetch and eval --out as shot takes it, and each
+// failed "takes no --out".
+test("--out on a read that takes --save is its file, from the current folder", async () => {
+  calls.length = 0;
+  const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), "fetch", "https://shop.example/api", "--tab", "7", "--out", "page.html"], {
+    cwd: home,
+    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(await p.exited).toBe(0);
+  expect(calls).toEqual([{ tool: "fetch", args: { tab: 7, url: "https://shop.example/api", save: join(realpathSync(home), "page.html") } }]);
+});
+
+test("--out on a command with no file to write is still refused", async () => {
+  const res = await safari(["click", "3", "--tab", "7", "--out", "x.txt"]);
+  expect(res.code).toBe(2);
+  expect(res.err).toContain("takes no --out");
+});
+
+// id=$(browser open --id ...) is empty when that open failed; on 11-28 the
+// next call went as tab 0 and failed on an unrelated rule.
+test("an empty or missing --tab fails before any call, naming the open that gave no id", async () => {
+  calls.length = 0;
+  for (const argv of [["shot", "--out", "/tmp/x.png", "--tab", ""], ["shot", "--tab", "--out", "/tmp/x.png"], ["eval", "1", "--tab"]]) {
+    const res = await safari(argv);
+    expect(res.code).toBe(2);
+    expect(res.err).toContain("--tab has no id after it");
+  }
+  const word = await safari(["eval", "1", "--tab", "abc"]);
+  expect(word).toEqual({ code: 2, err: 'error: --tab takes a tab\'s id (a number), front or latest, not "abc"' });
+  expect(calls).toEqual([]);
+});
+
+test("map --save with a file's path writes what map prints to that file", async () => {
+  calls.length = 0;
+  const file = join(home, "board.txt");
+  const res = await safariOut(["map", "https://shop.example/", "--save", file]);
+  expect(res).toMatchObject({ code: 0, out: `saved: ${file} (4 bytes)` });
+  expect(readFileSync(file, "utf8")).toBe("done\n");
+  expect(calls).toEqual([{ tool: "map", args: { urls: ["https://shop.example/"] } }]);
 });
