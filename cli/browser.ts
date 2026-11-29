@@ -15,8 +15,8 @@
 //
 import "./choose.ts";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
@@ -33,6 +33,7 @@ import type { JournalEvent } from "../daemon/journal.ts";
 import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
+import { SAVED_DIR } from "../daemon/save.ts";
 import { BROWSER_NAME, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
@@ -71,7 +72,8 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser save_source --receipt ID --reason <text>
                                              remember a useful public source already read
   browser tabs [--site host] [--all]         your tabs, his front one, a count of his;
-                                             --site lists his on one site, --all every tab
+                                             --site lists his on one site, --all every tab;
+                                             --json: {"tabs": [{id, url, title, ...}]}, so jq '.tabs[].url'
   browser open <url> [--bg] [--keep] [--new] [--id]
                                              open a tab, or load in yours on that site
                                              (--new: a second one); prints its id
@@ -120,10 +122,13 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   waits for requests the action started (3 s at most); never sleep between an
   action and a read: use --snapshot, or browser wait --text "<words>" --tab N.
 
-  Reads (snapshot eval extract fetch read) take --save to write the whole output
-  to a new file in ~/.local/share/browser-harness/saved, or --save=<file>
-  (or --save <file>, for a path starting with / ./ or ../), and print only
-  its path, size, and first 500 characters.
+  Reads (snapshot eval extract fetch read map) take --save to write the whole
+  output to a new file in ~/.local/share/browser-harness/saved, or --save=<file>
+  (or --save <file>, for a path starting with / ./ or ../, or --out <file>, as
+  shot takes it), and print only its path, size, and first 500 characters. A
+  folder that exists gets a new file in it. repl takes --out <file> too. map
+  keeps each page whole only in a folder; given a .txt, .md, .json, .html,
+  .csv or .tsv file, it writes there what it prints, each page cut as shown.
   extract and each map page print 20,000 characters (--max-bytes N for
   more); a longer text is saved whole there too, and the read says where.
 
@@ -192,13 +197,13 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser request_catalog run --tab N --name NAME
                                              rerun its unchanged result check
   browser request_catalog forget --name NAME delete its private record
-  browser map <url>... [--what extract|snapshot|eval|fetch] [--save[=dir]]
+  browser map <url>... [--what extract|snapshot|eval|fetch] [--save[=dir|file]]
                                              read up to 20 pages at once, each in a
                                              background tab that closes after
                                              (--expression js or --file path, --read for a
                                              script that only measures, --as table,
                                              --concurrency 4, --max-bytes N characters of
-                                             each page shown (--save keeps all),
+                                             each page shown (--save=<dir> keeps all),
                                              --wait '{"text":"Price"}' before each read,
                                              --follow '{"match":"a.item"}' to read the
                                              pages a listing links to, --pages 5 to read a
@@ -355,6 +360,18 @@ function print(value: unknown) {
   console.log(json ? JSON.stringify(value) : formatResult(value));
 }
 
+// What a command would print, written to a file instead (map, repl), with
+// one line saying where. A folder, named so or one that exists, gets a new
+// file in it, named for the command and the time: until review on 11-29 a
+// saved folder not yet made became a file of that name.
+function writeAnswer(to: string | { dir: string }, text: string, cmd: string): void {
+  const dir = typeof to === "string" ? (statSync(to, { throwIfNoEntry: false })?.isDirectory() ? to : undefined) : to.dir;
+  const file = dir === undefined ? String(to) : join(dir, `${cmd}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
+  console.log(`saved: ${file} (${Buffer.byteLength(text)} bytes)`);
+}
+
 function fail(message: string, code = 1): never {
   say(`error: ${quiet ? message.replace(/\s*\n\s*/g, " ") : message}`);
   process.exit(code);
@@ -434,20 +451,51 @@ function fileFlags(argv: string[]): string[] | undefined {
   return files.length ? files.map((f) => resolve(f)) : undefined;
 }
 
+// --tab takes a tab's id, front or latest. An empty one is a variable an
+// earlier open never set, as in `id=$(browser open --id …)` after that open
+// failed: it was sent as tab 0, and the call failed on another rule (11-28:
+// "learning needs one local numeric tab opened by this agent").
 function tabArg(argv: string[], tool?: string): Record<string, unknown> {
   const t = flag("tab", argv, tool);
-  if (t === undefined) return {};
-  return { tab: t === "front" || t === "latest" ? t : Number(t) };
+  const named = t !== undefined || argv.some((a, i) => a === "--tab" && !isFlagValue(i, argv, tool));
+  if (!named) return {};
+  if (t === "front" || t === "latest") return { tab: t };
+  if (t !== undefined && /^\d+$/.test(t)) return { tab: Number(t) };
+  const empty = t === undefined || t === "" || t.startsWith("--");
+  fail(empty
+    ? "--tab has no id after it: the variable that should hold it is empty, so the command that gave it (an open --id?) failed; read that command's error, then open the page again"
+    : `--tab takes a tab's id (a number), front or latest, not ${JSON.stringify(t)}`, 2);
+}
+
+// --out is the file a command writes. On a read that keeps its whole output
+// in a file of its own (--save), it is that file: agents gave eval, fetch
+// and map --out as shot takes it, and each failed "takes no --out" (11-28).
+function outIsSave(tool: string | undefined): boolean {
+  const params = tool === undefined ? undefined : toolsOf(tool)[tool]?.params;
+  return params !== undefined && Object.hasOwn(params, "save") && !Object.hasOwn(params, "out");
+}
+
+// --out's path, or undefined without --out. One with no path after it, an
+// empty one, or another flag in its place fails: an empty $f saved into the
+// current folder, and `--out --tab 7` saved to a file named --tab (review,
+// 11-29).
+function outArg(argv: string[], tool?: string): string | undefined {
+  const named = argv.some((a, i) => (a === "--out" || a.startsWith("--out=")) && (tool === undefined || !isFlagValue(i, argv, tool)));
+  if (!named) return undefined;
+  const path = flag("out", argv, tool);
+  if (path === undefined || path === "" || path.startsWith("--")) fail("--out needs a file's path after it", 2);
+  return path;
 }
 
 // --save writes a read's whole output to a new file in the saved folder;
 // --save=<path> names the file, as does a path after --save: agents wrote
 // --save /private/var/tmp/rows.json, and the path went into eval's code. A
-// relative path is the terminal's, not the daemon's.
+// relative path is the terminal's, not the daemon's. --out <path> is the
+// same where the read takes --save (outIsSave).
 function saveArg(argv: string[], tool?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--save" && (tool === undefined || !isFlagValue(idx, argv, tool)));
   if (i >= 0) return isSavePath(i + 1, argv) ? { save: resolve(argv[i + 1]) } : { save: true };
-  const path = flag("save", argv, tool);
+  const path = flag("save", argv, tool) ?? (outIsSave(tool) ? outArg(argv, tool) : undefined);
   return path === undefined ? {} : { save: resolve(path) };
 }
 
@@ -552,7 +600,7 @@ function flagArgs(cmd: string, tool: string, argv: string[]): Record<string, unk
     if (!a.startsWith("--") || isFlagValue(i, argv, tool)) continue;
     const eq = a.indexOf("=");
     const given = a.slice(2, eq < 0 ? undefined : eq);
-    if (COMMON_FLAGS.includes(given) || own.includes(given)) continue;
+    if (COMMON_FLAGS.includes(given) || own.includes(given) || (given === "out" && outIsSave(tool))) continue;
     const found = paramFor(tools, tool, given);
     if (found === undefined) {
       const miss = missFor(tool, given);
@@ -752,7 +800,7 @@ async function hostCommand(argv: string[]) {
 
 // The flags repl reads. From 11-11 to 11-12 `browser repl --close-all` ran 7
 // times and did nothing it said: repl dropped a flag it did not know.
-const REPL_FLAGS = ["session", "list", "close", "file", "host", "json", "quiet"];
+const REPL_FLAGS = ["session", "list", "close", "file", "host", "json", "quiet", "save", "out"];
 
 async function replCommand(argv: string[]) {
   for (const [i, arg] of argv.entries()) {
@@ -766,6 +814,11 @@ async function replCommand(argv: string[]) {
   const { closeSession, listSessions, runInSession } = await import("../daemon/repl-host.ts");
   const { ReplSession } = await import("../daemon/repl.ts");
   const session = flag("session", argv);
+  // --out <path> or --save <path>: the output goes to that file (a folder: a
+  // new file in it), and --save alone to the saved folder, as a read's
+  // --save does: on 11-28 agents gave repl --save as eval takes it. With
+  // --json, the file holds the JSON. Checked before the code runs.
+  const saveAt = outArg(argv) ?? saveArg(argv).save;
   if (hasFlag("list", argv)) {
     const running = await listSessions();
     if (json) return print(running);
@@ -808,8 +861,10 @@ async function replCommand(argv: string[]) {
       await one.close();
     }
   }
-  if (json) return print(result);
-  if (result.output) console.log(result.output);
+  const to = saveAt === undefined ? undefined : saveAt === true ? { dir: SAVED_DIR } : resolve(String(saveAt));
+  if (json) return to === undefined ? print(result) : writeAnswer(to, JSON.stringify(result), "repl");
+  if (result.output && to !== undefined) writeAnswer(to, result.output, "repl");
+  else if (result.output) console.log(result.output);
   else if (!result.error) console.log("(no output; return or console.log what you want back)");
   if (result.redacted) console.error(redactedLine(result.redacted));
   if (result.error) fail(result.error);
@@ -1382,10 +1437,23 @@ async function main() {
   const raw = cmd === "eval" && hasFlag("raw", rest);
   if (raw && args.save !== undefined) fail("eval --raw prints the value, and --save writes it to a file: give one of them", 2);
 
+  // map --save or --out with a file's path: the answer map prints, in that
+  // file, each page cut as it prints. A folder keeps each page's whole read
+  // in a file of its own. A file's path is one with a text file's extension
+  // (as daemon/save.ts reads it), not a folder that is there or written
+  // with a closing slash: ./v1.2 and ./example.com/ are folders (review,
+  // 11-29).
+  const given = tool === "map" ? flag("out", rest, named) ?? flag("save", rest, named) : undefined;
+  const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
+  if (mapFile !== undefined) delete args.save;
   // The caller's environment goes with the call, for a type's secret "env".
   const result = await invoke(tool, args, true, false, process.env);
   if (raw) return printRaw(result);
   if (cmd === "open" && hasFlag("id", rest)) return printId(result);
+  if (mapFile !== undefined) {
+    writeAnswer(mapFile, json ? JSON.stringify(result) : formatResult(result), cmd);
+    return exitOnMiss(result, true);
+  }
   answer(result);
 }
 

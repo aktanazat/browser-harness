@@ -1222,6 +1222,11 @@ export class ReplSession {
       pwd: this.cwd,
       fs: rootedFs(this.cwd),
       path: rootedPath(this.cwd),
+      // A script written as CommonJS failed "require is not defined" twice on
+      // 11-28, which says nothing of what to use. What it reaches for is here.
+      require: (name: unknown) => {
+        throw new Error(`repl code is a script with top-level await, not CommonJS, so there is no require(${JSON.stringify(name)}): use the globals fs (node:fs/promises, as await fs.readFile), path, Bun.file and Bun.write, fetch and crypto (browser guide repl, "Files and helpers")`);
+      },
       // Bun.write, as scripts reach for it to save a page's text: 5 of the 8
       // "Bun is not defined" in the two weeks of logs before 10-19. Bun.file
       // reads back what an earlier run saved (10-22). Their paths start in

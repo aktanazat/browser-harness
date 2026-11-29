@@ -43,11 +43,12 @@ export function withLimit(kind: SaveKind, args: Record<string, unknown>): Record
 
 // save: true for the saved folder, or an absolute path: a relative one would
 // be taken from the daemon's folder, not the caller's. map takes a folder,
-// the other reads a file.
+// the other reads a file, or a new file in a folder that exists: eval
+// --save <folder> failed EISDIR on 11-28.
 export function targetOf(save: unknown, as: "file" | "folder"): Target {
   if (save === true) return { dir: SAVED_DIR };
   if (typeof save !== "string" || !isAbsolute(save)) throw new HarnessError("invalid_argument", `save must be true or an absolute ${as} path`);
-  if (as === "file") return { path: save };
+  if (as === "file") return statSync(save, { throwIfNoEntry: false })?.isDirectory() ? { dir: save } : { path: save };
   if (/\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(save)) && !statSync(save, { throwIfNoEntry: false })?.isDirectory()) {
     throw new HarnessError("invalid_argument", `map save needs a folder path; ${save} looks like a file and is not an existing directory`);
   }
