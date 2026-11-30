@@ -10,10 +10,14 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
     writeFileSync(preload, `
       const background = ${JSON.stringify(background ?? null)};
       const file = Bun.file.bind(Bun);
-      if (background !== null) Bun.file = (path, ...args) =>
-        typeof path === "string" && path.endsWith("/extension/background.js")
-          ? { text: async () => background }
-          : file(path, ...args);
+      if (background !== null) Bun.file = (path, ...args) => {
+        if (typeof path === "string" && path.endsWith("/extension/background.js")) return { text: async () => background };
+        if (typeof path === "string" && path.endsWith("/extension/content.js")) {
+          console.log("opened release script");
+          return { text: async () => "" };
+        }
+        return file(path, ...args);
+      };
       Bun.plugin({ name: "fake browser", setup(build) {
         build.onLoad({ filter: /\\/webkit\\/host\\.ts$/ }, () => ({ loader: "js", contents: \`
           export class Host {
@@ -26,6 +30,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
               if (method === "browser.getClientWindows") return { clientWindows: [] };
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
+              if (method === "script.callFunction") return { type: "success", result: { value: "true" } };
               return {};
             }
           }
@@ -109,4 +114,20 @@ test("extension-only reload keeps a live tab's ownership proof without persistin
       browser.runtime.reload();
     });
   }
+`));
+
+test("repeated file injections reuse the same release script", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.match(/^opened release script$/gm)).toHaveLength(1);
+  expect(result.stdout.match(/^injected: true$/gm)).toHaveLength(2);
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    for (const i of [1, 2]) {
+      const [shot] = await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+      console.log("injected: " + shot.result);
+    }
+    process.exit(0);
+  });
 `));

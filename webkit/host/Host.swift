@@ -33,6 +33,7 @@ final class Tab {
   let opener: String?
   var navigation: WKNavigation?
   var navigationReply: NavigationReply?
+  var frameGeneration = 0
   // While shown for a handoff: the app the user had in front.
   var shownOver: NSRunningApplication??
   var presentation: String?
@@ -47,7 +48,6 @@ final class Tab {
 }
 
 struct Preload {
-  let id: String
   let source: String
   let world: WKContentWorld
 }
@@ -169,11 +169,27 @@ final class Host: NSObject {
   // The subframes of tab, children before their parents, so each goes
   // before the frame holding it.
   func dropFrames(of tab: Tab) {
-    let gone = frames.filter { $0.value.tab == tab.id }.keys.sorted { depth($0) > depth($1) }
-    for context in gone {
-      let parent = frames[context]?.parent
-      frames[context] = nil
-      Wire.event("browsingContext.contextDestroyed", ["context": context, "parent": parent ?? tab.id])
+    tab.frameGeneration += 1
+    discardFrames(frames.filter { $0.value.tab == tab.id }.keys)
+  }
+
+  func liveFrames(_ tab: Tab, done: @escaping ([(info: WKFrameInfo, id: UInt64)]) -> Void) {
+    let candidates = frames.filter { $0.value.tab == tab.id }.keys
+    let generation = tab.frameGeneration
+    Private.frames(tab.web) { list, complete in
+      guard self.tabs[tab.id] === tab, tab.frameGeneration == generation else { return done([]) }
+      if complete {
+        let live = Set(list.map { "f\($0.id)" })
+        self.discardFrames(candidates.filter { !live.contains($0) })
+      }
+      done(list)
+    }
+  }
+
+  private func discardFrames(_ contexts: some Sequence<String>) {
+    for context in contexts.sorted(by: { depth($0) > depth($1) }) {
+      guard let frame = frames.removeValue(forKey: context) else { continue }
+      Wire.event("browsingContext.contextDestroyed", ["context": context, "parent": frame.parent])
     }
   }
 

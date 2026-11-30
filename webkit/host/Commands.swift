@@ -24,13 +24,10 @@ extension Host {
         Wire.success(id)
       case "browsingContext.captureScreenshot": try screenshot(id, p)
       case "script.addPreloadScript": Wire.success(id, ["script": try addPreload(p)])
-      case "script.removePreloadScript":
-        let script = try string(p, "script")
-        preloads.removeAll { $0.id == script }
-        installScripts()
-        Wire.success(id)
       case "script.callFunction": try call(id, declaration: string(p, "functionDeclaration"), p)
       case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression")))", p)
+      case "webkit:refreshFrames":
+        liveFrames(try tab(string(p, "context"))) { _ in Wire.success(id) }
       case "storage.getCookies": cookies(id)
       case "storage.setCookie":
         guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
@@ -158,7 +155,7 @@ extension Host {
       return json(a["value"] ?? NSNull())
     }
     let id = "p\(preloads.count + 1)-\(UUID().uuidString.prefix(8))"
-    preloads.append(Preload(id: id, source: "(\(declaration))(\(args.joined(separator: ", ")));", world: world))
+    preloads.append(Preload(source: "(\(declaration))(\(args.joined(separator: ", ")));", world: world))
     installScripts()
     return id
   }
@@ -195,7 +192,7 @@ extension Host {
       }
     }
     guard context != tab.id else { return run(nil) }
-    Private.frames(tab.web) { list in
+    liveFrames(tab) { list in
       guard let frame = list.first(where: { "f\($0.id)" == context })?.info else {
         return Wire.failure(id, "no such frame: \(context)")
       }
