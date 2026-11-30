@@ -64,8 +64,9 @@ test("a search of a kind the harness does not have, or of the owner's own accoun
   const res = await call("/v1/search?q=coffee&type=maps", { headers: { authorization: `Bearer ${key}` } });
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("type must be web, news, images, videos, library");
-  const mail = await call("/v1/search?q=invoice&type=gmail", { headers: { authorization: `Bearer ${key}` } });
-  expect(mail.status).toBe(400);
+  for (const type of ["gmail", "slack", "github"]) {
+    expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
+  }
 });
 
 test("a read follows a page's redirect and answers the address it landed on", async () => {

@@ -52,6 +52,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
 import { formatResults, read as webRead, search as webSearch, searchType, withText } from "./web-api.ts";
+import { SIGNED_IN } from "./sites/web-search.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4320,9 +4321,10 @@ export const TOOLS: Record<string, Tool> = {
     params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github"], description: "default web" }, count: { type: "number", description: "results, default 10; up to 10 for web, 30 for the others" }, read: { type: "number", description: "read the top n results too" } },
     required: ["query"],
     run: async (a) => {
-      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true));
+      const type = searchType(a.type, true);
+      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), type);
       const n = a.read === undefined ? 0 : num(a.read, "read");
-      return formatResults(found.engine, n > 0 ? await withText(found, n, 8000) : found.results, found.notes);
+      return formatResults(found.engine, n > 0 ? await withText(found, n, 8000, (SIGNED_IN as readonly string[]).includes(type)) : found.results, found.notes);
     },
   },
   web_fetch: {

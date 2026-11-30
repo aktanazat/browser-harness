@@ -2640,8 +2640,10 @@ without it.
 - `type: "gmail"`, `"slack"` or `"github"` searches the owner's own
   accounts: Gmail (account 0) and Slack (the workspace used last) through
   the signed-in browser, GitHub issues and pull requests through his `gh`
-  login. Only an agent's `web_search` takes these; the search API for other
-  apps answers 400, and none of their results goes into the library.
+  login. An agent's `web_search` and the owner's own search watches
+  (`browser routine add --search`) take these; the search API for other
+  apps answers 400, none of their results goes into the library, and
+  `read: n` reads them in the browser only.
 - MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
   of the `browser` server; deny their own web search to make it the only one.
 
@@ -3318,7 +3320,7 @@ browser routine history tv
 - Each run opens the page in a background tab, reads the value, and closes
   the tab. The first run only records the value. After that, a different
   value alerts `<name>: <old> -> <new> (<url>)`.
-- `--search "<query>"` (with `--type web|news|images|videos|library`,
+- `--search "<query>"` (with `--type web|news|images|videos|library|gmail|slack|github`,
   default web) runs that search instead of reading a page. Its reading is
   the results' addresses; a result no reading in the series holds alerts
   `<name>: <n> new for "<query>": <title> (<site>); … and <m> more. <url>`,

@@ -43,9 +43,10 @@ export type PageHit = { url: string; title: string; readAt: number; excerpt: str
 export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[] };
 // The owner's own accounts: Gmail and Slack through his signed-in browser
 // (sites/google.ts, sites/slack.ts), GitHub through his gh login. Their
-// results are his private mail, messages and code: an agent's tool may
-// search them, the search API for other apps (web-api.ts) may not, and none
-// goes into the page store.
+// results are his private mail, messages and code: an agent's tool and his
+// own search watches (watch.ts, alerts to his phone) may search them, the
+// search API for other apps (web-api.ts) may not, and none goes into the
+// page store.
 export type SignedIn = "gmail" | "slack" | "github";
 export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github"];
 export type SearchType = "web" | Vertical | "library" | SignedIn;
@@ -67,11 +68,14 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     const found = await (await slack(kit).getClient()).search(q, { count: limit });
     return found.matches.flatMap((m) => (m.permalink ? [{ title: m.text.replace(/\s+/g, " ").slice(0, 120) || "(message)", url: m.permalink, snippet: m.text, site: m.channelName ? `#${m.channelName}` : "Slack", ...(m.username ? { by: m.username } : {}), age: ago(Number(m.ts) * 1000) }] : []));
   }
-  const gh = Bun.which("gh") ?? "/opt/homebrew/bin/gh";
-  const run = Bun.spawn([gh, "search", "issues", q, "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author"], { stdout: "pipe", stderr: "pipe" });
+  const gh = Bun.which("gh", { PATH: process.env.PATH ?? "" }) ?? "/opt/homebrew/bin/gh";
+  // The words go after --, one argument each, as typed in gh: a word
+  // starting with - stays a word (gh took --web as its flag and opened the
+  // owner's browser), and repo:owner/name stays a qualifier, not a phrase.
+  const run = Bun.spawn([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
   if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
-  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(i.updatedAt ? { age: ago(Date.parse(i.updatedAt)) } : {}) }));
+  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
 }
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);
