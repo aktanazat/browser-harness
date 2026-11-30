@@ -12,8 +12,9 @@ type Rect = { x: number; y: number; width: number; height: number };
 // A display, its id and name, and the part of it the menu bar and Dock
 // leave free.
 type Screen = { id?: number; name?: string; frame: Rect; visible: Rect };
-// A window on screen, as scripts/input lists them, front to back.
-type Win = Rect & { safari: boolean };
+// A window on screen, as scripts/input lists them, front to back, with
+// its window number.
+type Win = Rect & { safari: boolean; number: number };
 type Here = { at: Rect; front: Win[]; behind: Win[]; screen: Rect; screens: Screen[] };
 
 const FRAME_MS = 5000;
@@ -245,4 +246,14 @@ export async function agentWindows(sizes: { width: number; height: number }[], k
   });
   const strays = windows.filter((w) => w.safari && holding(w, screens) === agents && !known.some((size) => sized(w, size))).length;
   return { agents: agents.id, at, strays };
+}
+
+// The window number of the one Safari window on screen of size, or
+// undefined when none or two have it. An agent window opens at a size no
+// other window has (background.js ownSize), so its number is learned then
+// and names it after any resize (spaces.ts).
+export async function windowNumberOf(size: { width: number; height: number }): Promise<number | undefined> {
+  const { windows } = (await input(["windows"], FRAME_MS)) as { windows: Win[] };
+  const mine = windows.filter((w) => w.safari && Math.abs(w.width - size.width) < 1 && Math.abs(w.height - size.height) < 1);
+  return mine.length === 1 ? mine[0].number : undefined;
 }

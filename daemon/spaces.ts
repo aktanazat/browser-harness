@@ -7,9 +7,12 @@
 // gives every window a new id (adopt in background.js): about:blank runs no
 // content script to keep the window's id.
 //
-// Each window has a size no other window has, by which a caller with
-// Accessibility finds it on screen to cancel a print sheet or a client
-// certificate prompt left on it (sheets.ts).
+// Each window opens at a size no other window has, by which its window
+// number is learned (place.ts windowNumberOf); a caller with Accessibility
+// finds it by that number to cancel a print sheet or a client certificate
+// prompt left on it (sheets.ts), and real input to bring it on screen
+// (tools.ts). A sheet makes its window taller, so the size names it only
+// as it opens.
 //
 // A turn's end or its agent's exit ends an empty owned window: an exited
 // agent can use none of its windows again. Only a caller's own call may
@@ -23,7 +26,7 @@ import { bridge, TimedOut, type RequestOptions } from "./bridge.ts";
 import { BROWSER_NAME, httpPort } from "./front.ts";
 import { note } from "./journal.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, watchOwner } from "./owner.ts";
-import { agentPlacement, agentWindows, onAgents, toAgentScreen, toUserScreen } from "./place.ts";
+import { agentPlacement, agentWindows, onAgents, toAgentScreen, toUserScreen, windowNumberOf } from "./place.ts";
 import { closeTab, endUntrackedTurns, heldTab, linkDropped, stillFinding, windowPageClosed, type TabInfo } from "./tools.ts";
 
 type Size = { width: number; height: number };
@@ -42,7 +45,8 @@ type Size = { width: number; height: number };
 // and on 11-18 agent 99234's ended window so lost its page and was held for
 // it as for a page of the user's. A Safari that started again may give the
 // id to another tab, so it counts only on that connection.
-export type Space = { name: string; key: string; id: string; window: number; size: Size; owner?: number; task?: string; done?: true; used?: number; proof?: string; shownFor?: Shown[]; moved?: true; home?: number; page?: { tab: number; link?: number } };
+// number: its window number on screen, learned as it opened (numberOf)
+export type Space = { name: string; key: string; id: string; window: number; size: Size; number?: number; owner?: number; task?: string; done?: true; used?: number; proof?: string; shownFor?: Shown[]; moved?: true; home?: number; page?: { tab: number; link?: number } };
 export type Shown = { owner?: number; task?: string; handoff?: true };
 
 const spaces = new Map<string, Space>();
@@ -237,6 +241,7 @@ export async function spaceWindow(group?: string, lost?: Space, isolated = false
       sweepSoon();
       save();
       await identify(space, w.tabId);
+      await numberOf(space);
       const location = await agentWindows([space.size]).catch(() => undefined);
       if (location?.at[0] === "agents") space.home = location.agents;
       note("window opened", { name, owner: owner ?? null });
@@ -304,7 +309,7 @@ function watchExit(owner: number | undefined) {
 
 function save() {
   if (!spacesFile) return;
-  const kept = (s: Space): Kept => ({ key: s.key, id: s.id, window: s.window, name: s.name, size: s.size, owner: s.owner, ...(s.task === undefined ? {} : { task: s.task }), ...(s.done ? { done: true } : {}), ...(s.used === undefined ? {} : { used: s.used }), ...(s.proof === undefined ? {} : { proof: s.proof }), ...(s.shownFor?.length ? { shownFor: s.shownFor } : {}), ...(s.moved ? { moved: true } : {}), ...(s.home === undefined ? {} : { home: s.home }), ...(s.page === undefined ? {} : { page: s.page }) });
+  const kept = (s: Space): Kept => ({ key: s.key, id: s.id, window: s.window, name: s.name, size: s.size, ...(s.number === undefined ? {} : { number: s.number }), owner: s.owner, ...(s.task === undefined ? {} : { task: s.task }), ...(s.done ? { done: true } : {}), ...(s.used === undefined ? {} : { used: s.used }), ...(s.proof === undefined ? {} : { proof: s.proof }), ...(s.shownFor?.length ? { shownFor: s.shownFor } : {}), ...(s.moved ? { moved: true } : {}), ...(s.home === undefined ? {} : { home: s.home }), ...(s.page === undefined ? {} : { page: s.page }) });
   try {
     const pending = `${spacesFile}.tmp`;
     writeFileSync(pending, JSON.stringify({ version: 2, spaces: [...spaces.values()].map(kept), ended: [...ended].map(kept) }), { mode: 0o600 });
@@ -329,16 +334,37 @@ function pageAt(t: TabInfo): { tab: number; window: number; id: string; name: st
   return id && name && width && height ? { tab: t.id, window: t.windowId, id, name, size: { width, height } } : undefined;
 }
 
+// A space's window number, learned by its size when unknown: as its window
+// opens, or for one a daemon before window numbers saved.
+async function numberOf(s: Space): Promise<number | undefined> {
+  if (s.number !== undefined) return s.number;
+  s.number = await windowNumberOf(s.size).catch(() => undefined);
+  if (s.number !== undefined) save();
+  return s.number;
+}
+
+// The window number of the agent window with the extension's id window.
+export async function agentWindowNumber(window: number): Promise<number | undefined> {
+  const space = [...spaces.values()].find((s) => s.window === window);
+  return space && numberOf(space);
+}
+
 // sheets lists the windows to look at for a print sheet (lookForSheet),
 // looked says a caller looked at one, and windows gives each agent
-// window's size, for a caller cancelling a client certificate prompt on
-// agent windows alone (sheets.ts). None asks anything of a quit Safari.
+// window's number, for a caller cancelling a client certificate prompt on
+// agent windows alone (sheets.ts). A window whose number is not known yet
+// is left for the next caller. None asks anything of a quit Safari.
 export async function spaceTool(a: Record<string, unknown>): Promise<unknown> {
   switch (a.op) {
     case "sheets": {
       const known = new Set([...spaces.values(), ...ended]);
       for (const s of unlooked.keys()) if (!known.has(s)) unlooked.delete(s);
-      return { windows: [...unlooked].map(([s, look]) => ({ id: s.id, ...s.size, look })) };
+      const windows = [];
+      for (const [s, look] of unlooked) {
+        const number = await numberOf(s);
+        if (number !== undefined) windows.push({ id: s.id, window: number, look });
+      }
+      return { windows };
     }
     case "looked": {
       const s = [...unlooked.keys()].find((k) => k.id === a.id);
@@ -348,8 +374,14 @@ export async function spaceTool(a: Record<string, unknown>): Promise<unknown> {
       if (a.cancelled === true && unclosed.delete(s)) void sweep().catch(() => {});
       return { ok: true };
     }
-    case "windows":
-      return { windows: [...spaces.values()].map((s) => s.size) };
+    case "windows": {
+      const numbers = [];
+      for (const s of spaces.values()) {
+        const number = await numberOf(s);
+        if (number !== undefined) numbers.push(number);
+      }
+      return { windows: numbers };
+    }
   }
   throw new Error("space op must be sheets, looked, or windows");
 }
@@ -814,7 +846,7 @@ export function windowOwners(task?: string): Map<number, number | undefined> {
   }));
 }
 
-// A window its agent sized (tools.ts viewport), which sheets.ts finds by
+// A window its agent sized (tools.ts viewport), which place.ts finds by
 // the size it has now.
 export function resized(window: number, size: Size): void {
   const space = [...spaces.values()].find((s) => s.window === window);

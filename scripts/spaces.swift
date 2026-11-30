@@ -1,19 +1,21 @@
 // Cancels what a page left on an agent window that holds all of Safari
 // (daemon/sheets.ts), through Accessibility: the daemon has no permission
 // for it, and the terminal an agent runs in does. It finds an agent window
-// by its size, which no other Safari window has (daemon/spaces.ts).
+// by its window number, which the daemon learned as the window opened
+// (daemon/spaces.ts): a sheet makes its window taller, so a size names no
+// window for long.
 //   spaces serve              one JSON request per line on stdin, one JSON
 //                             answer per line on stdout, until stdin closes
 //   spaces OP ['<json>']      one request, for a person at a terminal
 // Requests are {"op": OP, ...}; answers {"ok": true, ...} or {"ok": false,
 // "error"}. OPs:
-//   cancelPrint {width, height}  cancels a print sheet on the one Safari
-//                             window of that size, at any level: {cancelled,
-//                             why}; any other sheet stays
-//   cancelCertificate {windows: [{width, height}]}  cancels the client
-//                             certificate prompt on each Safari window of
-//                             those sizes, the agents' own: {cancelled:
-//                             [its words]}; his windows keep theirs
+//   cancelPrint {window}      cancels a print sheet on Safari's window of
+//                             that number: {cancelled, why}; any other
+//                             sheet stays
+//   cancelCertificate {windows: [number]}  cancels the client certificate
+//                             prompt on each Safari window of those numbers,
+//                             the agents' own: {cancelled: [its words]}; his
+//                             windows keep theirs
 // Needs Accessibility permission for the app that runs it.
 import AppKit
 import ApplicationServices
@@ -76,21 +78,6 @@ func window(_ id: CGWindowID) throws -> AXUIElement {
     return w
 }
 
-// The ids of Safari's windows of width x height points, at any level: a
-// window a sheet holds is drawn above every app's (layer 8 under a print
-// sheet, 11-11).
-func windowsOfSize(_ width: Double, _ height: Double) throws -> [CGWindowID] {
-    let pid = try safari().pid
-    let list = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
-    return list.compactMap { info in
-        guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
-              let b = info[kCGWindowBounds as String] as? [String: Any],
-              let w = (b["Width"] as? NSNumber)?.doubleValue, let h = (b["Height"] as? NSNumber)?.doubleValue,
-              abs(w - width) < 1, abs(h - height) < 1 else { return nil }
-        return (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value
-    }
-}
-
 func sheet(_ w: AXUIElement) -> AXUIElement? { kids(w).first { role($0) == "AXSheet" } }
 func button(_ s: AXUIElement, _ title: String) -> AXUIElement? { findAll(s, depth: 4) { role($0) == "AXButton" && text($0, kAXTitleAttribute) == title }.first }
 
@@ -100,20 +87,14 @@ func handle(_ req: [String: Any]) throws -> [String: Any] {
     guard AXIsProcessTrusted() else { throw Failure(message: "the terminal the agent runs in has no Accessibility permission") }
     switch req["op"] as? String ?? "" {
     case "cancelPrint":
-        guard let width = (req["width"] as? NSNumber)?.doubleValue, let height = (req["height"] as? NSNumber)?.doubleValue else { throw Failure(message: "cancelPrint needs width and height") }
-        let ids = try windowsOfSize(width, height)
-        guard ids.count == 1 else { return ["cancelled": false, "why": "Safari has \(ids.count) windows of \(Int(width)) x \(Int(height)) points"] }
-        guard let w = try? window(ids[0]) else { throw Failure(message: "Safari's window of \(Int(width)) x \(Int(height)) points is closed or on another desktop") }
+        guard let id = (req["window"] as? NSNumber)?.uint32Value else { throw Failure(message: "cancelPrint needs window") }
+        guard let w = try? window(id) else { throw Failure(message: "Safari's window \(id) is closed or on another desktop") }
         guard let s = sheet(w) else { return ["cancelled": false, "why": "the window has no sheet"] }
         guard button(s, "Print") != nil, let cancel = button(s, "Cancel") else { return ["cancelled": false, "why": "the window's sheet is no print sheet"] }
         guard perform(cancel, kAXPressAction), poll(2000, { sheet(w) == nil ? true : nil }) != nil else { throw Failure(message: "the print sheet stayed open") }
         return ["cancelled": true]
     case "cancelCertificate":
-        var agents = Set<CGWindowID>()
-        for size in (req["windows"] as? [[String: Any]]) ?? [] {
-            guard let width = (size["width"] as? NSNumber)?.doubleValue, let height = (size["height"] as? NSNumber)?.doubleValue else { continue }
-            agents.formUnion(try windowsOfSize(width, height))
-        }
+        let agents = Set(((req["windows"] as? [NSNumber]) ?? []).map(\.uint32Value))
         var cancelled: [String] = []
         for w in (attr(try safari().el, kAXWindowsAttribute) as? [AXUIElement]) ?? [] where windowId(w).map(agents.contains) == true {
             guard let prompt = sheet(w), button(prompt, "Show Certificate") != nil, let cancel = button(prompt, "Cancel") else { continue }
