@@ -344,6 +344,108 @@ test.each([{ sites: [] }, { excludedSites: ["example.com"] }])("host policy chan
   expect(stored).not.toContain("removedqueuedbodymarker998877");
 });
 
+test("editing a saved note and summary removes the old text from the database and its journal without rebuilding it", async () => {
+  const directory = folder();
+  const memory = store({ directory });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const page = required(await memory.capture({ ...input, body: `${"unrelated page content ".repeat(900)} end` }));
+  const summary = "retiredsummarymarker82719".repeat(20);
+  const note = "retirednotemarker71928".repeat(20);
+  memory.edit(page.id, { summary, note });
+  expect(bytes(directory).includes(summary)).toBe(true);
+  expect(bytes(directory).includes(note)).toBe(true);
+  const oldExec = Database.prototype.exec;
+  const oldRun = Database.prototype.run;
+  const compact: string[] = [];
+  Database.prototype.exec = function (...args) {
+    if (/\bVACUUM\b/i.test(args[0])) compact.push(args[0]);
+    return oldExec.apply(this, args);
+  };
+  Database.prototype.run = function (...args) {
+    if (/\bVACUUM\b/i.test(args[0])) compact.push(args[0]);
+    return oldRun.apply(this, args);
+  };
+  try {
+    expect(memory.edit(page.id, { summary: "New summary", note: "New note" })).toMatchObject({ summary: "New summary", note: "New note" });
+  } finally {
+    Database.prototype.exec = oldExec;
+    Database.prototype.run = oldRun;
+  }
+  const updated = bytes(directory);
+  expect(updated.includes(summary)).toBe(false);
+  expect(updated.includes(note)).toBe(false);
+  expect(compact).toEqual([]);
+});
+
+test("a paged list returns only the requested previews while search finds words beyond them", async () => {
+  let now = NOW - 10;
+  const memory = store({ now: () => now });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const first = required(await memory.capture({ ...input, body: `${"page ".repeat(200)} distantmarker` }));
+  now++;
+  const second = required(await memory.capture({ ...input, url: "https://example.com/another", body: "second page" }));
+  const old = Database.prototype.query;
+  const bodies: number[] = [];
+  const counted = new WeakSet<object>();
+  Database.prototype.query = function (sql) {
+    const statement = old.call(this, sql);
+    if (!/^SELECT .* FROM pages .*ORDER BY visitedAt DESC, id/i.test(sql) || counted.has(statement)) return statement;
+    counted.add(statement);
+    const all = statement.all.bind(statement);
+    statement.all = (...args) => {
+      const rows = all(...args) as { body?: string }[];
+      for (const row of rows) if (row.body !== undefined) bodies.push(row.body.length);
+      return rows;
+    };
+    return statement;
+  } as typeof Database.prototype.query;
+  try {
+    expect(memory.list({ limit: 1 })).toMatchObject({ total: 2, pages: [{ id: second.id, excerpt: "second page" }] });
+    expect(memory.list({ offset: 1, limit: 1 })).toMatchObject({
+      total: 2, pages: [{ id: first.id, excerpt: `${"page ".repeat(120)}…` }],
+    });
+  } finally {
+    Database.prototype.query = old;
+  }
+  expect(bodies).toEqual([11, 601]);
+  expect(memory.list({ query: "distantmarker" }).pages[0]).toMatchObject({ id: first.id, excerpt: expect.stringContaining("distantmarker") });
+});
+
+test("a memory dashboard poll skips unchanged bodies but notices local and other-daemon writes", () => {
+  const home = folder();
+  const child = Bun.spawnSync({
+    cmd: [process.execPath, "-e", `
+      import { browserMemoryRoute, stopBrowserMemory } from ${JSON.stringify(import.meta.resolve("./browser-memory-runtime.ts"))};
+      import { BrowserMemory, browserMemory } from ${JSON.stringify(import.meta.resolve("./browser-memory.ts"))};
+      browserMemory.configure({ enabled: true, sites: ["example.com"] });
+      const page = await browserMemory.capture({ url: "https://example.com/read", title: "Example", body: "Stored fixture text" });
+      const route = (path, tag) => {
+        const url = new URL("http://127.0.0.1/memory/api" + path);
+        return browserMemoryRoute(new Request(url, { headers: tag ? { "if-none-match": tag } : {} }), url);
+      };
+      const first = await route("?query=fixture");
+      const tag = first.headers.get("etag");
+      let reads = 0;
+      const list = browserMemory.list;
+      browserMemory.list = (...args) => { reads++; return list.apply(browserMemory, args); };
+      const unchanged = await route("?query=fixture", tag);
+      const different = await route("?query=fixture&offset=1", tag);
+      browserMemory.edit(page.id, { note: "Local edit" });
+      const local = await route("?query=fixture", tag);
+      const peer = new BrowserMemory();
+      peer.edit(page.id, { note: "Peer edit" });
+      const later = await route("?query=fixture", local.headers.get("etag"));
+      console.log(JSON.stringify({ tag: !!tag, unchanged: unchanged.status, bytes: (await unchanged.text()).length, different: different.status, reads,
+        local: (await local.json()).pages[0].note, later: (await later.json()).pages[0].note }));
+      await peer.close();
+      await stopBrowserMemory();
+    `],
+    env: { ...process.env, HOME: home },
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(JSON.parse(child.stdout.toString())).toEqual({ tag: true, unchanged: 304, bytes: 0, different: 200, reads: 3, local: "Local edit", later: "Peer edit" });
+});
+
 test.each(["id", "site", "all"] as const)("forget by %s cancels work and late completion cannot resurrect deleted text", async (scope) => {
   const directory = folder();
   const result = Promise.withResolvers<string>();

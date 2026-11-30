@@ -38,7 +38,7 @@ import { nameIn } from "./guard.ts";
 import { openMissionHistory } from "./mission.ts";
 import { localRequest } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
-import { pruneSaved } from "./save.ts";
+import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
 import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
@@ -94,8 +94,7 @@ loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${HTTP_PORT}.
 openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${HTTP_PORT}.json`));
 // Safari history excludes page loads made by old agent tabs.
 if (MODE === "safari") openLoads(loadsFile(HTTP_PORT));
-// Files of agents that have exited, and reads saved over a week ago
-void pruneSaved();
+const savedCleanup = startSavedCleanup();
 sweepPlaybookLearning();
 // Form drafts past their day, which a stopped daemon's timer never deleted;
 // a folder it cannot read leaves them to the next save or refill.
@@ -425,6 +424,7 @@ async function stop(reason: string, drainMs: number) {
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
   await stopBrowserMemory();
+  await (await savedCleanup)();
   server.stop();
   // A drained call is done before its answer is written: exit once the rpc
   // connections have closed (a call the drain's timeout cut is cut here).

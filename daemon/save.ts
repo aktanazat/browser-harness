@@ -1,10 +1,10 @@
 
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { HarnessError } from "./failures.ts";
-import { replacePrivateText, withLockedDirectory } from "./flock.ts";
+import { replacePrivateText, tryLock, withLockedDirectory } from "./flock.ts";
 import { withPageState } from "./page-state.ts";
 import { redactSecretText, redacted } from "./redact.ts";
 
@@ -13,6 +13,7 @@ const HEAD_CHARS = 500;
 // Saved reads hold page text, signed-in sites' too: the saved folder keeps
 // a week of them.
 const KEPT_MS = 7 * 24 * 60 * 60_000;
+const SWEEP_MS = 60 * 60_000;
 
 export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
 
@@ -97,22 +98,46 @@ async function write(target: Target, url: string, file: File): Promise<string> {
       if (!(e instanceof Error && "code" in e && e.code === "EEXIST")) throw e;
       continue;
     }
-    if (target.dir === SAVED_DIR) await pruneSaved();
     return path;
   }
 }
 
-// Deletes the reads saved to the saved folder over a week ago, as another
-// is saved and as the daemon starts. A folder the caller named stays as it is.
-export async function pruneSaved(): Promise<void> {
+async function pruneSaved(): Promise<void> {
   const names = await readdir(SAVED_DIR).catch(() => []);
   const before = Date.now() - KEPT_MS;
   await Promise.all(names.map(async (name) => {
     const path = join(SAVED_DIR, name);
-    // another save's prune can take a file first
     const s = await stat(path).catch(() => undefined);
     if (s && s.mtimeMs < before) await unlink(path).catch(() => {});
   }));
+}
+
+export async function startSavedCleanup(): Promise<() => Promise<void>> {
+  let lease: FileHandle | undefined;
+  let running: Promise<void> | undefined;
+  const sweep = () => running ??= (async () => {
+    if (!lease) {
+      await mkdir(dirname(SAVED_DIR), { recursive: true, mode: 0o700 });
+      const file = await open(join(dirname(SAVED_DIR), ".saved-retention.lock"), "a", 0o600);
+      try {
+        if (!await tryLock(file.fd)) return;
+        lease = file;
+      } finally {
+        if (lease !== file) await file.close();
+      }
+    }
+    await pruneSaved();
+  })().catch((error: unknown) => {
+    console.error(`[browser-harness] saved files could not be expired: ${error instanceof Error ? error.message : String(error)}`);
+  }).finally(() => { running = undefined; });
+  await sweep();
+  const timer = setInterval(sweep, SWEEP_MS);
+  timer.unref();
+  return async () => {
+    clearInterval(timer);
+    await running;
+    await lease?.close();
+  };
 }
 
 // Text longer than a reply keeps, whole, in the saved folder, named for

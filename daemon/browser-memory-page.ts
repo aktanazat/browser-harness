@@ -130,6 +130,7 @@ const SCRIPT = String.raw`
   let status = null;
   let settingsBase = null;
   let snapshot = null;
+  let lastRead = null;
   let selectedId = initial.searchParams.get("id") || "";
   let selectedPage = null;
   let configDirty = false;
@@ -513,6 +514,13 @@ const SCRIPT = String.raw`
     if (document.visibilityState === "visible") timer = setTimeout(() => load(false), 5000);
   }
 
+  function noteRefresh() {
+    const updated = byId("updated");
+    const now = new Date();
+    updated.dateTime = now.toISOString();
+    setText(updated, "updated " + now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  }
+
   async function load(force) {
     clearTimeout(timer);
     if (writing || !force && document.visibilityState !== "visible") return;
@@ -525,9 +533,16 @@ const SCRIPT = String.raw`
     if (selectedId) params.set("id", selectedId);
     params.set("limit", String(pageSize));
     params.set("offset", String(offset));
+    const address = "/memory/api?" + params;
+    const etag = !force && !readFailed && lastRead?.address === address ? lastRead.etag : null;
     byId("saved").setAttribute("aria-busy", "true");
     try {
-      const response = await fetch("/memory/api?" + params, { cache: "no-store", mode: "same-origin", credentials: "same-origin", signal: controller.signal });
+      const response = await fetch(address, { cache: "no-store", mode: "same-origin", credentials: "same-origin", signal: controller.signal,
+        ...(etag ? { headers: { "if-none-match": etag } } : {}) });
+      if (response.status === 304 && etag) {
+        if (number === requestNumber) noteRefresh();
+        return;
+      }
       const out = await envelope(response);
       if (number !== requestNumber) return;
       applyStatus(out.status);
@@ -537,6 +552,7 @@ const SCRIPT = String.raw`
         load(true);
         return;
       }
+      lastRead = { address, etag: response.headers.get("etag") };
       snapshot = out;
       if (out.page && out.page.id === selectedId) selectedPage = out.page;
       else if (selectedId) {
@@ -549,10 +565,7 @@ const SCRIPT = String.raw`
       renderList();
       if (out.page && out.page.id === selectedId) applyDetail(out.page);
       if (selectedId && !out.page && rows.has(selectedId)) setText(rows.get(selectedId).detailLoading, "page details unavailable. refresh to try again.");
-      const updated = byId("updated");
-      const now = new Date();
-      updated.dateTime = now.toISOString();
-      setText(updated, "updated " + now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+      noteRefresh();
       if (force || readFailed) showError("");
       readFailed = false;
     } catch (error) {
