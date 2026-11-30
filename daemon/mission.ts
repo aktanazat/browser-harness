@@ -66,6 +66,7 @@ type Call = {
   failureContext?: FailureContext;
   pendingNative?: boolean;
 };
+const waitGroups = new WeakMap<Call, { id: string; expression: unknown; checks: number }>();
 
 type Hold = "paused" | "driving";
 type Status = "working" | "waiting on the user" | "paused" | "user is driving" | "stopped" | "ended";
@@ -294,19 +295,37 @@ function completesNative(agent: Agent, tool: string, args: Record<string, unknow
 }
 
 // Runs one call of owner's through the user's hold on it, and records it.
-export async function watched<T>(owner: number | undefined, tool: string, args: Record<string, unknown>, run: () => Promise<T>): Promise<T> {
+export async function watched<T>(owner: number | undefined, tool: string, args: Record<string, unknown>, run: () => Promise<T>, replWait?: unknown): Promise<T> {
   if (tool === "space") return scope.exit(run);
   const parent = scope.getStore();
   if (parent) parent.nested = true;
   const agent = recordOf(owner);
   const withheld: string[] = [];
-  const call: Call = { t: Date.now(), tool: cut(tool, 40), args: cut(argsOf(args, withheld), 300), ...tabOf(args.tab) };
-  if (tool !== "news") {
+  const beganAt = Date.now();
+  const tab = tabOf(args.tab);
+  const wait = (tool === "info" || tool === "eval") && typeof replWait === "string" && /^[a-f0-9-]{36}$/.test(replWait) ? replWait : undefined;
+  const grouped = wait === undefined ? undefined : agent.calls.findLast((past) => {
+    const group = waitGroups.get(past);
+    return group?.id === wait && past.tool === tool && past.tab === tab.tab && group.expression === args.expression &&
+      !agent.running.has(past) && (!past.error || past.code === "eval_compile_refused");
+  });
+  const call: Call = grouped ?? { t: beganAt, tool: cut(tool, 40), args: cut(argsOf(args, withheld), 300), ...tab };
+  if (wait !== undefined) {
+    const group = waitGroups.get(call) ?? { id: wait, expression: args.expression, checks: 0 };
+    group.checks++;
+    waitGroups.set(call, group);
+    call.args = `waiting for ${tool === "eval" ? "a function" : "a URL"} (${group.checks} ${group.checks === 1 ? "check" : "checks"})`;
+    delete call.ms;
+    delete call.code;
+    delete call.error;
+    delete call.failureContext;
+  }
+  if (!grouped && tool !== "news") {
     agent.calls.push(call);
     if (agent.calls.length > KEPT) agent.calls.splice(0, agent.calls.length - KEPT);
   }
   agent.running.add(call);
-  agent.last = call.t;
+  agent.last = beganAt;
   const began = performance.now();
   let ran = false;
   const context = { agent, call, delegated: false, nested: false, tab: call.tab };
@@ -330,7 +349,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
     call.error = cut(redact(e instanceof Error ? e.message : String(e), withheld), 300);
     throw e;
   } finally {
-    call.ms = Math.round(performance.now() - began);
+    call.ms = grouped ? Math.max(0, Date.now() - call.t) : Math.round(performance.now() - began);
     agent.running.delete(call);
     agent.last = Date.now();
     if (call.error && context.tab !== undefined) call.tab = context.tab;
@@ -483,7 +502,9 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
   let page: unknown;
   let network: unknown[] | undefined;
   let errors: unknown[] | undefined;
-  const readable = () => bridge.connected && agent.calls.includes(call) && agent.hold === undefined && agent.stopped === undefined && agent.ended === undefined && tab !== undefined && followTab(tab) === tab;
+  const check = waitGroups.get(call)?.checks;
+  const current = () => !!call.error && waitGroups.get(call)?.checks === check && agent.calls.includes(call);
+  const readable = () => bridge.connected && current() && agent.hold === undefined && agent.stopped === undefined && agent.ended === undefined && tab !== undefined && followTab(tab) === tab;
   try {
     if (tab !== undefined && tab > 0 && readable()) {
       const before = (await tabList(0))?.find((t) => t.id === tab)?.url;
@@ -505,7 +526,7 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
     network = undefined;
     errors = undefined;
   }
-  if (!agent.calls.includes(call)) return;
+  if (!current()) return;
   const unavailable: FailureContext["unavailable"] = [];
   if (page === undefined) unavailable.push("page");
   if (network === undefined) unavailable.push("network");

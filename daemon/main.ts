@@ -343,9 +343,9 @@ const rpcServer = Bun.serve({
         const failure = failureOf(new HarnessError("invalid_argument", "bad json"));
         return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
       }
-      const { tool, args, caller, transport, lease, proof, own, model, news, task, verbatim } = (body ?? {}) as {
+      const { tool, args, caller, transport, lease, proof, own, model, news, task, verbatim, replWait } = (body ?? {}) as {
         tool?: string; args?: Record<string, unknown>; caller?: unknown; transport?: unknown; lease?: unknown; proof?: unknown;
-        own?: unknown; model?: unknown; news?: unknown; task?: unknown; verbatim?: unknown;
+        own?: unknown; model?: unknown; news?: unknown; task?: unknown; verbatim?: unknown; replWait?: unknown;
       };
       if (!tool) {
         const failure = failureOf(new HarnessError("invalid_argument", "missing tool"));
@@ -400,7 +400,7 @@ const rpcServer = Bun.serve({
             return null;
           }
         };
-        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, dispatch, task, verbatim === true, { owner: trustedOwner, terminal }));
+        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, dispatch, task, verbatim === true, { owner: trustedOwner, terminal }), replWait);
         if (leaseUnverified && tool === "tabs" && value && typeof value === "object") {
           const note = "The lease’s socket could not be verified. Tab addresses omit queries and fragments.";
           reply = { ok: true, value: { ...value, note: "note" in value && typeof value.note === "string" ? `${value.note}; ${note}` : note } };

@@ -199,6 +199,43 @@ function pageOf(tab: number, marker = false): URL {
 type Shown = { agent: { status: string; calls: { tool: string; args: string; held?: boolean }[] } };
 const shown = async (page: URL) => (await (await ask(`${page.origin}/space/state?id=${page.searchParams.get("id")}`)).json()) as Shown;
 
+test("a long REPL predicate wait keeps one history entry without evicting earlier work", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://wait-history.example/");
+  await call(a.pid, "click", { tab, ref: "before" });
+  const id = randomUUID();
+  for (let i = 0; i < 205; i++) await watched(a.pid, "info", { tab }, async () => ({ url: "https://wait-history.example/" }), id);
+  await watched(a.pid, "info", { tab }, async () => ({ url: "https://wait-history.example/" }), randomUUID());
+  const { agent: { calls } } = await shown(pageOf(tab));
+  expect(calls.filter((c) => c.tool === "info")).toMatchObject([{ args: "waiting for a URL (1 check)" }, { args: "waiting for a URL (205 checks)" }]);
+  expect(calls.some((c) => c.tool === "click")).toBe(true);
+});
+
+test("compile refusal evidence is not attached to a successful fallback check", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://wait-fallback.example/");
+  const address = pageOf(tab);
+  const requested = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<unknown>();
+  const list = s.ops["tabs.list"]!;
+  s.ops["tabs.list"] = () => { requested.resolve(); return answer.promise; };
+  try {
+    const id = randomUUID();
+    const args = { tab, expression: "document.readyState" };
+    await expect(watched(a.pid, "eval", { ...args, page: true }, async () => {
+      throw new HarnessError("eval_compile_refused", "site cannot compile this code");
+    }, id)).rejects.toThrow("site cannot compile");
+    await requested.promise;
+    await watched(a.pid, "eval", args, async () => ({ ok: true }), id);
+  } finally {
+    s.ops["tabs.list"] = list;
+    answer.resolve(list([]));
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const { agent: { calls } } = await shown(address);
+  expect(calls.filter((call) => call.tool === "eval")).toMatchObject([{ args: "waiting for a function (2 checks)", outcome: "ok" }]);
+  expect(calls.find((call) => call.tool === "eval")).not.toHaveProperty("failureContext");
+});
 // What a button on the page sends: the secret the page was served with,
 // from the page's own origin. Each change is what a page of another site,
 // or a guess, could send instead.

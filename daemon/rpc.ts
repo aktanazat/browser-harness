@@ -192,6 +192,11 @@ export function takesNews(): boolean {
 // may keep a few lines. Only the first may answer a repeat read with what
 // changed (snapshot, tools.ts).
 const verbatimCalls = new AsyncLocalStorage<true>();
+const replWaits = new AsyncLocalStorage<string>();
+
+export function withReplWait<T>(run: () => T): T {
+  return replWaits.run(crypto.randomUUID(), run);
+}
 
 export function verbatim<T>(fn: () => T): T {
   return verbatimCalls.run(true, fn);
@@ -238,7 +243,8 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   const remote = process.env.BROWSER_HARNESS_REMOTE;
   const caller = importing ? process.pid : lease ?? (remote ? undefined : (asked?.pid ?? ownsCalls ?? process.pid));
   const delegated = !remote && caller !== undefined && caller !== process.pid;
-  const body = JSON.stringify({ tool, args, caller, ...(delegated ? { transport: process.pid, lease: key, proof: asked?.proof } : {}), ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
+  const replWait = tool === "info" || tool === "eval" ? replWaits.getStore() : undefined;
+  const body = JSON.stringify({ tool, args, caller, replWait, ...(delegated ? { transport: process.pid, lease: key, proof: asked?.proof } : {}), ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
   const effectful = affectsPage(tool, args);
   const sent = Date.now();
   let res = await attempt(url, base, body, effectful);

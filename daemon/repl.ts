@@ -14,7 +14,7 @@ import { inspect } from "node:util";
 import { invoke as defaultInvoke, type Invoke } from "./call.ts";
 import { answeredError, failureOf, HarnessError, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
-import { lineDiff } from "./tools.ts";
+import { lineDiff, WAIT_MAX_MS } from "./tools.ts";
 import { addressedNote } from "./injection.ts";
 import { saveAnswer } from "./save.ts";
 import { redactSecretText, type Redacted } from "./redact.ts";
@@ -26,6 +26,7 @@ import { stateLine, type PageState } from "./page-state.ts";
 import type { ResearchReceipt } from "./browser-memory.ts";
 import { BROWSER_NAME } from "./front.ts";
 import type { TabMetadata } from "./tabs-view.ts";
+import { withReplWait } from "./rpc.ts";
 
 export const REPL_TIMEOUT_MS = 120_000;
 
@@ -131,6 +132,36 @@ function globRegExp(glob: string): RegExp {
     else re += literal(c);
   }
   return new RegExp(`^${re}$`);
+}
+
+const literalURL = (value: string): RegExp => new RegExp(value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+
+async function waitCondition(page: Page, condition: { url: RegExp } | { ready: true } | { visible: string }, ms: number): Promise<boolean> {
+  if (ms <= 0) {
+    if ("visible" in condition) {
+      const visible = await page.locator(condition.visible).isVisible();
+      if (visible) await page.info();
+      return visible;
+    }
+    const current = await page.info();
+    return "url" in condition ? condition.url.test(current.url) : current.ready === "complete";
+  }
+  const spec = "url" in condition ? { url: condition.url.toString() } : condition;
+  const deadline = Date.now() + ms;
+  let left = ms;
+  for (;;) {
+    const result = await page.call("wait", { ...spec, ms: Math.min(left, WAIT_MAX_MS) }) as { found?: boolean; unanswered?: boolean };
+    if (result.unanswered) throw new HarnessError("unavailable", "the browser did not answer the wait; the page's state is unknown", { effect: "none" });
+    if (result.found) {
+      const current = await page.info();
+      if ("url" in condition ? condition.url.test(current.url) : !("ready" in condition) || current.ready === "complete") return true;
+    } else if (left <= WAIT_MAX_MS) {
+      if ("url" in condition) await page.info();
+      return false;
+    }
+    left = deadline - Date.now();
+    if (left <= 0) return false;
+  }
 }
 
 // fs functions whose first two arguments are both paths.
@@ -291,13 +322,9 @@ export class Locator {
   }
   async waitFor(opts: { timeout?: number } = {}): Promise<void> {
     const limit = opts.timeout ?? 30_000;
-    const start = Date.now();
-    while (!(await this.isVisible())) {
-      if (Date.now() - start > limit) throw new Error(`${this.target} did not show within ${Math.round(limit / 1000)} s`);
-      await Bun.sleep(250);
+    if (!await waitCondition(this.#page, { visible: this.target }, limit)) {
+      throw new Error(`${this.target} did not show within ${Math.round(limit / 1000)} s`);
     }
-    // Then reads where the page is, as page.waitForTimeout does.
-    await this.#page.info();
   }
   #fact(what: string, name?: string): Promise<unknown> {
     return this.#page.call("element", { ref: this.target, what, name });
@@ -527,36 +554,42 @@ export class Page {
   }
   async waitForLoadState(_state?: string, opts: { timeout?: number } = {}): Promise<void> {
     const limit = opts.timeout ?? 30_000;
-    const start = Date.now();
-    while ((await this.info()).ready !== "complete") {
-      if (Date.now() - start > limit) throw new Error(`page still loading after ${Math.round(limit / 1000)} s`);
-      await Bun.sleep(250);
-    }
+    if (!await waitCondition(this, { ready: true }, limit)) throw new Error(`page still loading after ${Math.round(limit / 1000)} s`);
   }
   async waitForURL(want: unknown, opts: { timeout?: number } = {}): Promise<void> {
     const limit = opts.timeout ?? 30_000;
-    const start = Date.now();
-    // Text with no * or {} is still found anywhere in the url, as before.
-    const text = String(want);
-    const glob = typeof want === "string" && /[*{]/.test(want) ? globRegExp(want) : null;
-    const matches = (u: string) => (typeof want === "function" ? Boolean(want(new URL(u))) : Object.prototype.toString.call(want) === "[object RegExp]" ? (want as RegExp).test(u) : glob ? glob.test(u) : u === text || u.includes(text));
-    while (!matches((await this.info()).url)) {
-      if (Date.now() - start > limit) throw new Error(`url did not match within ${Math.round(limit / 1000)} s; it is ${this.#url}`);
-      await Bun.sleep(250);
+    const regexp = Object.prototype.toString.call(want) === "[object RegExp]" ? want as RegExp : undefined;
+    if (typeof want !== "function" && !regexp?.global && !regexp?.sticky) {
+      const match = regexp ?? (typeof want === "string" && /[*{]/.test(want) ? globRegExp(want) : literalURL(String(want)));
+      if (await waitCondition(this, { url: match }, limit)) return;
+    } else {
+      const found = await withReplWait(async () => {
+        const start = Date.now();
+        for (;;) {
+          const url = (await this.info()).url;
+          if (typeof want === "function" ? Boolean(want(new URL(url))) : regexp?.test(url)) return true;
+          if (Date.now() - start > limit) return false;
+          await Bun.sleep(250);
+        }
+      });
+      if (found) return;
     }
+    throw new Error(`url did not match within ${Math.round(limit / 1000)} s; it is ${this.#url}`);
   }
   // Ends once fn, run in the page as evaluate runs it, returns something
   // truthy, and returns that: on 10-05 a script waited so for a button to
   // show, and the page had no waitForFunction.
   async waitForFunction(fn: unknown, arg?: unknown, opts: { timeout?: number } = {}): Promise<unknown> {
-    const limit = opts.timeout ?? 30_000;
-    const start = Date.now();
-    for (;;) {
-      const value = await this.evaluate(fn, arg);
-      if (value) return value;
-      if (Date.now() - start > limit) throw new Error(`the function returned nothing truthy within ${Math.round(limit / 1000)} s`);
-      await Bun.sleep(250);
-    }
+    return withReplWait(async () => {
+      const limit = opts.timeout ?? 30_000;
+      const start = Date.now();
+      for (;;) {
+        const value = await this.evaluate(fn, arg);
+        if (value) return value;
+        if (Date.now() - start > limit) throw new Error(`the function returned nothing truthy within ${Math.round(limit / 1000)} s`);
+        await Bun.sleep(250);
+      }
+    });
   }
 
   async capture(opts: { ref?: string; path?: string; fullPage?: boolean; annotate?: boolean; tiles?: boolean; tileHeight?: number } = {}): Promise<CaptureResult> {

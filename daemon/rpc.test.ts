@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ownsLocalListener, ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
 import { HarnessError, failureOf } from "./failures.ts";
-import { InputRoutingUnsupported, onDaemon, rpc } from "./rpc.ts";
+import { InputRoutingUnsupported, onDaemon, rpc, withReplWait } from "./rpc.ts";
 
 // A stand-in daemon: answers /rpc calls in turn from answers, and /health ok.
 function daemon(answers: Response[], port = 0) {
@@ -27,6 +27,25 @@ const servers: { stop(): void }[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.stop();
   delete process.env.BROWSER_HARNESS_HTTP;
+});
+
+test("a logical wait travels with each predicate check but not with unrelated work", async () => {
+  const d = daemon(Array.from({ length: 5 }, () => Response.json({ ok: true, value: true })));
+  servers.push(d.server);
+  await withReplWait(async () => {
+    await rpc("info", { tab: 7 });
+    await rpc("eval", { tab: 7, expression: "1" });
+    await rpc("snapshot", { tab: 7 });
+  });
+  await rpc("info", { tab: 7 });
+  await withReplWait(() => rpc("info", { tab: 7 }));
+  const [initial, check, snapshot, outside, later] = d.calls as { replWait?: string }[];
+  expect(initial?.replWait).toMatch(/^[a-f0-9-]{36}$/);
+  expect(check?.replWait).toBe(initial?.replWait);
+  expect(snapshot?.replWait).toBeUndefined();
+  expect(outside?.replWait).toBeUndefined();
+  expect(later?.replWait).toMatch(/^[a-f0-9-]{36}$/);
+  expect(later?.replWait).not.toBe(initial?.replWait);
 });
 
 test("routed input distinguishes old endpoints, safe referrals, and uncertain action failures", async () => {

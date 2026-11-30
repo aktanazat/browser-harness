@@ -41,6 +41,35 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
+    name: "event-driven waits distinguish a hidden locator and an unfinished document from a match",
+    page: "blank.html",
+    steps: [{
+      op: "eval", args: [`(async () => {
+        const run = (op, args) => window.__safariHarnessRun({op, args}).then((reply) => reply.value);
+        const button = document.createElement("button");
+        button.textContent = "Continue";
+        button.style.display = "none";
+        document.body.append(button);
+        let state = "interactive";
+        Object.defineProperty(document, "readyState", { configurable: true, get: () => state });
+        const before = async (spec, id) => {
+          const pending = run("wait", [null, spec, id]);
+          await run("waitStop", [id]);
+          return (await pending).found;
+        };
+        const hidden = await before({visible: "button"}, "hidden");
+        const loading = await before({ready: true}, "loading");
+        const visible = run("wait", [null, {visible: "button"}, "visible"]);
+        const ready = run("wait", [null, {ready: true}, "ready"]);
+        button.style.display = "block";
+        const drawn = (await visible).found;
+        state = "complete";
+        document.dispatchEvent(new Event("readystatechange"));
+        return { hidden, loading, drawn, ready: (await ready).found };
+      })()`], answer: { value: { result: { hidden: false, loading: false, drawn: true, ready: true } } },
+    }],
+  },
+  {
     name: "an isolated eval reports the document before its script changes the title",
     page: "blank.html",
     steps: [
