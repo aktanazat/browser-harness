@@ -1,10 +1,25 @@
-// Scoped callers see their own tabs and a sparse front-tab row. A site
-// filter or all: true never shows another tab's query or fragment.
+// What the tabs tool shows its caller, always as {tabs, note?}: on 10-11 a
+// list that ended in a sentence about the rest failed a script reading each
+// row's url ("'str' object has no attribute 'get'"). An agent sees its own
+// tabs: those in its windows (spaces.ts) and the tabs it opened (tools.ts),
+// wherever they went. Of the user's tabs it sees his front tab, which
+// "front" names, and the note counts the others; host lists those on one
+// site and all lists every tab, a tab not its own cut to its origin and
+// path; host with all lists every tab on that site, its own and other
+// agents' too (on 10-22 it listed every tab, the site ignored). A research
+// agent once listed his whole Safari six times over, and a
+// leak check sent his tabs, an OAuth state token among them, into a
+// subagent. The user himself, at a terminal, and a caller with no agent
+// behind it get every tab.
 
-import { currentTask, tabInventory } from "./owner.ts";
+import { currentOwner, currentTask, processName } from "./owner.ts";
 import { siteHost } from "./notes.ts";
 import { isSpacePage, windowOwners } from "./spaces.ts";
 import type { TabInfo } from "./tools.ts";
+
+// The first process above a command he types in a terminal window that is
+// not a shell: his own call, never an agent's.
+const HIS_TERMINAL = "login";
 
 export type TabList = { tabs: TabInfo[]; note?: string };
 
@@ -21,7 +36,7 @@ function listed(tabs: TabInfo[], ...notes: (string | undefined)[]): TabList {
 }
 
 // owners: whose each background tab the harness opened is (tools.ts).
-export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined>, a: Record<string, unknown>): TabList {
+export async function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined>, a: Record<string, unknown>): Promise<TabList> {
   const site = typeof a.host === "string" && a.host !== "" ? siteHost(a.host) : undefined;
   const onSite = (t: TabInfo) => {
     const host = URL.parse(t.url ?? "")?.hostname.toLowerCase().replace(/^www\./, "") ?? "";
@@ -31,15 +46,15 @@ export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined
   // marks each row partial and names no front tab (background.js), which is
   // not the user having none.
   const unsure = tabs.some((t) => typeof t.partial === "string") ? "Safari did not say which tab is in front within 2.5 s; call tabs again to see it" : undefined;
-  const { owner: me, terminal } = tabInventory();
-  if (terminal) return listed(tabs.filter(onSite), unsure);
+  const me = currentOwner();
+  if (me === undefined || (await processName(me)) === HIS_TERMINAL) return listed(tabs.filter(onSite), unsure);
 
   // A tab the harness opened is its opener's wherever it is; any other tab
   // is the agent's whose window holds it, and the user's outside them.
   const windows = windowOwners(currentTask());
   const whose = (t: TabInfo): "mine" | "his" | "other" => {
-    if (owners.has(t.id)) return me !== undefined && owners.get(t.id) === me ? "mine" : "other";
-    if (t.windowId !== undefined && windows.has(t.windowId)) return me !== undefined && windows.get(t.windowId) === me ? "mine" : "other";
+    if (owners.has(t.id)) return owners.get(t.id) === me ? "mine" : "other";
+    if (t.windowId !== undefined && windows.has(t.windowId)) return windows.get(t.windowId) === me ? "mine" : "other";
     return isSpacePage(t) ? "other" : "his";
   };
   if (a.all === true) return listed(tabs.filter(onSite).map((t) => (whose(t) === "mine" ? t : cut(t))), unsure);
@@ -59,6 +74,6 @@ export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined
 // A tab with its address cut to origin and path: no query, no fragment.
 function cut(t: TabInfo): TabInfo {
   const u = URL.parse(t.url ?? "");
-  if (!u) return { ...t, url: undefined };
+  if (!u) return t;
   return { ...t, url: u.protocol === "http:" || u.protocol === "https:" ? u.origin + u.pathname : `${u.protocol}…` };
 }

@@ -1280,9 +1280,8 @@ github.com) to see those on a site, or all: true`. `host` (CLI `--site
 github.com`; `--host` names another Mac) lists his tabs on
 that site and its subdomains; `all` (CLI `--all`) lists every tab, and
 with `host` every tab on that site, yours and other agents' too. His
-tabs never show a query string or fragment. A direct command from a local
-terminal's login shell gets the full list once the daemon verifies its
-connection. Remote calls and unverified clients stay scoped.
+tabs never show a query string or fragment. The user at his own
+terminal, and a caller with no agent behind it, get the full list.
 
 The answer is always `{tabs: [{id, url, title, windowId, active?, front?}],
 note?}`: `note` is that line about his other tabs. Use `tabs` when the

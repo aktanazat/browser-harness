@@ -28,17 +28,6 @@ async function run(argv: string[]): Promise<string> {
   return new Response(child.stdout).text();
 }
 
-export async function ownsLocalSocket(pid: number, peerPort: number, serverPort: number): Promise<boolean> {
-  if (peerPort <= 0 || serverPort <= 0) return false;
-  try {
-    const fields = await run(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), `-iTCP@127.0.0.1:${peerPort}`, "-sTCP:ESTABLISHED", "-Fn"]);
-    const connection = `n127.0.0.1:${peerPort}->127.0.0.1:${serverPort}`;
-    return fields.split("\n").includes(connection);
-  } catch {
-    return false;
-  }
-}
-
 // port: the client end of a socket on 127.0.0.1.
 export async function fromAutomation(port: number): Promise<boolean> {
   try {
