@@ -1,0 +1,67 @@
+<!doctype html>
+<title>Practice residency application</title>
+<style>
+  .form_required > .form_label::after { content: ' *'; color: #a00; }
+  .form_question { margin-block: 1em; }
+  .form_error { color: #a00; }
+</style>
+<main>
+  <h1>Residency information</h1>
+  <p>An asterisk marks required questions.</p>
+  <form>
+    <div class="form_question form_required">
+      <div class="form_label">California residency start</div>
+      <div>
+        <select name="q_b17"><option value="">Month</option><option value="4">April</option><option value="5">May</option></select>
+        <select name="q_b18"><option value="">Day</option><option>17</option><option>18</option></select>
+        <select name="q_b19"><option value="">Year</option><option>2022</option><option>2023</option></select>
+      </div>
+      <p class="form_error" hidden>Choose the month, day and year.</p>
+    </div>
+    <div class="form_question">
+      <div class="form_label">Previous lease start</div>
+      <div>
+        <select name="q_c17"><option value="">Month</option><option value="4">April</option><option value="5">May</option></select>
+        <select name="q_c18"><option value="">Day</option><option>17</option><option>18</option></select>
+        <select name="q_c19"><option value="">Year</option><option>2022</option><option>2023</option></select>
+      </div>
+    </div>
+    <div class="form_question form_required">
+      <div class="form_label">Locality</div>
+      <div><input name="q_d21" aria-errormessage="locality-error"></div>
+      <p class="form_error" id="locality-error" hidden>Enter the city where you live.</p>
+    </div>
+    <div class="form_question">
+      <div class="form_label">County</div>
+      <div><input name="q_d22"></div>
+    </div>
+    <div class="form_question form_required">
+      <div class="form_label">Postal code</div>
+      <div><input name="q_d23"></div>
+      <p class="form_error" hidden>Enter your five-digit postal code.</p>
+    </div>
+    <div class="form_question" hidden>
+      <div class="form_label">Unshown question</div>
+      <div><input name="q_d24" required></div>
+      <p class="form_error">Unshown error.</p>
+    </div>
+    <button type="button">Continue</button>
+  </form>
+  <section id="review"></section>
+</main>
+<script>
+  const form = document.querySelector('form');
+  form.querySelector('button').addEventListener('click', async () => {
+    const fields = new FormData(form);
+    const missing = [!fields.get('q_b17') || !fields.get('q_b18') || !fields.get('q_b19'), !fields.get('q_d21'), !/^\d{5}$/.test(fields.get('q_d23'))];
+    form.elements.q_d21.setAttribute('aria-invalid', String(missing[1]));
+    form.querySelectorAll('.form_required .form_error').forEach((message, i) => { message.hidden = !missing[i]; });
+    if (missing.some(Boolean)) return;
+    const response = await fetch('/residency-preview?' + new URLSearchParams(fields));
+    const text = await response.text();
+    document.getElementById('review').replaceChildren(
+      Object.assign(document.createElement('h2'), {textContent: response.ok ? 'Residency preview' : 'Check your fields'}),
+      Object.assign(document.createElement('p'), {textContent: text}),
+    );
+  });
+</script>

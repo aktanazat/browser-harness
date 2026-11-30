@@ -243,13 +243,47 @@
     return t;
   }
 
+  const QUESTION = ".form_question, fieldset";
+  const FORM_FIELD = "input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), select, textarea";
+  const FORM_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "spinbutton"]);
+
+  function shownFieldText(el, max) {
+    if (!el || !inView(el) || faintText(el, getComputedStyle(el))) return "";
+    return clip(norm(visibleText(el)), max);
+  }
+
+  function selectPart(el) {
+    const first = el.tagName === "SELECT" && !el.multiple && el.options[0];
+    return first && first.value === "" ? norm(first.label) : "";
+  }
+
+  function questionName(el) {
+    if (!/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || /^(radio|checkbox)$/.test(el.type) ||
+        el.labels?.length || el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") ||
+        el.hasAttribute("placeholder") || el.hasAttribute("title") || !el.matches(FORM_FIELD)) return "";
+    const group = el.closest(QUESTION);
+    if (!group) return "";
+    const label = group.querySelector(group.matches(".form_question") ? ".form_label" : ":scope > legend");
+    if (!label || label.closest(QUESTION) !== group || label.querySelector(FORM_FIELD)) return "";
+    const fields = group.querySelectorAll(FORM_FIELD);
+    const part = fields.length === 1 ? "" : selectPart(el);
+    if (fields.length !== 1) {
+      if (!part) return "";
+      for (const field of fields) {
+        if (field !== el && selectPart(field).toLowerCase() === part.toLowerCase()) return "";
+      }
+    }
+    const name = shownFieldText(label, NAME_MAX).replace(/\s*\*+$/, "");
+    return name && part ? `${name} ${clip(part, NAME_MAX - 1)}` : name;
+  }
+
   // The name an element states itself: aria-labelledby, aria-label, an
   // image's alt, or a field's label. null when its name comes from its
   // content or title. A control in a row that takes the row's own label
   // is a part of the row: Gmail's checkbox names itself by its thread's
   // summary, the row carries that name, and a click meant for the thread
   // only ticked the box (09-30).
-  function ownName(el) {
+  function ownName(el, withQuestion = true) {
     const labelledby = el.getAttribute("aria-labelledby");
     if (labelledby && labelledby !== el.parentElement?.closest("[role=row]")?.getAttribute("aria-labelledby")) {
       const parts = labelledby.split(/\s+/)
@@ -266,8 +300,9 @@
       // browser's word for it), and an image button its alt.
       if (el.type === "submit" || el.type === "reset" || el.type === "button") return el.value.trim() || { submit: "Submit", reset: "Reset" }[el.type] || null;
       if (el.type === "image") return (el.getAttribute("alt") || "").trim() || null;
-      if (el.labels && el.labels.length) return textOf(el.labels[0], 80);
-      return (el.getAttribute("placeholder") || el.getAttribute("name") || el.getAttribute("title") || "").trim();
+      if (el.labels?.length) return textOf(el.labels[0], NAME_MAX);
+      return (withQuestion && questionName(el)) ||
+        (el.getAttribute("placeholder") || el.getAttribute("name") || el.getAttribute("title") || "").trim();
     }
     return null;
   }
@@ -294,8 +329,8 @@
       && !el.querySelector("input, select, textarea, [role=listbox], [role=option], [role=textbox]");
   }
 
-  function accessibleName(el) {
-    const own = ownName(el);
+  function accessibleName(el, withQuestion = true) {
+    const own = ownName(el, withQuestion);
     if (own !== null) return own;
     if (namedByContent(el)) {
       const t = textOf(el, /^H[1-6]$/.test(el.tagName) ? TEXT_MAX : NAME_MAX);
@@ -388,6 +423,50 @@
       if (u) s.push("url=" + u);
     }
     return s;
+  }
+
+  function formState(el, role, states) {
+    const native = (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") && el.matches(FORM_FIELD);
+    if ((!native && !FORM_ROLES.has(role)) || el.matches(':disabled, [aria-disabled="true"]')) return;
+    const question = native ? el.closest(".form_question") : null;
+    const alone = question?.querySelectorAll(FORM_FIELD).length === 1;
+    const slateRequired = question?.classList.contains("form_required") &&
+      ((alone && !/^(radio|checkbox)$/.test(el.type)) || /^(month|day|year)$/i.test(selectPart(el)));
+    if (el.required || el.getAttribute("aria-required") === "true" || slateRequired) {
+      const empty = native && (
+        el.type === "checkbox" ? !el.checked : el.type === "radio" ? el.validity.valueMissing
+          : el.tagName === "SELECT" && el.multiple ? !el.selectedOptions.length : !el.value
+      );
+      states.push(empty ? "required empty" : "required");
+    }
+    const marked = el.getAttribute("aria-invalid");
+    const invalid = marked && marked !== "false";
+    const message = formError(el, invalid, alone ? question : null);
+    if (message !== null) {
+      states.push(message && !states.includes("filled") && !secretField(el) ? `invalid ${JSON.stringify(message)}` : "invalid");
+    }
+  }
+
+  function formError(el, invalid, question) {
+    if (invalid) {
+      for (const attr of ["aria-errormessage", "aria-describedby"]) {
+        const ids = el.getAttribute(attr)?.trim();
+        if (!ids) continue;
+        for (const id of ids.split(/\s+/)) {
+          const text = shownFieldText(el.getRootNode().getElementById(id), TEXT_MAX);
+          if (text) return text;
+        }
+      }
+    }
+    if (question) {
+      for (const error of question.querySelectorAll(".form_error")) {
+        if (error.closest(".form_question") !== question) continue;
+        const text = shownFieldText(error, TEXT_MAX);
+        if (text) return text;
+      }
+    }
+    if (el.matches(":user-invalid")) return clip(norm(el.validationMessage ?? ""), TEXT_MAX);
+    return invalid ? "" : null;
   }
 
   // A field shown only as filled has its value cut from its name too:
@@ -555,11 +634,11 @@
 
   // An element as the matcher sees it; near and path are read only for
   // lookalikes (matchFingerprint).
-  function candidateOf(el) {
+  function candidateOf(el, name = accessibleName(el)) {
     const tag = el.localName;
     return {
       role: getExplicitRole(el) || tag,
-      name: accessibleName(el),
+      name,
       tag,
       get near() { return nearText(el); },
       get path() { return cssPath(el, 4); },
@@ -652,7 +731,7 @@
     if (!fp) return null;
     return withCensus(() => {
       const els = tagged(fp.tag);
-      const m = matchFingerprint(fp, els.map(candidateOf));
+      const m = matchFingerprint(fp, els.map((el) => candidateOf(el)));
       if (!("index" in m)) return null;
       const el = els[m.index];
       if (peeking) return el;
@@ -689,7 +768,8 @@
     return withCensus(() => {
       const out = [];
       for (const el of tagged(fp.tag)) {
-        const c = candidateOf(el);
+        // Saved playbooks use the field's own name, not a snapshot's question label.
+        const c = candidateOf(el, accessibleName(el, false));
         if (lookalikeKey(c) === want) out.push({ ref: ensureRef(el), role: c.role, name: c.name, tag: c.tag, near: c.near, path: c.path });
       }
       return out;
@@ -1106,6 +1186,7 @@
     // stated name or title can run to a whole commit message: one line of it.
     const head = (n) => {
       const st = stateOf(n.el);
+      formState(n.el, n.role, st);
       if (typeof n.choice === "string") st.push(`value="${n.choice}"`);
       const i = st.findIndex((s) => s.startsWith("url="));
       const url = i >= 0 ? st.splice(i, 1)[0].slice(4) : "";
@@ -1528,12 +1609,20 @@
     const all = [document.body, ...inlineBodies()].flatMap((b) => [...deepElements(b)]);
     let partial = null;
     let found = null;
+    let question = null;
+    let ambiguous = false;
     for (const el of all) {
       if (!isInteractive(el)) continue;
-      const name = accessibleName(el).replace(/\s+/g, " ").toLowerCase();
+      const name = accessibleName(el, false).replace(/\s+/g, " ").toLowerCase();
       if (name === want && shown(el)) { found = el; break; }
       if (!partial && name.includes(want) && shown(el)) partial = el;
+      if (!ambiguous && questionName(el).toLowerCase() === want && shown(el)) {
+        ambiguous = question !== null;
+        question = el;
+      }
     }
+    if (!found && ambiguous) return null;
+    found ??= question;
     let holding = null;
     for (const el of found ? [] : all) {
       if (found && !found.contains(el)) break;

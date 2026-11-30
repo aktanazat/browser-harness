@@ -627,6 +627,68 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a Slate date shows which question each dropdown belongs to and answers to the displayed names",
+    page: "slate-form.html",
+    steps: [
+      { op: "snapshot", args: [{ query: "California residency start Month|Previous lease start Month" }], answer: { value: { snapshot: [
+        '[1] combobox "California residency start Month" {value="Month", 3 options, required empty}',
+        '[2] combobox "Previous lease start Month" {value="Month", 3 options}',
+      ].join("\n") } } },
+      { op: "select", args: ["California residency start Month", "May"], answer: { value: { ok: true, value: "May" } } },
+      { op: "snapshot", args: [{ query: "California residency start Month|Previous lease start Month" }], answer: { value: { snapshot: [
+        '[1] combobox "California residency start Month" {value="May", 3 options, required}',
+        '[2] combobox "Previous lease start Month" {value="Month", 3 options}',
+      ].join("\n") } } },
+    ],
+  },
+  {
+    name: "a Slate snapshot identifies empty required answers without marking optional or hidden fields",
+    page: "slate-form.html",
+    steps: [{ op: "snapshot", args: [{ query: "required empty" }], answer: { value: { snapshot: [
+      '[1] combobox "California residency start Month" {value="Month", 3 options, required empty}',
+      '[2] combobox "California residency start Day" {value="Day", 3 options, required empty}',
+      '[3] combobox "California residency start Year" {value="Year", 3 options, required empty}',
+      '[4] textbox "Locality" {required empty}',
+      '[5] textbox "Postal code" {required empty}',
+    ].join("\n") } } }],
+  },
+  {
+    name: "a Slate snapshot associates newly shown validation messages with their fields",
+    page: "slate-form.html",
+    steps: [
+      { op: "snapshot", args: [{ query: "invalid" }], answer: { value: { snapshot: "" } } },
+      { op: "click", args: ["Continue"] },
+      { op: "snapshot", args: [{ query: "invalid" }], answer: { value: { snapshot: expect.stringMatching(
+        /^\[\d+\] textbox "Locality" \{required empty, invalid "Enter the city where you live\."\}\n\[\d+\] textbox "Postal code" \{required empty, invalid "Enter your five-digit postal code\."\}$/,
+      ) } } },
+    ],
+  },
+  {
+    name: "a saved playbook still finds and fills a field by its original identity after its snapshot gains a question name",
+    page: "slate-form.html",
+    steps: [
+      { op: "snapshot", args: [{ query: "Locality" }] },
+      { op: "lookalikes", args: [{ role: "textbox", name: "q_d21", tag: "input" }], answer: { value: [expect.objectContaining({ ref: "1", name: "q_d21" })] } },
+      { op: "type", args: ["1", "Davis"], answer: { value: { ok: true, kept: true } } },
+      { op: "snapshot", args: [{ query: "Davis" }], answer: { value: { snapshot: expect.stringMatching(/^\[1\] textbox "Locality" \{(?:focused, )?value="Davis", required\}$/) } } },
+    ],
+  },
+  {
+    name: "a snapshot shows native and ARIA form state without borrowing hidden messages or flagging a disabled field",
+    page: "form-validation.html",
+    steps: [
+      { op: "snapshot", args: [{ query: "required empty" }], answer: { value: { snapshot: [
+        '[1] textbox "Applicant email" {required empty}',
+        '[2] textbox "Confirm email" {required empty, invalid "The email addresses must match."}',
+        '[3] textbox "Appointment time" {required empty}',
+      ].join("\n") } } },
+      { op: "click", args: ["Check contact details"] },
+      { op: "snapshot", args: [{ query: "invalid" }], answer: { value: { snapshot: expect.stringMatching(
+        /^\[1\] textbox "Applicant email" \{(?:focused, )?required empty, invalid "[^"\n]+"\}\n\[2\] textbox "Confirm email" \{required empty, invalid "The email addresses must match\."\}$/,
+      ) } } },
+    ],
+  },
+  {
     name: "select picks an option by its label, with the change event the page listens for",
     page: "select.html",
     steps: [
