@@ -147,9 +147,8 @@ action result is not safe to repeat until a fresh read shows what happened.
   the owner, `{secret: "mail"}` for a mailed one, `{secret: "page", from:
   <tab id>}` for one a tab shows, `{secret: "passwords"}` for an
   authenticator code.
-  A value from the owner's vault is typed from the shell instead:
-  `mem-secret run VAR -- browser type <ref> '{{code}}' --tab N --secret env
-  --env VAR` (only a CLI call's own environment is read).
+  To fill a locally stored value, use a direct `browser type` command.
+  The REPL cannot use [destination-scoped environment fills](REFERENCE.md#type).
 - Locator: `click dragTo paste fill type press hover selectOption setInputFiles check
   uncheck textContent innerText innerHTML inputValue getAttribute isVisible
   isChecked count boundingBox first nth last all allTextContents

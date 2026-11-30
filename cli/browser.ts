@@ -22,6 +22,7 @@ import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
+import { fillOrigin } from "../daemon/requests.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
 import { memSecretVault } from "../daemon/vault.ts";
@@ -36,7 +37,7 @@ import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
-import { BROWSER_NAME, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
+import { BROWSER_NAME, httpPort, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
 // Commands beyond the tools (guide, repl, session, do, daemon, routine, doctor)
@@ -95,7 +96,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser type <ref|text|sel> <text> --tab N type into a field; '{{code}}' in text types the
                                              code texted or mailed to him (--secret mail: Gmail only;
                                              --secret passwords: his saved one;
-                                             --secret env --env VAR: this call's variable VAR)
+                                             --secret env: a scoped local fill from BROWSER_HARNESS_FILL)
   browser press <key> [--ref R] --tab N      press a key (R: ref, text, or selector)
   browser select <ref|text|sel> [option] --tab N
                                              choose a dropdown option; none lists them
@@ -1104,8 +1105,20 @@ async function main() {
   const given = tool === "map" ? flag("out", rest, "map") ?? flag("save", rest, "map") : undefined;
   const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
   if (mapFile !== undefined) delete args.save;
-  // The caller's environment goes with the call, for a type's secret "env".
-  const result = await invoke(tool, args, true, false, process.env);
+  const approved = cmd === "type" && tool === "type" && args.secret === "env" ? (() => {
+    const daemon = URL.parse(daemonHttp());
+    if (host !== "local" || process.env.BROWSER_HARNESS_REMOTE || daemon?.origin !== `http://127.0.0.1:${httpPort()}` || daemon.username || daemon.password) {
+      fail('secret "env" needs a direct connection to the local browser daemon', 2);
+    }
+    if (args.approvedOrigin !== undefined) fail("the fill record supplies the origin; remove --approved-origin", 2);
+    let record: unknown;
+    try { record = JSON.parse(process.env.BROWSER_HARNESS_FILL ?? "null"); } catch {}
+    const origin = record && typeof record === "object" && "origin" in record ? fillOrigin(record.origin) : undefined;
+    const value = record && typeof record === "object" && "value" in record ? record.value : undefined;
+    if (!origin || typeof value !== "string" || !value) fail('BROWSER_HARNESS_FILL must contain a JSON record with an HTTPS origin and a nonempty value', 2);
+    return { origin, value };
+  })() : undefined;
+  const result = await invoke(tool, args, true, false, approved);
   if (raw) return printRaw(result);
   if (cmd === "open" && hasFlag("id", rest)) return printId(result);
   if (mapFile !== undefined) {

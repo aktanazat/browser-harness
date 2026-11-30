@@ -29,9 +29,9 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function safariOut(argv: string[], stdin?: string) {
+async function safariOut(argv: string[], stdin?: string, fixture: Record<string, string> = {}) {
   const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...argv], {
-    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}` },
+    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}`, ...fixture },
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -88,6 +88,27 @@ test("an unsupported flag is rejected before any call", async () => {
   expect(result.code).toBe(2);
   expect(result.err).not.toBe("");
   expect(calls).toEqual([]);
+});
+
+test("secret env sends only the local command's destination-scoped value", async () => {
+  const argv = ["type", "#fixture", "{{code}}", "--tab", "7", "--secret", "env"];
+  const origin = "https://example.test";
+  const value = "synthetic fill";
+  const fixture = {
+    BROWSER_HARNESS_HTTP_PORT: String(server.port),
+    BROWSER_HARNESS_FILL: JSON.stringify({ origin, value }),
+    BROWSER_MODEL_KEY: "synthetic unrelated value",
+  };
+  calls.length = 0;
+  expect(await safariOut(argv, undefined, { ...fixture, BROWSER_HARNESS_FILL: JSON.stringify({ origin: `${origin}/wrong`, value }) })).toMatchObject({ code: 2, err: expect.stringContaining("HTTPS origin") });
+  expect(await safariOut(argv, undefined, { ...fixture, BROWSER_HARNESS_REMOTE: "synthetic-host" })).toMatchObject({ code: 2, err: expect.stringContaining("local browser daemon") });
+  expect(await safariOut([...argv, "--env", "BROWSER_MODEL_KEY"], undefined, fixture)).toMatchObject({ code: 2 });
+  expect(await safariOut([...argv, "--approved-origin", "https://different.example.test"], undefined, fixture)).toMatchObject({ code: 2 });
+  expect(calls).toEqual([]);
+  const accepted = await safariOut(argv, undefined, fixture);
+  expect(accepted.code).toBe(0);
+  expect(accepted.out).not.toContain(value);
+  expect(calls.filter(({ tool }) => tool === "type")).toEqual([{ tool: "type", args: { tab: 7, ref: "#fixture", text: value, append: false, secret: true, approvedOrigin: origin } }]);
 });
 
 // From 11-11 to 11-12 `browser repl --close-all >/dev/null 2>&1` ran 7 times,

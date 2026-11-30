@@ -676,6 +676,9 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
   const source = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  if (op === "typeApprovedSecret" && (frameId !== 0 || URL.parse(source.url ?? "")?.origin !== args[2])) {
+    return { error: "the approved fill origin does not match this tab; nothing was typed", failure: { code: "stale_view", effect: "none" } };
+  }
   const [front] = await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId }));
   let opened = null;
   let navigated = false;
@@ -1115,6 +1118,7 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
   const deadline = Date.now() + timeoutMs;
   const read = async (op, args, id = 0, kept = null) => toTab(tabId, op, args, timeLeft(deadline), id, kept, false, deadline);
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
+  if (domOp === "typeApprovedSecret") return act(tabId, domOp, args, timeLeft(deadline), frameId, null, deadline);
   if (domOp === "tabIntent") {
     const top = await read(domOp, args);
     if (top?.value === true) return top;

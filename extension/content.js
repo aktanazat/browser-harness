@@ -3188,7 +3188,11 @@
     return reason ? `that field is ${reason}, so the page would ignore text typed into it` : null;
   }
 
-  async function typeText(ref, text, opts = {}) {
+  const wrongFillOrigin = { error: "the approved fill origin does not match this document; nothing was typed", failure: UNSENT };
+  const onFillOrigin = (origin) => window === window.top && location.origin === origin;
+
+  async function typeText(ref, text, opts = {}, origin) {
+    if (origin !== undefined && !onFillOrigin(origin)) return wrongFillOrigin;
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
     const blocked = typingRefusal(el);
@@ -3197,6 +3201,7 @@
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (!(await focusField(el))) return { ...untaken("the field"), failure: UNSENT };
+    if (origin !== undefined && !onFillOrigin(origin)) return wrongFillOrigin;
     const afterFocus = typingRefusal(el);
     if (afterFocus) return { error: afterFocus, failure: UNSENT };
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
@@ -3207,7 +3212,7 @@
     // A code typed into a box of a row of code boxes (PayPal's, Delta's)
     // goes one character to a box, as a person types it, and the whole
     // row then holds a secret.
-    const row = opts.secret && text.length > 1 ? codeBoxes() : [];
+    const row = origin === undefined && opts.secret && text.length > 1 ? codeBoxes() : [];
     const boxes = row.includes(el) ? row.slice(row.indexOf(el), row.indexOf(el) + text.length) : [];
     const spread = boxes.length > 0 && boxes.length === text.length;
     if (spread) {
@@ -6201,6 +6206,9 @@
     assertFrameClickable,
     nativeProbe,
     type: (ref, text, opts) => typeText(ref, text, opts),
+    typeApprovedSecret: (ref, text, origin, opts) => typeof origin === "string"
+      ? typeText(ref, text, { ...opts, secret: true }, origin)
+      : wrongFillOrigin,
     press: (ref, spec, opts) => afterward(() => withOutcome(() => pressKey(ref, spec)), opts),
     extract: (opts) => memoryRead(extract, opts),
     harvest: harvestList,

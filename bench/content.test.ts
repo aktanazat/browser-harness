@@ -676,6 +676,20 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "an environment fill leaves a mismatched document untouched",
+    page: "type.html",
+    steps: [
+      { op: "snapshot" },
+      { op: "typeApprovedSecret", args: ["1", "synthetic value", "https://different.example.test"], answer: {
+        error: "the approved fill origin does not match this document; nothing was typed", failure: { effect: "none" },
+      } },
+      { pageEval: "document.querySelector('input').value", answer: { value: "Old name" } },
+      { op: "eval", args: [`window.__safariHarnessRun({ op: "typeApprovedSecret", args: ["1", "synthetic value", location.origin] }).then(({ value }) => value)`],
+        answer: { value: { result: { ok: true, kept: true } } } },
+      { pageEval: "document.querySelector('input').value", answer: { value: "synthetic value" } },
+    ],
+  },
+  {
     name: "typing ends with the keyup a page validates the field on, as USC's date of birth does, so the page accepts the text",
     page: "keyup.html",
     steps: [
