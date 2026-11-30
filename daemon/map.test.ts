@@ -653,6 +653,14 @@ test("a check once marked as one waiting never clears is still waited on, and it
   expect(checkLearned(CLEARING)?.clearedMs).toBeGreaterThan(0);
 });
 
+test("an obsolete within field cannot skip a reserved pacing turn", async () => {
+  jest.useFakeTimers();
+  const host = "pace-reservation.fixture.invalid";
+  const at = Date.now();
+  await expect(callTool("pace", { host, gap: 3000 })).resolves.toEqual({ at });
+  await expect(callTool("pace", { host, within: 1 })).resolves.toEqual({ at: at + 3000 });
+});
+
 // The first visit too soon after the last is turned away and learned
 // (checks.ts): every visit after it, as soon after as it is asked for, is
 // held until the site lets it through.

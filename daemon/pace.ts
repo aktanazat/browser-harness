@@ -111,11 +111,6 @@ export const PACE_TOOL: Tool = {
     const bucket = a.bucket === undefined ? undefined : String(a.bucket);
     if (a.do === "hold") return hold(host, bucket, a.until === undefined ? undefined : Number(a.until), a.backoff === undefined ? undefined : Number(a.backoff));
     if (a.do === "held") return held(host, bucket) ?? null;
-    // A web search from an omp process started before 11-18's deploy, which
-    // keeps its web-search.ts until it exits, asks Google's or Bing's turn
-    // with within: it gets the turn now and waits in search-tabs.ts, which
-    // takes the turn as the load starts, rather than taking two.
-    if (a.within !== undefined) return held(host, bucket) ?? { at: Date.now() };
     return turn(host, Number(a.gap ?? 0), bucket);
   },
 };
