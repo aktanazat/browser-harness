@@ -45,8 +45,14 @@ export function codeHash(root = join(import.meta.dir, "..")): string {
   return hashParts(root, PARTS);
 }
 
+const WEBKIT_PROTOCOL = "1";
+
+export function compatibleWebKitBridge(code?: string): boolean {
+  return code?.startsWith(`${WEBKIT_PROTOCOL}:`) === true;
+}
+
 export function bridgeHash(root = join(import.meta.dir, "..")): string {
-  return hashParts(root, BRIDGE_PARTS);
+  return `${WEBKIT_PROTOCOL}:${hashParts(root, BRIDGE_PARTS)}`;
 }
 
 if (import.meta.main) {

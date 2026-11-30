@@ -28,6 +28,7 @@ import { noteLoad } from "./loads.ts";
 import { answeredError, HarnessError } from "./failures.ts";
 import { currentOwner, currentTask } from "./owner.ts";
 import { BROWSER, BROWSER_NAME, browserRunning, WEBKIT, WEBKIT_BRIDGE, WEBKIT_RESTART } from "./front.ts";
+import { compatibleWebKitBridge } from "./codehash.ts";
 
 export const DEFAULT_PORT = 37333;
 
@@ -338,6 +339,7 @@ export class Bridge {
   private ticker: Timer | undefined;
   private waitingForPlacement = new Set<() => void>();
   private waiting = new Set<() => void>(); // requests waiting for a socket, and a reload for the next one
+  private waitingForHello = new Set<() => void>();
   // Sockets that opened while another was connected, each waiting to learn
   // whether that one still answers.
   private candidates = new Set<ExtSocket>();
@@ -371,6 +373,7 @@ export class Bridge {
   private drops: Partial<Record<DropCause, number>> = {};
   private pageStarted: number | undefined;
   public extensionInfo: { ua?: string; connectedAt?: number; started?: number; closed?: number; code?: string; windowPlacement?: boolean; draftCheckpoint?: boolean } | null = null;
+  public requireWebKitProtocol = false;
   public onTab: (event: TabEvent) => void = () => {};
   public onMemory: (tab: number, url: string, revision: number) => void = () => {};
   public onConnect: () => void = () => {};
@@ -452,6 +455,7 @@ export class Bridge {
   // again, where a socket that dropped keeps its page.
   private hello(said: Said) {
     this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, code: said.code, windowPlacement: said.windowPlacement, draftCheckpoint: said.draftCheckpoint };
+    if (said.windowPlacement !== undefined) for (const wake of this.waitingForHello) wake();
     if (said.windowPlacement) for (const wake of this.waitingForPlacement) wake();
     if (said.started === undefined) return;
     if (this.pageStarted !== undefined && said.started !== this.pageStarted) note("restarted", { started: new Date(said.started).toISOString() });
@@ -510,7 +514,7 @@ export class Bridge {
         said.ua = msg.ua;
         said.started = typeof msg.started === "number" ? msg.started : undefined;
         said.closed = typeof msg.closed === "number" ? msg.closed : undefined;
-        said.code = typeof msg.code === "string" && /^[0-9a-f]{16}$/.test(msg.code) ? msg.code : undefined;
+        said.code = typeof msg.code === "string" && /^(?:[1-9]\d*:)?[0-9a-f]{16}$/.test(msg.code) ? msg.code : undefined;
         said.windowPlacement = msg.windowPlacement === true;
         said.draftCheckpoint = msg.draftCheckpoint === true;
         from.send(JSON.stringify({ op: "limit", bytes: MESSAGE_MAX }));
@@ -628,7 +632,7 @@ export class Bridge {
   // opened it. Without start (timer, keeper, and page work), no socket
   // fails at once: the user may have quit Safari since that work looked
   // (connected), and only a caller's own call may start it again.
-  private async socket(start: boolean, placement: boolean): Promise<ExtSocket> {
+  private async socket(start: boolean, placement: boolean, hello: boolean): Promise<ExtSocket> {
     let running = true;
     if (!this.sock) {
       if (!start) throw new Error(`${BROWSER_NAME} extension not connected`);
@@ -643,6 +647,9 @@ export class Bridge {
     }
     if (this.sock && placement && this.extensionInfo?.windowPlacement !== true && start) {
       await this.taken(PLACEMENT_CONNECT_MS, this.waitingForPlacement);
+    }
+    if (this.sock && hello && this.said.get(this.sock)?.windowPlacement === undefined && start) {
+      await this.taken(PLACEMENT_CONNECT_MS, this.waitingForHello);
     }
     if (this.sock) {
       if (placement && this.extensionInfo?.windowPlacement !== true) throw placementUnavailable();
@@ -666,7 +673,19 @@ export class Bridge {
   }
 
   async request(op: string, args: unknown[] = [], timeoutMs = op === "tabs.list" ? LIST_MS : 30000, { start = true }: RequestOptions = {}): Promise<unknown> {
-    const sock = await this.socket(start, needsWindowPlacement(op, args));
+    const versioned = this.requireWebKitProtocol && (op === "native.show" || op === "native.showKept" || op === "cookies.import");
+    const sock = await this.socket(start, needsWindowPlacement(op, args), versioned);
+    if (versioned) {
+      const hello = this.said.get(sock);
+      if (hello?.windowPlacement === undefined) {
+        throw new HarnessError("unavailable", "Harness Browser's bridge did not report its version", { effect: "none", retryable: true });
+      }
+      if (!compatibleWebKitBridge(hello.code)) {
+        throw new HarnessError("unavailable", "Harness Browser's bridge is from another release", {
+          effect: "none", next: "once its tabs are closed, run scripts/dev-install.sh again",
+        });
+      }
+    }
     const reads = repeatable(op, args);
     const answer = this.ask(sock, op, args, timeoutMs).catch((e: unknown) => {
       if (!reads || !(e instanceof Dropped) || e.why === "quit") throw e;

@@ -1,5 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -41,9 +41,9 @@ afterEach(() => setSystemTime());
 
 // The harness holds tab for owner, showing url, as a daemon that started
 // again reads it from its file.
-function holds(tab: number, owner: number, url?: string, untouched = true) {
+function holds(tab: number, owner: number, url?: string, untouched = true, task?: string) {
   const file = join(mkdtempSync(join(tmpdir(), "tools-close-")), "tabs.json");
-  writeFileSync(file, JSON.stringify({ version: 2, tabs: { [tab]: { owner, used: Date.now(), ...(untouched ? { untouched: true } : {}), ...(url === undefined ? {} : { url }) } } }));
+  writeFileSync(file, JSON.stringify({ version: 2, tabs: { [tab]: { owner, task, used: Date.now(), ...(untouched ? { untouched: true } : {}), ...(url === undefined ? {} : { url }) } } }));
   loadTabs(file);
 }
 
@@ -98,6 +98,28 @@ test("a tab whose idle close was refused closes as soon as its agent's turn ends
   } finally {
     agent.kill();
     await agent.exited;
+  }
+});
+
+test("an omp turn's tab is still listed after two idle minutes and closes at turn end", async () => {
+  safari();
+  closing = "closes";
+  const dir = mkdtempSync(join(tmpdir(), "omp-turn-"));
+  const omp = join(dir, "omp");
+  copyFileSync("/bin/cat", omp);
+  const agent = Bun.spawn([omp], { stdin: "pipe", stdout: "ignore" });
+  const task = JSON.stringify(["cli-session", "Main"]);
+  const tab = 4409;
+  listed = [{ id: tab, url: "https://form.example/", windowId: 1 }];
+  try {
+    holds(tab, agent.pid, listed[0].url, true, task);
+    await sweepAt(Date.now() + 2 * 60_000);
+    expect(await runAs(agent.pid, () => callTool("tabs"), task)).toMatchObject({ tabs: [expect.objectContaining({ id: tab })] });
+    expect(await endTurn(agent.pid, undefined, task)).toMatchObject({ closed: 1, retained: 0 });
+  } finally {
+    agent.stdin.end();
+    await agent.exited;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

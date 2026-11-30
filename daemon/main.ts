@@ -26,7 +26,7 @@ import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
-import { codeHash } from "./codehash.ts";
+import { bridgeHash, codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
 import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
@@ -67,6 +67,7 @@ for (const level of ["log", "warn", "error"] as const) {
 // The release it runs (scripts/dev-install.sh keeps that one while it runs)
 const ROOT = join(import.meta.dir, "..");
 const CODE = codeHash(ROOT);
+const BRIDGE_CODE = MODE === "webkit" ? bridgeHash(ROOT) : undefined;
 const BRIDGE_DEPLOY = join(homedir(), ".local", "share", "browser-harness", "webkit-deploying");
 function browserDeploying(): boolean {
   try {
@@ -87,6 +88,7 @@ const earlier = openJournal(join(LOGS, `journal-${HTTP_PORT}.jsonl`));
 openCalls(join(LOGS, `calls-${HTTP_PORT}.jsonl`));
 bridge.onDrop = logDrop;
 if (MODE === "webkit") {
+  bridge.requireWebKitProtocol = true;
   const connected = bridge.onConnect;
   const forgetCookies = () => {
     try { forgetCookieStore(HTTP_PORT); }
@@ -303,6 +305,7 @@ const rpcServer = Bun.serve({
         // in a row, its drops by why (bridge.ts); an older daemon sends null
         // while not connected
         extension: bridge.health(),
+        ...(BRIDGE_CODE === undefined ? {} : { bridgeCode: BRIDGE_CODE }),
         bridgePairing: fixtureToken !== undefined ? "fixture" : bridge.connected ? "paired" : !pairKeyAvailable || pairRejected ? "mismatch" : "waiting",
         latency: bridge.latency(),
         tools: Object.keys(TOOLS),

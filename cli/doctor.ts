@@ -19,6 +19,7 @@ import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
 import { TELL_SHOWN } from "../daemon/tell-aktan.ts";
 import type { TabInfo } from "../daemon/tools.ts";
 import { BRIDGE_PAIR_REPAIR } from "../daemon/bridge-pairing.ts";
+import { compatibleWebKitBridge } from "../daemon/codehash.ts";
 import { daemonLoaded } from "./launchd.ts";
 
 const execFileAsync = promisify(execFile);
@@ -56,8 +57,9 @@ export type Health = {
   pid?: number;
   code?: string;
   stopping?: string;
+  bridgeCode?: string;
   bridgePairing?: "fixture" | "waiting" | "mismatch" | "paired";
-  extension: { connected: boolean; stuck: boolean; reloadIgnored?: boolean; timeouts: Record<string, number>; connectedAt?: number } | null;
+  extension: { connected: boolean; code?: string; stuck: boolean; reloadIgnored?: boolean; timeouts: Record<string, number>; connectedAt?: number } | null;
 };
 // vault: the login vault as the daemon reaches it (vault.ts health); an
 // older daemon sends none.
@@ -238,6 +240,20 @@ function versionCheck(keys: { deployed?: string; installed?: string }): Check {
   return { name, status: "ok", detail: `${BROWSER_NAME} has the deployed release's extension` };
 }
 
+function webkitVersion(health: Health | null): Check {
+  const name = "extension version";
+  if (!health?.extension?.connected || health.bridgeCode === undefined) return { name, status: "skip", detail: "needs the daemon and its bridge version" };
+  if (!compatibleWebKitBridge(health.extension.code)) return {
+    name, status: "fail", detail: "Harness Browser's bridge is from another release; handoff and Safari cookie sync are unavailable",
+    fix: "once its tabs are closed, run scripts/dev-install.sh again",
+  };
+  if (health.extension.code !== health.bridgeCode) return {
+    name, status: "warn", detail: "Harness Browser's bridge works but has not been updated",
+    fix: "once its tabs are closed, run scripts/dev-install.sh again",
+  };
+  return { name, status: "ok", detail: "Harness Browser has the deployed release's bridge" };
+}
+
 function accessibilityCheck(got: Outcome<void>): Check {
   const name = "accessibility";
   // The helper finds no Safari window, or no page in its front one (a window
@@ -332,7 +348,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
       : "error" in tabs
         ? { name: "tabs", status: "fail", detail: tabs.error, fix: `${RELOAD}; if its tabs still do not list, ${EXTENSIONS}` }
         : { name: "tabs", status: "ok", detail: `${BROWSER_NAME} listed its ${tabs.value.tabs} tabs in ${tabs.value.ms} ms` },
-    mismatched ? { name: "extension version", status: "skip", detail: "needs a paired bridge" } : versionCheck(keys),
+    mismatched ? { name: "extension version", status: "skip", detail: "needs a paired bridge" } : WEBKIT ? webkitVersion(health) : versionCheck(keys),
     !deep
       ? { name: "round trip", status: "skip", detail: "browser doctor --deep opens a hidden tab and times a round trip through its page" }
       : trip === undefined

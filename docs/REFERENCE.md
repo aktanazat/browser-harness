@@ -177,16 +177,16 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   cleanup open. A handoff tab whose agent exits before he finishes is his:
   the harness lets go of it (`tab released` in the journal) and never
   closes it.
-- Idle cleanup is strict: eligible unused pages close after 2 minutes, and
-  each agent session keeps at most 4 tabs, a fifth closing its least
-  recently used eligible one. Site-global tabs, kept pages, pending handoffs
-  and the front tab still have their usual protections. An idle tab can
-  close with a site-prefilled form if neither the agent nor the user has
-  edited it. An unreadable embedded frame does not block an idle close
-  unless it has focus. The top frame must still answer, and changed forms
-  in readable frames are protected. A change, filled field, site-global
-  tab or front position alone does not protect a disposable agent tab at
-  completion or owner exit.
+- Tabs in an omp turn are not closed for idleness. Outside a turn, eligible
+  unused tabs close after 2 minutes. Each agent session keeps at most 4 tabs;
+  a fifth closes its least recently used eligible one. Site-global tabs,
+  kept pages, pending handoffs and the front tab still have their usual
+  protections. An idle tab can close with a site-prefilled form if neither
+  the agent nor the user has edited it. An unreadable embedded frame does
+  not block an idle close unless it has focus. The top frame must still
+  answer, and changed forms in readable frames are protected. A change,
+  filled field, site-global tab or front position alone does not protect a
+  disposable agent tab at completion or owner exit.
 - A close that fails, or that the browser refuses for an idle tab (a form, a
   page it cannot read), is asked again 1, 2 and 4 minutes later, then
   every 15 minutes. An unrelated call by the agent does not restart that
