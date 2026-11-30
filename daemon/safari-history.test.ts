@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Bridge } from "./bridge.ts";
 import { openLoads, readLoads } from "./loads.ts";
 import { daemonHttp } from "./rpc.ts";
-import { browsingHistory, userHosts } from "./safari-history.ts";
+import { browsingHistory, safariStorageHosts } from "./safari-history.ts";
 import { formatResult } from "./tools.ts";
 
 // History.db counts time in seconds since 2001-01-01 UTC.
@@ -100,7 +100,9 @@ test("the user's hosts are those of his own visits; a host only agents' loads we
   ]);
   const loads = join(dir, "loads.jsonl");
   writeFileSync(loads, [`https://research.example/a`, `https://both.example/`].map((url, i) => JSON.stringify({ from: at + i * 120_000, to: at + i * 120_000, urls: [url] })).join("\n") + "\n");
-  expect([...userHosts({ history: db, loads })].sort()).toEqual(["both.example", "mail.his.example"]);
+  const { user, agent } = safariStorageHosts({ history: db, loads });
+  expect([...user].sort()).toEqual(["both.example", "mail.his.example"]);
+  expect(agent).toEqual(new Map([["both.example", at + 120_000], ["research.example", at]]));
 });
 
 // The sweep takes an origin left a week and runs weekly: its loads must

@@ -1,15 +1,10 @@
-// The LocalStorage only agents' pages wrote, swept from Safari's website
-// data. Before a page opens in a site with no cookies, WebKit reads the
-// LocalStorage of every origin on disk (NetworkProcess::
-// hasLocalStorageOrCookies). With 4,850 origins there, nearly all from
-// agents' browsing, each such navigation waited 650-1,300 ms before its
-// request went out, and 54-85 ms once they were gone (11-23). Runs in the
-// caller, which can read Safari's History.db and container.
+// WebKit scans all LocalStorage before opening a site with no cookies.
+// The caller can read both Safari's history and its website data.
 
 import { readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { userHosts } from "./safari-history.ts";
+import { safariStorageHosts, type SafariStorageHosts } from "./safari-history.ts";
 
 const DATA = join(homedir(), "Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default");
 const STAMP = join(homedir(), ".local/share/browser-harness/storage-sweep");
@@ -51,12 +46,11 @@ const siteOf = (host: string) => (/^[\d.]+$|:/.test(host) ? host : host.split(".
 
 export type SweepResult = { removed: number; kept: number };
 
-// Removes each origin folder that holds only LocalStorage, untouched for
-// IDLE_MS, whose top site the user never visited himself.
-export function sweepAgentStorage(opts: { dryRun?: boolean; now?: number; data?: string; hosts?: Set<string> } = {}): SweepResult {
+export function sweepAgentStorage(opts: { dryRun?: boolean; now?: number; data?: string; hosts?: SafariStorageHosts } = {}): SweepResult {
   const now = opts.now ?? Date.now();
   const data = opts.data ?? DATA;
-  const sites = new Set([...(opts.hosts ?? userHosts())].map(siteOf));
+  const { agent, user } = opts.hosts ?? safariStorageHosts();
+  const sites = new Set([...user].map(siteOf));
   const result: SweepResult = { removed: 0, kept: 0 };
   // Beside the buckets of origin folders sits WebKit's salt file.
   for (const entry of readdirSync(data, { withFileTypes: true })) {
@@ -69,9 +63,15 @@ export function sweepAgentStorage(opts: { dryRun?: boolean; now?: number; data?:
       const storage = join(dir, "LocalStorage");
       const only = folder.isDirectory() && readdirSync(dir).sort().join() === "LocalStorage,origin";
       const host = only ? topHost(readFileSync(join(dir, "origin"))) : undefined;
+      const firstAgentLoad = host === undefined ? undefined : agent.get(host);
+      const born = firstAgentLoad === undefined ? 0 : statSync(dir).birthtimeMs;
+      if (host === undefined || firstAgentLoad === undefined || !born || born < firstAgentLoad || sites.has(siteOf(host))) {
+        result.kept++;
+        continue;
+      }
       // WebKit touches the origin file as a page opens the origin's storage.
-      const written = host === undefined ? now : Math.max(statSync(join(dir, "origin")).mtimeMs, statSync(storage).mtimeMs, ...readdirSync(storage).map((f) => statSync(join(storage, f)).mtimeMs));
-      if (host === undefined || sites.has(siteOf(host)) || now - written < IDLE_MS) {
+      const written = Math.max(statSync(join(dir, "origin")).mtimeMs, statSync(storage).mtimeMs, ...readdirSync(storage).map((f) => statSync(join(storage, f)).mtimeMs));
+      if (now - written < IDLE_MS) {
         result.kept++;
         continue;
       }
