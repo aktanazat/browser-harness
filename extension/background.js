@@ -1004,7 +1004,7 @@ const MISS = /^nothing on the page matches /;
 async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
   if (domOp === "wait") return waitInFrames(tabId, domArgs, timeoutMs);
   if (domOp === "waitStop") {
-    for (const w of frameWaits.get(tabId)?.values() ?? []) w.stop();
+    frameWaits.get(tabId)?.get(domArgs[0])?.stop();
     return { value: { ok: true } };
   }
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
@@ -1144,11 +1144,11 @@ async function waitInFrames(tabId, args, timeoutMs) {
     const [top] = await Promise.all([0, ...tokens.values()].map((frameId) => toTab(tabId, "wait", args, timeoutMs, frameId)));
     return top;
   }
+  const id = args[2] ?? nextId();
   const want = args[1] ?? {};
   if (want.gone != null || ((want.url != null || want.quiet) && (args[0] || want.text != null || want.any != null || want.changed))) {
-    return watchFrameConditions(tabId, args[0] ?? null, want, timeoutMs);
+    return watchFrameConditions(tabId, args[0] ?? null, want, timeoutMs, id);
   }
-  const id = nextId();
   const deadline = Date.now() + timeoutMs;
   const asked = new Map();
   const waits = frameWaits.get(tabId) || new Map();
@@ -1178,8 +1178,7 @@ async function waitInFrames(tabId, args, timeoutMs) {
   });
 }
 
-function watchFrameConditions(tabId, selector, want, timeoutMs) {
-  const id = nextId();
+function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
   const deadline = Date.now() + timeoutMs;
   const waits = frameWaits.get(tabId) ?? new Map();
   frameWaits.set(tabId, waits);

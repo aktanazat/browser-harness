@@ -2546,9 +2546,11 @@ application shares the site, and one's answers never go into another's.
   and the `id` it returned (`why` may be left out then) to see whether he
   is done: that joins the same
   handoff with no second notice, even after it ended, and alerts his phone
-  then if he has walked away since. The daemon watches a background
-  handoff for 30 minutes with no call; past that, the next call starts
-  another. On a Cloudflare wall the first call waits up to 35 s first, in case the wall lets the browser through.
+  then if he has walked away since. With no caller, a handoff expires
+  after five minutes, or 30 minutes if it started in the background.
+  The tab can be cleaned up normally after expiry. To hand it over again,
+  start a new call with `why`. On a Cloudflare wall the first call waits
+  up to 35 seconds first, in case the wall lets the browser through.
 
 ## net
 
