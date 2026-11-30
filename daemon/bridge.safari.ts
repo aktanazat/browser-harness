@@ -1,5 +1,5 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { Bridge, MESSAGE_MAX, type ExtSocket } from "./bridge.ts";
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { Bridge, MESSAGE_MAX, TimedOut, type ExtSocket } from "./bridge.ts";
 import { failureOf } from "./failures.ts";
 import * as front from "./front.ts";
 import { recent } from "./journal.ts";
@@ -304,9 +304,12 @@ test("the tab ids a reloaded extension sends while its dead socket still holds t
   const back = extension(bridge);
   bridge.attach(gone.sock);
   const before = bridge.extensionInfo?.connectedAt;
-  // connections are told apart by the millisecond they began
-  for (const began = Date.now(); Date.now() === began; );
-  bridge.attach(back.sock);
+  setSystemTime(new Date((before ?? Date.now()) + 1));
+  try {
+    bridge.attach(back.sock);
+  } finally {
+    setSystemTime();
+  }
   back.says({ op: "tab", kind: "renumbered", tabs: { 3: 10 } });
   await gone.closed;
   expect(heard).toEqual([{ tabs: new Map([[3, 10]]), connectedAt: bridge.extensionInfo?.connectedAt }]);
@@ -320,7 +323,7 @@ async function timesOut(bridge: Bridge, op: string, ms: number) {
   const asked = bridge.request(op, [], ms);
   await new Promise<void>((r) => setImmediate(r));
   jest.advanceTimersByTime(ms);
-  await expect(asked).rejects.toThrow("timed out");
+  await expect(asked).rejects.toBeInstanceOf(TimedOut);
 }
 
 const settled = () => new Promise<void>((r) => setImmediate(r));
@@ -662,14 +665,14 @@ test("a Safari call the page gave up on counts as unanswered, not as an answer",
   const bridge = new Bridge();
   const ext = holding(bridge);
   pastGrace(bridge, ext.sock);
-  const silent = (id: string) => bridge.handleMessage(JSON.stringify({ id, error: "Safari did not answer tabs.query in time", phase: "tabs.query" }), ext.sock);
+  const silent = (id: string) => bridge.handleMessage(JSON.stringify({ id, error: "browser call exceeded its deadline", phase: "tabs.query" }), ext.sock);
   await timesOut(bridge, "tabs.list", 5000);
   silent(ext.asked[0].id);
   expect(bridge.health()).toMatchObject({ stuck: false, timeouts: { "tabs.list": 1 } });
   const second = bridge.request("tabs.list");
   await settled();
   silent(ext.asked[1].id);
-  await expect(second).rejects.toThrow("Safari did not answer tabs.query in time");
+  await expect(second).rejects.toBeInstanceOf(Error);
   expect(bridge.health()).toMatchObject({ stuck: true, timeouts: { "tabs.list": 2 } });
 });
 

@@ -450,11 +450,8 @@ async function held(tab: number, ref: unknown, field: Field, text: string): Prom
   return { kept: r.kept, focused: "focused" in r && r.focused === true };
 }
 
-// Sets the field's text through Safari's accessibility tree (setvalue in
-// scripts/input.swift), from behind the user's app, or with append after
-// its own: on 10-07 a 200-letter reply held his screen 15 s as real keys,
-// and autocorrect sent "resham" as "gresham". Returns null, having set
-// nothing, where the tree cannot reach the field.
+// The accessibility tree types without bringing the browser forward or
+// triggering autocorrect. Null means nothing was set and keys can take over.
 async function setBehind(tab: number, ref: unknown, field: Field, text: string, append = false): Promise<Held | null> {
   if (WEBKIT) return null;
   const set = await inTree(tab, await VIA_RPC.tabs(), async () => {
@@ -515,11 +512,8 @@ async function wasSent(tab: number, ref: unknown, field: Field, text: string): P
   return r && typeof r === "object" && "sent" in r && typeof r.sent === "boolean" ? r.sent : undefined;
 }
 
-// The answer to text sent, within ms of the call's start (WAIT_MAX_MS at
-// most): wait with changed (tools.ts), whose look was taken as typing
-// began, so the agent's own line is not counted, and a reply that comes
-// before the wait still is. A Philips support chat took 4 or 5 calls a
-// reply, and 160 waits of 30 s (10-07).
+// The read starts at typing, so an early reply counts but the agent's
+// message does not (input.safari.ts).
 async function replyTo(tab: number, ms: number, start: number): Promise<object> {
   const left = Math.max(0, Math.min(ms, WAIT_MAX_MS) - (Date.now() - start));
   const r = (await rpc("wait", { tab, changed: true, ms: left })) as { found?: boolean; added?: string[]; hint?: string };

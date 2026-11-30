@@ -30,6 +30,13 @@ let next = 1000;
 function safari() {
   const tabs = new Map<number, Tab>([[1, { id: 1, url: "https://his.example/", windowId: 1, active: true }]]);
   const closed: number[] = [];
+  const closing = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
+  const whenClosed = (tab: number) => {
+    if (closed.includes(tab)) return Promise.resolve();
+    let signal = closing.get(tab);
+    if (!signal) closing.set(tab, signal = Promise.withResolvers<void>());
+    return signal.promise;
+  };
   const owned = new Set<number>();
   // What the extension maps the ids it had before a reload to (adopt in
   // background.js).
@@ -70,6 +77,8 @@ function safari() {
       const windowId = tabs.get(now)?.windowId;
       tabs.delete(now);
       closed.push(now);
+      closing.get(now)?.resolve();
+      closing.delete(now);
       return { ok: true, ...(windowId === undefined ? {} : { windowId }) };
     },
     // to the window the user had in front last, his window 1
@@ -138,7 +147,7 @@ function safari() {
       tabs.set(id, { ...t, id, windowId: windows.get(t.windowId)! });
     }
   };
-  return { tabs, closed, sock, ops, reload, relaunch, oldTabs, sized, silent, held };
+  return { tabs, closed, whenClosed, sock, ops, reload, relaunch, oldTabs, sized, silent, held };
 }
 
 test("an untracked living agent loses its disposable tabs and status page but not kept or personal pages", async () => {
@@ -155,7 +164,7 @@ test("an untracked living agent loses its disposable tabs and status page but no
     s.tabs.set(kept.id, kept);
     tracked = false;
     await daemon.turnEnded(owner.pid + 1);
-    await until(() => !s.tabs.has(disposable.id));
+    await s.whenClosed(disposable.id);
     expect(s.tabs.has(marker.id)).toBe(false);
     expect(s.tabs.has(kept.id)).toBe(true);
     expect(s.tabs.has(1)).toBe(true);
@@ -175,7 +184,7 @@ test("untracked owned tabs close even when their window record is missing", asyn
     const kept = await runAs(owner.pid, () => callTool("open", { url: "https://kept.example/", background: true, keep: true })) as { id: number };
     daemon.loadSpaces(join(dir, "missing-window.json"), () => false);
     await daemon.turnEnded(owner.pid + 1);
-    await until(() => !s.tabs.has(disposable.id));
+    await s.whenClosed(disposable.id);
     expect(s.tabs.has(kept.id)).toBe(true);
     expect(s.tabs.has(1)).toBe(true);
     expect(owner.exitCode).toBeNull();
@@ -252,18 +261,7 @@ test("a copied registered address cannot resurrect closure authority after the r
 });
 
 // An agent process, to open tabs for and then end.
-const agent = () => Bun.spawn(["sleep", "60"]);
-
-// A window closes up when owner.ts sees its agent's process gone, which it
-// checks against the kernel once a second; there is no clock to fake there,
-// so this polls for the result.
-async function until(ok: () => boolean, ms = 4000) {
-  const deadline = Date.now() + ms;
-  while (!ok()) {
-    if (Date.now() > deadline) throw new Error("timed out");
-    await Bun.sleep(50);
-  }
-}
+const agent = () => Bun.spawn(["/bin/cat"], { stdin: "pipe", stdout: "ignore" });
 
 // The page a window opens on, which names its assignment.
 const pageIn = (tabs: Map<number, Tab>, window: number | undefined) => [...tabs.values()].find((t) => t.windowId === window && t.url.includes("/space?"));
@@ -457,7 +455,7 @@ test("an exited agent's window that holds only its page closes without a turn en
   await runAs(x.pid, () => callTool("close", { tab: t.id }));
   x.kill();
   await x.exited;
-  await until(() => s.closed.includes(page.id), 8000);
+  await s.whenClosed(page.id);
   expect(s.tabs.has(page.id)).toBe(false);
 }, 15_000);
 
@@ -475,8 +473,7 @@ test("when an agent's turn ends its window closes with its tabs, and a tab it ke
   const before = kept.windowId;
   await endTurn(keeper.pid);
   expect([before, kept.windowId]).toEqual([opened[0].windowId, 1]);
-  endTurn(done.pid);
-  await until(() => s.closed.includes(pages[0]) && s.closed.includes(pages[2]), 8000);
+  await Promise.all([endTurn(done.pid), s.whenClosed(pages[0]), s.whenClosed(pages[2])]);
   expect(pages.map((id) => s.closed.includes(id))).toEqual([true, false, true]);
   for (const p of [keeper, working, done]) p.kill();
   // The files after this one reuse these tab ids: the working agent's tab
@@ -575,17 +572,19 @@ test("a window an agent opens while a sweep lists Safari's tabs stays its window
   const [early, late] = [agent(), agent()];
   await runAs(early.pid, () => daemon.spaceWindow());
   const send = s.sock.send;
-  let answer: (() => void) | undefined;
+  const received = Promise.withResolvers<() => void>();
+  let held = false;
   s.sock.send = (data) => {
     const { id, op } = JSON.parse(data) as { id?: string; op: string };
-    if (answer || op !== "tabs.list" || id === undefined) return send(data);
+    if (held || op !== "tabs.list" || id === undefined) return send(data);
+    held = true;
     const listed = [...s.tabs.values()];
-    answer = () => bridge.handleMessage(JSON.stringify({ id, value: listed }));
+    received.resolve(() => bridge.handleMessage(JSON.stringify({ id, value: listed })));
   };
   const pass = daemon.sweep();
-  await until(() => answer !== undefined);
+  const answer = await received.promise;
   const first = await runAs(late.pid, () => daemon.spaceWindow());
-  answer!();
+  answer();
   await pass;
   s.sock.send = send;
   const again = await runAs(late.pid, () => daemon.spaceWindow());
@@ -679,7 +678,7 @@ test("after an extension reload an agent rejoins its old window, which closes af
   await callTool("close", { tab: first.id });
   await callTool("close", { tab: next.id });
   await turnEnded(e.pid);
-  await until(() => s.closed.includes(page.id));
+  await s.whenClosed(page.id);
 });
 
 // On 10-05 every agent's window was lost three times as Safari or its
@@ -698,7 +697,7 @@ test("after Safari starts again an agent rejoins its old window, which closes af
   r.kill();
   for (const t of s.tabs.values()) if (t.windowId === next.windowId && !t.url.includes("/space?")) await callTool("close", { tab: t.id });
   await turnEnded(r.pid);
-  await until(() => s.closed.includes(page.id));
+  await s.whenClosed(page.id);
 });
 
 // 10-05: three restarts of Safari each left one agent's tabs behind, under
@@ -723,12 +722,12 @@ test("restored tabs retain exact ownership across admitted cleanup and later mod
   const [mine, theirs] = [now("https://r.example/1"), now("https://q.example/1")];
   q.kill();
   await endTurn(q.pid);
-  await until(() => s.closed.includes(theirs));
+  await s.whenClosed(theirs);
   expect(await open(r, "https://r.example/2")).toBe(mine);
   expect(s.closed).not.toContain(mine);
   r.kill();
   await endTurn(r.pid);
-  await until(() => s.closed.includes(mine));
+  await s.whenClosed(mine);
 });
 
 // A deploy restarts the daemon. It forgot every agent window: the agent's
@@ -746,10 +745,11 @@ test("a restarted daemon puts an agent's next tab in the window it already had",
   restarted.loadSpaces(saved, () => true);
   const after = await runAs(q.pid, () => restarted.spaceWindow());
   expect(after.window).toBe(before.window);
+  const page = pageIn(s.tabs, before.window)!;
   q.kill();
   await Promise.all([first.turnEnded(q.pid), restarted.turnEnded(q.pid)]);
   // Both have saved by the time the page closes, before the folder goes.
-  await until(() => !pageIn(s.tabs, before.window));
+  await s.whenClosed(page.id);
 });
 
 test.each(["spaces", "ended"] as const)("a saved %s window without admitted completion preserves a living owner's work", async phase => {
@@ -977,7 +977,7 @@ test("an ended window whose page close the extension's link took down closes as 
   await turnEnded(a.pid);
   expect(s.closed).not.toContain(page.id);
   connect(s.sock);
-  await until(() => s.closed.includes(page.id));
+  await s.whenClosed(page.id);
 });
 
 // On 10-23 ended agents' windows stayed open through restarts, and nothing
@@ -1085,7 +1085,7 @@ test.each(["windows.open", "tabs.open"])("a window or tab Safari opens after its
     const value = s.ops[op](late.args) as { tabId?: number; id?: number };
     const tab = value.tabId ?? value.id!;
     bridge.handleMessage(JSON.stringify({ id: late.id, value }), s.sock);
-    await until(() => s.closed.includes(tab));
+    await s.whenClosed(tab);
     expect(s.tabs.has(tab)).toBe(false);
   } finally {
     bridge.request = request;

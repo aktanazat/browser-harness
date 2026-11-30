@@ -30,16 +30,9 @@ import { BROWSER, BROWSER_NAME, browserRunning, WEBKIT, WEBKIT_BRIDGE, WEBKIT_RE
 
 export const DEFAULT_PORT = 37333;
 
-// The most one message on the extension's socket holds, either way: main.ts
-// sets Bun's limits to it, and background.js answers an error in place of a
-// bigger answer. At Bun's default of 16 MB the daemon closed the socket at a
-// bigger message (1006, "Received too big message"), failing every request
-// on it. From 10-28 16:53Z to 10-29 19:03Z the link dropped 533 times,
-// failing 2,463 requests; the drops Safari's log showed came at about 25.5
-// MB, sent again and again, it seems one file (StormRootCause). A download
-// brings up to 100 MiB (DOWNLOAD_MAX in content.js), some 140 MB as base64;
-// the daemon holds a message and what it reads from it at once, so the bar
-// stops there.
+// Both socket ends enforce this limit. A 100 MiB file (DOWNLOAD_MAX in
+// content.js) takes about 134 MiB in base64. An oversized message dropped
+// the whole connection at Bun's default limit (StormRootCause).
 export const MESSAGE_MAX = 160 * 1024 * 1024;
 
 // The clock for hidden tabs the extension keeps running (see "keeping owned
@@ -58,19 +51,12 @@ const PLACEMENT_CONNECT_MS = 60_000;
 // that opened after it takes its place (see attach).
 const ALIVE_MS = 1500;
 
-// When one kind of request (its op) is stuck on the connected extension:
-// STUCK_AFTER of them in a row timed out, with no answer to one since, not
-// even a late one. Kinds apart: on 10-13 tabs.list went unanswered for
-// minutes while the extension went on answering pages' relays, each answer
-// set the count of timeouts back to none, and in 17 days of storms (3,054
-// timed-out requests) the extension reloaded itself once.
+// Consecutive timeouts are counted per operation; even a late answer can
+// clear that operation's count (bridge.safari.ts).
 const STUCK_AFTER = 2;
 
-// Requests sent in the first CONNECT_GRACE_MS after the extension connects
-// make no kind stuck: it is still finding Safari's tabs and windows again
-// (adopt in background.js), which a swapping Mac stretches. On 10-16 a
-// deploy's connect took 6 s to adopt them, two tabs.list requests sent 3
-// and 7 s after it timed out, and every tabs.list failed at once for 12 s.
+// Adoption after a reconnect can outlast the first tab requests, whose
+// timeouts do not count toward a stuck operation (bridge.safari.ts).
 const CONNECT_GRACE_MS = 20_000;
 
 // While a kind is stuck its requests do not each wait out their own limit:
@@ -80,36 +66,18 @@ const CONNECT_GRACE_MS = 20_000;
 // the extension answers again, and its answer ends it.
 const TRIAL_MS = 10_000;
 
-// A kind stuck RELOAD_AFTER_MS since its first timeout, or since the last
-// reload, has the extension asked to reload itself, RELOADS times in
-// RELOADS_MS at most. On 10-13 it answered nothing for over two minutes
-// while its page still ran, until an agent turned it off and on in Safari
-// Settings, and turning it on made macOS ask the owner for his password; a
-// reload unloads and loads it the same way, asking nothing, and one asked
-// by hand that day ended a storm in 10 s. That morning's slow spells of a
-// swapping Mac timed out 2 and 5 s requests for up to a minute and passed
-// by themselves, and a reload fails every request in flight, so the bar is
-// a minute. One reload in ten minutes was the most before, while storms
-// ran 5 to 29 min: a second now comes a minute after a first that did not
-// end it.
+// Brief load spikes can clear without a reload, which fails requests in
+// flight. A kind stuck for a minute may trigger a reload, within the
+// shared budget (bridge.safari.ts).
 const RELOAD_AFTER_MS = 60_000;
 const RELOADS = 2;
 const RELOADS_MS = 600_000;
 
-// A model's call that meets a stuck kind has the extension reloaded at
-// once, within the same RELOADS in RELOADS_MS, and its request goes out
-// once it connects again (healed). From 10-05 to 10-19 such calls failed
-// at once 44 times in 17 stuck spells, each telling the agent to reload
-// it, and agents ran browser extension reload 27 times.
-
-// How long a reload (browser extension reload, or a model's call that met a
-// stuck kind) waits for the extension to connect again; it takes a second
-// or two (CONNECT_MS).
+// A model call can use the shared reload budget before sending. Once a
+// reload is requested, wait for the replacement connection (CONNECT_MS).
 const RELOADED_MS = 30000;
 
-// What clears a reload Safari ignored (reloadIgnored). On 11-06 Safari left
-// every extension call unanswered from 19:16:42 while the extension's page
-// kept its socket open, and eight reloads in 50 minutes each went unheard.
+// What clears a reload the browser did not acknowledge.
 const IGNORED_FIX = WEBKIT
   ? WEBKIT_RESTART
   : "quit Safari and open it again (History > Reopen All Windows brings its windows back), or in Safari > Settings > Extensions turn Safari Harness Bridge off and on (turning it on asks for the Mac's password or Touch ID)";
