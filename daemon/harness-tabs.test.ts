@@ -47,6 +47,13 @@ function answer(op: string, args: unknown[]): unknown {
     return { id: args[0], url: args[1] };
   }
   if (op === "tabs.list") return [...new Map(showing.filter(t => !gone.has(t.id)).map(t => [t.id, t])).values()];
+  if (op === "tabs.keepProof") return "6".repeat(32);
+  if (op === "tabs.toHis") {
+    const row = showing.find((tab) => tab.id === args[0]);
+    if (!row) throw new Error("the browser no longer has the kept tab");
+    row.windowId = 0;
+    return { windowId: row.windowId };
+  }
   if (op === "probe") return [];
   if (op === "relay" && args[1] === "type") forms.add(Number(args[0]));
   if (op === "relay" && args[0] === 1 && args[1] === "click") {

@@ -53,6 +53,7 @@ function safari() {
       return { ok: true };
     },
     // to the window the user had in front last, his own
+    "tabs.keepProof": () => "6".repeat(32),
     "tabs.toHis": ([id]) => {
       tabs.get(id as number)!.windowId = USER_WINDOW;
       return { windowId: USER_WINDOW };

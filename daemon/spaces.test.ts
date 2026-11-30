@@ -10,7 +10,7 @@ import { tracksOwner } from "./mission.ts";
 import { alive, runAs } from "./owner.ts";
 import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, spaceTool, turnEnded } from "./spaces.ts";
 import type * as Spaces from "./spaces.ts";
-import { callTool, endTurn, openTab } from "./tools.ts";
+import { callTool, endTurn, loadTabs, openTab } from "./tools.ts";
 import * as place from "./place.ts";
 
 // Window numbers as scripts/input lists them, here one for each size, in
@@ -76,6 +76,7 @@ function safari() {
       return { ok: true, ...(windowId === undefined ? {} : { windowId }) };
     },
     // to the window the user had in front last, his window 1
+    "tabs.keepProof": () => "6".repeat(32),
     "tabs.toHis": ([id]) => {
       tabs.get(id as number)!.windowId = 1;
       return { windowId: 1 };
@@ -505,6 +506,56 @@ test("a tab kept with keep stays in its agent's window through a helper's turn e
   } finally {
     a.kill();
     await a.exited;
+  }
+});
+
+test.each([{ unverified: false }, { unverified: true }])("a failed kept move retries only while its browser proof is valid (unverified: $unverified)", async ({ unverified }) => {
+  const s = safari();
+  const keeper = Bun.spawn(["/bin/cat"], { stdin: "pipe", stdout: "ignore" });
+  const checkpoint = join(dir, `kept-transfer-${unverified}.json`);
+  loadTabs(checkpoint);
+  try {
+    const opened = await runAs(keeper.pid, () => callTool("open", { url: "https://kept.example/", background: true, keep: true })) as { id: number; windowId: number };
+    const page = s.tabs.get(opened.id)!;
+    const move = s.ops["tabs.toHis"];
+    let attempts = 0;
+    s.ops["tabs.toHis"] = (args) => {
+      attempts++;
+      if (unverified) return { unverified: true };
+      if (attempts === 1) throw new Error("the browser could not move the kept tab yet");
+      return move(args);
+    };
+    await endTurn(keeper.pid);
+    expect(page.windowId).toBe(opened.windowId);
+    const saved = JSON.parse(readFileSync(checkpoint, "utf8")).handOver;
+    if (unverified) expect(saved).toEqual({});
+    else expect(saved).toMatchObject({ [opened.id]: { due: true } });
+    await endTurn(keeper.pid);
+    expect(page.windowId).toBe(unverified ? opened.windowId : 1);
+    await endTurn(keeper.pid);
+    expect(attempts).toBe(unverified ? 1 : 2);
+    expect(JSON.parse(readFileSync(checkpoint, "utf8")).handOver).toEqual({});
+  } finally {
+    keeper.stdin.end();
+    await keeper.exited;
+  }
+});
+
+test("same-site open leaves the tab already handed to the user alone", async () => {
+  const s = safari();
+  const owner = Bun.spawn(["/bin/cat"], { stdin: "pipe", stdout: "ignore" });
+  try {
+    const original = await runAs(owner.pid, () => callTool("open", { url: "https://kept.example/form", background: true }, true)) as { id: number; windowId: number };
+    const checkpoint = join(dir, "handoff-reuse-tabs.json");
+    writeFileSync(checkpoint, JSON.stringify({ version: 2, tabs: { [original.id]: { owner: owner.pid, used: Date.now(), handoff: true } } }));
+    loadTabs(checkpoint);
+    const next = await runAs(owner.pid, () => callTool("open", { url: "https://kept.example/next", background: true }, true)) as { id: number };
+    expect(next.id).not.toBe(original.id);
+    expect(s.tabs.get(original.id)?.url).toBe("https://kept.example/form");
+  } finally {
+    owner.stdin.end();
+    await owner.exited;
+    await endTurn(owner.pid);
   }
 });
 
