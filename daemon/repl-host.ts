@@ -16,10 +16,11 @@
 //                                        that process does
 
 import { spawn } from "node:child_process";
-import { closeSync, openSync, realpathSync } from "node:fs";
-import { chmod, mkdir, readdir, rmdir, stat, unlink, utimes } from "node:fs/promises";
+import { closeSync, fstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { chmod, lstat, mkdir, readdir, rmdir, stat, unlink, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { REPL_TIMEOUT_MS, ReplSession, type ReplResult } from "./repl.ts";
 import { connectHost } from "./host.ts";
 import { pageHost } from "./notes.ts";
@@ -33,6 +34,7 @@ const IDLE_MS = 30 * 60_000;
 const LOG_KEPT_MS = 7 * 24 * 60 * 60_000;
 // Longer than a session takes to answer once started (start).
 const STARTING_MS = 60_000;
+const START_MS = 30_000;
 // The release this code runs from. A host runs its starter's release for
 // as long as it is used, and each /run resets its idle end, so after a
 // deploy it kept the old site kits (SH-16, 11-06: a host from 25d2832
@@ -51,6 +53,7 @@ export function checkSessionId(id: string): string {
 }
 
 const socketOf = (id: string) => join(REPL_DIR, `${id}.sock`);
+const lockOf = (id: string) => join(REPL_DIR, `.${id}.lock`);
 
 async function ask(id: string, route: string, body?: unknown): Promise<Response> {
   return fetch(`http://session${route}`, {
@@ -61,25 +64,65 @@ async function ask(id: string, route: string, body?: unknown): Promise<Response>
   });
 }
 
-async function info(id: string): Promise<SessionInfo | null> {
+async function runningHost(id: string): Promise<SessionInfo | null> {
   try {
-    return (await (await ask(id, "/info")).json()) as SessionInfo;
-  } catch {
-    return null;
+    const answer = await ask(id, "/info");
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+    const value = await answer.json() as SessionInfo;
+    if (value?.id !== id || typeof value.pid !== "number" || !Array.isArray(value.tabs)) throw new Error("invalid session info");
+    return value;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ECONNREFUSED") return null;
+    throw new Error(`session ${id} did not answer /info; its socket was left unchanged. Use another name, or check the process listening on ${socketOf(id)}`, { cause: error });
   }
+}
+
+function info(id: string): Promise<SessionInfo | null> {
+  return runningHost(id).catch(() => null);
+}
+
+async function startLock(id: string): Promise<number> {
+  await mkdir(REPL_DIR, { recursive: true, mode: 0o700 });
+  await chmod(REPL_DIR, 0o700);
+  const path = lockOf(id);
+  const fd = openSync(path, "a", 0o600);
+  try {
+    const locking = Bun.spawn(["/usr/bin/lockf", "-s", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
+    if (await locking.exited !== 0) throw new Error(`could not acquire the startup lock for session ${id}`);
+    const held = fstatSync(fd);
+    const named = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (named?.dev === held.dev && named.ino === held.ino) return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  // Another starter removed the file before releasing this descriptor.
+  closeSync(fd);
+  return startLock(id);
 }
 
 // The session connects to its Mac itself: a tunnel this process opened
 // ends with this process, so the child gets the host's name, not its port.
 // With endsWith, it also ends when that process does.
-async function start(id: string, host: string | undefined, endsWith: number | undefined): Promise<void> {
+async function start(id: string, host: string | undefined, endsWith: number | undefined, lock: number): Promise<void> {
   const dir = join(REPL_DIR, id);
   await mkdir(dir, { recursive: true });
   // just made or reused, its time says it is starting (sweep)
   const now = new Date();
   await utimes(dir, now, now);
-  await chmod(REPL_DIR, 0o700);
-  await unlink(socketOf(id)).catch(() => {});
+  const sock = socketOf(id);
+  const stale = await lstat(sock).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (stale) {
+    if (!stale.isSocket()) throw new Error(`session ${id} has an invalid socket path; it was left unchanged`);
+    await unlink(sock).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+  }
   const env = { ...process.env };
   delete env.PI_SESSION_ID;
   const remote = env.BROWSER_HARNESS_REMOTE;
@@ -90,21 +133,33 @@ async function start(id: string, host: string | undefined, endsWith: number | un
   const target = host ?? remote;
   if (target) env.BROWSER_HARNESS_HOST = target;
   const log = openSync(join(REPL_DIR, `${id}.log`), "a");
-  const child = spawn(process.execPath, [import.meta.path, id, ...(endsWith === undefined ? [] : [String(endsWith)])], {
+  const child = spawn(process.execPath, [import.meta.path, id, endsWith === undefined ? "-" : String(endsWith), "--ready"], {
     cwd: dir,
     detached: true,
-    stdio: ["ignore", log, log],
+    stdio: ["ignore", log, log, "pipe", lock],
     env,
   });
-  child.unref();
   closeSync(log);
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (await info(id)) return;
-    if (child.exitCode !== null) break;
-    await Bun.sleep(100);
+  const ready = child.stdio[3] as Readable;
+  const closed = Promise.withResolvers<void>();
+  child.once("close", () => closed.resolve());
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const fail = () => reject(new Error(`session ${id} did not start; see ${join(REPL_DIR, `${id}.log`)}`));
+  child.once("error", fail);
+  void closed.promise.then(fail);
+  ready.once("data", resolve);
+  const timer = setTimeout(fail, START_MS);
+  try {
+    await promise;
+    child.unref();
+  } catch (error) {
+    child.kill("SIGKILL");
+    await closed.promise;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    ready.destroy();
   }
-  throw new Error(`session ${id} did not start; see ${join(REPL_DIR, `${id}.log`)}`);
 }
 
 // Runs code in session id, starting the session if it is not running. A
@@ -114,15 +169,24 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
   checkSessionId(id);
   const task = currentTask();
   let started = false;
-  const running = await info(id);
+  let running = await runningHost(id);
   if (!running) {
-    await start(id, opts.host, opts.endsWith);
-    started = true;
-  } else if (opts.host && opts.host !== running.host) {
+    const lock = await startLock(id);
+    try {
+      running = await runningHost(id);
+      if (!running) {
+        await start(id, opts.host, opts.endsWith, lock);
+        started = true;
+      }
+    } finally {
+      try { await unlink(lockOf(id)); } finally { closeSync(lock); }
+    }
+  }
+  if (running && opts.host && opts.host !== running.host) {
     throw new Error(`session ${id} runs on ${running.host}; end it first (browser repl --close ${id}) or use another name`);
-  } else if (running.root !== ROOT) {
+  } else if (running && running.root !== ROOT) {
     throw new Error(`session ${id} runs another release of the harness (${running.root ?? "one from before 11-06"}) than this call (${ROOT}), so it may lack fixes deployed since; its bindings and tabs stay until it ends: end it (browser repl --close ${id}) and run again, or use another name`);
-  } else if (running.browser !== undefined && running.browser !== MODE) {
+  } else if (running?.browser !== undefined && running.browser !== MODE) {
     throw new Error(`session ${id} drives ${running.browser} and this call ${MODE}: give the call --browser ${running.browser}, or use another name`);
   }
   const res = await ask(id, "/run", { code, timeoutMs: opts.timeoutMs ?? REPL_TIMEOUT_MS, caller: process.pid, ...(task === undefined ? {} : { task }) });
@@ -150,12 +214,7 @@ async function alsoRunning(id: string): Promise<string | undefined> {
 export async function listSessions(): Promise<SessionInfo[]> {
   let names: string[] = [];
   try { names = await readdir(REPL_DIR); } catch { return []; }
-  const found = await Promise.all(names.filter((n) => n.endsWith(".sock")).map(async (n) => {
-    const id = n.slice(0, -5);
-    const i = await info(id);
-    if (!i) await unlink(socketOf(id)).catch(() => {});
-    return i;
-  }));
+  const found = await Promise.all(names.filter((n) => n.endsWith(".sock")).map((n) => info(n.slice(0, -5))));
   return found.filter((i): i is SessionInfo => i !== null);
 }
 
@@ -175,13 +234,15 @@ async function tidy(id: string): Promise<void> {
 // socket, and is gone only once the server is.
 async function sweep(self: string): Promise<void> {
   const names = await readdir(REPL_DIR).catch(() => []);
-  const ids = new Set(names.filter((n) => !n.endsWith(".sock")).map((n) => n.replace(/\.log$/, "")));
+  const ids = new Set(names.map((n) => /^(?:[A-Za-z0-9_-]{1,40})(?:\.log)?$/.test(n) ? n.replace(/\.log$/, "") : "").filter(Boolean));
   ids.delete(self);
   for (const id of ids) {
     const server = /^mcp-(\d+)$/.exec(id)?.[1];
     if (server !== undefined && alive(Number(server))) continue;
     const s = await stat(join(REPL_DIR, id)).catch(() => stat(join(REPL_DIR, `${id}.log`)).catch(() => undefined));
-    if (!s || Date.now() - s.mtimeMs < STARTING_MS || (await info(id))) continue;
+    if (!s || Date.now() - s.mtimeMs < STARTING_MS) continue;
+    const mayBeRunning = await runningHost(id).then((host) => host !== null, () => true);
+    if (mayBeRunning) continue;
     await tidy(id);
   }
 }
@@ -191,12 +252,12 @@ async function sweep(self: string): Promise<void> {
 // its folder.
 export async function closeSession(id: string): Promise<string> {
   checkSessionId(id);
-  if (!(await info(id))) return `no session ${id} is running`;
+  if (!(await runningHost(id))) return `no session ${id} is running`;
   const { closed = 0 } = (await (await ask(id, "/close", {})).json()) as { closed?: number };
   return `session ${id} ended: ${closed} tab${closed === 1 ? "" : "s"} closed; its files stay in ${join(REPL_DIR, id)}`;
 }
 
-async function serve(id: string, endsWith: number | undefined): Promise<void> {
+async function serve(id: string, endsWith: number | undefined, reportReady: boolean): Promise<void> {
   ownCalls();
   const host = await connectHost(process.env.BROWSER_HARNESS_HOST);
   const session = new ReplSession(id, { cwd: process.cwd() });
@@ -207,12 +268,15 @@ async function serve(id: string, endsWith: number | undefined): Promise<void> {
   let idle: Timer | undefined;
   const sock = socketOf(id);
 
+  let ending = false;
   const end = async () => {
+    if (ending) return;
+    ending = true;
     clearTimeout(idle);
     await session.close().catch(() => {});
-    // while its socket answers, no other host starts as id
     await tidy(id);
-    await unlink(sock).catch(() => {});
+    const current = await lstat(sock).catch(() => null);
+    if (current?.dev === bound.dev && current.ino === bound.ino) await server.stop(true);
     process.exit(0);
   };
   const rest = () => {
@@ -220,7 +284,7 @@ async function serve(id: string, endsWith: number | undefined): Promise<void> {
     if (busy === 0) idle = setTimeout(() => void end(), IDLE_MS);
   };
 
-  Bun.serve({
+  const server = Bun.serve({
     unix: sock,
     idleTimeout: 0,
     async fetch(req) {
@@ -257,6 +321,12 @@ async function serve(id: string, endsWith: number | undefined): Promise<void> {
     },
   });
   await chmod(sock, 0o600);
+  const bound = await lstat(sock);
+  if (reportReady) {
+    closeSync(4);
+    try { writeSync(3, "ready"); } catch {}
+    finally { closeSync(3); }
+  }
   rest();
   void sweep(id);
   if (endsWith !== undefined) watchOwner(endsWith, () => void end());
@@ -265,5 +335,6 @@ async function serve(id: string, endsWith: number | undefined): Promise<void> {
 
 if (import.meta.main) {
   const id = checkSessionId(process.argv[2] ?? "");
-  await serve(id, process.argv[3] === undefined ? undefined : Number(process.argv[3]));
+  const endsWith = Number(process.argv[3]);
+  await serve(id, Number.isInteger(endsWith) && endsWith > 0 ? endsWith : undefined, process.argv[4] === "--ready");
 }
