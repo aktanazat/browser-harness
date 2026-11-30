@@ -32,7 +32,7 @@ session of its own, whose bindings and tabs end with it.
 A named session runs in the background, keeps its bindings between
 calls from any terminal or agent, and ends after 30 minutes unused. The tabs
 its code opens are the calling agent's: they open in its window and close
-when its turn ends or after 2 minutes unused. Starting a session prints a
+when its turn ends (or after 2 minutes unused outside an omp turn). Starting a session prints a
 `hint:` naming the other sessions your agent runs, with their sites: go on
 in one of those rather than start another.
 The MCP server has the same thing as the `repl` tool (`session` names one

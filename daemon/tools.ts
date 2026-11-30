@@ -13,7 +13,7 @@ import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
 import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, requireAgentBrowser, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
-import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, tabInventory, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
+import { alive, currentOwner, currentTask, inTurn, matchesTask, processName, runAs, tabInventory, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
 import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
@@ -1073,12 +1073,23 @@ async function sweepOnce() {
   const now = Date.now();
   const shown = new Map<number, TabInfo>(listed.map((t) => [t.id, t]));
   if (handOver.size) await moveKeptTabs(shown, listed.some((t) => typeof t.partial === "string"));
-  const due = known.filter(([tab, t]) => {
-    if (t.owner !== undefined && activeCalls.get(taskKey(t.owner, t.task ?? null))?.pending.size) return false;
+  const due: typeof known = [];
+  let ownerNames: Map<number, string | undefined> | undefined;
+  for (const row of known) {
+    const [tab, t] = row;
+    if (t.owner !== undefined && activeCalls.get(taskKey(t.owner, t.task ?? null))?.pending.size) continue;
     const exited = t.orphan && t.owner !== undefined && !alive(t.owner);
-    if (t.done || exited) return busyFree(tab, t, now);
-    return idleClosable(tab, t, now) && now - t.used >= IDLE_MS;
-  });
+    if (t.done || exited) {
+      if (busyFree(tab, t, now)) due.push(row);
+    } else if (now - t.used >= IDLE_MS && idleClosable(tab, t, now)) {
+      if (!t.search && t.owner !== undefined && taskParts(t.task)) {
+        ownerNames ??= new Map();
+        if (!ownerNames.has(t.owner)) ownerNames.set(t.owner, await processName(t.owner));
+        if (ownerNames.get(t.owner) === "omp" || now - t.used < IDLE_MS || !idleClosable(tab, t, now)) continue;
+      }
+      due.push(row);
+    }
+  }
   if (due.length === 0) return;
   await Promise.all(due.map(async ([tab, t]) => {
     if (harnessTabs.get(tab) !== t) return;

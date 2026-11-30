@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { bridge, type ExtSocket } from "./bridge.ts";
+import { Bridge, bridge, type ExtSocket } from "./bridge.ts";
 import { recordReplaced } from "./continuity.ts";
 import { connect } from "./fake-safari.ts";
 import { saveCapture, verifyEvidence } from "./evidence.ts";
@@ -341,6 +341,77 @@ test("let me drive brings the agent's last tab to the front and holds its calls 
   expect((await press(page, "giveback")).status).toBe(200);
   expect(s.presentations.has(first)).toBe(false);
   expect(await held).toMatchObject({ url: "https://a.example/2" });
+});
+
+test("a live tab waits for handoff on the matching WebKit bridge and is not shown by the old one", async () => {
+  const notify = spyOn(front, "notify").mockImplementation(() => {});
+  const a = agent();
+  const tab = await open(a.pid, "https://handoff.example/draft");
+  const show = s.ops["native.show"];
+  const legacy = spyOn(s.ops, "native.show").mockImplementation((args) => {
+    const { shown } = show(args) as { shown: boolean };
+    return { shown };
+  });
+  const code = "1:aaaaaaaaaaaaaaaa";
+  bridge.requireWebKitProtocol = true;
+  bridge.handleMessage(JSON.stringify({ op: "hello", windowPlacement: true }));
+  try {
+    const handoff = () => call(a.pid, "handoff_wait", { tab, why: "Read this fixture", ms: 0, background: true });
+    await expect(handoff()).rejects.toThrow("Harness Browser's bridge is from another release");
+    expect(legacy).not.toHaveBeenCalled();
+    legacy.mockRestore();
+    bridge.handleMessage(JSON.stringify({ op: "hello", windowPlacement: true, code }));
+    await expect(handoff()).resolves.toMatchObject({ done: false, id: expect.any(Number) });
+    expect(s.presentations.has(tab)).toBe(true);
+  } finally {
+    s.dismiss(tab);
+    legacy.mockRestore();
+    bridge.requireWebKitProtocol = false;
+    notify.mockRestore();
+  }
+});
+
+test("cookie sync refuses a bridge that cannot acknowledge its store without writing cookies there", async () => {
+  let imported = 0;
+  s.ops["cookies.import"] = () => ({ imported: ++imported });
+  bridge.requireWebKitProtocol = true;
+  bridge.handleMessage(JSON.stringify({ op: "hello", windowPlacement: true }));
+  try {
+    const cookies = [{ name: "fixture", value: "dummy", domain: "example.test", path: "/", secure: true, httpOnly: true }];
+    await expect(callTool("cookies_import", { cookies, stamp: "1:2:3:4:5" })).rejects.toThrow("Harness Browser's bridge is from another release");
+    expect(imported).toBe(0);
+  } finally {
+    delete s.ops["cookies.import"];
+    bridge.requireWebKitProtocol = false;
+  }
+});
+
+test("a handoff made before the WebKit bridge says hello waits for its version", async () => {
+  const link = new Bridge();
+  link.requireWebKitProtocol = true;
+  const tab = { id: 44, title: "Fixture" };
+  const sent: boolean[] = [];
+  const sock: ExtSocket = {
+    send(data) {
+      const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: [number, boolean] };
+      if (op !== "native.show") return;
+      sent.push(args[1]);
+      link.handleMessage(JSON.stringify({ id, value: { tab, shown: args[1] === true } }));
+    },
+    close() {},
+  };
+  link.attach(sock);
+  const pending = link.present(tab.id);
+  void pending.catch(() => {});
+  try {
+    await settled();
+    expect(sent).toEqual([]);
+    link.handleMessage(JSON.stringify({ op: "hello", code: "1:bbbbbbbbbbbbbbbb", windowPlacement: true }));
+    const shown = await pending;
+    expect(shown.tab).toBe(tab.id);
+    await shown.close();
+    expect(sent).toEqual([true, false]);
+  } finally { link.detach(sock); }
 });
 
 test("dismissing a native handoff ends the wait without closing its tab or hiding a second time", async () => {

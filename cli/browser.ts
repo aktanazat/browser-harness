@@ -109,9 +109,9 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
 
   Page commands need --tab N, the id open printed, --tab latest for your
   tab opened or named last, or --tab front for the tab the user has in
-  front. Tabs a command opens close when omp's turn ends, once the
-  program that ran browser exits, after 2 minutes unused, or past 4 open
-  tabs per agent session; --keep on open, or browser keep <tab>, leaves
+  front. Tabs close when omp's turn ends, when their owner exits, or past
+  4 open tabs per agent session. Outside an omp turn they also close after
+  2 minutes unused. Use --keep on open, or browser keep <tab>, to leave
   one open for him. Commands over ssh or from a script outside an agent
   keep one set of tabs with a unique BROWSER_OWNER=<key> or --owner <key>.
 
