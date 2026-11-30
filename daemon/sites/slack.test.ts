@@ -49,7 +49,7 @@ function safari(methods: Record<string, object | object[]>, files: Served[], opt
     if (tool === "open") return { id: ++tabs };
     if (tool === "pace") return PACE_TOOL.run(args);
     if (tool === "eval") {
-      const method = /\/api\/([\w.]+)/.exec(String(args.expression))?.[1];
+      const method = [...String(args.expression).matchAll(/\/api\/([\w.]+)/g)].at(-1)?.[1];
       if (method === undefined) return { result: { lastActiveTeamId: TEAM.teamId, teams: [TEAM] } };
       asked.push(method);
       calls.push({ method, params: JSON.parse(/Object\.entries\((\{.*?\})\)\) body\.set/s.exec(String(args.expression))?.[1] ?? "{}"), read: args.read === true });
@@ -276,7 +276,7 @@ test("a draft's id approves only that draft's text, channel and sender, once, an
   const s = safari({ "chat.postMessage": { ts: "1.0", channel: "C1" } }, []);
   const c = await s.client();
   const draft = await waited(c.postMessage("C1", "the text the owner saw"));
-  expect(draft).toMatchObject({ status: "draft", to: "C1", from: "Acme (acme.slack.com), as U1", text: "the text the owner saw" });
+  expect(draft).toMatchObject({ status: "draft", to: "C1", from: "Acme (acme.slack.com, T1), as U1", text: "the text the owner saw" });
   await expect(waited(c.postMessage("C1", "the text the owner saw", { approved: draft.draftId }))).rejects.toThrow("made in this same run");
   s.kit.run++;
   await expect(waited(c.postMessage("C1", "other text", { approved: draft.draftId }))).rejects.toThrow("nothing was sent: this post in C1 is not draft");
@@ -285,6 +285,51 @@ test("a draft's id approves only that draft's text, channel and sender, once, an
   expect(await waited(c.postMessage("C1", "the text the owner saw", { approved: draft.draftId }))).toMatchObject({ status: "sent", draftId: draft.draftId, result: { ts: "1.0" } });
   await expect(waited(c.postMessage("C1", "the text the owner saw", { approved: draft.draftId }))).rejects.toThrow("approved once already");
   expect(s.calls).toEqual([{ method: "chat.postMessage", params: { channel: "C1", text: "the text the owner saw" }, read: false }]);
+});
+
+test("Slack will not publish if the workspace's session now belongs to another user", async () => {
+  let owner = "U2";
+  let storedUser = "U1";
+  const shared: string[] = [];
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const config = { lastActiveTeamId: "T1", teams: { T1: { id: "T1", name: "Acme", domain: "acme", user_id: storedUser, token: "synthetic" } } };
+    const run = new Function("localStorage", "fetch", `return ${String(args.expression)}`);
+    const fetchFixture = (url: string, init: { body: FormData }) => {
+      if (url.endsWith("/auth.test")) return Response.json({ ok: true, team_id: "T1", user_id: owner });
+      shared.push(String(init.body.get("text")));
+      if (shared.at(-1) === "top") owner = storedUser = "U2";
+      return Response.json({ ok: true, ts: `${shared.length}.0`, channel: "C1" });
+    };
+    return { result: await run({ getItem: () => JSON.stringify(config) }, fetchFixture) };
+  };
+  const kit = new SiteKit(send, undefined, dir);
+  const client = await slack(kit).getClient();
+  const draft = await client.postMessage("C1", "hello");
+  kit.run++;
+  await expect(client.postMessage("C1", "hello", { approved: draft.draftId })).rejects.toMatchObject({ effect: "none", message: expect.stringContaining("approved Slack sender") });
+  expect(shared).toEqual([]);
+
+  owner = "U1";
+  const current = await client.postMessage("C1", "hello");
+  kit.run++;
+  expect(await client.postMessage("C1", "hello", { approved: current.draftId })).toMatchObject({ status: "sent" });
+  expect(shared).toEqual(["hello"]);
+
+  const draftThread = await client.postThread("C1", "top", ["reply"]);
+  kit.run++;
+  await expect(client.postThread("C1", "top", ["reply"], { approved: draftThread.draftId })).rejects.toThrow(/restore the approved Slack account/);
+  const replacement = await slack(kit).getClient();
+  await expect(replacement.postThread("C1", "top", ["reply"])).rejects.toThrow(/different Slack sender already started this thread/);
+  expect(shared).toEqual(["hello", "top"]);
+
+  owner = storedUser = "U1";
+  const resumed = await client.postThread("C1", "top", ["reply"]);
+  kit.run++;
+  expect(await client.postThread("C1", "top", ["reply"], { approved: resumed.draftId })).toMatchObject({ status: "sent", result: { resumed: true } });
+  expect(shared).toEqual(["hello", "top", "reply"]);
 });
 
 // On 11-16 an upload's first request, a read, got no answer and the daemon

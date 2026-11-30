@@ -118,24 +118,46 @@ async function readStore(kit: SiteKit): Promise<Store> {
 // ---------- web API ----------
 
 type ApiResponse = { ok: boolean; error?: string; needed?: string; response_metadata?: { next_cursor?: string } };
-type Answer = { signedOut?: boolean; status: number; retryAfter?: string | null; text: string; truncated: boolean };
+type Answer = { signedOut?: boolean; actorChanged?: boolean; status: number; retryAfter?: string | null; text: string; truncated: boolean };
 
 // Slack's answers when the token or cookie no longer works.
 const SESSION_ERRORS: Record<string, true> = { invalid_auth: true, not_authed: true, account_inactive: true, token_revoked: true, token_expired: true };
+
+class SlackSenderChanged extends HarnessError {
+  constructor() {
+    super("invalid_argument", "could not verify the approved Slack sender and workspace", {
+      effect: "none", retryable: false, next: "check which account is signed in before drafting again",
+    });
+  }
+}
 
 // A web-API method reads when its last segment is one of these verbs; api()
 // refuses the rest, so nothing that posts, marks, or sets goes through it.
 const READ_VERB = /^(list|history|replies|info|\w+Info|search|get|get[A-Z]\w*|lookupByEmail|identity|test|members|messages|files|all|conversations)$/;
 
-function requestExpr(teamId: string, method: string, params: Record<string, unknown>): string {
+const reads = (method: string): boolean => method !== "files.getUploadURLExternal" && READ_VERB.test(method.slice(method.lastIndexOf(".") + 1));
+
+function requestExpr(teamId: string, method: string, params: Record<string, unknown>, actor: string | null | undefined): string {
   return `(async () => {
     let store = null;
     try { store = JSON.parse(localStorage.getItem("localConfig_v2") || "null"); } catch {}
     const team = store && store.teams ? store.teams[${JSON.stringify(teamId)}] : null;
     if (!team || typeof team.token !== "string" || !team.token) return { signedOut: true, status: 0, text: "", truncated: false };
+    const token = team.token;
+    const actor = ${JSON.stringify(actor) ?? "undefined"};
+    if (actor !== undefined) {
+      const refused = { actorChanged: true, status: 0, text: "", truncated: false };
+      if (!actor || team.user_id !== actor) return refused;
+      const proof = new FormData();
+      proof.set("token", token);
+      const auth = await fetch(${JSON.stringify(`${ORIGIN}/api/auth.test`)}, { method: "POST", body: proof, credentials: "include", redirect: "error" });
+      if (auth.status === 429) return { status: 429, retryAfter: auth.headers.get("retry-after"), text: "", truncated: false };
+      const identity = auth.ok ? await auth.json().catch(() => null) : null;
+      if (identity?.ok !== true || identity.team_id !== ${JSON.stringify(teamId)} || identity.user_id !== actor) return refused;
+    }
     const body = new FormData();
     for (const [k, v] of Object.entries(${JSON.stringify(params)})) body.set(k, typeof v === "string" ? v : JSON.stringify(v));
-    body.set("token", team.token);
+    body.set("token", token);
     const res = await fetch(${JSON.stringify(`${ORIGIN}/api/${method}`)}, { method: "POST", body, credentials: "include" });
     const text = await res.text();
     return { status: res.status, retryAfter: res.headers.get("retry-after"), text: text.slice(0, ${MAX_RESPONSE}), truncated: text.length > ${MAX_RESPONSE} };
@@ -155,10 +177,12 @@ async function paced<T extends { status: number; retryAfter?: string | null }>(k
   }
 }
 
-async function call<T>(kit: SiteKit, teamId: string, method: string, params: Record<string, unknown>): Promise<T & ApiResponse> {
+async function call<T>(kit: SiteKit, workspace: Workspace, method: string, params: Record<string, unknown>): Promise<T & ApiResponse> {
   if (!/^[a-zA-Z][\w.]*$/.test(method)) throw new Error(`"${method}" is not a Slack method name`);
-  const read = READ_VERB.test(method.slice(method.lastIndexOf(".") + 1));
-  const answer = await paced(kit, ORIGIN, () => pageEval<Answer>(kit, requestExpr(teamId, method, params), read));
+  const { teamId, userId } = workspace;
+  const read = reads(method);
+  const answer = await paced(kit, ORIGIN, () => pageEval<Answer>(kit, requestExpr(teamId, method, params, read ? undefined : userId), read));
+  if (answer.actorChanged) throw new SlackSenderChanged();
   if (answer.signedOut) throw new NotSignedIn(SITE, `workspace ${teamId} has no session`);
   if (answer.status === 401 || answer.status === 403) throw new NotSignedIn(SITE, `HTTP ${answer.status}`);
   if (answer.truncated) throw new Error(`Slack's ${method} answer is longer than ${MAX_RESPONSE} characters; ask for fewer items`);
@@ -267,7 +291,7 @@ function user(u: RawUser) {
 // ---------- client ----------
 
 type ThreadPart = { ts: string; channel: string; replies: string[] };
-type ThreadProgress = { top?: ThreadPart; pending?: string; sending?: true };
+type ThreadProgress = { actor: string | null; top?: ThreadPart; pending?: string; sending?: true };
 const partial = new WeakMap<SiteKit, Map<string, ThreadProgress>>();
 function partOf(kit: SiteKit): Map<string, ThreadProgress> {
   let parts = partial.get(kit);
@@ -276,11 +300,11 @@ function partOf(kit: SiteKit): Map<string, ThreadProgress> {
 }
 
 function client(kit: SiteKit, workspace: Workspace) {
-  const api = <T>(method: string, params: Record<string, unknown>) => call<T>(kit, workspace.teamId, method, params);
-  // Who a write goes out as, named in its draft: getClient() with no
-  // workspace takes the one used last, which may not be the one the owner
-  // has in mind (audit SH-29).
-  const from = `${workspace.name} (${workspace.domain}.slack.com), as ${workspace.userId ?? "an unknown user"}`;
+  const api = <T>(method: string, params: Record<string, unknown>) => call<T>(kit, workspace, method, params);
+  const sender = () => {
+    if (!workspace.userId) throw new NotSignedIn(SITE, "the workspace's user could not be identified");
+    return `${workspace.name} (${workspace.domain}.slack.com, ${workspace.teamId}), as ${workspace.userId}`;
+  };
   // The message at ts, as history lists it. A thread reply is not in its
   // channel's history: name its thread's ts as thread_ts.
   const rawAt = async (channel: string, ts: string, opts: { thread_ts?: string } = {}) => {
@@ -383,8 +407,7 @@ function client(kit: SiteKit, workspace: Workspace) {
 
     // Any web-API method that reads, with Slack's answer as is.
     api(method: string, params: Record<string, unknown> = {}) {
-      const verb = method.slice(method.lastIndexOf(".") + 1);
-      if (!READ_VERB.test(verb)) throw new Error(`${method} is not a read method; api() only reads (.list, .history, .replies, .info, .search, .get...). To write, use postMessage, postThread, update, delete, react or upload.`);
+      if (!reads(method)) throw new Error(`${method} is not a read method; api() only reads (.list, .history, .replies, .info, .search, .get...). To write, use postMessage, postThread, update, delete, react or upload.`);
       return api<unknown>(method, params);
     },
 
@@ -392,7 +415,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return draftOrSend(kit, {
         site: "slack",
         action: opts.thread_ts ? `reply in thread ${opts.thread_ts} of ${channel}` : `post in ${channel}`,
-        from,
+        from: sender(),
         to: channel,
         text,
         approved: opts.approved,
@@ -422,7 +445,7 @@ function client(kit: SiteKit, workspace: Workspace) {
         const out = await draftOrSend(kit, {
           site: "slack",
           action: `edit message ${ts} in ${channel}`,
-          from,
+          from: sender(),
           to: channel,
           text,
           approved: opts.approved,
@@ -447,7 +470,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       const out = await draftOrSend(kit, {
         site: "slack",
         action: `edit message ${ts} in ${channel}: ${opts.keepFiles ? `add ${adding} to its ${had}` : `replace its ${had} with ${adding}`}${replaced.length ? `, then delete ${replaced.map((f) => f.id).join(", ")} from Slack` : ""}${keep ? "; its text stays as it is" : ""}`,
-        from,
+        from: sender(),
         to: channel,
         text: keep ? was : text,
         bind: bind.digest("hex"),
@@ -496,7 +519,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return draftOrSend(kit, {
         site: "slack",
         action: `delete message ${ts} in ${channel}${gone.replyCount ? ` (its ${gone.replyCount} thread replies stay)` : ""}`,
-        from,
+        from: sender(),
         to: channel,
         text: gone.text,
         approved: opts.approved,
@@ -509,9 +532,13 @@ function client(kit: SiteKit, workspace: Workspace) {
 
     async postThread(channel: string, text: string, replies: string[], opts: { approved?: string | boolean } = {}) {
       if (!Array.isArray(replies) || replies.some((r) => typeof r !== "string" || !r)) throw new Error("postThread needs replies, a list of non-empty texts");
-      const key = JSON.stringify([workspace.teamId, workspace.userId, channel, text, replies]);
+      const from = sender();
+      const key = JSON.stringify([workspace.teamId, channel, text, replies]);
       const parts = partOf(kit);
-      const progress = parts.get(key) ?? {};
+      const progress = parts.get(key) ?? { actor: workspace.userId };
+      if (progress.actor !== workspace.userId) {
+        throw new HarnessError("invalid_argument", "a different Slack sender already started this thread; check it before drafting anything else", { effect: "none", retryable: false });
+      }
       const uncertain = () => new HarnessError("effect_unknown", progress.top
         ? `Slack did not confirm reply ${progress.top.replies.length + 1} under message ${progress.top.ts} in ${progress.top.channel}`
         : `Slack did not confirm the top message in ${channel}`, { next: "check Slack and have the owner decide whether to draft any missing messages separately; do not repeat the thread send" });
@@ -565,7 +592,10 @@ function client(kit: SiteKit, workspace: Workspace) {
                 parts.delete(key);
                 throw e;
               }
-              throw new Error(`postThread posted the top message ${progress.top.ts} in ${progress.top.channel} and ${progress.top.replies.length} of ${replies.length} replies, then failed: ${e instanceof Error ? e.message : String(e)}. Call postThread again with the same texts to draft only the remaining replies`);
+              const next = e instanceof SlackSenderChanged
+                ? "Check the existing thread and restore the approved Slack account before continuing"
+                : "Call postThread again with the same texts to draft only the remaining replies";
+              throw new Error(`postThread posted the top message ${progress.top.ts} in ${progress.top.channel} and ${progress.top.replies.length} of ${replies.length} replies, then failed: ${e instanceof Error ? e.message : String(e)}. ${next}`);
             }
           };
           try {
@@ -595,7 +625,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return draftOrSend(kit, {
         site: "slack",
         action: `delete file ${f.id}`,
-        from,
+        from: sender(),
         text: `${f.name} (${f.type}${f.size === undefined ? "" : `, ${f.size} bytes`})`,
         approved: opts.approved,
         send: async () => {
@@ -613,7 +643,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return draftOrSend(kit, {
         site: "slack",
         action: `react to ${ts} in ${channel}`,
-        from,
+        from: sender(),
         to: channel,
         text: `:${emoji}:\n--- on the message ---\n${on.text}`,
         approved: opts.approved,
@@ -632,7 +662,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return draftOrSend(kit, {
         site: "slack",
         action: `upload ${f.file} (${f.bytes.length} bytes) ${opts.thread_ts ? `in thread ${opts.thread_ts} of` : "to"} ${channel}`,
-        from,
+        from: sender(),
         to: channel,
         text: opts.comment ?? "",
         bind: createHash("sha256").update(f.bytes).update(JSON.stringify([opts.title ?? null])).digest("hex"),
