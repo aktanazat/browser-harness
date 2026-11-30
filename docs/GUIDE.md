@@ -11,7 +11,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - Pass the tab id from `open` to later calls. `--tab front` is his own tab: use it only when he asks about his page. Never navigate, type in, or close his tabs or windows.
 - Tabs close at turn end or after 2 idle minutes; reply without `close`. `keep` only pages he still needs. A closed id may reopen the page; snapshot before acting.
 - Outside an agent (ssh, scripts; never inside omp) set one unique `BROWSER_OWNER=<key>` so tabs outlive each command.
-- Use `--browser safari` or `--browser ladybird` on each call for that tab. Never run `browser mode <name>`: it switches every agent.
+- Never run `browser mode <name>`: it switches every agent.
 - When a call says he paused or stopped you, do what it says. After Give back, snapshot before acting.
 
 ## Turns
