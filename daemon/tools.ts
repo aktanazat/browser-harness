@@ -4561,7 +4561,8 @@ export const TOOLS: Record<string, Tool> = {
 };
 
 export function inputSchema(tool: Tool) {
-  return { type: "object", properties: tool.params, ...(tool.required ? { required: tool.required } : {}) };
+  const properties = Object.fromEntries(Object.entries(tool.params).map(([name, { validate: _validate, ...schema }]) => [name, schema]));
+  return { type: "object", properties, ...(tool.required ? { required: tool.required } : {}) };
 }
 
 type Snapshot = Shielded & { url: string; title: string; nodes: number; truncated: boolean; snapshot: string; documentId?: string; update?: SnapshotUpdate; changes?: "delta" | "unchanged"; challenge?: Challenge; guide?: string; notes?: string };
