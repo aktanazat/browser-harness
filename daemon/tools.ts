@@ -514,7 +514,7 @@ export async function restoreClosedTab(tab: number): Promise<TabInfo> {
 function recordClosed(tab: number, why: string, url?: string, agent?: number, found?: true, title?: string) {
   // Both redactors preserve this in-process object's shape.
   const safe = unsecret(tab, redacted({ title })) as Pick<Closed, "title">;
-  snapshotHistory.forget(tab);
+  forgetSnapshots(tab);
   conditionalCaptures.forgetTab(tab);
   // what was typed there as a secret goes with it (redact.ts)
   tabSecrets.delete(tab);
@@ -1295,8 +1295,8 @@ function restored(lost: [number, HarnessTab][], tabs: TabInfo[], searchWindow?: 
 
 // Says whether the tab is one the harness opened.
 function moveKept(from: number, to: number): boolean {
-  snapshotHistory.forget(from);
-  snapshotHistory.forget(to);
+  forgetSnapshots(from);
+  if (to !== from) forgetSnapshots(to);
   conditionalCaptures.forgetTab(from);
   conditionalCaptures.forgetTab(to);
   move(handoffs, from, to);
@@ -1315,10 +1315,12 @@ function move<V>(map: Map<number, V>, from: number, to: number): boolean {
 }
 
 export async function navigate(tab: number, url: string): Promise<TabInfo> {
-  conditionalCaptures.forgetTab(tab);
-  const t = (await bridge.request("tabs.navigate", [num(tab, "tab"), webAddress(url)])) as TabInfo;
-  snapshotHistory.forget(tab);
-  if (t.id !== tab) snapshotHistory.forget(t.id);
+  const id = num(tab, "tab");
+  const address = webAddress(url);
+  conditionalCaptures.forgetTab(id);
+  forgetSnapshots(id);
+  const t = (await bridge.request("tabs.navigate", [id, address])) as TabInfo;
+  if (t.id !== tab) forgetSnapshots(t.id);
   const mine = harnessTabs.get(t.id);
   if (mine && t.url !== undefined) mine.url = t.url;
   if (mine && t.url !== undefined) mine.unsafe = resumeAddress(t.url) === undefined ? true : undefined;
@@ -1434,6 +1436,11 @@ const snapshotHistory = new SnapshotHistory();
 // Each agent's last snapshot of each tab, while it may answer the next one
 // with only the changed lines.
 const lastReads = new SnapshotHistory();
+
+function forgetSnapshots(tab: number): void {
+  snapshotHistory.forget(tab);
+  lastReads.forget(tab);
+}
 type SnapshotOptions = SnapshotView & { tab?: number; diff?: boolean; updates?: boolean; since?: string; full?: boolean };
 // A whole read of a page its agent read in the last 2 minutes answers with
 // only the changed lines. In omp's logs from 10-25 to 11-08, 406 of 449
@@ -1441,9 +1448,17 @@ type SnapshotOptions = SnapshotView & { tab?: number; diff?: boolean; updates?: 
 // of the other 43 came after the agent's context was compacted.
 const CHANGES_MS = 120_000;
 
+function checkSnapshotSince(value: unknown): void {
+  if (typeof value !== "string" || value.length === 0 || value.length > 256) throw new HarnessError("invalid_argument", "since must be a snapshot revision from an earlier response");
+}
+
+function checkSnapshotUpdates(value: unknown): void {
+  if (typeof value !== "boolean") throw new HarnessError("invalid_argument", "updates must be true or false");
+}
+
 export async function snapshot(opts: SnapshotOptions = {}) {
-  if (opts.since !== undefined && (typeof opts.since !== "string" || opts.since.length === 0 || opts.since.length > 256)) throw new HarnessError("invalid_argument", "since must be a snapshot revision from an earlier response");
-  if (opts.updates !== undefined && typeof opts.updates !== "boolean") throw new HarnessError("invalid_argument", "updates must be true or false");
+  if (opts.since !== undefined) checkSnapshotSince(opts.since);
+  if (opts.updates !== undefined) checkSnapshotUpdates(opts.updates);
   const updates = opts.updates === true || opts.since !== undefined;
   if (updates && opts.diff) throw new HarnessError("invalid_argument", "use diff for readable changed lines or updates/since for recoverable changes, not both");
   const tab = await resolveTab(opts.tab);
@@ -1469,7 +1484,7 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   // changes, and only from its last snapshot of the tab, read the same way:
   // any other snapshot of the tab ends that base.
   const changing = reader !== undefined && verbatimCall() && fromModel() && opts.full !== true && !updates && !opts.diff
-    && !missed && opts.root === undefined && opts.query === undefined && opts.interactive !== true && opts.everyAddress !== true;
+    && Boolean(snap.documentId) && !missed && opts.root === undefined && opts.query === undefined && opts.interactive !== true && opts.everyAddress !== true;
   if (reader) lastReads.release(tab, reader, changing ? view : undefined);
   // A query that matches no line answered "(0 nodes)" and nothing more: in
   // the logs to 11-16 agents gave an action's snapshot the placeholder
@@ -1971,13 +1986,28 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
 // in text, so it is judged, marked, fenced, cut and kept as the text is,
 // one row a line (rowsJson). as: "text" reads the page's words; a reader
 // that fails or finds nothing leaves them.
-async function readByReader<T extends { url: string; title: string; text: string }>(tab: number, page: T): Promise<(T & { reader: string; note: string }) | undefined> {
+async function readByReader(tab: number, page: Extract): Promise<(Extract & { reader: string; note: string }) | undefined> {
   const name = readerOfPage(page.url);
   if (!name || classifyPage({ url: page.url, title: page.title, text: page.text }).kind !== "content") return undefined;
   const reader = readerFor(page.url, name);
   const ran = (await evaluate({ tab, expression: reader.expression, page: reader.page }).catch(() => undefined)) as { result?: unknown } | undefined;
-  if (ran?.result === undefined || ran.result === null) return undefined;
-  return { ...page, text: rowsJson(ran.result), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
+  const data = ran?.result;
+  if (!readerHasData(data)) return undefined;
+  const { text: _text, truncated: _truncated, total: _total, ...source } = page;
+  return { ...source, text: rowsJson(data), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
+}
+
+function readerHasData(data: unknown): boolean {
+  if (data === undefined || data === null) return false;
+  if (typeof data === "string") return data.trim() !== "";
+  if (Array.isArray(data)) return data.length !== 0;
+  if (typeof data !== "object") return true;
+  const emptyRows = "rows" in data && Array.isArray(data.rows) && data.rows.length === 0;
+  for (const [key, value] of Object.entries(data)) {
+    if (emptyRows && (key === "heading" || (key === "exact" && value === true))) continue;
+    if (readerHasData(value)) return true;
+  }
+  return false;
 }
 
 // JSON with each field of an object, and each item of its lists, on a line
@@ -2920,7 +2950,7 @@ export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unkn
   const dir = absoluteOut(opts.out);
   if (dir === undefined) throw new Error("shots needs out: the folder for its PNGs");
   const urls = [...new Set(opts.urls.map(webAddress))];
-  const widths = [...new Set(opts.widths.map((w) => num(w, "width")))];
+  const widths = [...new Set(opts.widths.map((w) => Math.round(num(w, "width"))))];
   const stems = stemsOf(urls);
   await mkdir(dir, { recursive: true });
   const t = await openTab("about:blank", true, "shots", true, true);
@@ -2933,16 +2963,25 @@ export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unkn
   try {
     for (const width of widths) {
       // a phone's height under 768 points wide, a laptop's from there
-      const sized = await viewport({ tab: t.id, width, height: width < 768 ? 844 : 900 }).then(() => undefined, why);
+      const sized = await viewport({ tab: t.id, width, height: width < 768 ? 844 : 900 }).then(
+        () => undefined,
+        why,
+      );
       for (const url of urls) {
         if (sized !== undefined) {
-          files.push({ url, width, error: `the window did not take width ${width}: ${sized}`, failure: failureOf(new Error(sized), { effectful: false }) });
+          const error = `the window did not take width ${width}: ${sized}`;
+          files.push({ url, width, error, failure: failureOf(new Error(error), { effectful: false }) });
           continue;
         }
         try {
           await navigate(t.id, url);
           await wait({ tab: t.id, ms: SHOTS_QUIET_MS });
           const shot = await captureTab(t.id, { fullPage: !!opts.fullPage, tiles: !!opts.tiles, tileHeight: opts.tileHeight });
+          const measured = shot.source.viewport?.width;
+          if (measured !== width) throw new HarnessError("command_failed", measured === undefined
+            ? `the capture did not report its viewport width; expected ${width} CSS px`
+            : `the capture was ${measured} CSS px wide, not ${width}`);
+
           const path = join(dir, `${stems.get(url)}-${width}.png`);
           files.push({ url, width, ...await saveCapture(shot, path) });
         } catch (e) {
@@ -3540,18 +3579,28 @@ async function withPage(result: unknown, tab: number, want: unknown): Promise<un
   const read = pageRead(want);
   if (read === undefined) return result;
   const at = newTabOf(result)?.id ?? tab;
-  let answer = result as Record<string, unknown>;
-  if (answer?.next === STILL_LOADING) {
-    const settled = await wait({ tab: at, quiet: true, ms: SETTLE_MS });
-    if ("found" in settled && settled.found === true) {
-      const { next: _, ...rest } = answer;
-      answer = rest;
+  let answer = result && typeof result === "object" ? result : { value: result };
+  try {
+    if ("next" in answer && answer.next === STILL_LOADING) {
+      const settled = await wait({ tab: at, quiet: true, ms: SETTLE_MS });
+      if ("found" in settled && settled.found === true) {
+        const { next: _, ...rest } = answer;
+        answer = rest;
+      }
     }
+    const first = await snapshot({ ...read, tab: at });
+    if (first.nodes !== 0 || read.diff || read.updates || read.since !== undefined) return { ...answer, page: first };
+    await wait({ tab: at, quiet: true, ms: SETTLE_MS });
+    return { ...answer, page: await snapshot({ ...read, tab: at }) };
+  } catch (error) {
+    return pageReadFailed(answer, error);
   }
-  const first = await snapshot({ ...read, tab: at });
-  if (first.nodes !== 0 || read.diff || read.updates || read.since !== undefined) return { ...answer, page: first };
-  await wait({ tab: at, quiet: true, ms: SETTLE_MS });
-  return { ...answer, page: await snapshot({ ...read, tab: at }) };
+}
+
+export function pageReadFailed(result: unknown, error: unknown): unknown {
+  const receipt = result && typeof result === "object" ? result : { value: result };
+  const failure = failureOf(error, { effectful: false });
+  return { ...receipt, pageFailure: { ...failure, effect: "none", next: "read a fresh snapshot if needed; do not repeat the action because its follow-up read failed" } };
 }
 
 export type PageRead = { query?: string; root?: string; diff?: boolean; full?: boolean; updates?: boolean; since?: string };
@@ -3620,8 +3669,8 @@ function saving(kind: SaveKind, run: (a: Record<string, unknown>) => Promise<unk
 }
 
 // net and console take do: start, read (the default), or stop.
-type Capture = (o: { tab?: number }) => Promise<unknown>;
-function capture(ops: Record<string, Capture>, a: Record<string, unknown>): Promise<unknown> {
+type CapturePage = (o: { tab?: number }) => Promise<unknown>;
+function capture(ops: Record<string, CapturePage>, a: Record<string, unknown>): Promise<unknown> {
   const key = a.do === undefined ? "read" : String(a.do);
   if (!Object.hasOwn(ops, key)) throw new Error(`do must be ${Object.keys(ops).join(", ")}`);
   return ops[key]({ tab: a.tab as number | undefined });
@@ -3952,8 +4001,8 @@ export const TOOLS: Record<string, Tool> = {
       root: { type: "string", description: "CSS selector or ref of the region" },
       maxNodes: { type: "number", description: "line limit, default 600" },
       diff: { type: "boolean", description: "only lines changed since this tab's last snapshot" },
-      updates: { type: "boolean", description: "Full/delta/unchanged; keep revision" },
-      since: { type: "string", description: "Prior update.revision" },
+      updates: { type: "boolean", description: "Full/delta/unchanged; keep revision", validate: checkSnapshotUpdates },
+      since: { type: "string", description: "Prior update.revision", validate: checkSnapshotSince },
       interactive: { type: "boolean", description: "only lines with refs" },
       save: SAVE,
     },
@@ -4558,6 +4607,14 @@ function tabLine(value: object): string {
 // characters a reply keeps (REPLY_CHARS), which a map's answer is fitted
 // to page by page.
 export function formatResult(value: unknown, max = Infinity): string {
+  if (value && typeof value === "object" && "pageFailure" in value) {
+    const { pageFailure, ...receipt } = value;
+    const problem = readFailure(pageFailure);
+    if (problem) {
+      const line = `page read failed: ${problem.message}; ${problem.next}`;
+      return `${formatResult(receipt, max - line.length - 1)}\n${line}`;
+    }
+  }
   // Notes, hints, optional-memory warnings, and what redaction cut stay visible beside every read shape.
   if (value && typeof value === "object" && !Array.isArray(value) && ("note" in value || "hint" in value || "memoryWarning" in value || "redacted" in value)) {
     const { note, hint, memoryWarning, redacted: cut, ...rest }: { note?: unknown; hint?: unknown; memoryWarning?: unknown; redacted?: Redacted } = value;
@@ -4596,7 +4653,11 @@ export function formatResult(value: unknown, max = Infinity): string {
       return `${tabLine(rest)}\n\n${formatResult(page)}`;
     }
     if (Array.isArray(v.steps)) {
-      const lines = v.steps.map((s) => `[${s.step} ${s.tool}] ${s.error === undefined ? formatResult(s.value) : `error: ${s.error}`}`);
+      const lines = v.steps.map((s) => {
+        const hasReceipt = s.value && typeof s.value === "object" && "pageFailure" in s.value && readFailure(s.value.pageFailure);
+        const detail = s.error === undefined || hasReceipt ? formatResult(s.value) : `error: ${s.error}`;
+        return `[${s.step} ${s.tool}] ${detail}`;
+      });
       if (v.notRun) lines.push(`stopped: the ${v.notRun} other step${v.notRun === 1 ? "" : "s"} did not run`);
       return lines.join("\n");
     }
@@ -4969,8 +5030,10 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
         } else if ("file" in reply) fileStep = i + 1;
       }
       const missedWait = tool === "wait" && reply?.found === false;
-      if (missedWait || failedValue(value)) {
-        const stated = readFailure(reply?.failure) ?? readFailure(value);
+      const observation = readFailure(reply?.pageFailure);
+      if (missedWait || failedValue(value) || observation) {
+        const stated = readFailure(reply?.failure) ?? readFailure(value) ??
+          (observation && { ...observation, retryable: false, effect: affectsPage(tool, args) || tool === "open" ? "possibly_effected" as const : "none" as const });
         const meanwhile = missedWait && Array.isArray(reply?.meanwhile) ? reply.meanwhile.join("; ") : "";
         const error = stated?.message ?? (missedWait
           ? `${args.after === undefined ? "the page did not meet the wait condition" : "no new matching text appeared after the preceding action"}${meanwhile ? `; ${meanwhile}` : ""}`

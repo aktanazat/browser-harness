@@ -626,9 +626,11 @@ minutes, and Google then showed its human check.
   `snapshot: {query, root, diff, full}` as the `snapshot` tool takes them: the
   fastest way to act and then read. `wait` takes it too. When the action
   answers with a request it started still `pending`, that read first waits
-  for the page to go quiet (3 s at most), and drops the `next` saying to
-  wait once it has. A `snapshot` of a
-  tab as the next call after an action there gets a note saying so, once.
+  for the page to go quiet (3 seconds at most), and drops the suggestion
+  to wait once it has. If the follow-up read fails, the action still
+  returns its receipt with `pageFailure`. Read the page again if needed;
+  do not repeat the action just because the read failed. A `snapshot`
+  of the same tab in the next call suggests using the inline option.
 - An action or `eval` whose page leaves before it answers (a submit, a
   redirect) still answers, with `ok: true` and the page it loaded as
   `navigated`. It is never sent twice. An `eval` whose code starts a load
@@ -2056,6 +2058,8 @@ For several viewport widths, use `shots`.
 address at each width in one temporary window, separate from your task's
 working tabs, then closes its capture tab.
 CLI: `browser shots --widths 390,1440 --out DIR --tiles URL...`.
+Widths are rounded to whole CSS pixels. The capture must confirm that
+viewport width before the tool saves the file.
 Each successful `files` item includes `{url, width, path, evidence}`,
 using the same privacy gate, window move and immutable receipts as `shot`.
 A failed item includes `error` and `failure` instead, remains in its

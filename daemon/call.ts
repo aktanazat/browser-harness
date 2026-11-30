@@ -8,7 +8,7 @@ import { beside, checkCall, checkStep, nameIn } from "./guard.ts";
 import { quietly, rpc, takesNews } from "./rpc.ts";
 import { remoteCall } from "./host.ts";
 import { secretType, typeSecret, type CallerEnv } from "./secret.ts";
-import { TOOLS, pageRead, runSteps, type PageRead } from "./tools.ts";
+import { TOOLS, pageRead, pageReadFailed, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
 import { HarnessError } from "./failures.ts";
 import { cancelCertificatePrompts, cancelLeftSheets } from "./sheets.ts";
@@ -118,7 +118,10 @@ async function withNews(tab: unknown, run: () => Promise<unknown>): Promise<unkn
 async function runHere(tool: string, args: Record<string, unknown>, model: boolean, coded: boolean, routed: Routed | undefined, caller: CallerEnv | undefined): Promise<unknown> {
   if (routed) {
     const result = beside(await invoke("real_input", routed.args, model), "note", routed.why);
-    return routed.page ? { ...(result as object), page: await rpc("snapshot", { tab: routed.args.tab, ...routed.page }) } : result;
+    return routed.page ? rpc("snapshot", { tab: routed.args.tab, ...routed.page }).then(
+      (page) => ({ ...(result as object), page }),
+      (error) => pageReadFailed(result, error),
+    ) : result;
   }
   if (nameIn(CALLER_NAMES, tool) === undefined) {
     const a = checkCall(TOOLS, tool, args, model).args;

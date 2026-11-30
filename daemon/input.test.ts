@@ -58,6 +58,7 @@ type Page = {
   documentChanged?: boolean;
   probes?: Record<string, unknown>[];
   probeError?: string;
+  snapshotUnavailable?: true;
   blocksEval?: boolean;
   clipboardRestored?: boolean;
   inFrontInstead?: string;
@@ -220,6 +221,7 @@ function mac(page: Page = {}): Mac {
   });
   spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, 7]]));
   spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "snapshot" && page.snapshotUnavailable) throw new HarnessError("timeout", "the page stopped answering snapshots");
     if (tool === "native_preflight") {
       m.asked.push(`nativePreflight ${String(args.tab)}`);
       if (page.probeError) throw new Error(page.probeError);
@@ -259,6 +261,16 @@ const click = (tab: number, more: Record<string, unknown> = {}) => INPUT_TOOLS.r
 const mark = (site: string, real: boolean) => runAs(process.pid, () => callTool("learn", { site, real }));
 const scripted = (m: Mac) => m.asked.filter((a) => /^(click|type) /.test(a));
 const run = (m: Mac, verb: string) => m.helper.filter((c) => c[0] === verb);
+
+test("a routed native click keeps its receipt when the follow-up page read times out", async () => {
+  const m = mac({ snapshotUnavailable: true });
+  expect(await invoke("click", { tab: 21, ref: "#go", snapshot: true }, true, true)).toMatchObject({
+    ok: true,
+    background: true,
+    pageFailure: { code: "timeout", effect: "none", message: "the page stopped answering snapshots" },
+  });
+  expect(run(m, "press")).toHaveLength(1);
+});
 
 test("a single click on a tab behind is pressed where it is: the answer says so, and no app or window comes forward", async () => {
   const m = mac();

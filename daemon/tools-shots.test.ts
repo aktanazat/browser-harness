@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -22,6 +22,7 @@ let nextId = 700;
 // asked.
 let zoom = 1;
 let stuckAt: number | undefined;
+let echoRequestedSize = false;
 let stuckPageAt: number | undefined;
 
 function answer(op: string, args: unknown[]): { value?: unknown; error?: string } {
@@ -45,7 +46,7 @@ function answer(op: string, args: unknown[]): { value?: unknown; error?: string 
     const { width: asked, height } = args[1] as { width: number; height: number };
     const width = stuckAt ?? asked;
     windowWidth.set(tab.windowId, width);
-    return { value: { ok: true, windowId: tab.windowId, size: { width, height } } };
+    return { value: { ok: true, windowId: tab.windowId, size: { width: echoRequestedSize ? asked : width, height } } };
   }
   if (op === "tabs.navigate") {
     if (!tab) return { error: "no tab" };
@@ -109,6 +110,25 @@ test("shots of 2 addresses at 2 widths writes 4 PNGs into a folder it makes, eac
     { url: CART, width: 1440, shows: `${CART} at 1440` },
     { url: CART, width: 390, shows: `${CART} at 390` },
   ]);
+});
+
+test("batch screenshots do not save or label a capture when the window takes another width", async () => {
+  const out = freshOut();
+  stuckAt = 410;
+  echoRequestedSize = true;
+  try {
+    const result = await callTool("shots", { urls: [HOME], widths: [390], out });
+    expect(result).toMatchObject({ ok: false, files: [{ url: HOME, width: 390, error: expect.stringContaining("410") }] });
+    expect(readdirSync(out)).toEqual([]);
+  } finally {
+    stuckAt = undefined;
+    echoRequestedSize = false;
+  }
+});
+
+test("batch screenshots label fractional requests with the rounded width they captured", async () => {
+  const result = await callTool("shots", { urls: [HOME], widths: [390.4, 390], out: freshOut() }) as { files: Shot[] };
+  expect(await shown(result.files)).toEqual([{ url: HOME, width: 390, shows: `${HOME} at 390` }]);
 });
 
 test("batch captures leave no owned tab open after saving their evidence", async () => {
