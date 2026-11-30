@@ -27,23 +27,16 @@ type Size = { width: number; height: number };
 // id: this window alone, in its page's address
 // done: the agent's turn ended (turnEnded); the window ends once it holds
 // nothing but its page, and its agent's next open clears it
-// page: the tab its page was last found in, and the extension connection
-// that listed it (bridge.extensionInfo), which knows it once the browser no
-// longer gives the page's address: a close the browser would not let the
-// extension make sends the tab to a blank page (background.js tabs.close),
-// and on 11-18 agent 99234's ended window so lost its page and was held for
-// it as for a page of the user's. A browser that started again may give the
-// id to another tab, so it counts only on that connection.
+// page: last verified marker tab and connection. A blocked close can
+// blank the marker. Another connection may reuse its id (spaces.test.ts).
 export type Space = { name: string; key: string; id: string; window: number; size: Size; owner?: number; task?: string; done?: true; used?: number; proof?: string; page?: { tab: number; link?: number } };
 
 const spaces = new Map<string, Space>();
 const making = new Map<string, Promise<Space>>();
 // Ended while the extension was gone, their pages still open.
 const ended = new Set<Space>();
-// The browser's tabs are listed on this cadence only to notice what the
-// user did to agent windows himself; what the harness does sweeps at once
-// (turnEnded, and the extension's connect in tools.ts). Every 5 s, it was
-// 12 lists a minute while an agent ran (10-21 audit).
+// Only external window changes depend on this cadence. Turn end and
+// reconnect sweep immediately.
 const SWEEP_MS = 60_000;
 const IDLE_MS = 2 * 60_000;
 // Its live page (mission.ts), which the daemon serves on this port.
@@ -174,14 +167,8 @@ export function heldSpace(group?: string): Space | undefined {
   return matchingSpaces(spaceKey(group)).next().value;
 }
 
-// The window an open by the calling agent goes in, made when it has none
-// or the user closed it. A tab list that times out leaves the window as it
-// was: on 10-16 an open failed "extension request tabs.list timed out after
-// 5000ms" on a Mac too loaded for Safari to list its tabs in 5 s (smoke run
-// after the deploy). Only lost, the window an open just found gone, is then
-// made anew. A stuck extension's error still fails the open at once. Only
-// an agent's own open may start a browser the user quit (options). Safari
-// opens none (the head of this file).
+// A timed-out tab list does not prove a window closed. Only a known loss
+// permits replacement; only a caller's own open can start the browser.
 export async function spaceWindow(group?: string, lost?: Space, isolated = false, options: RequestOptions = {}): Promise<Space> {
   if (!WEBKIT) throw new HarnessError("blocked", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari and without BROWSER_HARNESS_MODE=safari; --browser safari --tab front still reads his own front tab" });
   const owner = currentOwner();
