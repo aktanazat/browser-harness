@@ -4,6 +4,9 @@ import { failureOf } from "./failures.ts";
 import * as front from "./front.ts";
 import { recent } from "./journal.ts";
 
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/bridge.safari.ts");
+
 // An extension socket that answers every request with value, or never. Its
 // ticks are counted apart from what it is asked.
 function extension(bridge: Bridge, value?: string) {

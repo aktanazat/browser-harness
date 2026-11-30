@@ -13,6 +13,9 @@ import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
 import { met, walled } from "./reads.ts";
 
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/handoff.safari.ts");
+
 // handoff gives the user the tab for a step only they can take. The daemon's
 // half raises the tab with a notice, looks at the page once a second, and
 // gives back what the user had in front; the caller's half alerts their

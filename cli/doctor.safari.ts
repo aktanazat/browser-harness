@@ -1,5 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { MODE } from "../daemon/front.ts";
 import { doctor, type Check, type Probes } from "./doctor.ts";
+
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./cli/doctor.safari.ts");
 
 // A Mac where every part works: Safari up with the extension connected, the
 // login vault open, and Apple's own lane left off.

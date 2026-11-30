@@ -16,6 +16,9 @@ import * as spaces from "./spaces.ts";
 import { rowsOf } from "./tabs-view.ts";
 import { callTool } from "./tools.ts";
 
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/input.safari.ts");
+
 // real_input clicks a tab that is not in front by pressing the element
 // through Safari's accessibility tree, and sets a field's text there, and
 // nothing comes forward. Where that cannot serve, the tab comes to the

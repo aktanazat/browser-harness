@@ -4,6 +4,9 @@ import { connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
 import { callTool } from "./tools.ts";
 
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/activate.safari.ts");
+
 // activate in Safari, which holds only the user's own tabs, brings his tab
 // and Safari to the front, and moves no window. Safari and the helper are
 // fakes.
