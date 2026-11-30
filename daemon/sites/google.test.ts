@@ -1,4 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Invoke } from "../call.ts";
 import { gmail, type GmailThreadSummary } from "./google.ts";
 import { SiteKit } from "./kit.ts";
@@ -122,6 +125,118 @@ test("a reply's draft names the account it goes out from and the address Gmail's
   };
   const draft = await gmail(new SiteKit(send)).reply(1, ID, { body: "yes" });
   expect(draft).toMatchObject({ status: "draft", from: "work@example.com", to: "team@example.com", text: "yes" });
+});
+
+test("Gmail confirms the approved sender on the compose tab before uploading or sending", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gmail-sender-"));
+  try {
+    const file = join(dir, "fixture.txt");
+    await Bun.write(file, "Synthetic attachment");
+    const writes: string[] = [];
+    let active: string | undefined = "alternate@example.test";
+    let switchOnUpload = false;
+    let page = "https://mail.google.com/mail/u/0/?view=cm&fs=1";
+    let from = "approved@example.test";
+    let listed = 0;
+    const send: Invoke = async (tool, args) => {
+      if (tool === "open") return { id: String(args.url).startsWith("https://ogs.google.com") ? 1 : 2 };
+      if (tool === "fetch") {
+        listed++;
+        return { status: 200, url: String(args.url), text: "<div>approved@example.test</div>" };
+      }
+      if (tool === "eval") {
+        if (Number(args.tab) === 1) return { result: "https://ogs.google.com/u/0/widget/account?hl=en" };
+        const globals = args.page === true ? Array.from({ length: 11 }, (_, i) => i === 10 ? active : undefined) : undefined;
+        const read = new Function("window", "location", "document", `return ${String(args.expression)}`);
+        return { result: read({ GLOBALS: globals }, new URL(page), { querySelectorAll: (sel: string) => sel.includes('name="from"') ? [{ value: from }] : [] }) };
+      }
+      if (tool === "wait") return { found: true };
+      if (tool === "upload") {
+        writes.push("upload");
+        if (switchOnUpload) page = "https://mail.google.com/mail/u/1/?view=cm&fs=1";
+        return { files: ["fixture.txt"] };
+      }
+      if (tool === "click") {
+        writes.push("send");
+        return { ok: true };
+      }
+      throw new Error(`unexpected fixture tool ${tool}`);
+    };
+    const kit = new SiteKit(send);
+    const mail = gmail(kit);
+    const opts = { to: "recipient@example.test", subject: "Synthetic message", files: [file] };
+    const wrong = await mail.send(opts);
+    expect(wrong).toMatchObject({ status: "draft", from: "approved@example.test" });
+    kit.run++;
+    await expect(mail.send({ ...opts, approved: wrong.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+    expect(writes).toEqual([]);
+    active = undefined;
+    kit.run++;
+    await expect(mail.send({ ...opts, approved: wrong.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+    expect(listed).toBeGreaterThan(1);
+    active = "approved@example.test";
+    from = "alias@example.test";
+    kit.run++;
+    await expect(mail.send({ ...opts, approved: wrong.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+    from = "approved@example.test";
+    page = "https://mail.google.com/mail/u/1/?view=cm&fs=1";
+    kit.run++;
+    await expect(mail.send({ ...opts, approved: wrong.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+    expect(writes).toEqual([]);
+    page = "https://mail.google.com/mail/u/0/?view=cm&fs=1";
+    switchOnUpload = true;
+    kit.run++;
+    await expect(mail.send({ ...opts, approved: wrong.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+    expect(writes.splice(0)).toEqual(["upload"]);
+    switchOnUpload = false;
+    page = "https://mail.google.com/mail/u/0/?view=cm&fs=1";
+    const correct = await mail.send(opts);
+    kit.run++;
+    expect(await mail.send({ ...opts, approved: correct.draftId })).toMatchObject({ result: { sent: true, tab: 2 } });
+    expect(writes).toEqual(["upload", "send"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Gmail checks the reply editor's From address before typing or sending", async () => {
+  const mailUrl = "https://mail.google.com/mail/u/0/";
+  const widget = "https://ogs.google.com/u/0/widget/account?hl=en";
+  const writes: string[] = [];
+  let from = "alias@example.test";
+  let tabCount = 0;
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: String(args.url) === widget ? 1 : ++tabCount + 1 };
+    if (tool === "tabs") return { tabs: [{ id: 2, url: `${mailUrl}#inbox`, title: "Inbox - Gmail" }] };
+    if (tool === "fetch") return { status: 200, url: widget, text: "<div>approved@example.test</div>" };
+    if (tool === "wait") return { found: true };
+    if (tool === "type") { writes.push("body"); return { ok: true }; }
+    if (tool === "click") {
+      if (args.ref !== ".ams") writes.push("send");
+      return { ok: true };
+    }
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    if (Number(args.tab) === 1) return { result: widget };
+    if (Number(args.tab) === 2) return { result: { status: 200, url: `${mailUrl}?view=pt&th=${ID}`, subject: "Lunch", messages: [
+      { from: "Pat <pat@example.test>", date: "Sat, Sep 26, 2026 at 12:51 AM", lines: ["To: approved@example.test"], body: "<p>Lunch?</p>", attachments: [] },
+    ] } };
+    if (String(args.expression).startsWith("location.hash = ")) return { result: true };
+    const read = new Function("window", "location", "document", `return ${String(args.expression)}`);
+    return { result: read({}, new URL(`${mailUrl}#all/${ID}`), { querySelectorAll: (sel: string) => sel.includes("#gb") ?
+      [{ getAttribute: () => "Google Account: Approved (approved@example.test)" }] : [{ value: from }] }) };
+  };
+  const kit = new SiteKit(send);
+  const mail = gmail(kit);
+  const opts = { body: "yes" };
+  const draft = await mail.reply(0, ID, opts);
+  kit.run++;
+  await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
+  expect(writes).toEqual([]);
+  from = "approved@example.test";
+  const approved = await mail.reply(0, ID, opts);
+  kit.run++;
+  expect(await mail.reply(0, ID, { ...opts, approved: approved.draftId })).toMatchObject({ result: { sent: true } });
+  expect(writes).toEqual(["body", "send"]);
 });
 
 afterEach(() => {

@@ -23,6 +23,12 @@ Do Gmail work in one named session, `browser repl --session <name>`: its variabl
 
 Approval is per draft: show the owner the draft the call returned, word for word, and only after he says yes to it call again, in a later call, with the same arguments and `approved: "<draftId>"`. A reply's draft names its `from` account and `to`, the address Gmail's Reply goes to. A changed text, recipient or file, a reused id, or `approved: true` sends nothing.
 
+Gmail must confirm both the signed-in account and the compose or reply
+editor’s From address before files are attached or a message is sent. If
+the address cannot be confirmed or Gmail selected a different address,
+the harness stops. Check the account and From address in Gmail before
+approving again.
+
 ```js
 const [{ index }] = await googleAccounts.list();
 const { results } = await gmail.search(index, "has:attachment newer_than:7d", { limit: 5 });
