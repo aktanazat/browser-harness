@@ -1,9 +1,9 @@
 Details: `browser guide <tool>`, `browser guide reference` (sections), `browser guide repl` (script API), `browser guide <site> [--query words]`, `browser <command> --help`.
 
 ## First call
+- Use one `browser run` when you know the steps, including form fills: `browser run open URL --bg then type 'First name' Mina then type 'Last name' Chen then select Program Design then click Next then wait --text 'Review your details' --snapshot`. The steps use the opened tab. On a tab you already opened, start with `browser run --tab N`. Use labels or selectors, not guessed refs. Stop before approval, sign-in, or a step you need to inspect.
 - Read known addresses with one `browser map URL1 URL2` (1–20 pages). Narrow with `--query 'words'`. Add `--wait '{"selector":".results"}'` for late content. Never loop over `goto`, `map`, or `eval` in a shell.
 - Read a listing and its linked pages: `browser map URL --follow '{"match":"a.item"}'`. If the selector is known, do not read the listing separately.
-- Known field, button, and result? Start with one `browser run '[{"tool":"open","args":{"url":"URL","background":true}},{"tool":"type","args":{"ref":"Field label","text":"Value"}},{"tool":"click","args":{"ref":"Button label"}},{"tool":"wait","args":{"text":"Result ready","snapshot":true}}]'`. Steps use the opened tab. Use labels or selectors, not guessed refs. For values with quotes, use `browser run --steps-file PATH`. Stop at approval or sign-in.
 - Need refs first? `browser open URL --bg --snapshot`, then `browser click REF --tab N --snapshot` (bare ref number). `goto`, `type`, `press`, `select`, and `wait` take `--snapshot` too (`snapshot: true` in tool calls).
 - Use `repl` for loops and site APIs. Look for saved readers in site guides and notes before writing your own.
 

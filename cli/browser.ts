@@ -209,9 +209,11 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              guarded native drag; no implicit scroll
   browser real_input --do paste --text text [--html html] [--tsv text] --tab N
                                              formatted paste; restores an unchanged clipboard
+  browser run open <url> --bg then type <ref> "<text>" then click <ref> then wait --text "<result>" --snapshot
+                                             use ordinary arguments and flags; run flags (e.g. --tab N) go first
+                                             steps: open, goto, snapshot, extract, info, type, select, click, press, wait, close, keep
   browser run --steps '<json>' | --steps-file <path> | --steps -
-                                             several tools in one call; steps from a
-                                             file, or stdin for -, need no shell quoting
+                                             JSON steps from a word, file, or stdin
 
   browser repl [--session name] [code]       Playwright-style JavaScript with site globals
                                              (code from stdin when omitted, or --file path); without
@@ -305,24 +307,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   not in the daemon. A command's parameters also work as flags (click
   --ref 3 is click 3), and browser help <command> lists them.
 `;
-
-const json = process.argv.includes("--json");
-
-// --owner <key> names the lease this command's calls work for, as
-// BROWSER_OWNER does (lease.ts).
-const ownerFlag = flag("owner", process.argv);
-if (ownerFlag !== undefined) process.env.BROWSER_OWNER = ownerFlag;
-
-// -q, or --quiet, on any command: nothing printed when it works, and one
-// line on stderr when it misses or fails. From 10-01 to 10-04 a 99point
-// agent sent 450 of its 933 browser commands to /dev/null, and the misses
-// went with them: a type whose text never landed, a wait that found
-// nothing (S99PartA). say writes that line, and show what a flag asks to
-// print alone (eval --raw, open --id), quiet or not.
-const quiet = process.argv.includes("-q") || hasFlag("quiet", process.argv);
-const say = console.error.bind(console);
-const show = console.log.bind(console);
-if (quiet) console.log = console.error = () => {};
 
 function print(value: unknown) {
   console.log(json ? JSON.stringify(value) : formatResult(value));
@@ -550,6 +534,10 @@ const toolsOf = (tool: string): Record<string, Tool> => (Object.hasOwn(TOOLS, to
 // parameters (open --bg, snapshot --max).
 const COMMON_FLAGS = ["json", "host", "help", "tab", "save", "snapshot", "quiet", "owner"];
 const COMMAND_FLAGS: Record<string, string[]> = { tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], eval: ["file", "timeout", "raw"], wait: ["timeout"], window: ["size"], run: ["steps-file"] };
+const CHAIN_WORDS: Readonly<Record<string, number>> = {
+  open: 1, goto: 1, snapshot: 0, extract: 1, info: 0, type: 2,
+  select: 2, click: 1, press: 1, wait: 1, close: 1, keep: 1,
+};
 // A parameter a command takes under another flag: tabs's host is --site,
 // since --host names another Mac. Its help said --host (10-04, 01a10737).
 // shot's fullPage is --full, as its usage says: its help listed --fullPage
@@ -831,7 +819,7 @@ async function daemonJson<T>(path: string, init?: RequestInit): Promise<T> {
 const EXTENSION_EVENTS: Record<string, true> = { start: true, stop: true, connect: true, disconnect: true, restarted: true, timeout: true, slow: true, stuck: true, unstuck: true, reload: true };
 
 async function main() {
-  const [cmd, ...rest] = process.argv.slice(2).filter((a) => a !== "-q");
+  const [cmd, ...rest] = commandLine.filter((a) => a !== "-q");
   if (!cmd || cmd === "--help" || cmd === "-h") { console.log(USAGE); process.exit(cmd ? 0 : 1); }
   // help <command> prints that command alone, as <command> --help does,
   // where it printed all of USAGE.
@@ -956,7 +944,7 @@ async function main() {
   }
 
   // Everything below talks to a daemon: this Mac's, or --host's.
-  const host = await connectHost(flag("host", rest));
+  const host = await connectHost(flag("host", rest, chain === undefined ? undefined : "run"));
 
   if (cmd === "owner") {
     const key = ownerKey();
@@ -1076,10 +1064,60 @@ async function main() {
     answer(await invoke(...call, true));
     return;
   }
+  if (chain !== undefined && rest.some((word, i) => /^(?:--steps(?:-file)?|-j)(?:=|$)/.test(word) && !isFlagValue(i, rest, "run"))) {
+    fail("give either commands separated by then or JSON steps, not both", 2);
+  }
+  const { tool, args } = await toolArgs(cmd, rest);
+  if (chain !== undefined) args.steps = await runChain(chain);
+  const raw = cmd === "eval" && hasFlag("raw", rest);
+  if (raw && args.save !== undefined) fail("eval --raw prints the value, and --save writes it to a file: give one of them", 2);
 
+  // map --save or --out with a file's path: the answer map prints, in that
+  // file, each page cut as it prints. A folder keeps each page's whole read
+  // in a file of its own. A file's path is one with a text file's extension
+  // (as daemon/save.ts reads it), not a folder that is there or written
+  // with a closing slash: ./v1.2 and ./example.com/ are folders (review,
+  // 11-29).
+  const given = tool === "map" ? flag("out", rest, "map") ?? flag("save", rest, "map") : undefined;
+  const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
+  if (mapFile !== undefined) delete args.save;
+  // The caller's environment goes with the call, for a type's secret "env".
+  const result = await invoke(tool, args, true, false, process.env);
+  if (raw) return printRaw(result);
+  if (cmd === "open" && hasFlag("id", rest)) return printId(result);
+  if (mapFile !== undefined) {
+    writeAnswer(mapFile, json ? JSON.stringify(result) : formatResult(result), cmd);
+    return exitOnMiss(result, true);
+  }
+  answer(result);
+}
+
+type ToolArgs = { tool: string; args: Record<string, unknown> };
+
+async function runChain(argv: string[]): Promise<ToolArgs[]> {
+  const steps: ToolArgs[] = [];
+  let start = 0;
+  for (let i = 0; i <= argv.length; i++) {
+    if (i !== argv.length && argv[i] !== "then") continue;
+    const cmd = argv[start];
+    if (start === i) fail("a command is needed on each side of then", 2);
+    if (!Object.hasOwn(CHAIN_WORDS, cmd)) fail(`${cmd} is not a chained command (see browser run --help); for other tools use JSON steps`, 2);
+    steps.push(await toolArgs(cmd, argv.slice(start + 1, i), true));
+    start = i + 1;
+  }
+  return steps;
+}
+
+async function toolArgs(cmd: string, rest: string[], chained = false): Promise<ToolArgs> {
   const named = toolName(cmd === "call" ? (rest.find((a, i) => !isFlag(a) && !isFlagValue(i, rest)) ?? "") : cmd);
   const jargs = jsonArgs(cmd, rest, named);
   const positional = rest.filter((a, i) => !isFlag(a) && !isFlagValue(i, rest, named));
+  if (chained) {
+    const cliFlag = rest.find((word, i) => !isFlagValue(i, rest, named) &&
+      (/^(?:--(?:host|owner|json|id|help)|-h)(?:=|$)/.test(word) || (cmd !== "wait" && /^--quiet(?:=|$)/.test(word))));
+    if (cliFlag !== undefined) fail(`${cliFlag} does not belong inside a run step; see browser run --help`, 2);
+    if (positional.length > CHAIN_WORDS[cmd]) fail(`too many words for ${cmd} in run; quote multiword values and separate steps with then`, 2);
+  }
   // A command's words are words, not its call's JSON: on 09-30 an agent
   // wrote `browser dialog --tab front '{"do":"read"}'`, which sent the whole
   // object as do, and open, snapshot, and goto failed on theirs with errors
@@ -1134,6 +1172,9 @@ async function main() {
       const textFlag = flag("text", rest, named);
       if (words.length > 0 && (textFlag !== undefined || jargs?.text !== undefined)) {
         fail(`type takes text either as a positional argument or with ${textFlag !== undefined ? "--text" : "-j"}, not both (extra: ${words.join(" ")}); for a snapshot query use --snapshot=<words> or --snapshot '<json>'`, 2);
+      }
+      if (chained && words.length === 0 && textFlag === undefined && jargs?.text === undefined && flag("secret", rest, named) === undefined && jargs?.secret === undefined) {
+        fail('type in run needs text; use "" to clear the field or --text=then to enter the word then', 2);
       }
       if (ref !== undefined || positional[0] !== undefined) args.ref = ref ?? positional[0];
       if (words.length > 0) args.text = words.join(" ").replace(/^"|"$/g, "");
@@ -1343,27 +1384,7 @@ async function main() {
     if (args.expression === undefined || args.expression === "") args.expression = await readStdin();
     if (!String(args.expression).trim()) fail('usage: browser eval "<js>" --tab N [--page] | --expression js | --file path (or pipe the code in)', 2);
   }
-  const raw = cmd === "eval" && hasFlag("raw", rest);
-  if (raw && args.save !== undefined) fail("eval --raw prints the value, and --save writes it to a file: give one of them", 2);
-
-  // map --save or --out with a file's path: the answer map prints, in that
-  // file, each page cut as it prints. A folder keeps each page's whole read
-  // in a file of its own. A file's path is one with a text file's extension
-  // (as daemon/save.ts reads it), not a folder that is there or written
-  // with a closing slash: ./v1.2 and ./example.com/ are folders (review,
-  // 11-29).
-  const given = tool === "map" ? flag("out", rest, named) ?? flag("save", rest, named) : undefined;
-  const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
-  if (mapFile !== undefined) delete args.save;
-  // The caller's environment goes with the call, for a type's secret "env".
-  const result = await invoke(tool, args, true, false, process.env);
-  if (raw) return printRaw(result);
-  if (cmd === "open" && hasFlag("id", rest)) return printId(result);
-  if (mapFile !== undefined) {
-    writeAnswer(mapFile, json ? JSON.stringify(result) : formatResult(result), cmd);
-    return exitOnMiss(result, true);
-  }
-  answer(result);
+  return { tool, args };
 }
 
 // Flags that take no value; the word after them is positional, unless it is
@@ -1393,6 +1414,23 @@ function jsonObject(word: string | undefined): boolean {
     return false;
   }
 }
+
+const words = process.argv.slice(2);
+const first = words.findIndex((word) => word !== "-q");
+const runWords = words[first] === "run" ? words.slice(first + 1) : [];
+const firstStep = runWords.findIndex((word, i) => !isFlag(word) && !isFlagValue(i, runWords, "run"));
+const chainAt = firstStep >= 0 && !runWords[firstStep].trimStart().startsWith("[") ? first + 1 + firstStep : -1;
+const chain = chainAt < 0 ? undefined : words.slice(chainAt).filter((word) => word !== "-q");
+const commandLine = chainAt < 0 ? words : words.slice(0, chainAt);
+const json = commandLine.includes("--json");
+
+const ownerFlag = flag("owner", commandLine, chain === undefined ? undefined : "run");
+if (ownerFlag !== undefined) process.env.BROWSER_OWNER = ownerFlag;
+
+const quiet = words.includes("-q") || hasFlag("quiet", commandLine);
+const say = console.error.bind(console);
+const show = console.log.bind(console);
+if (quiet) console.log = console.error = () => {};
 
 main().then(
   // A tunnel to another Mac keeps the event loop alive; the command is done.
