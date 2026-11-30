@@ -69,13 +69,18 @@ function mac(tab: number, page: Page, agents = false): Mac {
         m.activated.push(args[0]);
         m.use(args[0]);
         const w = windows.get(shown)!;
-        if (args[1]) moveTo(w, args[1]);
+        if (args[1]) {
+          expect(args[2]).toBe(shown);
+          moveTo(w, args[1]);
+        }
         return answer({ value: { ok: true, windowId: shown, width: w.width, height: w.height } });
       }
       if (op === "windows.frame") {
-        const w = windows.get(tabs.find((t) => t.id === args[0])!.windowId)!;
+        const windowId = tabs.find((t) => t.id === args[0])!.windowId;
+        const w = windows.get(windowId)!;
         if (args[1]) moveTo(w, args[1]);
-        return answer({ value: { width: w.width, height: w.height, state: "normal" } });
+        const on = screenOf(w).frame;
+        return answer({ value: { windowId, left: w.x - on.x, top: w.y - on.y, width: w.width, height: w.height, state: "normal" } });
       }
       if (op === "probe") {
         const frames = page.check === "box" ? ["https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2"] : [];
@@ -726,8 +731,8 @@ test("a handoff shows an agent window on the main display, and puts it back on t
 
 // A window number names a window only in the Safari it was learned in: one
 // that started again since numbers its windows anew, and the agent window
-// is found by the size Safari gives it now.
-test("a handoff whose agent window's number is from a Safari since quit shows the window found by its size", async () => {
+// is found by its current frame.
+test("a handoff whose native window number belongs to an older Safari finds the current window by its frame", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(83, page, true);
   spyOn(spaces, "agentScreenWindow").mockImplementation(() => ({ window: 1, pid: SAFARI - 1 }));

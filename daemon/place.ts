@@ -265,14 +265,28 @@ export async function agentWindows(sizes: { width: number; height: number }[], k
 // pid: a Safari started again numbers its windows anew.
 export type ScreenWindow = { window: number; pid: number };
 
-// The Safari window known names, while Safari is still the process it was
-// learned in; else the one Safari window on screen of size, or undefined
-// when none or two have it. An agent window opens at a size no other
-// window has (background.js ownSize), so it is found so as it opens
-// (spaces.ts), and its number names it after any resize.
-export async function windowOfSize(size: { width: number; height: number }, known?: ScreenWindow): Promise<ScreenWindow | undefined> {
+// An agent window opens at a size no other window has (background.js ownSize).
+export async function windowOfSize(size: { width: number; height: number }): Promise<ScreenWindow | undefined> {
   const { windows, safari } = (await input(["windows"], FRAME_MS)) as { windows: Win[]; safari: number };
-  if (known && known.pid === safari) return known;
   const mine = windows.filter((w) => w.safari && Math.abs(w.width - size.width) < 1 && Math.abs(w.height - size.height) < 1);
   return mine.length === 1 && safari ? { window: mine[0].number, pid: safari } : undefined;
+}
+
+export async function windowOfTab(tab: number, windowId: number, known?: ScreenWindow): Promise<ScreenWindow | undefined> {
+  const frame = await bridge.request("windows.frame", [tab], FRAME_MS) as { windowId?: number; left?: number; top?: number; width?: number; height?: number; state?: string } | null;
+  if (frame?.windowId !== windowId || frame.state === "minimized") return undefined;
+  const { windows, screens, safari } = await input(["windows"], FRAME_MS) as { windows: Win[]; screens: Screen[]; safari: number };
+  if (!safari) return undefined;
+  if (known?.pid === safari && windows.some(w => w.safari && w.number === known.window)) return known;
+  const { left, top, width, height } = frame;
+  if (typeof left !== "number" || typeof top !== "number" || typeof width !== "number" || typeof height !== "number") return undefined;
+  let found: Win | undefined;
+  for (const w of windows) {
+    if (!w.safari || Math.abs(w.width - width) >= 1 || Math.abs(w.height - height) >= 1) continue;
+    const screen = holding(w, screens)?.frame;
+    if (!screen || Math.abs(w.x - screen.x - left) >= 1 || Math.abs(w.y - screen.y - top) >= 1) continue;
+    if (found) return undefined;
+    found = w;
+  }
+  return found && { window: found.number, pid: safari };
 }

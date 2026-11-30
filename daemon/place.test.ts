@@ -8,7 +8,7 @@ import { captureFixture, connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
 import { runAs } from "./owner.ts";
 import * as spaces from "./spaces.ts";
-import { captureTab, loadTabs } from "./tools.ts";
+import { captureTab, loadTabs, TOOLS } from "./tools.ts";
 
 // On 10-22 Safari opened every agent window at one place on the display
 // above, and the shots of every agent whose window others covered failed
@@ -96,6 +96,42 @@ const byId = (windows: Win[], id: number) => windows.find((w) => w.id === id)!;
 
 afterEach(() => {
   mock.restore();
+});
+
+test("activation locates an owned window by the confirmed frame despite a stale activation size", async () => {
+  const own = { x: 150, y: 160, width: 900, height: 700 };
+  const other = { ...own, x: 300 };
+  let aligned = true;
+  const inspected: string[][] = [];
+  connect({
+    send(data: string) {
+      const { id, op } = JSON.parse(data) as { id: string; op: string };
+      const answer = op === "tabs.activate"
+        ? { value: { windowId: 2, width: 910, height: 710 } }
+        : op === "windows.frame"
+          ? { value: { windowId: aligned ? 2 : 3, left: own.x, top: own.y, width: own.width, height: own.height, state: "normal" } }
+          : { error: `unexpected browser command ${op}` };
+      queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, ...answer })));
+    },
+    close() {},
+  });
+  spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, 7]]));
+  spyOn(spaces, "agentScreenWindow").mockReturnValue(undefined);
+  spyOn(front, "raiseSafari").mockResolvedValue(undefined);
+  spyOn(front, "input").mockImplementation(async (args) => {
+    if (args[0] === "windows") return { windows: [{ ...own, number: 200, safari: true }, { ...other, number: 300, safari: true }], screens: [MAIN], safari: 90 };
+    if (args[0] === "window") {
+      inspected.push(args);
+      return { window: own, screen: MAIN.frame, visible: MAIN.visible };
+    }
+    throw new Error(`unexpected native command ${args[0]}`);
+  });
+  const activate = () => runAs(7, () => TOOLS.activate.run({ tab: 21 }));
+  expect(await activate()).toMatchObject({ ok: true, window: own });
+  expect(inspected).toEqual([["window", "200", "90"]]);
+  aligned = false;
+  await expect(activate()).rejects.toMatchObject({ code: "unavailable", effect: "none" });
+  expect(inspected).toHaveLength(1);
 });
 
 test.each([0, 30])("a covered owned window returns to its original place after Safari shifts its screenshot position by %i points", async (offset) => {
