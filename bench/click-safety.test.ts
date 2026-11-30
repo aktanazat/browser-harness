@@ -251,6 +251,16 @@ const secretPaste: Row[] = [
 }));
 
 benchRows("safe clicks in WebKit", [
+  {
+    name: "a matching target on the wrong origin receives neither a click nor text",
+    page: targets,
+    steps: [
+      positionedLayout("", '<button id="action">Save</button><input id="input">'),
+      { op: "click", args: ["#action", { routeOrigin: "https://prior.example" }], answer: { error: expect.stringContaining("changed origin"), failure: unsent } },
+      { op: "type", args: ["#input", "fixture", { routeOrigin: "https://prior.example" }], answer: { error: expect.stringContaining("changed origin"), failure: unsent } },
+      evaluate("[document.body.dataset.clicks, document.getElementById('input').value]", ["0", ""]),
+    ],
+  },
   ...coveredClicks,
   ...unavailableClicks,
   ...positionedClicks,

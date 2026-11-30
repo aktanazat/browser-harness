@@ -3,27 +3,50 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
-import { rpc } from "./rpc.ts";
+import { HarnessError, failureOf } from "./failures.ts";
+import { InputRoutingUnsupported, onDaemon, rpc } from "./rpc.ts";
 
 // A stand-in daemon: answers /rpc calls in turn from answers, and /health ok.
 function daemon(answers: Response[], port = 0) {
   const calls: unknown[] = [];
+  const paths: string[] = [];
   const server = Bun.serve({
     port,
     async fetch(req) {
       if (new URL(req.url).pathname === "/health") return Response.json({ ok: true });
+      paths.push(new URL(req.url).pathname);
       calls.push(await req.json());
       return answers.shift() ?? Response.json({ ok: false, error: "no answer left" });
     },
   });
   process.env.BROWSER_HARNESS_HTTP = `http://127.0.0.1:${server.port}`;
-  return { server, calls };
+  return { server, calls, paths };
 }
 
 const servers: { stop(): void }[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.stop();
   delete process.env.BROWSER_HARNESS_HTTP;
+});
+
+test("routed input distinguishes old endpoints, safe referrals, and uncertain action failures", async () => {
+  const native = { tab: 21, site: "marked.example", origin: "https://sub.marked.example", effect: "none" };
+  const receipt = { native, ok: true, effect: "none" };
+  const { server, paths } = daemon([
+    new Response("not found", { status: 404 }),
+    Response.json({ ok: true, value: null, native }),
+    Response.json({ ok: false, native, failure: failureOf(new HarnessError("effect_unknown", "the action lost its reply")) }),
+    Response.json({ ok: true, value: receipt }),
+  ]);
+  servers.push(server);
+  await onDaemon(`http://127.0.0.1:${server.port}`, async () => {
+    const routed = () => rpc("click", { tab: 21, ref: "#save" }, true, true);
+    await expect(routed()).rejects.toBeInstanceOf(InputRoutingUnsupported);
+    await expect(routed()).rejects.toMatchObject(native);
+    await expect(routed()).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected" });
+    expect(await routed()).toEqual(receipt);
+  });
+  expect(paths).toEqual(Array(4).fill("/rpc/input"));
 });
 
 test("the kernel attributes terminal inventory to the exact loopback peer and server port", async () => {

@@ -25,7 +25,7 @@ type Point = { x: number; y: number };
 // Real input reaches tabs through the daemon's RPC port. It gives the user
 // back his own front tab, so it lists his tabs too (tabs-view.ts).
 const VIA_RPC: TabOps = { tabs: async () => rowsOf(await rpc("tabs", { all: true })), activate: (tab) => rpc("activate", { tab }) };
-const deliveryState = new AsyncLocalStorage<{ sent: boolean }>();
+const deliveryState = new AsyncLocalStorage<{ sent: boolean; routeOrigin?: string }>();
 
 // Refuses real input that would send a Slack message from Slack's own
 // page (slack-send.ts): a click on its send button, Return in its message
@@ -116,8 +116,11 @@ async function native(tab: number, args: string[], timeout = 10000, stdin?: stri
 }
 
 async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, completion?: () => Promise<boolean>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
-  const admitted = await rpc("action_admit", { tab }) as { ok?: boolean; tab?: number; permit?: string };
-  if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string") throw new HarnessError("unavailable", "native input was not admitted", { effect: "none", retryable: true });
+  const routeOrigin = deliveryState.getStore()?.routeOrigin;
+  const admitted = await rpc("action_admit", { tab, ...(routeOrigin === undefined ? {} : { routeOrigin }) }) as { ok?: boolean; tab?: number; permit?: string; originChecked?: boolean };
+  if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string" || (routeOrigin !== undefined && admitted.originChecked !== true)) {
+    throw new HarnessError("unavailable", "native input was not admitted", { effect: "none", retryable: true });
+  }
   const picture = args[0] !== "key" || args[1] !== "cmd+a";
   let result: unknown;
   if (preflight) {
@@ -651,6 +654,7 @@ export const INPUT_TOOLS: Record<string, Tool> = {
       html: { type: "string", description: "HTML paste representation; text is the plain fallback" },
       tsv: { type: "string", description: "tab-separated paste representation" },
       append: { type: "boolean", description: "keep the field's text" }, sender: CODE_SENDER, account: CODE_ACCOUNT,
+      routeOrigin: { type: "string", description: "origin bound to a native input referral" },
     },
     required: ["tab", "do"],
     run: async (a) => {
@@ -668,9 +672,11 @@ export const INPUT_TOOLS: Record<string, Tool> = {
       } else if (targetPoint || a.target !== undefined) throw new Error("target and targetX/targetY are only for drag");
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
-      const { tab, ...news } = (await rpc("resolve_tab", { tab: a.tab })) as { tab: number };
+      const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;
+      const { tab, originChecked, ...news } = (await rpc("resolve_tab", { tab: a.tab, ...(routeOrigin === undefined ? {} : { routeOrigin }) })) as { tab: number; originChecked?: boolean };
+      if (routeOrigin !== undefined && originChecked !== true) throw new HarnessError("stale_view", "the tab's origin could not be checked before native input", { effect: "none" });
       await slackSend(tab, a);
-      return deliveryState.run({ sent: false }, async () => {
+      return deliveryState.run({ sent: false, routeOrigin }, async () => {
         try {
           return { ...(await act(tab, a)), ...news };
         } catch (error) {

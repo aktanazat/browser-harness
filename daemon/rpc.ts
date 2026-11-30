@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ownerOf } from "./owner.ts";
-import { HarnessError, readFailure } from "./failures.ts";
+import { HarnessError, NativeInputRequired, readFailure } from "./failures.ts";
 import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
@@ -123,9 +123,9 @@ export type Missed = "refused" | "restarting";
 // first finishes its calls in flight, for up to a minute.
 const BACK_MS: Record<Missed, number> = { refused: 15000, restarting: 75000 };
 
-async function attempt(base: string, body: string, effectful: boolean): Promise<Response | Missed> {
+async function attempt(url: string, base: string, body: string, effectful: boolean): Promise<Response | Missed> {
   try {
-    const res = await fetch(`${base}/rpc`, { method: "POST", headers: { "content-type": "application/json" }, body });
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
     return res.status === 503 ? "restarting" : res;
   } catch (e) {
     if (connectionRefused(e)) return "refused";
@@ -200,11 +200,14 @@ async function syncCookies(): Promise<void> {
   await cookieSync;
 }
 
+export class InputRoutingUnsupported extends Error {}
+
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
-export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false): Promise<unknown> {
+export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false): Promise<unknown> {
   if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies();
   const base = daemonHttp();
+  const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();
   const lease = asked === undefined && ownsCalls === undefined ? await leaseOf() : undefined;
@@ -213,13 +216,13 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   const body = JSON.stringify({ tool, args, caller, ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
   const effectful = affectsPage(tool, args);
   const sent = Date.now();
-  let res = await attempt(base, body, effectful);
+  let res = await attempt(url, base, body, effectful);
   const missed = typeof res === "string" ? res : undefined;
   let waited = 0;
   if (missed !== undefined) {
     if (await daemonBack(base, missed)) {
       waited = Date.now() - sent;
-      res = await attempt(base, body, effectful);
+      res = await attempt(url, base, body, effectful);
     }
   }
   if (typeof res === "string") {
@@ -228,7 +231,16 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   }
   if (res === "refused") throw new HarnessError("unavailable", `browser daemon not reachable at ${base}; check it with: browser status (install it with: browser daemon install)`, { effect: "none", retryable: true, next: "check browser status and start the daemon if needed" });
   if (res === "restarting") throw new HarnessError("unavailable", `the browser daemon at ${base} is restarting and did not answer again within ${BACK_MS.restarting / 1000} s; check it with: browser status`, { effect: "none", retryable: true, next: "wait for the daemon to finish restarting" });
-  const out = (await res.json()) as { ok: boolean; value?: unknown; error?: string; failure?: unknown };
+  if (routeInput && res.status === 404 && await res.clone().text() === "not found") throw new InputRoutingUnsupported();
+  const out = (await res.json()) as { ok: boolean; value?: unknown; error?: string; failure?: unknown; native?: { tab?: unknown; site?: unknown; origin?: unknown; effect?: unknown } };
+  if (routeInput && out.ok && out.value === null && out.native?.effect === "none") {
+    const { tab, site, origin } = out.native;
+    if (typeof tab === "number" && Number.isSafeInteger(tab) && tab > 0 && typeof site === "string"
+      && typeof origin === "string" && URL.parse(origin)?.origin === origin) {
+      throw new NativeInputRequired(tab, site, origin);
+    }
+    throw new HarnessError("command_failed", "the daemon sent an invalid native input referral", { effect: "none" });
+  }
   if (!out.ok) {
     const failure = readFailure(out.failure);
     if (failure) throw new HarnessError(failure.code, failure.message, { retryable: failure.retryable, effect: failure.effect, next: failure.next });

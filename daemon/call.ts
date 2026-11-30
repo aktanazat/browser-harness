@@ -5,11 +5,13 @@
 
 import { CALLER_TOOLS } from "./caller.ts";
 import { beside, checkCall, checkStep, nameIn } from "./guard.ts";
-import { quietly, rpc, takesNews } from "./rpc.ts";
+import { InputRoutingUnsupported, quietly, rpc, takesNews } from "./rpc.ts";
 import { remoteCall } from "./host.ts";
 import { secretType, typeSecret, type EnvironmentFill } from "./secret.ts";
 import { TOOLS, pageRead, pageReadFailed, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
+import { NativeInputRequired } from "./failures.ts";
+
 // model: the call counts as the model's own, as invoke's does.
 export type Invoke = (tool: string, args: Record<string, unknown>, model?: boolean) => Promise<unknown>;
 
@@ -29,30 +31,24 @@ function callerSteps(tool: string, args: Record<string, unknown>): boolean {
   return nameIn(DAEMON_NAMES, tool) === "run" && Array.isArray(steps) && (args.real === true || steps.some((s: unknown) => !!s && typeof s === "object" && "tool" in s && typeof s.tool === "string" && runsHere(s.tool, "args" in s && s.args && typeof s.args === "object" ? (s.args as Record<string, unknown>) : {})));
 }
 
-// A model's click or type on a ref goes as real input (real_input), and
-// only so, on a site marked for it (learn {site, real: true}; notes.ts) or
-// in a run with real: true: on 09-30 EOIR's Submit and egov.uscis.gov's
-// Check Status ignored scripted clicks, and my.uscis.gov kept no scripted
-// text. Answers the real_input call it becomes and why, or undefined. The
-// harness's own calls (a site's helpers) go as written.
-type Routed = { args: Record<string, unknown>; page: PageRead | undefined; why: string };
+// Model clicks and typing on refs go through native input when the site is
+// marked for it or the run requests it. Internal site helpers go as written.
+type NativePlan = { args: Record<string, unknown>; page: PageRead | undefined };
+type Routed = NativePlan & { why: string };
 
-async function asReal(tool: string, args: Record<string, unknown>, real: boolean): Promise<Routed | undefined> {
+function nativePlan(tool: string, args: Record<string, unknown>): NativePlan | undefined {
   const name = nameIn(DAEMON_NAMES, tool);
   if (name !== "click" && name !== "type") return undefined;
   // real_input refuses a covered target as a scripted click does, and
   // closes nothing: dismiss is a scripted click's (content.js)
   const { snapshot, noWaitAfter: _, dismiss: __, ...a } = checkCall(TOOLS, tool, args, true).args;
   if (a.ref === undefined) return undefined;
-  const page = pageRead(snapshot);
-  const site = real ? undefined : await rpc("real_site", { tab: a.tab });
-  if (!real && typeof site !== "string") return undefined;
-  return { args: { ...a, do: name }, page, why: real ? "sent as real input: the run has real: true" : `sent as real input: ${String(site)} is marked for it (learn)` };
+  return { args: { ...a, do: name }, page: pageRead(snapshot) };
 }
 
 // model: the call is one a model wrote. The daemon checks the calls it
 // runs (guard.ts), and this process the ones that run here. real: the call
-// is a step of a run with real: true (asReal).
+// is a step of a run with real: true.
 export async function invoke(tool: string, args: Record<string, unknown>, model = false, real = false, approved?: EnvironmentFill): Promise<unknown> {
   const name = nameIn([...DAEMON_NAMES, ...CALLER_NAMES], tool) ?? tool;
   const normalized = model ? checkCall(STEP_TOOLS, tool, args, true).args : args;
@@ -70,10 +66,22 @@ async function invokeInner(tool: string, args: Record<string, unknown>, model: b
   // daemon path unless they explicitly contain a caller tool.
   if ((model && nameIn(DAEMON_NAMES, tool) === "run") || callerSteps(tool, args)) return runSteps(args.steps, (t, a) => invoke(t, a, model, args.real === true), (t, a) => checkStep(STEP_TOOLS, t, a), args.tab);
   const coded = secretType(tool, args);
-  // A type that fills in a code keeps its own way (secret.ts): nothing
-  // reaches the daemon before the code has come.
-  const routed = model && !coded ? await asReal(tool, args, real) : undefined;
-  if (!routed && !coded && nameIn(CALLER_NAMES, tool) === undefined) return rpc(tool, args, model);
+  const plan = model && !coded ? nativePlan(tool, args) : undefined;
+  let routed: Routed | undefined = plan && real ? { ...plan, why: "sent as real input: the run has real: true" } : undefined;
+  if (!routed && !coded && nameIn(CALLER_NAMES, tool) === undefined) {
+    if (!plan) return rpc(tool, args, model);
+    try {
+      return await rpc(String(plan.args.do), args, model, true);
+    } catch (error) {
+      if (error instanceof NativeInputRequired) {
+        routed = { ...plan, args: { ...plan.args, tab: error.tab, routeOrigin: error.origin }, why: `sent as real input: ${error.site} is marked for it (learn)` };
+      } else if (error instanceof InputRoutingUnsupported) {
+        const site = await rpc("real_site", { tab: plan.args.tab });
+        if (typeof site !== "string") return rpc(tool, args, model);
+        routed = { ...plan, why: `sent as real input: ${site} is marked for it (learn)` };
+      } else throw error;
+    }
+  }
   return withNews(args.tab, () => runHere(tool, args, model, coded, routed, approved));
 }
 

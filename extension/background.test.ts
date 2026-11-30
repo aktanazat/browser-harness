@@ -985,6 +985,19 @@ test("an action whose page navigates while it runs is not sent again", async () 
   expect(next.ran).toEqual([]);
 });
 
+test.each(["click", "type"])("routed %s does not run on the next origin", async (op) => {
+  const b = await start();
+  const tab = b.open("https://plain.example/");
+  const before = tab.doc;
+  const next = new Doc("https://marked.example/form");
+  b.navigate(tab, next);
+  const options = { routeOrigin: "https://plain.example" };
+  const answer = await b.ask(tab, op, op === "type" ? ["5", "fixture", options] : ["5", options]);
+  expect(answer.failure).toMatchObject({ code: "stale_view", effect: "none" });
+  expect(before.ran).not.toContain(op);
+  expect(next.ran).not.toContain(op);
+});
+
 test("an eval interrupted by navigation fails without running again", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");

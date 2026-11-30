@@ -33,7 +33,7 @@ import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { afterStep, checkpoint, refill } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
 import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
-import { answeredError, failedValue, failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
+import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, type Failure } from "./failures.ts";
 import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
 import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
 import { admitNativeAction, callNamesTab, finishNativeAction, missionCall, mustReadWhole, withGather } from "./mission.ts";
@@ -112,14 +112,34 @@ export function recentTabs(maxAgeMs: number, options: RequestOptions = {}): Prom
 // times. An extension from before the op (a deploy under way) still
 // answers the list.
 const lastUrls = new Map<number, { at: number; url: string | undefined; changes: number }>();
-export async function tabUrl(tab: number): Promise<string | undefined> {
+export async function tabUrl(tab: number, fresh = false): Promise<string | undefined> {
   const had = lastUrls.get(tab);
-  if (had && had.changes === tabChanges && Date.now() - had.at < 2000) return had.url;
+  if (!fresh && had && had.changes === tabChanges && Date.now() - had.at < 2000) return had.url;
   const changes = tabChanges;
-  const url = await bridge.request("tabs.url", [tab], 5000).then((u) => (typeof u === "string" ? u : undefined), async () => (await recentTabs(2000).catch((): TabInfo[] => [])).find((t) => t.id === tab)?.url);
+  const url = await bridge.request("tabs.url", [tab], 5000).then((u) => (typeof u === "string" ? u : undefined), async () => (await (fresh ? listTabs() : recentTabs(2000)).catch((): TabInfo[] => [])).find((t) => t.id === tab)?.url);
   if (lastUrls.size >= 64) lastUrls.delete(lastUrls.keys().next().value!);
   lastUrls.set(tab, { at: Date.now(), url, changes });
   return url;
+}
+
+const routedInput = new AsyncLocalStorage<{ origin?: string; tab?: number }>();
+
+export function routeModelInput<T>(call: () => Promise<T>): Promise<T> {
+  return routedInput.run({}, call);
+}
+
+function routedOrigin(tab: number): string | undefined {
+  const route = routedInput.getStore();
+  if (route?.tab !== undefined && route.tab !== tab) {
+    throw new HarnessError("stale_view", "the tab was replaced before input; read it again", { effect: "none" });
+  }
+  return route?.origin;
+}
+
+async function requireInputOrigin(asked: unknown, tab: number, origin: unknown): Promise<void> {
+  if (tab !== asked || URL.parse(await tabUrl(tab, true) ?? "")?.origin !== origin) {
+    throw new HarnessError("stale_view", "the tab or its origin changed before input; read it again", { effect: "none" });
+  }
 }
 
 async function tabDetails(tab: number): Promise<TabInfo | undefined> {
@@ -1135,6 +1155,7 @@ bridge.onTab = (e) => {
 // A Safari that started again restored its tabs under new ids (sighted).
 // Durable ownership records, not an owner's exit, identify those resources.
 bridge.onConnect = () => {
+  tabChanges++;
   if (harnessTabs.size || handOver.size) void sweep().catch(() => {});
   void sweepSpaces().catch(() => {});
 };
@@ -1695,15 +1716,16 @@ export async function click(opts: { tab?: number; ref?: number | string; x?: num
   const tab = await resolveTab(opts.tab);
   const ref = opts.ref;
   if (ref !== undefined) {
-    const sent = await checkpoint(tab, [ref]);
-    const result = await clickRef(tab, ref, { ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}), ...(opts.dismiss === true ? { dismiss: true } : {}) });
+    const routeOrigin = routedOrigin(tab);
+    const sent = await checkpoint(tab, routeOrigin === undefined ? [ref] : [ref, null, routeOrigin]);
+    const result = await clickRef(tab, ref, { ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}), ...(opts.dismiss === true ? { dismiss: true } : {}), ...(routeOrigin === undefined ? {} : { routeOrigin }) });
     return sent ? afterStep(tab, sent, result, opts.noWaitAfter !== true) : result;
   }
   if (opts.x !== undefined && opts.y !== undefined) return relay(tab, "clickAt", [num(opts.x, "x"), num(opts.y, "y")]);
   throw new HarnessError("invalid_argument", "click needs a target: a snapshot ref, the control's visible text, or a CSS selector (or x and y); an empty grep for a ref leaves none");
 }
 
-async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?: true; dismiss?: true }): Promise<unknown> {
+async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?: true; dismiss?: true; routeOrigin?: string }): Promise<unknown> {
   try {
     return await relay(tab, "click", Object.keys(opts).length ? [ref, opts] : [ref]);
   } catch (error) {
@@ -1726,7 +1748,8 @@ export async function type(opts: { tab?: number; ref: number | string; text: str
   const origin = opts.approvedOrigin === undefined ? undefined : fillOrigin(opts.approvedOrigin);
   if (opts.approvedOrigin !== undefined && (!origin || opts.secret !== true)) throw new HarnessError("invalid_argument", "the approved fill destination must be an HTTPS origin");
   if (opts.secret === true) keepSecret(tab, text);
-  const settings = { append: !!opts.append, secret: opts.secret === true, ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}) };
+  const routeOrigin = routedOrigin(tab);
+  const settings = { append: !!opts.append, secret: opts.secret === true, ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}), ...(routeOrigin === undefined ? {} : { routeOrigin }) };
   const answer = origin === undefined ? await relay(tab, "type", [opts.ref, text, settings])
     : await relay(tab, "typeApprovedSecret", [opts.ref, text, origin, settings]);
   if (!answer || typeof answer !== "object" || !("ok" in answer)) return answer;
@@ -3774,10 +3797,11 @@ export const TOOLS: Record<string, Tool> = {
   },
   action_admit: {
     desc: "Admit one trusted input immediately before dispatch.",
-    params: { tab: TAB },
+    params: { tab: TAB, routeOrigin: { type: "string", description: "require this referral origin before admitting input" } },
     required: ["tab"],
     hidden: true,
     run: async (a) => {
+      if (a.routeOrigin !== undefined) await requireInputOrigin(a.tab, await resolveTab(a.tab), a.routeOrigin);
       const permit = await admitNativeAction(a);
       const t = harnessTabs.get(followTab(permit.tab));
       if (t && (!t.acted || t.untouched)) {
@@ -3785,7 +3809,7 @@ export const TOOLS: Record<string, Tool> = {
         delete t.untouched;
         save();
       }
-      return permit;
+      return a.routeOrigin === undefined ? permit : { ...permit, originChecked: true };
     },
   },
   action_finish: {
@@ -4286,10 +4310,15 @@ export const TOOLS: Record<string, Tool> = {
   // replaced.
   resolve_tab: {
     desc: `The id a tab has now, for an id from before ${BROWSER_NAME} gave it a new one, or "front".`,
-    params: { tab: TAB },
+    params: { tab: TAB, routeOrigin: { type: "string", description: "require this referral origin without substituting tabs" } },
     required: ["tab"],
     hidden: true,
-    run: async (a) => ({ tab: await resolveTab(a.tab) }),
+    run: async (a) => {
+      const tab = await resolveTab(a.tab);
+      if (a.routeOrigin === undefined) return { tab };
+      await requireInputOrigin(a.tab, tab, a.routeOrigin);
+      return { tab, originChecked: true };
+    },
   },
   tab_host: {
     desc: "Host of a tab, or null if it is gone or has no host.",
@@ -4777,9 +4806,30 @@ async function invokeTool(name: string, args: Record<string, unknown>, model: bo
     const result = redacted(withPageState(call.tool, await guard(call, model, async () => {
       for (let tries = 0; ; tries++) {
         try {
-          const read = async (a: Record<string, unknown>) => scrapeOffer(call.tool, a, await ordered(call.tool, a, resolveTab, () => revived(call.tool, a)));
+          const read = async (a: Record<string, unknown>) => {
+            const route = routedInput.getStore();
+            if (route && a.ref !== undefined && (call.tool === "click" || call.tool === "type")) {
+              pageRead(a.snapshot);
+              route.origin = undefined;
+              route.tab = undefined;
+              const marked = realInputSites();
+              if (marked.size > 0) {
+                const tab = await resolveTab(a.tab);
+                const url = await tabUrl(tab);
+                if (url === undefined) throw new HarnessError("unavailable", "the tab did not report its current address; no input was sent", { effect: "none", retryable: true });
+                const origin = URL.parse(url)?.origin;
+                const site = realInputSite(url, marked);
+                if (site && origin) throw new NativeInputRequired(tab, site, origin);
+                route.origin = origin;
+                route.tab = tab;
+              }
+            }
+            return scrapeOffer(call.tool, a, await ordered(call.tool, a, resolveTab, () => revived(call.tool, a)));
+          };
           return await inLane(call.tool, call.args, resolveTab, () => missionCall(call.tool, call.args, (a) => news ? withTabNews(call.args.tab, () => read(a)) : read(a)));
         } catch (e) {
+          const pinned = routedInput.getStore()?.tab;
+          if (pinned !== undefined && e instanceof HarnessError && e.code === "stale_view") lastUrls.delete(pinned);
           const again = tries === 0 ? await lostReopened(e, call.tool, call.args) : undefined;
           if (again === undefined) throw e;
           back = again.note ?? back;

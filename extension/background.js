@@ -652,10 +652,20 @@ async function unlessSilent(tabId, frameId, until) {
 // the user's tab again. Its waits end by the action's time limit.
 async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
   const deadline = until ?? Date.now() + timeoutMs;
+  const routeOrigin = op === "click" ? args[1]?.routeOrigin : op === "type" ? args[2]?.routeOrigin : undefined;
+  const tabDetails = () => beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  let source;
+  if (typeof routeOrigin === "string") {
+    await waitReady(tabId, Math.min(15000, timeLeft(deadline)));
+    source = await tabDetails();
+    if (URL.parse(source.url ?? "")?.origin !== routeOrigin) {
+      return { error: "the tab changed origin before input; read it again", failure: { code: "stale_view", effect: "none" } };
+    }
+  }
   const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, op, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
-  const source = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  source ??= await tabDetails();
   if (op === "typeApprovedSecret" && (frameId !== 0 || URL.parse(source.url ?? "")?.origin !== args[2])) {
     return { error: "the approved fill origin does not match this tab; nothing was typed", failure: { code: "stale_view", effect: "none" } };
   }
@@ -1096,7 +1106,14 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     return { value: { ok: true } };
   }
   const deadline = Date.now() + timeoutMs;
-  const read = async (op, args, id = 0, kept = null) => toTab(tabId, op, args, timeLeft(deadline), id, kept, false, deadline);
+  const read = async (op, args, id = 0, kept = null) => {
+    const res = await toTab(tabId, op, args, timeLeft(deadline), id, kept, false, deadline);
+    if (op === "formDraft" && res?.value && typeof args[2] === "string") {
+      const current = await beforeDeadline(deadline, "draft origin", () => api.tabs.get(tabId));
+      if (URL.parse(current.url ?? "")?.origin !== args[2]) return { value: null };
+    }
+    return res;
+  };
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
   if (domOp === "typeApprovedSecret") return act(tabId, domOp, args, timeLeft(deadline), frameId, null, deadline);
   if (domOp === "tabIntent") {

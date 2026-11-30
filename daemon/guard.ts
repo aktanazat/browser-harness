@@ -21,7 +21,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { bridge } from "./bridge.ts";
-import { HarnessError } from "./failures.ts";
+import { HarnessError, NativeInputRequired } from "./failures.ts";
 import { acts } from "./lanes.ts";
 import { READS } from "./map.ts";
 import { currentOwner } from "./owner.ts";
@@ -355,6 +355,7 @@ async function watch({ tool, args }: Checked, owner: number, run: () => Promise<
   try {
     result = await run();
   } catch (e) {
+    if (e instanceof NativeInputRequired) throw e;
     const error = e instanceof Error ? e.message : String(e);
     if (repeat(seen.calls, key, `error ${error}`, now) >= REPEATS) throw new Error(`${called(tool, args)} and got the same error (${error}); trying again will not change it: try another way, or tell the user`);
     throw e;
