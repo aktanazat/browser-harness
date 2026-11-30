@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Mode } from "./front.ts";
+import type { Mode } from "./browser-modes.ts";
 
 export const BRIDGE_PAIR_FILE = "bridge-pairing";
 export const BRIDGE_PAIR_PATH = join(homedir(), ".local/share/browser-harness", BRIDGE_PAIR_FILE);

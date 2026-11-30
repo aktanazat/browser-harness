@@ -777,7 +777,7 @@ async function main() {
   if (cmd === "daemon") {
     const [sub, one] = rest;
     const { daemonInstall, daemonUninstall } = await import("./launchd.ts");
-    if (sub === "install" && (one === undefined || isMode(one))) console.log(await daemonInstall(one === undefined ? undefined : [one]));
+    if (sub === "install" && (one === undefined || isMode(one))) console.log(await daemonInstall(isMode(one) ? [one] : undefined));
     else if (sub === "uninstall" && one === undefined) console.log(await daemonUninstall());
     else fail(`usage: browser daemon install [${Object.keys(MODES).join("|")}] | uninstall`, 2);
     return;

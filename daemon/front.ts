@@ -53,7 +53,7 @@ export function readChoice(): Choice {
 const chosen = readChoice();
 const asked = process.env.BROWSER_HARNESS_MODE;
 if (asked !== undefined && !isMode(asked)) throw new Error(`BROWSER_HARNESS_MODE is ${JSON.stringify(asked)}; it takes ${Object.keys(MODES).join(" or ")}`);
-export const MODE: Mode = asked ?? (isMode(chosen.mode) ? chosen.mode : "webkit");
+export const MODE: Mode = isMode(asked) ? asked : isMode(chosen.mode) ? chosen.mode : "webkit";
 // The daemon's own ports: its mode's, unless a scratch daemon names others.
 // Read on each use: a test loads a module afresh under another port.
 export function wsPort(): number {
