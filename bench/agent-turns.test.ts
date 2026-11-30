@@ -45,7 +45,7 @@ test.each(["reported only", "admitted", "follow"] as const)("the benchmark score
     `);
     writeFileSync(model, `
       import { appendFileSync } from "node:fs";
-      const origin = new URL(process.env.BROWSER_BENCH_SLATE ?? process.env.BROWSER_BENCH_ORIGIN).origin;
+      const origin = new URL(process.env.BROWSER_BENCH_ORIGIN).origin;
       const mode = ${JSON.stringify(mode)};
       const urls = (mode === "follow" ? ["/vendors"] : ["/cedar", "/oak"]).map(path => origin + path);
       const values = text => [...text.matchAll(/(?:Price: \\$|Stock: )(\\d+)/g)].map(match => match[1]);

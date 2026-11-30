@@ -85,7 +85,7 @@
 
   const NAMED_ROLES = new Set([
     "button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox",
-    "radio", "slider", "heading", "img", "navigation", "main", "form", "dialog",
+    "radio", "radiogroup", "slider", "heading", "img", "navigation", "main", "form", "dialog",
     "article", "banner", "contentinfo", "complementary", "region", "tab",
     "tabpanel", "menu", "menubar", "menuitem", "tree", "treeitem", "grid",
     "table", "alert", "alertdialog", "status", "tooltip", "progressbar",
@@ -243,9 +243,11 @@
     return t;
   }
 
+  const MUI_QUESTION = ".MuiFormControl-root:not(.MuiTextField-root)";
+  const MUI_ERROR = ".MuiFormHelperText-root.Mui-error[role=alert]";
   const QUESTION = ".form_question, fieldset";
   const FORM_FIELD = "input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), select, textarea";
-  const FORM_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "spinbutton"]);
+  const FORM_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "radiogroup", "switch", "spinbutton"]);
 
   function shownFieldText(el, max) {
     if (!el || !inView(el) || faintText(el, getComputedStyle(el))) return "";
@@ -257,20 +259,32 @@
     return first && first.value === "" ? norm(first.label) : "";
   }
 
+  function muiLabel(group) {
+    return group?.querySelector(":scope > .MuiFormLabel-root:not(label[for])");
+  }
+
+  function datePart(el) {
+    const part = selectPart(el) || (el.tagName === "INPUT" && el.getAttribute("role") === "combobox" ? norm(el.placeholder) : "");
+    return /^(month|day|year)$/i.test(part) ? part : "";
+  }
+
   function questionName(el) {
     if (!/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || /^(radio|checkbox)$/.test(el.type) ||
         el.labels?.length || el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") ||
-        el.hasAttribute("placeholder") || el.hasAttribute("title") || !el.matches(FORM_FIELD)) return "";
-    const group = el.closest(QUESTION);
+        el.hasAttribute("title") || !el.matches(FORM_FIELD)) return "";
+    const group = el.closest(QUESTION) ?? el.closest(MUI_QUESTION);
     if (!group) return "";
-    const label = group.querySelector(group.matches(".form_question") ? ".form_label" : ":scope > legend");
-    if (!label || label.closest(QUESTION) !== group || label.querySelector(FORM_FIELD)) return "";
+    const mui = group.matches(MUI_QUESTION);
+    if (el.hasAttribute("placeholder") && !(mui && datePart(el))) return "";
+    const label = mui ? muiLabel(group) : group.querySelector(group.matches(".form_question") ? ".form_label" : ":scope > legend");
+    if (!label || label.closest(mui ? MUI_QUESTION : QUESTION) !== group || label.querySelector(FORM_FIELD)) return "";
     const fields = group.querySelectorAll(FORM_FIELD);
-    const part = fields.length === 1 ? "" : selectPart(el);
+    const partOf = mui ? datePart : selectPart;
+    const part = fields.length === 1 ? "" : partOf(el);
     if (fields.length !== 1) {
       if (!part) return "";
       for (const field of fields) {
-        if (field !== el && selectPart(field).toLowerCase() === part.toLowerCase()) return "";
+        if (field !== el && partOf(field).toLowerCase() === part.toLowerCase()) return "";
       }
     }
     const suffix = clip(part, NAME_MAX - 3);
@@ -295,6 +309,8 @@
     }
     const label = el.getAttribute("aria-label");
     if (label) return label.trim();
+    if (withQuestion && el.getAttribute("role") === "radiogroup")
+      return shownFieldText(muiLabel(el.closest(MUI_QUESTION)), NAME_MAX).replace(/\s*\*+$/, "") || null;
     if (el.tagName === "IMG") return (el.getAttribute("alt") || "").trim();
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") {
       // A button made of an input shows its value (or, with none, the
@@ -434,28 +450,36 @@
     const alone = question?.querySelectorAll(FORM_FIELD).length === 1;
     const slateRequired = question?.classList.contains("form_required") &&
       ((alone && !/^(radio|checkbox)$/.test(el.type)) || /^(month|day|year)$/i.test(selectPart(el)));
-    if (el.required || el.getAttribute("aria-required") === "true" || slateRequired) {
-      const empty = native && (el.required ? el.validity.valueMissing :
-        el.type === "checkbox" || el.type === "radio" ? !el.checked
-          : el.tagName === "SELECT" && el.multiple ? !el.selectedOptions.length : !el.value);
-      states.push(empty ? "required empty" : "required");
-    }
+    const radioGroup = role === "radiogroup";
+    const candidate = radioGroup || native && datePart(el) ? el.closest(MUI_QUESTION) : null;
+    const label = muiLabel(candidate);
+    const required = el.required || el.getAttribute("aria-required") === "true" || slateRequired || label?.classList.contains("Mui-required");
+    const empty = (required || label) && (radioGroup ? !el.querySelector("input[type=radio]:checked, [role=radio][aria-checked=true]")
+      : native && (el.required ? el.validity.valueMissing : el.type === "checkbox" || el.type === "radio" ? !el.checked
+        : el.tagName === "SELECT" && el.multiple ? !el.selectedOptions.length : !el.value));
+    if (required) states.push(empty ? "required empty" : "required");
     const marked = el.getAttribute("aria-invalid");
     const invalid = marked && marked !== "false";
-    const message = formError(el, invalid, alone ? question : null);
-    if (message !== null) {
-      states.push(message && !states.includes("filled") && !secretField(el) ? `invalid ${JSON.stringify(message)}` : "invalid");
+    const helper = formError(el, invalid, alone ? question : null, label && (radioGroup || empty) ? candidate : null);
+    const message = helper?.text ?? (el.matches(":user-invalid") ? clip(norm(el.validationMessage ?? ""), TEXT_MAX) : null);
+    if (message !== null || invalid) {
+      if (message && !states.includes("filled") && !secretField(el)) {
+        states.push(`invalid ${JSON.stringify(message)}`);
+        return helper?.element;
+      }
+      states.push("invalid");
     }
   }
 
-  function formError(el, invalid, question) {
+  function formError(el, invalid, question, mui) {
     if (invalid) {
       for (const attr of ["aria-errormessage", "aria-describedby"]) {
         const ids = el.getAttribute(attr)?.trim();
         if (!ids) continue;
         for (const id of ids.split(/\s+/)) {
-          const text = shownFieldText(el.getRootNode().getElementById(id), TEXT_MAX);
-          if (text) return text;
+          const element = el.getRootNode().getElementById(id);
+          const text = shownFieldText(element, TEXT_MAX);
+          if (text) return { text, element: element.matches(MUI_ERROR) ? element : undefined };
         }
       }
     }
@@ -463,11 +487,12 @@
       for (const error of question.querySelectorAll(".form_error")) {
         if (error.closest(".form_question") !== question) continue;
         const text = shownFieldText(error, TEXT_MAX);
-        if (text) return text;
+        if (text) return { text };
       }
     }
-    if (el.matches(":user-invalid")) return clip(norm(el.validationMessage ?? ""), TEXT_MAX);
-    return invalid ? "" : null;
+    const element = mui?.querySelector(`:scope > ${MUI_ERROR}`);
+    const text = shownFieldText(element, TEXT_MAX);
+    if (text) return { text, element };
   }
 
   // A field shown only as filled has its value cut from its name too:
@@ -1194,6 +1219,7 @@
     // stand-in taken as the words, answered "(0 nodes)" on full pages, and
     // each was read again as if the page had not drawn.
     let dropped = 0;
+    let attachedAlerts;
     const push = (depth, text, n, lead = "") => {
       // an embedded frame's line stays, whatever the query: the extension
       // puts the frame's own matching lines in its place
@@ -1203,6 +1229,7 @@
       if (ref && !query && !opts.everyAddress && hrefOf(n) && !gave.has(hrefOf(n))) gave.set(hrefOf(n), ref);
       const line = n ? `${lead}[${ref}] ${text}` : lead + text;
       lines.push(query ? line : "  ".repeat(depth) + line);
+      return true;
     };
     const hrefOf = (n) => (n.el && n.el.href) || null;
     const tag = (n) => (n.role === "heading" && /^H[1-6]$/.test(n.el.tagName) ? n.el.tagName.toLowerCase() : n.role);
@@ -1210,7 +1237,8 @@
     // stated name or title can run to a whole commit message: one line of it.
     const head = (n) => {
       const st = stateOf(n.el);
-      formState(n.el, n.role, st);
+      const alert = formState(n.el, n.role, st);
+      if (alert) n.errorAlert = alert;
       if (typeof n.choice === "string") st.push(`value="${n.choice}"`);
       const i = st.findIndex((s) => s.startsWith("url="));
       const url = i >= 0 ? st.splice(i, 1)[0].slice(4) : "";
@@ -1301,6 +1329,7 @@
           continue;
         }
         i++;
+        if (attachedAlerts?.has(c.el) && !c.actionable && !c.el.childElementCount && norm(c.el.textContent).length <= TEXT_MAX) continue;
         if (c.group) { render(c, depth + 1); continue; }
         if (!c.actionable && !c.name && (c.role === "form" || c.role === "region")) { render(c, depth); continue; }
         if (sameAsField(c) || (c.role === "label" && !c.name && !hittable(c.el))) { render(c, depth); continue; }
@@ -1319,7 +1348,7 @@
           if (texts.length === 0) continue;
           if (texts.length === 1) { push(depth, `${tag(c)}: ${texts[0]}`); continue; }
         }
-        push(depth, head(c), c.actionable ? c : null);
+        if (push(depth, head(c), c.actionable ? c : null) && c.errorAlert) (attachedAlerts ??= new Set()).add(c.errorAlert);
         render(c, depth + 1);
       }
     };
@@ -2329,17 +2358,25 @@
   // choice the list is left open, as a miss leaves it, and listed.
   const LIST_WAIT_MS = 3000;
   const comboLists = new WeakMap(); // box -> the list it showed for select
+  const comboOptions = (list) => list ? deepQueryAll("[role=option]", list).filter(shown).map((el) => {
+    const label = accessibleName(el);
+    return { el, label, value: label };
+  }) : [];
+
   async function comboOption(box, choice, opts) {
     const lists = () => deepQueryAll("[role=listbox]").filter(shown);
     const named = () => {
       const ids = ["aria-controls", "aria-owns"].flatMap((a) => (box.getAttribute(a) ?? "").split(/\s+/));
       return lists().find((l) => l.id && ids.includes(l.id));
     };
+    const filter = choice !== null && choice.trim();
+    const canFilter = () => filter && !box.value && box.type === "text" && box.matches("input.MuiAutocomplete-input[aria-autocomplete=list]") &&
+      !secretField(box) && !typingRefusal(box);
     let list;
     if (box.getAttribute("aria-expanded") === "true") {
       const kept = comboLists.get(box);
       list = named() ?? (kept && shown(kept) ? kept : undefined);
-    } else {
+    } else if (!canFilter()) {
       const before = new Set(lists());
       const listOf = () => named() ?? lists().find((l) => !before.has(l));
       // A list can open on pointerdown or mousedown and cover the old point
@@ -2348,23 +2385,46 @@
       const opened = clickElement(box, listOf);
       if (opened.error) return opened;
       list = listOf();
-      if (!list) await whenPage(() => (list = listOf()) !== undefined, LIST_WAIT_MS);
+      if (!list && !canFilter()) await whenPage(() => (list = listOf()) !== undefined, LIST_WAIT_MS);
     }
-    if (!list) return { error: "found no list of options for that combobox: if it lists options as you type, type into it and select again; else click the option in a fresh snapshot" };
-    comboLists.set(box, list);
-    const options = deepQueryAll("[role=option]", list).filter(shown).map((el) => {
-      const label = accessibleName(el);
-      return { el, label, value: label };
-    });
-    if (choice === null) return optionList(options);
-    const opt = optionNamed(options, choice);
+    if (list) comboLists.set(box, list);
+    let options = comboOptions(list);
+    if (choice === null && list) return optionList(options);
+    let opt = choice === null ? undefined : optionNamed(options, choice);
+    let filtered = false;
+    if (!opt && canFilter()) {
+      box.focus();
+      const point = clickPoint(box);
+      if (point.error) return refused(box, point);
+      if (!canFilter()) return { error: "that combobox changed before its options could be filtered; re-run snapshot" };
+      filtered = true;
+      setValue(box, filter, filter);
+      const find = () => {
+        if (typingRefusal(box) || box.value !== filter) return true;
+        options = comboOptions(named());
+        opt = optionNamed(options, choice);
+        return !!opt;
+      };
+      if (!find()) await whenPage(find, LIST_WAIT_MS);
+      if (!opt) return { error: "the combobox was filtered, but no matching option was selected; check the field before retrying" };
+    }
+    if (!list && !filtered) return { error: "found no list of options for that combobox: if it lists options as you type, type into it and select again; else click the option in a fresh snapshot" };
     if (!opt) return noOption(choice, options);
-    return afterward(() => withOutcome(() => {
+    const result = afterward(() => withOutcome(() => {
+      if (filtered && (typingRefusal(box) || box.value !== filter || !named()?.contains(opt.el)))
+        return { error: "the combobox changed after filtering; no option was clicked" };
       watchTarget(box);
       const selected = clickElement(opt.el);
       if (selected.error) return { error: selected.error };
       return { ok: true, value: opt.label };
     }), opts);
+    if (!filtered) return result;
+    const settled = await result;
+    if (settled.ok && (box.value !== opt.label || (box.getAttribute("aria-expanded") === "true" && opt.el.getAttribute("aria-selected") !== "true"))) {
+      const { value, ...unconfirmed } = settled;
+      return { ...unconfirmed, ok: false, error: "the page did not confirm the filtered option; check the field before retrying" };
+    }
+    return settled;
   }
 
   // select takes a <select>, a label of one, or a combobox, resolved before

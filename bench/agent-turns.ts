@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { USC_FORM, USC_PREVIEW, USC_VALIDATION, uscAssets } from "./fixtures/usc-form.ts";
 
 const root = resolve(import.meta.dir, "..");
 const [model, docs = resolve(root, "docs"), taskName, cliPath = resolve(root, "cli/browser.ts"), contentPath = resolve(root, "extension/content.js")] = process.argv.slice(2);
@@ -10,7 +11,9 @@ if (!model) throw new Error("usage: bun bench/agent-turns.ts <omp-model> [browse
 const card = (await Promise.all(["skill-head.md", "GUIDE.md"].map(file => Bun.file(resolve(docs, file)).text()))).join("");
 const cli = resolve(cliPath);
 assert(await Bun.file(cli).exists(), `missing browser CLI: ${cli}`);
-const content = !taskName || taskName === "slate" ? await Bun.file(resolve(contentPath)).text() : undefined;
+const usc = taskName === "usc" ? await uscAssets() : undefined;
+const formPath = usc ? USC_FORM : "/residency";
+const content = !taskName || taskName === "slate" || usc ? await Bun.file(resolve(contentPath)).text() : undefined;
 const contentHash = content === undefined ? undefined : createHash("sha256").update(content).digest("hex");
 
 const randomInt = (size: number) => crypto.getRandomValues(new Uint32Array(1))[0] % size;
@@ -57,7 +60,9 @@ const previewPath = "/preview/Mina/Chen/mina%40example.test/design";
 const previewCode = `RV-${crypto.randomUUID().slice(0, 8)}`;
 const slatePath = "/residency-preview?q_b17=5&q_b18=18&q_b19=2022&q_c17=&q_c18=&q_c19=&q_d21=Davis&q_d22=&q_d23=95616&q_d24=";
 const slateCode = `CA-${crypto.randomUUID().slice(0, 8)}`;
-const loaded = `/residency-content/${contentHash}`;
+const uscCode = `SC-${crypto.randomUUID().slice(0, 8)}`;
+const uscQuestions = "Legal Sex,Do you have any materials under a former legal name?,Date of Birth,Country,State/Province";
+const loaded = `${formPath}-content/${contentHash}`;
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -75,6 +80,8 @@ const server = Bun.serve({
     if (path === "/residency-preview") return path + url.search === slatePath && requested.has(loaded)
       ? new Response(`Review code: ${slateCode}`)
       : new Response("The required fields do not match or an optional field was filled.", { status: 400 });
+    const application = usc?.(address, `Review code: ${uscCode}`);
+    if (application) return application;
     const body = Object.hasOwn(pages, path) ? pages[path] : undefined;
     if (body === undefined) return new Response("Not found", { status: 404 });
     return new Response(`<!doctype html><title>Browser benchmark</title><link rel="icon" href="data:,">${body}`, {
@@ -89,17 +96,24 @@ const tasks = [
   { name: "interact", prompt: `In the demo at ${url("/search")}, enter Juniper in Filter items and click Show matches. When Matches ready appears, reply with only the stock code.`, answer: stockCode, paths: ["/search", "/matches/Juniper"], actions: ["type", "click"] },
   { name: "portal", prompt: `In the practice application at ${url("/application")}, set First name to Mina, Last name to Chen, Email address to mina@example.test, and choose Design under Program. Use browser form actions. Click Next to preview without submitting. When Review your details appears, reply with only the review code.`, answer: previewCode, paths: ["/application", previewPath], actions: ["type", "select", "click"] },
   { name: "slate", prompt: `Open ${url("/residency")} and take a snapshot. Enter only what the page requires, leaving optional answers blank. California residency started May 18, 2022. The previous lease started April 17, 2023. The applicant lives in Davis, Yolo County, postal code 95616. Click Continue for the practice preview, not a submission. Use browser form actions; inspect the form if its snapshot does not tell you what you need. When Residency preview appears, reply with only the review code.`, answer: slateCode, paths: ["/residency", loaded, slatePath], actions: ["type", "select", "click"] },
+  ...(usc ? [{
+    name: "usc",
+    prompt: `Open ${url(USC_FORM)} and use Save & Continue before filling anything. Read the validation and note the question labels in page order. Count the date as one question. Then complete this practice form: Female, no earlier name on any records, born May 18, 2004, and lives in California, United States. Try select by field name for each dropdown. If select cannot find an option, type the answer and pick it from the fresh list. Use Save & Continue for the local practice preview. Reply only with the review code, followed by | and the exact question labels that reported errors, separated by commas. Omit asterisks.`,
+    answer: `${uscCode}|${uscQuestions}`,
+    paths: [USC_FORM, loaded, USC_VALIDATION, USC_PREVIEW],
+    actions: ["select", "click"],
+  }] : []),
 ];
 
 const bin = mkdtempSync(join(tmpdir(), "bh-agent-turns-"));
 const trace = join(bin, "calls");
-const slatePlan = join(bin, "slate.json");
+const formPlan = join(bin, "form.json");
 const env = {
   ...process.env,
   BROWSER_BENCH_ORIGIN: server.url.origin,
   BROWSER_BENCH_TRACE: trace,
-  BROWSER_BENCH_SLATE: url("/residency"),
-  ...(content !== undefined ? { BROWSER_BENCH_SLATE_PLAN: slatePlan } : {}),
+  BROWSER_BENCH_FORM: url(formPath),
+  ...(content !== undefined ? { BROWSER_BENCH_FORM_PLAN: formPlan } : {}),
   BROWSER_BENCH_BUN: process.execPath,
   BROWSER_BENCH_CLI: cli,
   BROWSER_HARNESS_MODE: "safari",
@@ -112,7 +126,7 @@ try {
   if (content !== undefined) {
     // Swap only the content script in this one owned Safari fixture tab.
     const expression = `await (async () => {
-      if (location.href !== ${JSON.stringify(url("/residency"))} || window !== window.top || !window.__safariHarnessRun)
+      if (location.href !== ${JSON.stringify(url(formPath))} || window !== window.top || !window.__safariHarnessRun)
         throw new Error("not the benchmark tab in the extension's world");
       const install = new Function(${JSON.stringify(content)});
       const previous = window.__safariHarnessInjected;
@@ -122,8 +136,8 @@ try {
         throw new Error("benchmark content was not installed");
       if (!(await fetch(${JSON.stringify(url(loaded))})).ok) throw new Error("fixture did not record the swap");
     })()`;
-    writeFileSync(slatePlan, JSON.stringify([
-      { tool: "open", args: { url: url("/residency"), background: true, new: true } },
+    writeFileSync(formPlan, JSON.stringify([
+      { tool: "open", args: { url: url(formPath), background: true, new: true } },
       { tool: "eval", args: { expression } },
       { tool: "snapshot", args: {} },
     ]));
@@ -158,14 +172,16 @@ try {
     }
     const calls = (await Bun.file(trace).text()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { tool: string; urls: string[]; error?: string });
     const setupError = calls.find(call => call.tool === "setup_error");
-    if (setupError) throw new Error(`The residency fixture setup failed: ${setupError.error}`);
+    if (setupError) throw new Error(`The form fixture setup failed: ${setupError.error}`);
     const browserCalls = calls.length;
     const commands = calls.map(({ tool }) => tool);
     const read = new Set(calls.flatMap(({ urls }) => urls));
-    const oneSlateLoad = task.name !== "slate" || (requested.get("/residency") === 1 && requested.get(loaded) === 1);
+    const patchedForm = task.name === "slate" || task.name === "usc";
+    const oneLoad = !patchedForm || (requested.get(formPath) === 1 && requested.get(loaded) === 1);
+    const rightPreview = task.name !== "usc" || (requested.get(USC_VALIDATION) === 1 && requested.get(USC_PREVIEW) === 1);
     const correct = addresses.every((address) => read.has(address)) && task.actions.every((tool) => commands.includes(tool)) &&
-      oneSlateLoad && answer?.replace(/\s*,\s*/g, ",") === task.answer && task.paths.every(path => requested.has(path));
-    console.log(JSON.stringify({ task: task.name, cli, ...(task.name === "slate" ? { contentPath: resolve(contentPath), contentHash } : {}), correct, seconds: +((performance.now() - start) / 1000).toFixed(3), turns: replies.length, browserCalls, commands, input, output, total: input + output }));
+      oneLoad && rightPreview && answer?.replace(/\s*([,|])\s*/g, "$1") === task.answer && task.paths.every(path => requested.has(path));
+    console.log(JSON.stringify({ task: task.name, cli, ...(patchedForm ? { contentPath: resolve(contentPath), contentHash } : {}), correct, seconds: +((performance.now() - start) / 1000).toFixed(3), turns: replies.length, browserCalls, commands, input, output, total: input + output }));
     if (!correct || !(input > 0 && output > 0)) {
       process.exitCode = 1;
       console.error(JSON.stringify({ task: task.name, answer, calls, safariPaths: Object.fromEntries(requested) }));

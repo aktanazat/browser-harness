@@ -7,12 +7,17 @@ const INSPECT_FIELDS = `Array.from(document.querySelectorAll("input, select, tex
   ...(el.options ? { options: Array.from(el.options, option => ({ value: option.value, label: option.label })) } : {})
 }))`;
 
+const INSPECT_VALIDATION = `Array.from(document.querySelectorAll(".MuiFormHelperText-root.Mui-error[role=alert]"), el => {
+  const control = el.closest(".MuiFormControl-root");
+  return { question: control?.querySelector(".MuiFormLabel-root")?.textContent.trim(), error: el.textContent.trim() };
+})`;
+
 export default function fixtureBrowser(pi) {
   const { zod: z } = pi;
   const origin = new URL(process.env.BROWSER_BENCH_ORIGIN);
   const addresses = new Set(JSON.parse(process.env.BROWSER_BENCH_ADDRESSES));
   const forms = new Set(JSON.parse(process.env.BROWSER_BENCH_FORMS));
-  const slate = process.env.BROWSER_BENCH_SLATE;
+  const form = process.env.BROWSER_BENCH_FORM;
   const tabs = new Map();
   const record = (entry) => appendFileSync(process.env.BROWSER_BENCH_TRACE, JSON.stringify(entry) + "\n");
   const address = (value) => {
@@ -35,7 +40,7 @@ export default function fixtureBrowser(pi) {
     const { tool } = input;
     if (tool === "open") {
       const url = address(input.url);
-      const plan = url === slate && process.env.BROWSER_BENCH_SLATE_PLAN;
+      const plan = url === form && process.env.BROWSER_BENCH_FORM_PLAN;
       let value;
       if (plan) {
         try {
@@ -56,7 +61,7 @@ export default function fixtureBrowser(pi) {
     }
     if (tool === "map") {
       const urls = input.urls.map(address);
-      if (urls.includes(slate)) throw new Error("Open the residency form to set it up before reading it.");
+      if (urls.includes(form)) throw new Error("Open the form to set it up before reading it.");
       const follow = input.follow;
       if (follow && (follow.match !== "a.vendor" || urls.length !== 1 || new URL(urls[0]).pathname !== "/vendors")) throw new Error("Only the fixture’s vendor directory supports follow.");
       const value = await call("map", { urls, what: input.what ?? "extract", fresh: true, ...(follow && { follow: { match: "a.vendor" } }) }, signal);
@@ -72,7 +77,7 @@ export default function fixtureBrowser(pi) {
     if (tool === "snapshot") args = { tab, ...(input.query === undefined ? {} : { query: input.query }) };
     else if (tool === "extract") args = { tab, ...(input.selector === undefined ? {} : { selector: input.selector }) };
     else if (tool === "wait") args = { tab, text: input.text, snapshot: input.snapshot ?? false };
-    else if (tool === "inspect" && url === slate) args = { tab, expression: INSPECT_FIELDS, read: true };
+    else if (tool === "inspect" && url === form) args = { tab, expression: new URL(url).pathname === "/usc" ? INSPECT_VALIDATION : INSPECT_FIELDS, read: true };
     else if (forms.has(url) && (tool === "type" || tool === "select" || tool === "click")) {
       if (input.text?.includes("{{") || input.option?.includes("{{")) throw new Error("Use the literal fixture values, not secret substitutions.");
       args = { tab, ref: input.ref, ...(tool === "type" ? { text: input.text } : tool === "select" ? { option: input.option } : {}), snapshot: input.snapshot ?? false };
@@ -89,7 +94,7 @@ export default function fixtureBrowser(pi) {
     name: "fixture_browser",
     label: "Fixture browser",
     description: "Run browser actions in order on fixture pages. Use the tab returned by open or omit tab to use the latest open in this call. Use map to read pages, and refs or selectors for form actions.",
-    parameters: z.object({ steps: z.array(z.discriminatedUnion("tool", [
+    parameters: z.object({ steps: z.array(z.union([
       z.object({ tool: z.literal("open"), url: z.string(), snapshot }),
       z.object({ tool: z.literal("map"), urls: z.array(z.string()).min(1), what: z.enum(["extract", "snapshot"]).optional(), follow: z.object({ match: z.literal("a.vendor") }).optional() }),
       z.object({ tool: z.literal("snapshot"), tab, query: z.string().optional() }),
