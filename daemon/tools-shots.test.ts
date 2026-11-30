@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -109,6 +109,18 @@ test("shots of 2 addresses at 2 widths writes 4 PNGs into a folder it makes, eac
     { url: CART, width: 1440, shows: `${CART} at 1440` },
     { url: CART, width: 390, shows: `${CART} at 390` },
   ]);
+});
+
+test("batch screenshots do not save or label a capture when the window takes another width", async () => {
+  const out = freshOut();
+  stuckAt = 410;
+  try {
+    const result = await callTool("shots", { urls: [HOME], widths: [390], out });
+    expect(result).toMatchObject({ ok: false, files: [{ url: HOME, width: 390, error: expect.stringContaining("410") }] });
+    expect(readdirSync(out)).toEqual([]);
+  } finally {
+    stuckAt = undefined;
+  }
 });
 
 test("batch captures leave no owned tab open after saving their evidence", async () => {

@@ -419,6 +419,23 @@ test("a click answers with its effect, or with where it led and nothing more", a
   expect(led).not.toHaveProperty("receipt");
 });
 
+test("a click that ran keeps its action receipt if its follow-up snapshot fails", async () => {
+  let clicks = 0;
+  safari({
+    click: () => {
+      clicks++;
+      return { ok: true, receipt: { ...QUIET, added: 2 } };
+    },
+    snapshot: () => { throw new Error("the page stopped answering snapshots"); },
+  });
+  expect(await callTool("click", { tab: 7, ref: "Continue", snapshot: true })).toMatchObject({
+    ok: true,
+    effect: { added: 2 },
+    pageFailure: { effect: "none", message: expect.stringContaining("stopped answering snapshots") },
+  });
+  expect(clicks).toBe(1);
+});
+
 test("a wait on several texts asks the page for all it wants and says which it saw", async () => {
   const sent = safari({ wait: () => ({ found: true, which: "Declined" }) });
   const got = await callTool("wait", { tab: 7, any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true, ms: 1000 });

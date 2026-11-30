@@ -83,6 +83,7 @@ connect({
     else if (op === "relay" && args[1] === "extract") {
       const url = urls.get(Number(args[0])) ?? "";
       value = url.endsWith("/missing") ? { url, title: "Page not found | Robinhood", text: "Page not found\nThe page you're looking for doesn't exist." } : { url, title: "Page", text: "the page's words" };
+      if (url.endsWith("/truncated")) value = { url, title: "Listings", text: "Available listings from the page", total: 42000, truncated: true };
     }
     else if ((op === "relay" && args[1] === "eval") || op === "evalPage") {
       world = op === "evalPage" ? "page" : "content";
@@ -187,6 +188,26 @@ test("a model's plain map of a page of the kind a saved reader was written from 
     { reader: "cars", text: '[\n{"vin":"C3"}\n]' },
     { text: expect.stringContaining("the page's words") },
   ]);
+});
+
+test("saved reader text uses its own size and falls back to page text when it finds no rows", async () => {
+  const site = "reader-size.example.test";
+  const url = `https://${site}/truncated`;
+  await learn({ site, reader: "inventory", expression: "['One', 'Two']", source: url });
+  const opened = await runAs(process.pid, () => callTool("open", { url, background: true }));
+  if (!opened || typeof opened !== "object" || !("id" in opened)) throw new Error("fixture tab did not open");
+  const tab = opened.id;
+  const read = (maxBytes?: number) => runAs(process.pid, () => callTool("extract", { tab, maxBytes }, true));
+  const complete = await read();
+  expect(complete).toMatchObject({ reader: "inventory", text: '[\n"One",\n"Two"\n]' });
+  expect(complete).not.toHaveProperty("truncated");
+  expect(complete).not.toHaveProperty("total");
+
+  expect(await read(8)).toMatchObject({ reader: "inventory", truncated: true, total: 16 });
+  await learn({ site, reader: "inventory", expression: "[]", source: url });
+  const empty = await read();
+  expect(empty).toMatchObject({ text: "Available listings from the page", total: 42000, truncated: true });
+  expect(empty).not.toHaveProperty("reader");
 });
 
 // A reader returns an object on an error or sign-in page too, which would
