@@ -13,16 +13,17 @@ import type { Tool } from "./tools.ts";
 import { addressKey, loadsFile, readLoads, type Load } from "./loads.ts";
 import { redactUrl } from "./redact.ts";
 import { daemonHttp } from "./rpc.ts";
-import { LADYBIRD, LADYBIRD_PROFILE_PATH } from "./front.ts";
+import { DAEMONS, LADYBIRD, LADYBIRD_PROFILE_PATH } from "./front.ts";
 
 const HOME = homedir();
+const SAFARI_HISTORY_DB = join(HOME, "Library", "Safari", "History.db");
 // Ladybird Harness (ladybird/install-app.sh) keeps its history in its
 // profile's data: under LADYBIRD_PROFILE_PATH, the --profile-path the
 // browser and bridge run with, else in its default profile, "developer" in
 // a build of the fork.
 const HISTORY_DB = LADYBIRD
   ? (LADYBIRD_PROFILE_PATH ? join(LADYBIRD_PROFILE_PATH, "data", "History.db") : join(HOME, "Library", "Application Support", "Ladybird", "Profiles", "developer", "History.db"))
-  : join(HOME, "Library", "Safari", "History.db");
+  : SAFARI_HISTORY_DB;
 
 // visit_time is seconds since 2001-01-01 UTC.
 const APPLE_EPOCH_S = Date.UTC(2001, 0, 1) / 1000;
@@ -60,8 +61,7 @@ const SEARCH = `
 // of the redirect chain it started (a load has the address asked for and
 // the one the tab ended on, not the hops between), and every visit to the
 // daemon's own pages, one of which each agent window opens on.
-function agentVisits(visits: Visit[], loads: Load[]): number[] {
-  const own = `${new URL(daemonHttp()).origin}/`;
+function agentVisits(visits: Visit[], loads: Load[], own = `${new URL(daemonHttp()).origin}/`): number[] {
   const byUrl = new Map<string, Load[]>();
   for (const load of loads) {
     for (const url of load.urls) {
@@ -127,22 +127,28 @@ function readHistory<T>(path: string, read: (db: Database) => T): T {
   }
 }
 
-// The hosts the user visited himself, in all the history Safari keeps: an
-// agent's visit older than the loads the daemon keeps (loads.ts) counts as
-// his, so a site agents and he both used is always his.
-export function userHosts(files = { history: HISTORY_DB, loads: loadsFile(new URL(daemonHttp()).port) }): Set<string> {
+export type SafariStorageHosts = { agent: Map<string, number>; user: Set<string> };
+
+export function safariStorageHosts(files = { history: SAFARI_HISTORY_DB, loads: loadsFile(DAEMONS.safari.http) }): SafariStorageHosts {
   const loads = readLoads(files.loads, 0);
-  const urls = LADYBIRD
-    ? readHistory(files.history, (db) => ladybirdFound(db, 0, loads)).flatMap((r) => (r.last === null ? [] : [r.url]))
-    : readHistory(files.history, (db) => {
-      const visits = db.query(VISITS).all(-Infinity) as Visit[];
-      const agents = new Set(agentVisits(visits, loads));
-      return visits.flatMap((v) => (agents.has(v.id) ? [] : [v.url]));
-    });
-  return new Set(urls.flatMap((url) => {
-    const host = URL.parse(url)?.hostname;
-    return host ? [host.toLowerCase()] : [];
-  }));
+  const firstByAddress = new Map<string, number>();
+  for (const load of loads) {
+    for (const url of load.urls) firstByAddress.set(url, Math.min(firstByAddress.get(url) ?? Infinity, load.from));
+  }
+  return opened(files.history, (db) => {
+    const visits = db.query(VISITS).all(-Infinity) as Visit[];
+    const matched = new Set(agentVisits(visits, loads, `http://127.0.0.1:${DAEMONS.safari.http}/`));
+    const agent = new Map<string, number>();
+    const user = new Set<string>();
+    for (const v of visits) {
+      const host = URL.parse(v.url)?.hostname;
+      if (!host) continue;
+      const first = matched.has(v.id) ? firstByAddress.get(addressKey(v.url)) : undefined;
+      if (first === undefined) user.add(host);
+      else agent.set(host, Math.min(agent.get(host) ?? Infinity, first));
+    }
+    return { agent, user };
+  });
 }
 
 // files: Safari's history, and the loads the daemon noted (loads.ts); a
