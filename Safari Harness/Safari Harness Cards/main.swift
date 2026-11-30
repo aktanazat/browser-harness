@@ -11,12 +11,14 @@
 // so listing never asks. The Mac's login password does not substitute for
 // Touch ID.
 //   list                  {"cards": [{id, label, brand, last4, exp, name}]}
+//                         Includes "damaged": [{id}] when a label is unreadable.
 //   save                  the card as JSON on stdin, {number, exp, csc, and
 //                         optionally name, zip, label}: {"saved": card}. It
 //                         replaces a card saved under the same label.
 //   add [--label L]       a window where the user types a card at the Mac:
 //                         {"saved": card}, or {"cancelled": true}
-//   rm ID                 asks Touch ID, then {"removed": card}
+//   rm ID                 asks Touch ID, then {"removed": card} or
+//                         {"removed": {id, damaged: true}} for an unreadable label.
 //   serve                 reads {"read": ID, "site": HOST} lines and answers
 //                         each with {"card": {number, month, year, csc, name,
 //                         zip}} or {"error"}. The first read asks Touch ID, and
@@ -186,33 +188,45 @@ func keychainFailure(_ status: OSStatus, _ doing: String) -> Failure {
 
 struct Stored {
     let id: String
-    let label: Label
+    let label: Label?
 }
 
 // Every saved card by its label item. The context forbids a prompt, so a
 // list can never ask for Touch ID.
-func stored() throws -> [Stored] {
+func stored(id: String? = nil) throws -> [Stored] {
     let context = LAContext()
     context.interactionNotAllowed = true
     var out: CFTypeRef?
-    let status = SecItemCopyMatching(query(labelService, [kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true, kSecUseAuthenticationContext: context]), &out)
+    var fields: [CFString: Any] = [kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true, kSecUseAuthenticationContext: context]
+    if let id { fields[kSecAttrAccount] = id }
+    let status = SecItemCopyMatching(query(labelService, fields), &out)
     if status == errSecItemNotFound { return [] }
     guard status == errSecSuccess, let items = out as? [[String: Any]] else { throw keychainFailure(status, "list the cards") }
-    return try items.map { item in
-        let id = item[kSecAttrAccount as String] as? String ?? ""
-        guard let data = item[kSecAttrGeneric as String] as? Data, let label = try? JSONDecoder().decode(Label.self, from: data) else {
-            throw Failure("the saved card \(id) has no label this app can read; remove it with rm \(id)")
-        }
+    return items.compactMap { item -> Stored? in
+        guard let id = item[kSecAttrAccount as String] as? String, !id.isEmpty else { return nil }
+        let label = (item[kSecAttrGeneric as String] as? Data).flatMap { try? JSONDecoder().decode(Label.self, from: $0) }
         return Stored(id: id, label: label)
-    }.sorted { $0.label.label < $1.label.label }
+    }.sorted { ($0.label?.label ?? "") < ($1.label?.label ?? "") }
 }
 
-func described(_ card: Stored) -> [String: Any] {
-    ["id": card.id, "label": card.label.label, "brand": card.label.brand, "last4": card.label.last4, "exp": card.label.exp, "name": card.label.name]
+func described(_ id: String, _ label: Label) -> [String: Any] {
+    ["id": id, "label": label.label, "brand": label.brand, "last4": label.last4, "exp": label.exp, "name": label.name]
+}
+
+func listed() throws -> [String: Any] {
+    var cards: [[String: Any]] = []
+    var damaged: [[String: String]] = []
+    for card in try stored() {
+        if let label = card.label { cards.append(described(card.id, label)) }
+        else { damaged.append(["id": card.id]) }
+    }
+    var result: [String: Any] = ["cards": cards]
+    if !damaged.isEmpty { result["damaged"] = damaged }
+    return result
 }
 
 func find(_ id: String) throws -> Stored {
-    guard let card = try stored().first(where: { $0.id == id }) else { throw Failure("no saved card has id \(id)") }
+    guard let card = try stored(id: id).first(where: { $0.id == id }) else { throw Failure("no saved card has id \(id)") }
     return card
 }
 
@@ -225,7 +239,7 @@ func save(_ input: [String: Any]) throws -> [String: Any] {
     }
     let data = try JSONEncoder().encode(secret)
     let names = try JSONEncoder().encode(label)
-    let replaced = try stored().filter { $0.label.label == label.label }
+    let replaced = try stored().filter { $0.label?.label == label.label }
     let id = UUID().uuidString
     let status = SecItemAdd(query(service, [kSecAttrAccount: id, kSecAttrAccessControl: access, kSecValueData: data]), nil)
     guard status == errSecSuccess else { throw keychainFailure(status, "save the card") }
@@ -234,7 +248,7 @@ func save(_ input: [String: Any]) throws -> [String: Any] {
         _ = SecItemDelete(query(service, [kSecAttrAccount: id]))
         throw keychainFailure(named, "save the card")
     }
-    var saved = described(Stored(id: id, label: label))
+    var saved = described(id, label)
     let left = replaced.filter { forget($0.id, nil) != errSecSuccess }
     if !left.isEmpty { saved["note"] = "an older card saved as \(label.label) could not be removed; remove it with rm \(left.map(\.id).joined(separator: ", "))" }
     return saved
@@ -294,10 +308,12 @@ func secret(_ id: String, _ context: LAContext) throws -> [String: Any] {
 func remove(_ id: String) throws -> [String: Any] {
     let card = try find(id)
     let context = LAContext()
-    try authenticate(context, reason: "remove your card \(card.label.label) from Safari Harness")
+    let name = card.label.map { "your card \($0.label)" } ?? "the damaged card with ID \(card.id)"
+    try authenticate(context, reason: "remove \(name) from Safari Harness")
     let status = forget(id, context)
     guard status == errSecSuccess else { throw keychainFailure(status, "remove the card") }
-    return described(card)
+    if let label = card.label { return described(card.id, label) }
+    return ["id": card.id, "damaged": true]
 }
 
 // The site shown in the prompt: a host name and nothing else, so a caller
@@ -326,7 +342,9 @@ func serve() -> Never {
                 guard let request = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let id = request["read"] as? String else {
                     throw Failure("each line must be {\"read\": ID, \"site\": HOST}")
                 }
-                let card = try find(id)
+                guard let label = try find(id).label else {
+                    throw Failure("the saved card \(id) has no label this app can read; remove it with rm \(id)")
+                }
                 if let old = context, Date().timeIntervalSince(approvedAt) >= approvalSeconds {
                     old.invalidate()
                     context = nil
@@ -336,7 +354,7 @@ func serve() -> Never {
                     open = current
                 } else {
                     open = LAContext()
-                    try authenticate(open, reason: "fill your card \(card.label.label) on \(hostName(request["site"])), and approve card fills until your Mac locks")
+                    try authenticate(open, reason: "fill your card \(label.label) on \(hostName(request["site"])), and approve card fills until your Mac locks")
                     context = open
                     approvedAt = Date()
                 }
@@ -440,7 +458,7 @@ final class AddCard: NSObject, NSWindowDelegate {
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
 case "list":
-    answer { ["cards": try stored().map(described)] }
+    answer { try listed() }
 case "save":
     answer {
         guard let input = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: Any] else {
