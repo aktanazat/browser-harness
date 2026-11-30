@@ -9,6 +9,7 @@
 import { daemonHttp } from "../daemon/rpc.ts";
 import { cutFenced } from "../daemon/injection.ts";
 import type { MapAnswer } from "../daemon/map.ts";
+import { standaloneBrowserCommand } from "./shell.ts";
 
 export type Block = { type: string; text?: string };
 // What the run's end says of a wall: why it holds, and the next step.
@@ -365,8 +366,8 @@ function safariCall(toolName: string, input: Record<string, unknown>, text: stri
     }
     return { tool: input.path.slice("xd://mcp__browser_".length), input: args, text };
   }
-  const command = typeof input.command === "string" ? input.command : undefined;
-  const tool = command?.match(/(?:^|[\s;&|('"])browser\s+([a-z][a-z_-]*)/)?.[1];
+  const command = toolName === "bash" && typeof input.command === "string" ? input.command : undefined;
+  const tool = command === undefined ? undefined : standaloneBrowserCommand(command);
   return tool === undefined ? undefined : { tool: tool.replaceAll("-", "_"), input, text };
 }
 
