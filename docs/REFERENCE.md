@@ -1305,6 +1305,23 @@ CLI: `browser window --tab N --css-width 390 --height 844`.
 
 ## run
 
+Use ordinary CLI commands separated by `then` when you know the labels or selectors:
+
+```bash
+browser run open "$url" --bg \
+  then type 'First name' Mina \
+  then type 'Last name' Chen \
+  then select Program Design \
+  then click Next \
+  then wait --text 'Review your details' --snapshot
+```
+
+Put run-wide flags before the first command, for example
+`browser run --tab N type 'First name' Mina then snapshot`.
+`browser run --help` lists the supported commands. Quote multiword values.
+To pass the literal word `then`, attach it to its flag (`--text=then`,
+`--option=then`, or `--ref=then`).
+
 `run` checks every step's tool, parameter names, and required arguments
 before doing anything. A bad later step leaves all earlier steps untouched;
 `tab` can still come from an earlier step. Once running, the first error
@@ -1312,14 +1329,13 @@ skips the remaining steps except `close` and `keep`, so cleanup still runs. A st
 without `tab` uses the tab the run's latest `open` made, else the last tab a
 step named, else the run's own `tab` (`browser run --tab N`), unless the run
 closed it; a step naming a tab the run closed fails with `tab N was closed
-in step M`, and one naming a tab the run did not open gets a note. every
-tool but `repl` and `run` can be a step. put nested steps directly in the
-outer run. `real_input`, `handoff`, and the messages tools are included. from
-a shell, steps whose text holds quotes go in a file
-(`browser run --steps-file steps.json`) or on
-stdin (`--steps -`); a bare JSON array as the argument works too, and the
-file may hold the MCP shape, `{"steps": [...], "tab": N}`, as well. An MCP
-call passes an object, `{"steps": [...]}`: the client refuses a bare list.
+in step M`, and one naming a tab the run did not open gets a note.
+
+For other tools or reusable recipes, pass JSON as a bare array,
+`--steps '<json>'`, `--steps-file steps.json`, or stdin (`--steps -`).
+A file or stdin can also hold `{"steps": [...], "tab": N}`. MCP calls use
+the object, not a bare list. JSON steps can use any tool except `repl`
+and `run`; put nested steps directly in the outer run.
 
 MCP marks a run as failed when any step fails, while its error text still
 shows completed steps and the step that stopped it. The CLI exits nonzero for

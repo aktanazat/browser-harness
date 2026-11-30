@@ -13,6 +13,8 @@ const server = Bun.serve({
   async fetch(req) {
     const { tool, args }: { tool: string; args: Record<string, unknown> } = await req.json();
     calls.push({ tool, args });
+    if (tool === "open" && args.url === "https://example.test/chain") return Response.json({ ok: true, value: { id: 73 } });
+    if (tool === "real_site" && args.tab === 73) return Response.json({ ok: true, value: null });
     // type lists tabs first, to refuse a send from Slack's own page (input.ts).
     return Response.json({ ok: true, value: tool === "real_site" ? realSite : tool === "tabs" ? { tabs: [] } : "done" });
   },
@@ -128,6 +130,54 @@ test.each([
   writeFileSync(file, json);
   expect(await safari(["run", "--steps-file", file])).toEqual({ err: "", code: 0 });
   expect(calls.filter((c) => c.tool === "info")).toEqual([{ tool: "info", args: { tab: 7 } }]);
+});
+
+test("a chained form uses the opened tab and normal action flags", async () => {
+  calls.length = 0;
+  const result = await safari([
+    "run", "open", "https://example.test/chain", "--bg",
+    "then", "type", "Applicant name", "O'Neil",
+    "then", "select", "Program", "Product Design",
+    "then", "click", "Next",
+    "then", "wait", "--text", "Review ready", "--snapshot=Review",
+  ]);
+  expect(result).toEqual({ err: "", code: 0 });
+  expect(calls.filter(({ tool, args }) => tool !== "real_site" && !(tool === "wait" && args.look))).toEqual([
+    { tool: "open", args: { url: "https://example.test/chain", background: true } },
+    { tool: "type", args: { ref: "Applicant name", text: "O'Neil", append: false, tab: 73 } },
+    { tool: "select", args: { ref: "Program", option: "Product Design", tab: 73 } },
+    { tool: "click", args: { ref: "Next", tab: 73 } },
+    { tool: "wait", args: { text: "Review ready", snapshot: "Review", tab: 73, after: expect.any(String) } },
+  ]);
+});
+
+test("chained text can contain the separator and inherits the run's tab", async () => {
+  calls.length = 0;
+  expect(await safari(["run", "--tab", "73", "type", "Notes", "--text=then", "then", "info"])).toEqual({ err: "", code: 0 });
+  expect(calls.filter(({ tool }) => tool !== "real_site")).toEqual([
+    { tool: "type", args: { ref: "Notes", text: "then", append: false, tab: 73 } },
+    { tool: "info", args: { tab: 73 } },
+  ]);
+});
+
+test("a trailing -q quiets the whole run without skipping its steps", async () => {
+  calls.length = 0;
+  expect(await safariOut(["run", "--tab", "73", "info", "then", "snapshot", "-q"])).toEqual({ out: "", err: "", code: 0 });
+  expect(calls.map(({ tool }) => tool)).toEqual(["info", "snapshot"]);
+});
+
+test.each([
+  [["wait", "--ttext", "Done"], /wait takes no --ttext/, 2],
+  [["press"], /press needs key/, 1],
+  [["type", "Notes"], /type in run needs text/, 2],
+  [["info", "--owner", "not-this-owner"], /--owner does not belong inside a run step/, 2],
+  [[], /a command is needed on each side of then/, 2],
+] as const)("a bad chained step %j fails before the earlier open", async (step, message, code) => {
+  calls.length = 0;
+  const result = await safariOut(["run", "open", "https://example.test/chain", "--bg", "then", ...step]);
+  expect(result.code).toBe(code);
+  expect(`${result.out}\n${result.err}`).toMatch(message);
+  expect(calls).toEqual([]);
 });
 
 // On 10-29 `browser pdf --do read --url` failed "tab is required": the
