@@ -68,8 +68,11 @@ jobs and quits it.
 `browser mode webkit` saves it in
 `~/.local/share/browser-harness/browser.json` (`{"mode": "safari"}`) for
 every agent on the Mac; no daemon restarts and no agent's tabs move. A
-deploy keeps the saved choice. An agent that needs the other browser for
-one step passes `--browser` and never changes the default.
+deploy keeps the saved choice, except the one that first installs Harness
+Browser, which makes it the default before any daemon restarts; running
+MCP servers take it with the release's tools they load then. An agent that
+needs the other browser for one step passes `--browser` and never changes
+the default.
 
 ## Ports
 

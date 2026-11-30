@@ -687,6 +687,16 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
+# The deploy that first installs Harness Browser makes it agents' default,
+# whatever browser.json said before: agents' windows reached the user's
+# screens from Safari and Ladybird Harness (11-30). It is saved before any
+# daemon restarts, so the MCP servers that load this release's tools then
+# (daemon/fresh.ts) read it.
+if [ -n "$WEBKIT_BASE" ] && [ ! -f "$JOBS/$WEBKIT_BRIDGE.plist" ]; then
+  { jq -c '.mode = "webkit"' "$DATA/browser.json" 2>/dev/null || echo '{"mode":"webkit"}'; } >"$DATA/browser.json.new"
+  mv "$DATA/browser.json.new" "$DATA/browser.json"
+  echo "browser: agents use Harness Browser from now on"
+fi
 [ -z "$WEBKIT_BASE" ] || retire_ladybird
 record_transition "daemon startup"
 while read -r m label base log <&3; do
