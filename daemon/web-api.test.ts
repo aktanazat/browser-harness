@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiKey, apiRoute, htmlText, read } from "./web-api.ts";
+import { answer, apiKey, apiRoute, htmlText, read } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -67,6 +67,38 @@ test("a search of a kind the harness does not have, or of the owner's own accoun
   for (const type of ["gmail", "slack", "github", "x"]) {
     expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
   }
+});
+
+// A stand-in for the vault, the shell script given.
+const RUN_WITHOUT_KEY = '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n';
+async function withVault(script: string, run: () => Promise<unknown>): Promise<void> {
+  const bin = mkdtempSync(join(dir, "bin-"));
+  writeFileSync(join(bin, "mem-secret"), script);
+  chmodSync(join(bin, "mem-secret"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  delete process.env.SEARCH_ANSWERS_ANTHROPIC_API_KEY;
+  try {
+    await run();
+  } finally {
+    process.env.PATH = path;
+  }
+}
+const SOURCES = () => [{ title: "WAL", url: `${base}/article`, snippet: "write-ahead logging", site: "127.0.0.1" }];
+
+// The vault runs the call without a key it does not hold; the answer then
+// names the key to add instead of sending Anthropic an empty one.
+test("an answer without its key in the vault names the key to add", async () => {
+  await withVault(RUN_WITHOUT_KEY, async () => {
+    await expect(answer("what is WAL", SOURCES())).rejects.toThrow("answers need the key SEARCH_ANSWERS_ANTHROPIC_API_KEY in the vault: run mem-secret set SEARCH_ANSWERS_ANTHROPIC_API_KEY");
+  });
+});
+
+test("an answer Anthropic refused with a page instead of JSON says the status it answered", async () => {
+  const sent = JSON.stringify({ status: 502, body: "<html>Bad gateway</html>" });
+  await withVault(`#!/bin/sh\nprintf '%s' '${sent}'\n`, async () => {
+    await expect(answer("what is WAL", SOURCES())).rejects.toThrow("Anthropic answered HTTP 502");
+  });
 });
 
 test("a read follows a page's redirect and answers the address it landed on", async () => {

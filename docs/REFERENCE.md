@@ -2621,7 +2621,7 @@ without it.
 
 ## web_search
 
-- `web_search {query, type?, count?, read?}` searches Bing through the
+- `web_search {query, type?, count?, read?, answer?}` searches Bing through the
   browser (Google when Bing is busy; Google first for `site:`, `inurl:`,
   `intitle:` and `filetype:` searches) and answers titles, page addresses
   and snippets. Google's links are sealed `google.com/goto` links with the
@@ -2644,6 +2644,13 @@ without it.
   (`browser routine add --search`) take these; the search API for other
   apps answers 400, none of their results goes into the library, and
   `read: n` reads them in the browser only.
+- `answer: true` puts a short answer first, written by Claude Haiku
+  (`claude-haiku-5-5`) from the top 5 pages' text, citing results by
+  number, with its cost (about $0.002). It adds 2 to 4 s. The key is
+  `SEARCH_ANSWERS_ANTHROPIC_API_KEY` in the owner's vault (`mem-secret set
+  SEARCH_ANSWERS_ANTHROPIC_API_KEY`); the vault hands it to the one process
+  that calls Anthropic, never to the daemon. Without it the answer says
+  which key to add.
 - MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
   of the `browser` server; deny their own web search to make it the only one.
 
@@ -2666,12 +2673,12 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 | Provider shape | Base URL suffix | Routes |
 |---|---|---|
 | Brave Search | `/brave` | `GET /res/v1/web/search?q=&count=`, and `/news/search`, `/images/search`, `/videos/search` |
-| Tavily | `/tavily` | `POST /search` (`include_raw_content`, `topic: "news"`, `include_images`), `POST /extract` |
+| Tavily | `/tavily` | `POST /search` (`include_raw_content`, `include_answer`, `topic: "news"`, `include_images`), `POST /extract` |
 | Exa | `/exa` | `POST /search` (`contents.text`), `POST /contents` |
 | SerpAPI | `/serpapi` | `GET /search.json?q=&num=`, `tbm=nws`, `isch` or `vid` |
 | Jina Reader | `/jina` | `GET /r/<url>` |
 | Firecrawl | `/firecrawl` | `POST /v1/scrape` |
-| The harness's own | `/v1` | `GET /search?q=&count=&read=&type=web\|news\|images\|videos\|library`, `GET /read?url=` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /read?url=` |
 
 - The key goes the way each provider sends it: `Authorization: Bearer`,
   `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.
