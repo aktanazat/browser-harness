@@ -284,7 +284,7 @@ const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, dialogs: t
 // tab's requests (including screenshots, resize, and storage and cookie
 // writes) wait on a page a dialog can hold, and fetchFile on a server.
 // Their timeouts make no kind stuck.
-const ELSEWHERE: Record<string, true> = { ...FROM_TAB, shot: true, window: true, "storage.clear": true, "cookies.writeVerified": true, fetchFile: true };
+const ELSEWHERE: Record<string, true> = { ...FROM_TAB, shot: true, "window.resizeOwned": true, "storage.clear": true, "cookies.writeVerified": true, fetchFile: true };
 // An answer that took this long from the extension itself is noted: the
 // log held only timeouts, so no one could say which kinds were slow
 // (DaemonLogs).
@@ -302,7 +302,7 @@ const PAGE_WAIT_MS: Record<string, number> = { "tabs.open": 15000, "tabs.navigat
 const OPENS: Record<string, true> = { "windows.open": true, "tabs.open": true };
 
 function needsWindowPlacement(op: string, args: unknown[]): boolean {
-  return Boolean(op === "windows.open" ? args[2] : op === "window" && args[3]);
+  return Boolean(op === "windows.open" ? args[2] : op === "window.resizeOwned" && args[3]);
 }
 
 function placementUnavailable(): HarnessError {

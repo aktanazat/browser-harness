@@ -93,8 +93,8 @@ function showingSpot(here: Here): Rect | undefined {
 // share the place too are one rect, and any of them is where it is: on
 // 11-27 five of the user's Safari windows lay one on another on the
 // Agents display, each its full size, where no sweep could tell them apart.
-async function onScreen(tab: number): Promise<Here | "hidden" | undefined> {
-  const frame = (await bridge.request("windows.frame", [tab], FRAME_MS)) as { width?: unknown; height?: unknown; left?: unknown; top?: unknown; state?: unknown } | null | undefined;
+async function onScreen(tab: number, claim?: WindowClaim): Promise<Here | "hidden" | undefined> {
+  const frame = (await bridge.request(claim ? "windows.frameAt" : "windows.frame", claim ? [claim] : [tab], FRAME_MS)) as { width?: unknown; height?: unknown; left?: unknown; top?: unknown; state?: unknown } | null | undefined;
   if (typeof frame?.width !== "number" || typeof frame.height !== "number") return undefined;
   if (frame.state === "minimized") return "hidden";
   if (frame.state !== "normal") return undefined;
@@ -120,30 +120,43 @@ async function onScreen(tab: number): Promise<Here | "hidden" | undefined> {
 const uncovering = new Set<string>();
 const sizeKey = (r: { width: number; height: number }) => `${Math.round(r.width)}x${Math.round(r.height)}`;
 
-// A screenshot may temporarily move its owned window where Safari can paint
-// it. Return a restoration step only when it moved; a user who moves the
-// window during capture keeps their chosen position.
-export async function uncover(tab: number): Promise<(() => Promise<void>) | "shown" | "covered" | "hidden" | undefined> {
-  const here = await onScreen(tab);
+export type WindowClaim = { windowId: number; tabs?: number[] };
+
+// CSS sizing uses a task-scoped window claim. Screenshot fallback retains
+// its separate process-owned window policy. A user move ends restoration.
+export async function uncover(tab: number, claim?: WindowClaim): Promise<(() => Promise<void>) | "shown" | "covered" | "hidden" | undefined> {
+  const link = bridge.extensionInfo?.connectedAt;
+  const here = await onScreen(tab, claim);
   if (here === undefined || here === "hidden") return here;
   const to = showingSpot(here);
   if (!to) return "covered";
   if (to.x === here.at.x && to.y === here.at.y) return "shown";
+  const bounds = (point: { x: number; y: number }, screen: Rect) => ({ left: Math.round(point.x - screen.x), top: Math.round(point.y - screen.y) });
+  const move = (target: { left: number; top: number }) => {
+    if (claim && bridge.extensionInfo?.connectedAt !== link) throw new Error("the browser connection changed before moving the window");
+    return bridge.request(claim ? "windows.frameOwned" : "windows.frame", [tab, target, claim], FRAME_MS);
+  };
+  const putBack = (current: { left: number; top: number }, target: { left: number; top: number }) => {
+    if (!claim) return move(target);
+    if (bridge.extensionInfo?.connectedAt !== link) throw new Error("the browser connection changed after moving the window");
+    return bridge.request("windows.frameAt", [claim, current, target], FRAME_MS);
+  };
   const key = sizeKey(here.at);
   uncovering.add(key);
   let restore: (() => Promise<void>) | undefined;
   try {
-    await bridge.request("windows.frame", [tab, { left: Math.round(to.x - here.screen.x), top: Math.round(to.y - here.screen.y) }], FRAME_MS);
-    const placed = await onScreen(tab);
+    const destination = bounds(to, here.screen);
+    await move(destination);
+    const placed = await onScreen(tab, claim);
     if (placed === undefined || placed === "hidden") {
-      await bridge.request("windows.frame", [tab, { left: Math.round(here.at.x - here.screen.x), top: Math.round(here.at.y - here.screen.y) }], FRAME_MS);
+      await putBack(destination, bounds(here.at, here.screen));
       return undefined;
     }
     restore = async () => {
       try {
-        const now = await onScreen(tab);
+        const now = await onScreen(tab, claim);
         if (now === undefined || now === "hidden" || now.at.x !== placed.at.x || now.at.y !== placed.at.y) return;
-        await bridge.request("windows.frame", [tab, { left: Math.round(here.at.x - now.screen.x), top: Math.round(here.at.y - now.screen.y) }], FRAME_MS);
+        await putBack(bounds(now.at, now.screen), bounds(here.at, now.screen));
       } finally {
         uncovering.delete(key);
       }

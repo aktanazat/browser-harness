@@ -41,7 +41,7 @@ function answer(op: string, args: unknown[]): { value?: unknown; error?: string 
     return { value: tab };
   }
   const tab = tabs.get(Number(args[0]));
-  if (op === "window") {
+  if (op === "window.resizeOwned") {
     if (!tab) return { error: "no tab" };
     const { width: asked, height } = args[1] as { width: number; height: number };
     const width = stuckAt ?? asked;
@@ -202,36 +202,36 @@ test("raw screenshot consumers refuse missing protection metadata", async () => 
 // zoom 0.85 (LOCK#595), and on 11-16 390, 1200, and 1440 each gave 1038
 // (BERK#121 to #155).
 test("window with cssWidth resizes until the page is that wide, and names the width it reached when the window does not follow", async () => {
-  const tab = { id: ++nextId, windowId: ++nextId, url: HOME, title: "Page" };
-  tabs.set(tab.id, tab);
+  const ownCall = (tool: string, args: Record<string, unknown>) => runAs(process.pid, () => callTool(tool, args));
+  const tab = await ownCall("open", { url: HOME, background: true }) as { id: number };
   try {
     zoom = 0.85;
-    const fit = await callTool("window", { tab: tab.id, cssWidth: 390, height: 844 }) as { viewport: { width: number } };
+    const fit = await ownCall("window", { tab: tab.id, cssWidth: 390, height: 844 }) as { viewport: { width: number } };
     expect(fit).not.toHaveProperty("missed");
     expect(Math.abs(fit.viewport.width - 390)).toBeLessThanOrEqual(1);
     zoom = 1;
     stuckAt = 1038;
-    expect(await callTool("window", { tab: tab.id, cssWidth: 390, height: 844 })).toMatchObject({ ok: false, size: { width: 1038 }, viewport: { width: 1038 }, missed: expect.stringContaining("the page is 1038 CSS px wide, not 390") });
+    expect(await ownCall("window", { tab: tab.id, cssWidth: 390, height: 844 })).toMatchObject({ ok: false, size: { width: 1038 }, viewport: { width: 1038 }, missed: expect.stringContaining("the page is 1038 CSS px wide, not 390") });
   } finally {
     zoom = 1;
     stuckAt = undefined;
-    tabs.delete(tab.id);
+    await ownCall("close", { tab: tab.id });
   }
 });
 
 test.each([391, 392])("run proceeds to the screenshot only if a 390 px viewport request comes within one pixel (%i)", async (width) => {
-  const tab = { id: ++nextId, windowId: ++nextId, url: HOME, title: "Page" };
-  tabs.set(tab.id, tab);
+  const ownCall = (tool: string, args: Record<string, unknown>) => runAs(process.pid, () => callTool(tool, args));
+  const tab = await ownCall("open", { url: HOME, background: true }) as { id: number };
   stuckPageAt = width;
   try {
     const steps = [{ tool: "window", args: { tab: tab.id, cssWidth: 390, height: 844 } }, { tool: "shot", args: { tab: tab.id, out: join(freshOut(), "phone.png") } }];
-    const result = await callTool("run", { steps });
+    const result = await ownCall("run", { steps });
     const sized = { size: { width: 390, height: 844 }, viewport: { width, height: 700 } };
     if (width === 391) expect(result).toMatchObject({ steps: [{ value: { ok: true, ...sized } }, { tool: "shot", value: { evidence: { url: HOME } } }], notRun: 0 });
     else expect(result).toMatchObject({ steps: [{ tool: "window", error: expect.stringContaining("392 CSS px wide, not 390"), value: { ok: false, ...sized } }], notRun: 1 });
   } finally {
     stuckPageAt = undefined;
-    tabs.delete(tab.id);
+    await ownCall("close", { tab: tab.id });
   }
 });
 

@@ -13,8 +13,8 @@ import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
-import { agentScreenWindow, closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
-import { agentPlacement, uncover, windowOfSize } from "./place.ts";
+import { agentScreenWindow, closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resizeMarker, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
+import { agentPlacement, uncover, windowOfSize, type WindowClaim } from "./place.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
@@ -2980,8 +2980,8 @@ export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unkn
   try {
     for (const width of widths) {
       // a phone's height under 768 points wide, a laptop's from there
-      const sized = await viewport({ tab: t.id, width, height: width < 768 ? 844 : 900 }).then(
-        () => undefined,
+      const sized = await resizeViewport(t.id, width, width < 768 ? 844 : 900, t).then(
+        (receipt) => receipt.ok === false ? receipt.missed ?? "the browser did not confirm the capture window" : undefined,
         why,
       );
       for (const url of urls) {
@@ -3434,19 +3434,42 @@ async function pdfRead(path: string, maxBytes: number | undefined, note?: string
   return { note: note === undefined ? none : `${note}; ${none}`, ...read, text: "" };
 }
 
-// A tab in its agent's window sizes that window, the agent's other tabs and
-// all (background.js "window"), and sheets.ts finds it at the size Safari
-// gave it. A tab opened again is reached by its old id
-// (followTab), as every page tool reaches it.
-export async function viewport(opts: { tab: number; width: number; height: number }) {
-  const tab = followTab(num(opts.tab, "tab"));
-  const window = (await listTabs()).find((t) => t.id === tab)?.windowId;
-  const whole = window !== undefined && windowOwners().has(window);
-  const size = { width: num(opts.width, "width"), height: num(opts.height, "height") };
-  const placement = whole ? undefined : await agentPlacement(size);
-  const sized = (await bridge.request("window", [tab, size, whole, placement?.bounds])) as { windowId: number; size: { width: number; height: number } };
-  if (whole) resized(sized.windowId, sized.size);
+function taskOwnsResize(tab: number): boolean {
+  const held = harnessTabs.get(tab);
+  const owner = currentOwner();
+  return !!held && owner !== undefined && held.owner === owner && held.task === currentTask() && availableTab(held) && !reconnectedSince(held);
+}
+
+async function resizeClaim(tab: number, isolated?: TabInfo): Promise<{ claim: WindowClaim; managed: boolean }> {
+  const owns = () => {
+    if (!isolated) return taskOwnsResize(tab);
+    const held = harnessTabs.get(tab);
+    return !!held && isolated.id === tab && availableTab(held) && !reconnectedSince(held);
+  };
+  if (!owns()) throw new HarnessError("blocked", "window can resize only a tab this caller opened for this task");
+  const pages = await listTabs();
+  const windowId = pages.find((page) => page.id === tab)?.windowId;
+  if (windowId === undefined || !owns() || pages.some((page) => page.partial !== undefined) || (isolated && isolated.windowId !== windowId)) {
+    throw new HarnessError("stale_view", "the browser did not confirm the owned tab and its window");
+  }
+  const marker = resizeMarker(windowId, currentOwner());
+  const inWindow = pages.filter((page) => page.windowId === windowId);
+  const whole = inWindow.every((page) => page.id === tab || page.id === marker || (!isolated && taskOwnsResize(page.id)));
+  if (isolated && !whole) throw new HarnessError("stale_view", "the screenshot window no longer contains only its own tabs");
+  return { claim: { windowId, ...(whole ? { tabs: inWindow.map((page) => page.id) } : {}) }, managed: marker !== undefined };
+}
+
+async function resizeViewport(tab: number, width: number, height: number, isolated?: TabInfo) {
+  const size = { width, height };
+  const { claim, managed } = await resizeClaim(tab, isolated);
+  const placement = managed && claim.tabs ? undefined : await agentPlacement(size);
+  const sized = (await bridge.request("window.resizeOwned", [tab, size, claim, placement?.bounds, isolated !== undefined])) as { ok?: boolean; windowId: number; size: { width: number; height: number }; missed?: string };
+  if (sized.windowId === claim.windowId) resized(sized.windowId, sized.size);
   return sized;
+}
+
+export async function viewport(opts: { tab: number; width: number; height: number }) {
+  return resizeViewport(followTab(num(opts.tab, "tab")), num(opts.width, "width"), num(opts.height, "height"));
 }
 
 // Whether tab's window is the calling agent's own, which only it may move
@@ -3478,13 +3501,15 @@ async function ownWindow(tab: number): Promise<boolean> {
 const CSS_ROUNDS = 3;
 async function cssViewport(tab: number, cssWidth: number, height: number, start = cssWidth) {
   const id = followTab(tab);
+  const { claim } = await resizeClaim(id);
   const was = pageSize(await relay(id, "tabInfo"));
-  const restore = (await ownWindow(id)) ? await uncover(id).catch(() => undefined) : undefined;
+  const restore = claim.tabs ? await uncover(id, claim).catch(() => undefined) : undefined;
   try {
     let width = start;
     let before = was === undefined ? undefined : { window: Number.NaN, page: was.width };
     for (let round = 1; ; round++) {
-      const sized = await viewport({ tab, width, height });
+      const sized = await resizeViewport(id, width, height);
+      if (sized.ok === false) return sized;
       const page = pageSize(await relay(id, "tabInfo")) ?? pageSize(sized);
       if (page === undefined) return { ...sized, ok: false, missed: "the page did not say its width; the window was resized, so call window again once the page has loaded" };
       const off = page.width - cssWidth;
@@ -3499,7 +3524,12 @@ async function cssViewport(tab: number, cssWidth: number, height: number, start 
       width = Math.round(sized.size.width - off * rate);
     }
   } finally {
-    if (typeof restore === "function") await restore().catch((e: unknown) => note("window not restored after cssWidth", { tab, error: e instanceof Error ? e.message : String(e) }));
+    if (typeof restore === "function") await restore().catch((e: unknown) => {
+      note("window not restored after cssWidth", { tab, error: e instanceof Error ? e.message : String(e) });
+      throw new HarnessError("unavailable", "the resized window could not return to its original place", {
+        effect: "possibly_effected", next: "check the browser window before resizing again; it may still be visible",
+      });
+    });
   }
 }
 
@@ -4301,7 +4331,7 @@ export const TOOLS: Record<string, Tool> = {
     run: (a) => pdf(a as { tab?: number; do?: string; path?: string; url?: string; out?: string }),
   },
   window: {
-    desc: "Resize the tab's window, e.g. to phone width; your tabs stay in it.",
+    desc: "Resize a tab your task opened. Only that tab moves if its window holds tabs outside the task.",
     params: { tab: OWN_TAB, width: { type: "number", description: "points" }, height: { type: "number", description: "points" }, cssWidth: { type: "number", description: "page CSS px, read back and corrected" } },
     required: ["tab", "height"],
     run: (a) => (a.cssWidth === undefined ? viewport(a as { tab: number; width: number; height: number }) : cssViewport(num(a.tab, "tab"), num(a.cssWidth, "cssWidth"), num(a.height, "height"), a.width === undefined ? undefined : num(a.width, "width"))),

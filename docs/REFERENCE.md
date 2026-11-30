@@ -1361,12 +1361,11 @@ page or a sign-in page: a load that works can still show the wrong page.
 
 ## window
 
-`window` sizes your tab's window, so the page lays out as it would on a
-phone or small laptop. Your window takes the size whole, your other tabs
-in it too, and keeps its name: no tab of yours moves to a window apart.
-The size can come back a point taller than asked, the first size no
-other window has; `size` in the answer is the one the browser gave. Use it
-only on your own tab. CLI: `browser window --tab N --size 390x844`.
+`window` sizes a tab your task opened, so the page lays out as it would
+on a phone or small laptop. If the window holds tabs from outside your
+task, only your tab moves to a separate window. The size can come back a
+point taller than requested when another window already has that size.
+CLI: `browser window --tab N --size 390x844`.
 
 It checks for a new viewport for up to 1 s. The native resize can succeed
 even when the page still has its old layout. For screenshots at several
