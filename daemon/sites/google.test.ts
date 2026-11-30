@@ -30,6 +30,8 @@ type ListRow = GmailThreadSummary & { last: string };
 function safari(messages: Message[], landing: number[] = [0], mailbox: Mail[] = []) {
   const live = new Map<number, number>();
   let opened = 0;
+  let unanswered = false;
+  const requests: number[][] = [];
   // The list the tab shows: Gmail searches only for a hash it does not show,
   // and a hash already up keeps the rows it found.
   let view: { hash: string; rows: ListRow[] } = { hash: "#inbox", rows: [] };
@@ -39,7 +41,16 @@ function safari(messages: Message[], landing: number[] = [0], mailbox: Mail[] = 
       live.set(opened, landing[opened - 1] ?? 0);
       return { id: opened };
     }
-    if (tool === "tabs") return { tabs: [...live].map(([id, account]) => ({ id, url: `https://mail.google.com/mail/u/${account}/#inbox`, title: "Inbox (2) - Gmail" })) };
+    if (tool === "tab_metadata") {
+      const ids = args.ids as number[];
+      requests.push(ids);
+      return ids.map((id) => {
+        const account = live.get(id);
+        return unanswered ? { requested: id, state: "unanswered" }
+          : account === undefined ? { requested: id, state: "closed" }
+          : { requested: id, state: "open", full: true, tab: { id, url: `https://mail.google.com/mail/u/${account}/#inbox`, title: "Inbox (2) - Gmail" } };
+      });
+    }
     const account = live.get(Number(args.tab));
     if (account === undefined) throw new Error("that tab is gone: it was closed at the end of your turn, after 20 minutes unused, or by the user");
     const expression = String(args.expression);
@@ -53,7 +64,7 @@ function safari(messages: Message[], landing: number[] = [0], mailbox: Mail[] = 
     if (expression.includes("tr.zA")) return { result: { counter: null, empty: !view.rows.length, rows: view.rows } };
     return { result: { status: 200, url: `https://mail.google.com/mail/u/${account}/?view=pt&search=all&th=${ID}`, subject: "Your order", messages } };
   };
-  return { mail: gmail(new SiteKit(send)), close: (tab: number) => live.delete(tab) };
+  return { mail: gmail(new SiteKit(send)), close: (tab: number) => live.delete(tab), unanswered: (value: boolean) => { unanswered = value; }, requests, opened: () => opened };
 }
 
 // Gmail's search as the probes of 2026-09-30 found it: a thread is listed
@@ -113,6 +124,17 @@ test("a Gmail tab gone since the last call gives way to a new one, checked for i
   await expect(mail.getThread(0, ID)).rejects.toThrow(`no Google account at index 0 in ${BROWSER_NAME} (Gmail opened /u/1/ instead)`);
 });
 
+test("an unanswered Gmail page is not reopened and each lookup names only that page", async () => {
+  const { mail, unanswered, requests, opened } = safari([message("<p>Hi</p>")]);
+  await mail.getThread(0, ID);
+  unanswered(true);
+  await expect(mail.getThread(0, ID)).rejects.toThrow("the Gmail tab did not answer");
+  expect(opened()).toBe(1);
+  unanswered(false);
+  expect((await mail.getThread(0, ID)).messages[0].body).toBe("Hi");
+  expect(requests).toEqual([[1], [1], [1], [1]]);
+});
+
 function replyBrowser() {
   const base = "https://mail.google.com/mail/u/0/";
   const widget = "https://ogs.google.com/u/0/widget/account?hl=en";
@@ -144,7 +166,11 @@ function replyBrowser() {
       return { id };
     }
     if (tool === "fetch") return { status: 200, url: widget, text: "<div>owner@example.test</div>" };
-    if (tool === "tabs") return { tabs: [...pages].map(([id, page]) => ({ id, url: page.url.href, title: "Inbox - Gmail" })) };
+    if (tool === "tab_metadata") return (args.ids as number[]).map((id) => {
+      const page = pages.get(id);
+      return page ? { requested: id, state: "open", full: true, tab: { id, url: page.url.href, title: "Inbox - Gmail" } }
+        : { requested: id, state: "closed" };
+    });
     const tab = Number(args.tab);
     if (tool === "close") {
       state.closed.push(tab);

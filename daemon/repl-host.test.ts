@@ -22,6 +22,10 @@ let heardClose = () => {};
 
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string } {
   if (op === "tabs.list") return { value: rows };
+  if (op === "tabs.url") {
+    const row = rows.find((r) => r.id === args[0]);
+    return row ? { value: args[1] ? row : row.url } : { error: `No tab with id: ${String(args[0])}.` };
+  }
   if (op === "windows.open") {
     const windowId = ++lastId;
     rows.push({ id: ++lastId, url: String(args[0]), title: "", windowId, active: true });
@@ -176,11 +180,49 @@ afterAll(async () => {
 });
 
 test("a named session's tab still answers in its next call after the command that started the session has exited", async () => {
-  const first = await command(`runInSession(${SESSION}, "const p = await openTab('https://a.example/'); p.id")`);
+  const first = await command(`runInSession(${SESSION}, "const p = await openTab('https://a.example/?fixture=kept#part'); p.id")`) as { output: string; started: boolean };
   expect(first).toEqual({ output: expect.any(String), started: true });
   await ownerSweep();
-  const second = await command(`runInSession(${SESSION}, "(await page.info()).url")`);
-  expect(second).toEqual({ output: "https://a.example/", started: false });
+  const second = await command(`runInSession(${SESSION}, "page.url()")`);
+  expect(second).toEqual({ output: "https://a.example/?fixture=kept#part", started: false });
+  const list = await command(`runInSession(${SESSION}, "JSON.stringify(await listBrowserTabs())")`) as { output: string };
+  expect(JSON.parse(list.output)).toContainEqual(expect.objectContaining({ id: Number(first.output), url: "https://a.example/?fixture=kept#part" }));
+}, 30_000);
+
+test("verified plain and lease calls preserve their own addresses; PID claims do not reveal foreign queries", async () => {
+  const base = `http://127.0.0.1:${httpPort}`;
+  const rpcFile = JSON.stringify(join(import.meta.dir, "rpc.ts"));
+  const leaseFile = JSON.stringify(join(import.meta.dir, "lease.ts"));
+  const plain = await run([process.execPath, "-e", `
+    import { rpc } from ${rpcFile};
+    await rpc("open", { url: "https://plain.example/?fixture=kept#part", background: true });
+    console.log(JSON.stringify(await rpc("tabs", { all: true })));
+  `]);
+  expect(JSON.parse(plain).tabs).toContainEqual(expect.objectContaining({ url: "https://plain.example/?fixture=kept#part" }));
+
+  const leased = await run([process.execPath, "-e", `
+    import { rpc } from ${rpcFile};
+    import { endLease } from ${leaseFile};
+    process.env.BROWSER_OWNER = "inventory-fixture";
+    try {
+      const own = await rpc("open", { url: "https://lease.example/?fixture=lease#part", background: true });
+      const all = await rpc("tabs", { all: true });
+      const selected = await rpc("tab_metadata", { ids: [own.id] });
+      console.log(JSON.stringify({ all, selected }));
+    } finally { await endLease("inventory-fixture"); }
+  `]);
+  const result = JSON.parse(leased);
+  expect(result.all.tabs).toContainEqual(expect.objectContaining({ url: "https://lease.example/?fixture=lease#part" }));
+  expect(result.all.tabs).toContainEqual(expect.objectContaining({ url: "https://plain.example/" }));
+  expect(result.selected).toEqual([expect.objectContaining({ state: "open", full: true, tab: expect.objectContaining({ url: "https://lease.example/?fixture=lease#part" }) })]);
+  expect(JSON.stringify(result.all)).not.toContain("fixture=kept");
+
+  const fakeGrant = await fetch(`${base}/delegate-repl`, { method: "POST", body: JSON.stringify({ caller: me.pid, transport: process.pid }) });
+  expect(fakeGrant.status).toBe(403);
+  const forged = await fetch(`${base}/rpc`, { method: "POST", body: JSON.stringify({ tool: "tabs", args: { all: true }, caller: me.pid, transport: process.pid, proof: "forged" }) });
+  const denied = (await forged.json()).value;
+  expect(denied.tabs).toContainEqual(expect.objectContaining({ url: "https://plain.example/" }));
+  expect(JSON.stringify(denied)).not.toContain("fixture=kept");
 }, 30_000);
 
 test("two concurrent first commands share the same named session bindings", async () => {

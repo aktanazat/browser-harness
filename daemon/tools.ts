@@ -13,7 +13,7 @@ import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
 import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, requireAgentBrowser, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
-import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
+import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, tabInventory, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
 import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
@@ -26,7 +26,7 @@ import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } 
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
 import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret, type Redacted } from "./redact.ts";
-import { tabsView } from "./tabs-view.ts";
+import { cutTabAddress, tabsView, type TabMetadata } from "./tabs-view.ts";
 import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type NetEntry } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { refill, withDraft, type DraftResume } from "./drafts.ts";
@@ -149,6 +149,26 @@ async function tabDetails(tab: number): Promise<TabInfo | undefined> {
   if (row === null) return undefined;
   if (row && typeof row === "object" && "id" in row && row.id === tab) return row as TabInfo;
   return (await listTabs()).find((t) => t.id === tab);
+}
+
+async function tabMetadata(ids: number[]): Promise<TabMetadata[]> {
+  const { owner, terminal } = tabInventory();
+  const task = currentTask();
+  const windows = owner === undefined ? undefined : windowOwners(task);
+  return Promise.all(ids.map(async (requested): Promise<TabMetadata> => {
+    const id = followTab(requested);
+    try {
+      const row = await bridge.request("tabs.url", [id, true], 5000);
+      if (!row || typeof row !== "object" || !("id" in row) || row.id !== id) return { requested, state: "unanswered" };
+      const tab = row as TabInfo;
+      const tracked = harnessTabs.get(id);
+      const full = terminal || owner !== undefined && (tracked ? matchesTask(tracked, owner, task) : tab.windowId !== undefined && windows?.get(tab.windowId) === owner);
+      return { requested, state: "open", tab: full ? tab : cutTabAddress(tab), full };
+    } catch (error) {
+      const closed = error instanceof Error && /^(?:that tab is gone\b|no tab with id:|tab (?:['"]?\d+['"]? (?:was )?)?not found\b)/i.test(error.message);
+      return { requested, state: closed ? "closed" : "unanswered" };
+    }
+  }));
 }
 
 // A page tool's tab: the id open returned, "front", the tab the user has
@@ -3809,6 +3829,16 @@ export const TOOLS: Record<string, Tool> = {
       const owner = currentOwner();
       const task = currentTask();
       return tabsView(await listTabs(), new Map([...harnessTabs].map(([id, t]) => [id, matchesTask(t, owner, task) ? t.owner : undefined])), a);
+    },
+  },
+  tab_metadata: {
+    desc: "Read only named tabs without listing the browser.",
+    hidden: true,
+    params: { ids: { type: "array", items: { type: "number" }, description: "exact tab ids" } },
+    required: ["ids"],
+    run: (a) => {
+      if (!Array.isArray(a.ids) || a.ids.some((id) => !Number.isSafeInteger(id) || id < 1)) throw new HarnessError("invalid_argument", "ids must name exact tabs");
+      return tabMetadata(a.ids);
     },
   },
   open: {

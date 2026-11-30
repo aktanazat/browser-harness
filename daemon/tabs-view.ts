@@ -7,6 +7,9 @@ import { isSpacePage, windowOwners } from "./spaces.ts";
 import type { TabInfo } from "./tools.ts";
 
 export type TabList = { tabs: TabInfo[]; note?: string };
+export type TabMetadata = { requested: number } & (
+  { state: "open"; tab: TabInfo; full: boolean } | { state: "closed" } | { state: "unanswered" }
+);
 
 // The rows of a tabs answer, for a caller that lists through the daemon's
 // RPC port (input.ts, handoff.ts, fill.ts, the CLI).
@@ -42,8 +45,8 @@ export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined
     if (t.windowId !== undefined && windows.has(t.windowId)) return me !== undefined && windows.get(t.windowId) === me ? "mine" : "other";
     return isSpacePage(t) ? "other" : "his";
   };
-  if (a.all === true) return listed(tabs.filter(onSite).map((t) => (whose(t) === "mine" ? t : cut(t))), unsure);
-  if (site !== undefined) return listed(tabs.filter((t) => whose(t) === "his" && onSite(t)).map(cut), unsure);
+  if (a.all === true) return listed(tabs.filter(onSite).map((t) => (whose(t) === "mine" ? t : cutTabAddress(t))), unsure);
+  if (site !== undefined) return listed(tabs.filter((t) => whose(t) === "his" && onSite(t)).map(cutTabAddress), unsure);
 
   const mine = tabs.filter((t) => whose(t) === "mine" && !isSpacePage(t));
   const front = tabs.find((t) => t.front && whose(t) !== "mine");
@@ -57,7 +60,7 @@ export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined
 }
 
 // A tab with its address cut to origin and path: no query, no fragment.
-function cut(t: TabInfo): TabInfo {
+export function cutTabAddress(t: TabInfo): TabInfo {
   const u = URL.parse(t.url ?? "");
   if (!u) return { ...t, url: undefined };
   return { ...t, url: u.protocol === "http:" || u.protocol === "https:" ? u.origin + u.pathname : `${u.protocol}…` };

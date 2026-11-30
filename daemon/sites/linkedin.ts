@@ -35,7 +35,7 @@ const QUERIES = {
 } as const;
 type Query = keyof typeof QUERIES;
 
-type Job = { method: string; path: string; body: string | null; query: string | null; discover: string[]; actor?: string };
+type Job = { method: string; path: string; body: string | null; query: string | null; discover: string[]; actor?: string; mailboxProfile?: true };
 type Reply = { signedOut?: boolean; actorChanged?: boolean; status: number; url: string; retryAfter?: string | null; body: unknown; ids?: Record<string, string> };
 
 // Runs in the tab. Plain script: nothing leaves but the response and the
@@ -43,6 +43,9 @@ type Reply = { signedOut?: boolean; actorChanged?: boolean; status: number; url:
 const PAGE = String.raw`
 const cookie = (name) => (document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]+)")) || [])[1] || "";
 const csrf = () => decodeURIComponent(cookie("JSESSIONID")).replace(/^"|"$/g, "");
+const profileKey = Symbol.for("browser-harness:linkedin-mailbox-profile");
+const meUrl = ${JSON.stringify(ORIGIN + API + "/me")};
+const miniProfiles = (body) => Array.isArray(body?.included) ? body.included.filter((p) => typeof p?.$type === "string" && p.$type.split(".").pop() === "MiniProfile") : [];
 // The bundles register each query as {kind, id, typeName, name}.
 const discover = async (names) => {
   const html = await (await fetch(${JSON.stringify(BUNDLE_PAGE)}, { credentials: "include" })).text();
@@ -54,7 +57,10 @@ const discover = async (names) => {
   return ids;
 };
 const run = async (job) => {
-  if (!cookie("JSESSIONID")) return { signedOut: true, status: 0, url: "", body: null };
+  if (!cookie("JSESSIONID")) {
+    delete globalThis[profileKey];
+    return { signedOut: true, status: 0, url: "", body: null };
+  }
   const out = {};
   let path = job.path;
   if (job.query) {
@@ -64,12 +70,13 @@ const run = async (job) => {
     path = path.replace("QUERY_ID", ids[job.query]);
   }
   const headers = { "csrf-token": csrf(), accept: "application/vnd.linkedin.normalized+json+2.1", "x-restli-protocol-version": "2.0.0", "x-li-lang": "en_US" };
+  const memo = globalThis[profileKey];
+  if (job.mailboxProfile && memo?.document === document && memo.session === headers["csrf-token"]) return memo.reply;
   if (job.method !== "GET") {
-    const meUrl = ${JSON.stringify(ORIGIN + API + "/me")};
     const profile = await fetch(meUrl, { credentials: "include", headers, cache: "no-store" });
     if (profile.status === 429) return { status: 429, url: profile.url, retryAfter: profile.headers.get("retry-after"), body: null };
     const current = profile.ok && profile.url === meUrl ? await profile.json().catch(() => null) : null;
-    const profiles = Array.isArray(current?.included) ? current.included.filter((p) => typeof p?.$type === "string" && p.$type.split(".").pop() === "MiniProfile") : [];
+    const profiles = miniProfiles(current);
     if (!job.actor || profiles.length !== 1 || profiles[0].entityUrn !== "urn:li:fs_miniProfile:" + job.actor || headers["csrf-token"] !== csrf()) {
       return { actorChanged: true, status: 0, url: "", body: null };
     }
@@ -79,7 +86,18 @@ const run = async (job) => {
   const t = await r.text();
   let body = t.slice(0, 500);
   try { body = JSON.parse(t); } catch {}
-  return Object.assign({ status: r.status, url: r.url, retryAfter: r.headers.get("retry-after"), body }, out);
+  const reply = Object.assign({ status: r.status, url: r.url, retryAfter: r.headers.get("retry-after"), body }, out);
+  if (r.status === 401 || r.status === 403 || !r.url.startsWith(${JSON.stringify(ORIGIN + API + "/")})) {
+    delete globalThis[profileKey];
+  } else if (job.mailboxProfile && r.ok && r.url === meUrl) {
+    if (headers["csrf-token"] !== csrf()) return { signedOut: true, status: 0, url: "", body: null };
+    const profiles = miniProfiles(body);
+    if (profiles.length === 1 && /^urn:li:fs_miniProfile:.+/.test(profiles[0].entityUrn)) {
+      const { $type, entityUrn } = profiles[0];
+      globalThis[profileKey] = { document, session: headers["csrf-token"], reply: { ...reply, body: { included: [{ $type, entityUrn }] } } };
+    }
+  }
+  return reply;
 };
 `;
 
@@ -362,12 +380,12 @@ export function linkedin(kit: SiteKit) {
   // Query ids found this session.
   const ids = new Map<string, string>();
 
-  async function call(method: string, path: string, opts: { body?: string; query?: Query; actor?: string } = {}): Promise<unknown> {
+  async function call(method: string, path: string, opts: { body?: string; query?: Query; actor?: string; mailboxProfile?: true } = {}): Promise<unknown> {
     await kit.tab(ORIGIN, PARK_URL);
     await kit.turn(ORIGIN, PACE_MIN_MS + Math.random() * PACE_JITTER_MS);
     const query = opts.query ?? null;
     const known = query ? ids.get(QUERIES[query]) : undefined;
-    const job: Job = { method, path: known ? path.replace("QUERY_ID", known) : path, body: opts.body ?? null, query: known ? null : query && QUERIES[query], discover: Object.values(QUERIES), actor: opts.actor };
+    const job: Job = { method, path: known ? path.replace("QUERY_ID", known) : path, body: opts.body ?? null, query: known ? null : query && QUERIES[query], discover: Object.values(QUERIES), actor: opts.actor, mailboxProfile: opts.mailboxProfile };
     const r = await kit.eval<Reply>(ORIGIN, `(async () => {${PAGE}\nreturn run(${JSON.stringify(job)});})()`, { read: method === "GET" });
     if (r.actorChanged) throw new HarnessError("invalid_argument", "could not verify the approved LinkedIn sender; make a new draft", { effect: "none" });
     if (r.ids) for (const [name, id] of Object.entries(r.ids)) ids.set(name, id);
@@ -394,8 +412,8 @@ export function linkedin(kit: SiteKit) {
     return envelope?.data?.value ?? envelope?.value;
   }
 
-  async function me(): Promise<Me> {
-    const bag = await get("/me");
+  async function me(mailboxProfile?: true): Promise<Me> {
+    const bag = new Bag(await call("GET", "/me", { mailboxProfile }) as Envelope);
     const profiles = bag.all("MiniProfile");
     const mini = profiles.length === 1 ? profiles[0] : undefined;
     const id = idOf(mini?.entityUrn, "fs_miniProfile");
@@ -469,7 +487,7 @@ export function linkedin(kit: SiteKit) {
 
     // The inbox as the messaging page lists it; reading it marks nothing seen.
     async getInbox(opts: { limit?: number } = {}): Promise<{ conversations: Conversation[] }> {
-      const { id } = await me();
+      const { id } = await me(true);
       const box = profileUrn(id);
       const bag = await graphql("inbox", { mailboxUrn: box, category: "INBOX", count: opts.limit ?? 20 });
       const list = (bag.env.data?.data as { messengerConversationsByCategory?: { "*elements"?: string[] } } | undefined)?.messengerConversationsByCategory;
@@ -480,7 +498,7 @@ export function linkedin(kit: SiteKit) {
     // One conversation's messages, newest first; nothing is marked read.
     async getConversation(conversationId: string, opts: { limit?: number } = {}): Promise<Thread> {
       const id = threadOf(conversationId);
-      const { id: member } = await me();
+      const { id: member } = await me(true);
       const box = profileUrn(member);
       const urn = `urn:li:msg_conversation:(${box},${id})`;
       const bag = await graphql("messages", { conversationUrn: urn, deliveredAt: Date.now(), countBefore: opts.limit ?? 20, countAfter: 0 });

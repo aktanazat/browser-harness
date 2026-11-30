@@ -62,7 +62,7 @@ function gathersPage(tool: string, args: Record<string, unknown>): boolean {
 }
 
 const INSPECTION_READS: Record<string, true> = {
-  tabs: true, info: true, snapshot: true, extract: true, run: true, element: true, painted: true, lookalikes: true,
+  tabs: true, tab_metadata: true, info: true, snapshot: true, extract: true, run: true, element: true, painted: true, lookalikes: true,
   browsing_history: true, status: true, doctor: true, action_finish: true, input_state: true,
 };
 

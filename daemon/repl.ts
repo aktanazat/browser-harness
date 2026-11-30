@@ -25,6 +25,7 @@ import type { CaptureResult } from "./evidence.ts";
 import { stateLine, type PageState } from "./page-state.ts";
 import type { ResearchReceipt } from "./browser-memory.ts";
 import { BROWSER_NAME } from "./front.ts";
+import type { TabMetadata } from "./tabs-view.ts";
 
 export const REPL_TIMEOUT_MS = 120_000;
 
@@ -964,21 +965,22 @@ export class ReplSession {
     this.#out.push(args.map(show).join(" "));
   }
 
-  // Keeps each page's url current (the page may have moved on its own) and
-  // lets go of tabs someone closed. The tab list cuts a tab this session
-  // did not open to origin and path, so such a page reads its own info: on
-  // 10-05 a page attached from the user's tab began each later script
-  // without its query.
+  // A read that does not answer says nothing about whether the page closed.
   async #refresh(): Promise<void> {
     if (this.tabs.length === 0) return;
-    const rows = await this.#rows(true);
-    // A copy: forgetting a page takes it out of this.tabs.
-    for (const p of this.tabs.slice()) {
-      const row = rows.find((r) => r.id === p.id);
-      if (!row) this.#forget(p);
-      else if (this.#owned.has(p.id)) p.note(row.url, row.title);
-      else await p.info();
-    }
+    const pages = this.tabs.slice();
+    const rows = await this.call("tab_metadata", { ids: pages.map((p) => p.id) }).catch(() => undefined);
+    if (!Array.isArray(rows)) return;
+    const live = new Map((rows as TabMetadata[]).map((row) => [row.requested, row]));
+    await Promise.all(pages.map(async (p) => {
+      const row = live.get(p.id);
+      if (row?.state === "closed") this.#forget(p);
+      else if (row?.state === "open") {
+        // An explicitly attached page can already be read by this session.
+        if (row.full) p.note(row.tab.url, row.tab.title);
+        else await p.info().catch(() => {});
+      }
+    }));
   }
 
   // The tabs tool's rows. An agent's own call lists its tabs, the user's
