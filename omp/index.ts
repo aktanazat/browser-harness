@@ -1,6 +1,3 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { takesMarks } from "../daemon/fresh.ts";
 import { connectionRefused, daemonBack, everyDaemon, onDaemon, type Missed } from "../daemon/rpc.ts";
 import { setSessionTask } from "../daemon/session-task.ts";
 import { cancelLeftSheets } from "../daemon/sheets.ts";
@@ -67,14 +64,9 @@ export default function safariTurnEnd(pi: ExtensionApi) {
     const task = taskOf(ctx);
     if (task === undefined) return shell;
     if (event.toolName.startsWith("mcp__browser_")) {
-      // Nested write xd:// dispatches emit this same canonical tool event.
-      // omp's eval bridge names its calls js-<tool>-<uuid>, and their answers
-      // reach the cell's code. The model's own calls, whose answers reach it
-      // as given, are marked: only those may answer with what changed
-      // (mcp-tools.ts). A session keeps this extension across deploys, so
-      // each call asks whether the release current names takes the mark.
-      const own = event.toolCallId !== undefined && !event.toolCallId.startsWith("js-")
-        && takesMarks(join(homedir(), ".local", "share", "browser-harness", "current")) ? { __safariVerbatim: true } : {};
+      // Eval cells consume the tool reply as data; only the model's own
+      // calls can receive a snapshot update instead of the complete page.
+      const own = event.toolCallId !== undefined && !event.toolCallId.startsWith("js-") ? { __safariVerbatim: true } : {};
       return { input: { ...event.input, __safariTask: task, ...own } };
     }
     // Every shell command's calls carry the task, not only safari's:

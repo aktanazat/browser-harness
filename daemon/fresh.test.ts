@@ -16,15 +16,11 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const NEW_TOOLS = [{ name: "tabs", description: "[Safari] the new release's tabs", inputSchema: { type: "object", properties: {} } }];
 const release = join(scratch, "release");
-const marked = join(scratch, "marked");
-for (const root of [release, marked]) {
-  mkdirSync(join(root, "daemon"), { recursive: true });
-  writeFileSync(join(root, "daemon", "mcp-tools.ts"), `export const listTools = () => ${JSON.stringify(NEW_TOOLS)};
+mkdirSync(join(release, "daemon"), { recursive: true });
+writeFileSync(join(release, "daemon", "mcp-tools.ts"), `export const listTools = () => ${JSON.stringify(NEW_TOOLS)};
 export async function callTool(name: string, args: Record<string, unknown>) { return \`the new release ran \${name} \${JSON.stringify(args)}\`; }
 export async function closeSession() {}
 `);
-}
-writeFileSync(join(marked, "daemon", "mcp-marks.txt"), "");
 
 test("changing test material alone does not change the daemon's release identity", () => {
   const root = mkdtempSync(join(scratch, "hash-"));
@@ -135,15 +131,14 @@ test("a server on the daemon's release lists its own tools without a release-cha
   expect(listChanged(mcp.seen)).toEqual([]);
 });
 
-// The omp extension marks a call by the release the current link names,
-// and a deploy moves that link before the daemon runs that release.
-test("a release from before __safariVerbatim gets the call without the __safari arguments it would refuse", async () => {
-  const args = { tab: 3, __safariTask: "task", __safariVerbatim: true, __safariLater: true };
-  for (const [root, given] of [[release, { tab: 3, __safariTask: "task" }], [marked, args]] as const) {
-    const fake = daemon("0000000000000000", root);
-    const mcp = session(fake.url);
+test("switching to a supported daemon release forwards task and verbatim marks", async () => {
+  const args = { tab: 3, __safariTask: "task", __safariVerbatim: true };
+  const fake = daemon("0000000000000000", release);
+  const mcp = session(fake.url);
+  try {
     await mcp.request("initialize");
-    expect((await mcp.request("tools/call", { name: "snapshot", arguments: args })).result?.content?.[0]?.text).toBe(`the new release ran snapshot ${JSON.stringify(given)}`);
+    expect((await mcp.request("tools/call", { name: "snapshot", arguments: args })).result?.content?.[0]?.text).toBe(`the new release ran snapshot ${JSON.stringify(args)}`);
+  } finally {
     await mcp.end();
     fake.stop();
   }
