@@ -147,7 +147,7 @@ export async function setMode(mode: Mode): Promise<string> {
   }
   const was = readChoice();
   await mkdir(join(BROWSER_CHOICE, ".."), { recursive: true });
-  await writeFile(BROWSER_CHOICE, `${JSON.stringify({ ...was, mode })}\n`);
+  await replaceFile(BROWSER_CHOICE, `${JSON.stringify({ ...was, mode })}\n`);
   const started = daemonLoaded(mode) ? "" : `; ${await daemonInstall([mode])}`;
   return `${was.mode === mode ? "default stays" : "default set to"} ${mode} for calls without --browser, for every agent on this Mac${started}. For one call, pass --browser instead.`;
 }
@@ -221,7 +221,7 @@ type RoutineMeta = {
   session?: SavedTarget;
 };
 type RunResult = { code: number; log: string; note?: string };
-type PreparedRun = { result: RunResult; missedDate?: boolean } | { log: string; run: Promise<{ code: number; note?: string }> };
+type PreparedRun = { result: RunResult; skipRecord?: true } | { log: string; run: Promise<{ code: number; note?: string }> };
 
 async function readMeta(n: string): Promise<RoutineMeta | undefined> {
   try {
@@ -232,12 +232,20 @@ async function readMeta(n: string): Promise<RoutineMeta | undefined> {
   }
 }
 
+async function replaceFile(path: string, text: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
 async function writeMeta(meta: RoutineMeta): Promise<void> {
   await mkdir(ROUTINES, { recursive: true, mode: 0o700 });
-  const path = join(ROUTINES, `${meta.name}.json`);
-  const tmp = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(meta, null, 2) + "\n", { mode: 0o600 });
-  await rename(tmp, path);
+  await replaceFile(join(ROUTINES, `${meta.name}.json`), JSON.stringify(meta, null, 2) + "\n");
 }
 
 async function acquireLock(n: string, kind: "run" | "state"): Promise<FileHandle | undefined> {
@@ -520,17 +528,22 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
       const script = existsSync(scriptPath);
       if (!meta.watch && !script && !existsSync(promptPath)) throw new Error(`no routine named ${n}`);
       if (opts.dry && !script) throw new Error("--dry is for script routines");
-      const once = "at" in meta.schedule ? meta.schedule.on : undefined;
+      const once = "at" in meta.schedule ? meta.schedule : undefined;
       const now = new Date();
-      if (opts.scheduled && once) {
+      if (opts.scheduled && once?.on) {
+        const { on, at } = once;
+        const expected = new Date(on.year, on.month - 1, on.day, at.hour, at.minute);
+        if (now < expected) {
+          return { result: { code: 0, log: "", note: `${n} remains scheduled for ${describe(meta.schedule)}` }, skipRecord: true };
+        }
         await rm(join(AGENTS, `${ROUTINE_PREFIX}${n}.plist`), { force: true });
         // Consuming the generation prevents a duplicate queued one-off.
         const next = { ...meta, paused: true, pauseReason: "one-off schedule consumed", generation: crypto.randomUUID() };
         await writeMeta(next);
-        if (once.year !== now.getFullYear() || once.month !== now.getMonth() + 1 || once.day !== now.getDate()) {
+        if (on.year !== now.getFullYear() || on.month !== now.getMonth() + 1 || on.day !== now.getDate()) {
           const note = `${n} did not run: it was set to run ${describe(meta.schedule)}, and the mac was asleep then`;
           const told = await alert(note).then(() => "", (e: Error) => `; the phone was not told: ${e.message}`);
-          return { result: { code: 1, log: "", note: note + told }, missedDate: true };
+          return { result: { code: 1, log: "", note: note + told }, skipRecord: true };
         }
         // The one invocation that consumed the date may continue.
         meta.generation = next.generation;
@@ -542,12 +555,11 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
       const run = meta.watch
         ? runWatch(n, meta.watch).then(async (ran) => { await appendFile(log, `${ran.note}\n`); return ran; })
         : script ? runScript(n, await readFile(scriptPath, "utf8"), log, opts.dry === true)
-        : runModel(meta, promptPath, log, lock, opts.scheduled === true && once !== undefined);
+        : runModel(meta, promptPath, log, lock, opts.scheduled === true && once?.on !== undefined);
       return { log, run };
     });
     if ("result" in work) {
-      // A missed date retains the existing no-last-run behavior.
-      if (work.missedDate) return work.result;
+      if (work.skipRecord) return work.result;
       return await recordRun(n, work.result, opts.dry);
     }
     let ran: { code: number; note?: string };

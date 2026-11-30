@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeHash } from "../daemon/codehash.ts";
@@ -57,19 +57,31 @@ writeFileSync(join(home, ".bun", "bin", "launchctl"), `#!/bin/sh\nprintf '%s\\n'
 chmodSync(join(home, ".bun", "bin", "launchctl"), 0o755);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-function startCommand(args: string[]) {
-  return Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...args], {
+const clock = join(home, "routine-clock.mjs");
+writeFileSync(clock, `
+  const Original = Date;
+  const now = Number(process.env.ROUTINE_TEST_TIME);
+  Date = class extends Original {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+`);
+
+function startCommand(args: string[], now?: Date) {
+  const preload = now === undefined ? [] : ["--preload", clock];
+  return Bun.spawn([process.execPath, ...preload, join(import.meta.dir, "browser.ts"), ...args], {
     env: {
       ...process.env, HOME: home,
       PATH: `${join(home, ".bun", "bin")}:${process.env.PATH ?? ""}`,
       BROWSER_HARNESS_HTTP: `http://127.0.0.1:${daemon.port}`,
+      ...(now === undefined ? {} : { ROUTINE_TEST_TIME: String(now.getTime()), TZ: "UTC" }),
     },
     stdout: "pipe", stderr: "pipe",
   });
 }
 
-async function command(args: string[]): Promise<{ code: number; out: string; err: string }> {
-  const p = startCommand(args);
+async function command(args: string[], now?: Date): Promise<{ code: number; out: string; err: string }> {
+  const p = startCommand(args, now);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out, err };
 }
@@ -151,6 +163,48 @@ test("a routine set for one day that launchd starts on another day runs nothing"
   expect(code).toBe(1);
   expect(out).toContain("missed did not run");
   expect(existsSync(join(home, "Library", "Logs", "browser-harness", "routines", "missed.last"))).toBe(false);
+});
+
+test("an earlier occurrence of a dated schedule leaves it loaded for the intended year", async () => {
+  const name = "dated-next-year";
+  const generation = "next-year";
+  const plist = join(home, "Library", "LaunchAgents", `at.aktan.browser-harness.routine.${name}.plist`);
+  mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(plist, "synthetic launchd job");
+  writeFileSync(join(routines, `${name}.js`), 'console.log("the intended run")');
+  writeFileSync(join(routines, `${name}.json`), JSON.stringify({
+    name, generation, created: "2030-01-01",
+    schedule: { at: { hour: 9, minute: 0 }, on: { year: 2031, month: 1, day: 17 } },
+  }));
+  const args = ["routine", "run", name, "--scheduled", "--generation", generation];
+  const early = await command(args, new Date("2030-01-17T09:00:00Z"));
+  expect(existsSync(plist)).toBe(true);
+  expect(routineMeta(name).generation).toBe(generation);
+  expect(early.out).not.toContain("log:");
+  expect(early.code).toBe(0);
+  const due = await command(args, new Date("2031-01-17T09:00:00Z"));
+  expect(due.code).toBe(0);
+  expect(outputLog(due.out).split("\n")[0]).toBe("the intended run");
+  expect(existsSync(plist)).toBe(false);
+  expect(routineMeta(name).paused).toBe(true);
+});
+
+test("selecting the default browser leaves an already-open reader its original complete file", async () => {
+  const file = join(home, ".local", "share", "browser-harness", "browser.json");
+  const installed = join(home, ".local", "share", "browser-harness", "current", "daemon");
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(join(installed, "main.ts"), "");
+  writeFileSync(file, '{"marker":"preserve"}');
+  const reader = openSync(file, "r");
+  try {
+    const selected = await command(["mode", "safari"]);
+    expect(JSON.parse(readFileSync(reader, "utf8"))).toEqual({ marker: "preserve" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ marker: "preserve", mode: "safari" });
+    expect({ code: selected.code, err: selected.err }).toEqual({ code: 0, err: "" });
+  } finally {
+    closeSync(reader);
+    rmSync(file, { force: true });
+  }
 });
 
 // Under -q a failed run printed nothing at all, its failure with the rest
