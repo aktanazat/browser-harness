@@ -2687,6 +2687,9 @@ async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: b
     const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || 50000, !!opts.base64], 60000) as Record<string, unknown>;
     return { ...fetched, note };
   } catch (error) {
+    if (error instanceof Error && error.message === "unknown bg op fetchLimited") {
+      throw new HarnessError("unavailable", "reload the browser extension to use the plain GET fallback", { effect: "none" });
+    }
     throw new Error(`${why instanceof Error ? why.message : String(why)}; the extension's own request failed too: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

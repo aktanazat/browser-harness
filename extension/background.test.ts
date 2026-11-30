@@ -1184,17 +1184,21 @@ test("plain GET fallback preserves split UTF-8, exact totals at EOF and unknown 
   const b = await start();
   const url = "https://fixture.invalid/text";
   b.respond(url, () => {
-    const bytes = [...new TextEncoder().encode("Aé🙂B")];
+    const bytes = [...new TextEncoder().encode("Aé\u{1F642}B")];
     return new Response(new ReadableStream({
       pull(controller) { if (bytes.length) controller.enqueue(Uint8Array.of(bytes.shift()!)); else controller.close(); },
     }), { headers: { "Content-Type": "text/plain" } });
   });
-  for (const [limit, rest] of [[2, { text: "Aé", truncated: true }], [5, { text: "Aé🙂B", truncated: false, total: 5 }]] as const) {
+  for (const [limit, rest] of [[2, { text: "Aé", truncated: true }], [3, { text: "Aé", truncated: true }], [5, { text: "Aé\u{1F642}B", truncated: false, total: 5 }]] as const) {
     const answer = await b.request("fetchLimited", [url, limit, false]);
     expect(answer).toEqual({ value: { status: 200, url, type: "text/plain", ...rest }, error: undefined });
   }
+  expect((await b.request("fetchLimited", [url, 3, true])).value).toEqual({
+    status: 200, url, type: "text/plain", data: "QcOp", truncated: true,
+  });
   b.respond(url, () => new Response(null, { status: 429 }));
   expect((await b.request("fetchLimited", [url, 2, false])).value).toEqual({ status: 429, url, type: null, text: "", truncated: false });
+  expect((await b.request("fetchLimited", [url, 2, true])).value).toEqual({ status: 429, url, type: null, data: "", truncated: false });
 });
 
 test("goto does not return the previous page's title before its new title arrives", async () => {

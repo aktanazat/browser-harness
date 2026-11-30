@@ -1692,7 +1692,7 @@ async function fetchLimited(url, limit, base64) {
   const address = res.url || url;
   if (!res.ok) {
     void res.body?.cancel().catch(() => {});
-    return { status: res.status, url: address, type: null, text: "", truncated: false };
+    return { status: res.status, url: address, type: null, ...(base64 ? { data: "" } : { text: "" }), truncated: false };
   }
   const head = { status: res.status, url: address, type: res.headers.get("content-type") };
   const decoder = base64 ? undefined : new TextDecoder("utf-8", { ignoreBOM: true });
@@ -1706,7 +1706,10 @@ async function fetchLimited(url, limit, base64) {
         const part = decoder ? decoder.decode(value, { stream: !done }) : value;
         if (part?.length) {
           const n = Math.min(limit - size, part.length);
-          if (decoder) text += part.slice(0, n);
+          if (decoder) {
+            const last = part.charCodeAt(n - 1);
+            text += part.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+          }
           else if (n) chunks.push(part.slice(0, n));
           size += n;
           if (n < part.length) {
@@ -1722,7 +1725,7 @@ async function fetchLimited(url, limit, base64) {
     }
   }
   const encoding = res.headers.get("content-encoding");
-  const bytes = base64 && (!encoding || encoding.toLowerCase() === "identity") ? Number(res.headers.get("content-length")) : NaN;
+  const bytes = base64 && res.type !== "cors" && (!encoding || encoding.toLowerCase() === "identity") ? Number(res.headers.get("content-length")) : NaN;
   const total = !truncated ? size : Number.isSafeInteger(bytes) && bytes > limit ? bytes : undefined;
   return { ...head, ...(base64 ? { data: await base64Blob(new Blob(chunks)) } : { text }),
     truncated, ...(total === undefined ? {} : { total }) };

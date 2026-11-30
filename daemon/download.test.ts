@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import * as pdfkit from "./pdf.ts";
-import { download, extract, pageFetch, pdf, TOOLS } from "./tools.ts";
+import { download, extract, formatResult, pageFetch, pdf, TOOLS } from "./tools.ts";
 import * as unanswered from "./unanswered.ts";
 
 // download of a url with no tab is the extension's own fetch, with no
@@ -32,10 +32,13 @@ connect({
       : image ? { value: { name: "", type: "image/jpeg", size: image.length, disposition: null, url: String(args[0]), status: 200, data: image.toString("base64") } }
       : op === "fetchFile" && refuse !== undefined ? { error: refuse }
       : op === "fetchFile" ? { value: { name: "", type: served.type, size: served.body.length, disposition: null, url: served.url, status: 200, data: served.body.toString("base64") } }
-      : op === "fetchLimited" && refuse ? { value: { status: Number(refuse.split(" ").at(-1)), text: "" } }
+      : op === "fetchLimited" && refuse?.startsWith("download failed: HTTP ") ? { value: {
+        status: Number(refuse.split(" ").at(-1)), url: args[0], type: null, ...(args[2] ? { data: "" } : { text: "" }), truncated: false,
+      } }
+      : op === "fetchLimited" && refuse ? { error: refuse }
       : op === "fetchLimited" ? { value: { status: 200, url: served.url, type: served.type,
         ...(args[2] ? { data: served.body.subarray(0, Number(args[1])).toString("base64") } : { text: served.body.toString("utf8").slice(0, Number(args[1])) }),
-        truncated: served.body.length > Number(args[1]), total: served.body.length } }
+        truncated: served.body.length > Number(args[1]), ...(served.body.length <= Number(args[1]) ? { total: served.body.length } : {}) } }
       : op === "tabs.list" ? { value: [{ id: 7, url: "https://developer.apple.com/account/resources/authkeys/list", title: "Keys", windowId: 1, active: true }] }
       : page === "download" || page === "fetchFile" || page === "fetch" ? { error: "Load failed" }
       : page === "element" ? { value: { value: link } }
@@ -163,13 +166,19 @@ test("a GET the page's rules refuse is asked again by the extension, saying so; 
     expect(await pageFetch({ tab: 7, url: RAW })).toEqual({ status: 200, url: RAW, type: "text/plain; charset=utf-8", text: SOURCE, truncated: false, total: SOURCE.length, note: "the page's rules refused its own request, so this is the extension's, which carries none of the site's sign-in" });
     refuse = "download failed: HTTP 404";
     expect(await pageFetch({ tab: 7, url: RAW })).toMatchObject({ status: 404, text: "" });
+    expect(await pageFetch({ tab: 7, url: RAW, base64: true })).toMatchObject({ status: 404, data: "" });
     refuse = undefined;
     expect(await pageFetch({ tab: 7, url: RAW, maxBytes: 3, base64: true })).toMatchObject({ status: 200, data: "aW50", truncated: true });
+    const shortened = await pageFetch({ tab: 7, url: RAW, maxBytes: 3 });
+    expect(shortened).not.toHaveProperty("total");
+    expect(formatResult(shortened)).toContain("showing the first 3 characters");
     await expect(pageFetch({ tab: 7, url: RAW, method: "POST", body: "{}" })).rejects.toThrow("raw.githubusercontent.com exists");
     await expect(pageFetch({ tab: 7, url: RAW, headers: { Accept: "text/plain" } })).rejects.toThrow("raw.githubusercontent.com exists");
     await expect(pageFetch({ tab: 7, url: RAW, pageOnly: true })).rejects.toThrow("raw.githubusercontent.com exists");
-    expect(limited).toEqual([[RAW, 50000, false], [RAW, 50000, false], [RAW, 3, true]]);
-    expect(fetched).toEqual([RAW, RAW, RAW]);
+    refuse = "unknown bg op fetchLimited";
+    await expect(pageFetch({ tab: 7, url: RAW })).rejects.toThrow("reload the browser extension");
+    expect(limited).toEqual([[RAW, 50000, false], [RAW, 50000, false], [RAW, 50000, true], [RAW, 3, true], [RAW, 3, false], [RAW, 50000, false]]);
+    expect(fetched).toEqual(Array(limited.length).fill(RAW));
   } finally {
     refuse = undefined;
     dns.mockRestore();
