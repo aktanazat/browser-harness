@@ -31,6 +31,7 @@ function answer(op: string, args: unknown[]): unknown {
     return tab;
   }
   if (op === "tabs.list") return [...tabs.values()];
+  if (op === "tabs.keepProof") return tabs.has(Number(args[0])) ? "6".repeat(32) : null;
   if (op === "probe") return [];
   if (op === "tabs.close") {
     const tab = Number(args[0]);
