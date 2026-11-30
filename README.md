@@ -245,7 +245,10 @@ Normal deployments must contain both the selected release and the running
 release in their Git history. Unknown or unrelated history is refused
 before a release is built or selected, with the files that differ. When a
 release in use has the same files under unrelated history,
-`scripts/dev-install.sh --same-tree [COMMIT]` deploys it. Use the current
+`scripts/dev-install.sh --same-tree [COMMIT]` deploys it. When a release
+in use was deployed before its pull request merged and then squash-merged,
+so the commit holds every change it made but not its history,
+`scripts/dev-install.sh --squashed [COMMIT]` deploys it. Use the current
 installer; an old script without this check cannot enforce it.
 
 `scripts/dev-install.sh --rollback` selects the previous release only when

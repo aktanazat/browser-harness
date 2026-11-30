@@ -6,6 +6,10 @@
 #                                      deploy COMMIT though it does not
 #                                      contain a release in use whose files
 #                                      are the same
+#   scripts/dev-install.sh --squashed [COMMIT]
+#                                      deploy COMMIT though it does not
+#                                      contain a release in use whose every
+#                                      change it already holds (a squash merge)
 #   scripts/dev-install.sh --rollback  go back to the release deployed before
 #
 # Normal deploys must contain both the selected and running releases.
@@ -88,10 +92,17 @@ KEEP=5
 PATH="$PATH:/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
 
 same_tree=""
-if [ "${1:-}" = --same-tree ]; then same_tree=1; shift; fi
+squashed=""
+while :; do
+  case "${1:-}" in
+    --same-tree) same_tree=1; shift ;;
+    --squashed) squashed=1; shift ;;
+    *) break ;;
+  esac
+done
 case "${1:-}" in
-  --rollback) [ -z "$same_tree" ] || { echo "usage: $0 [--same-tree] [COMMIT] | --rollback" >&2; exit 2; }; what=rollback ;;
-  -*) echo "usage: $0 [--same-tree] [COMMIT] | --rollback" >&2; exit 2 ;;
+  --rollback) [ -z "$same_tree$squashed" ] || { echo "usage: $0 [--same-tree] [--squashed] [COMMIT] | --rollback" >&2; exit 2; }; what=rollback ;;
+  -*) echo "usage: $0 [--same-tree] [--squashed] [COMMIT] | --rollback" >&2; exit 2 ;;
   *) what=deploy ;;
 esac
 
@@ -505,6 +516,17 @@ else
           continue
         fi
         echo "$sha does not contain $live, a release in use, but their files are the same: deploy with --same-tree, or merge it first; no release changed" >&2
+        exit 1
+      fi
+      # A release deployed before its pull request merged, then squash-
+      # merged (926a735 into 0acbd5d on 11-30): the target is not its
+      # descendant, but merging it into the target changes nothing.
+      if [ "$(git -C "$ROOT" merge-tree --write-tree "$full" "$live_full" 2>/dev/null | head -1)" = "$(git -C "$ROOT" rev-parse "$full^{tree}")" ]; then
+        if [ -n "$squashed" ]; then
+          echo "note: $sha does not contain $live, a release in use, but already holds every change it made; deploying with --squashed"
+          continue
+        fi
+        echo "$sha does not contain $live, a release in use, but already holds every change it made (a squash merge): deploy with --squashed; no release changed" >&2
         exit 1
       fi
       {
