@@ -1569,6 +1569,31 @@ test("a frame click its parent page refuses before any event says nothing was se
   expect(frame.ran).toEqual(["clickProbe"]);
 });
 
+test("a snapshot identifies the same browser document and withholds identity during a same-URL frame reload", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  const url = "https://example.com/embed";
+  const frame = new Doc(url);
+  tab.frames = new Map([[5, frame]]);
+  const body = { url: tab.doc.url, snapshot: "Fixture report", nodes: 1, truncated: false };
+  tab.doc.does = () => ({ ...body });
+  const read = () => browser.ask(tab, "snapshot", [{ identifyDocument: true }]);
+  const first = (await read()).value as { documentId: string };
+  expect(first).toMatchObject({ ...body, documentId: expect.any(String) });
+  expect((await read()).value).toMatchObject({ documentId: first.documentId });
+  const fresh = new Doc(url);
+  tab.doc.does = () => {
+    tab.frames?.set(5, fresh);
+    return { ...body };
+  };
+  const during = (await read()).value;
+  expect(during).toMatchObject(body);
+  expect(during).not.toHaveProperty("documentId");
+  const after = (await read()).value as { documentId: string };
+  expect(after).toMatchObject({ ...body, documentId: expect.any(String) });
+  expect(after.documentId).not.toBe(first.documentId);
+});
+
 // On 10-07 Akyl's audit agents reloaded a page with goto and clicked a ref
 // from their snapshot of it, and each click failed as a stale ref
 // (partners, calendar, inbox).
