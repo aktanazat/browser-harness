@@ -112,19 +112,102 @@ test("a Gmail tab gone since the last call gives way to a new one, checked for i
   await expect(mail.getThread(0, ID)).rejects.toThrow("no Google account at index 0 in Safari (Gmail opened /u/1/ instead)");
 });
 
-// Audit SH-29: a reply's draft named neither the account it goes out from
-// nor whom Gmail's Reply sends it to.
-test("a reply's draft names the account it goes out from and the address Gmail's Reply sends it to", async () => {
-  const send: Invoke = async (tool, args) => {
-    if (tool === "open") return { id: String(args.url).startsWith("https://ogs.google.com") ? 2 : 1 };
-    if (tool === "tabs") return { tabs: [{ id: 1, url: "https://mail.google.com/mail/u/1/#inbox", title: "Inbox - Gmail" }] };
-    if (tool === "fetch") return { status: 200, url: String(args.url), type: "text/html", truncated: false, text: '<div>owner@example.com</div><a data-au="1" data-email="work@example.com">Work<br>work@example.com</a>' };
-    if (args.expression === "location.href") return { result: "https://ogs.google.com/u/0/widget/account?hl=en" };
-    const pat = { from: "Pat <pat@example.com>", date: "Sat, Sep 26, 2026 at 12:51 AM", lines: ["To: work@example.com", "Reply-To: team@example.com"], body: "<p>lunch?</p>", attachments: [] };
-    return { result: { status: 200, url: `https://mail.google.com/mail/u/1/?view=pt&search=all&th=${ID}`, subject: "Lunch", messages: [pat] } };
+function replyBrowser() {
+  const base = "https://mail.google.com/mail/u/0/";
+  const widget = "https://ogs.google.com/u/0/widget/account?hl=en";
+  const state = {
+    from: "owner@example.test",
+    recipients: { to: ["team@example.test"], cc: ["copy@example.test"], bcc: ["blind@example.test"] },
+    afterType: undefined as (() => void) | undefined,
+    fileReady: true,
+    writes: [] as string[],
+    closed: [] as number[],
   };
-  const draft = await gmail(new SiteKit(send)).reply(1, ID, { body: "yes" });
-  expect(draft).toMatchObject({ status: "draft", from: "work@example.com", to: "team@example.com", text: "yes" });
+  let nextTab = 1;
+  const pages = new Map<number, { url: URL; reply: boolean; button: ReturnType<typeof node>; body: ReturnType<typeof node>; editor: ReturnType<typeof node> }>();
+  function node() {
+    const attrs = new Map();
+    return {
+      getClientRects: () => [1],
+      setAttribute: (name: string, value: string) => attrs.set(name, value),
+      getAttribute: (name: string) => attrs.get(name),
+    };
+  }
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") {
+      if (args.url === widget) return { id: 1 };
+      const id = ++nextTab;
+      pages.set(id, { url: new URL(String(args.url)), reply: false, editor: node(), body: node(), button: node() });
+      return { id };
+    }
+    if (tool === "fetch") return { status: 200, url: widget, text: "<div>owner@example.test</div>" };
+    if (tool === "tabs") return { tabs: [...pages].map(([id, page]) => ({ id, url: page.url.href, title: "Inbox - Gmail" })) };
+    const tab = Number(args.tab);
+    if (tool === "close") {
+      state.closed.push(tab);
+      pages.delete(tab);
+      return {};
+    }
+    const expression = String(args.expression);
+    if (tool === "eval" && tab === 1) return { result: widget };
+    const page = pages.get(tab);
+    if (!page) throw new Error("fixture tab is gone");
+    if (tool === "wait") return { found: !String(args.selector).includes("Attachment:") || state.fileReady };
+    if (tool === "type") {
+      state.writes.push("body");
+      state.afterType?.();
+      return {};
+    }
+    if (tool === "upload") {
+      const mark = page.editor.getAttribute("data-sh-reply");
+      if (args.ref !== `[data-sh-reply="${mark}"] input[type="file"][name="Filedata"]`) throw new Error("upload did not target the opened reply editor");
+      state.writes.push("upload");
+      return { files: ["fixture.txt"] };
+    }
+    if (tool === "activate") { state.writes.push("activate"); return {}; }
+    if (tool === "click") {
+      if (args.ref === ".ams") page.reply = true;
+      else state.writes.push("send");
+      return {};
+    }
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    if (expression.includes("view=pt")) {
+      return { result: { status: 200, url: `${base}?view=pt&th=${ID}`, subject: "Lunch", messages: [
+        { from: "Owner <owner@example.test>", date: "Sat, Sep 26, 2026 at 12:51 AM", lines: ["To: team@example.test"], body: "<p>Lunch?</p>", attachments: [] },
+      ] } };
+    }
+    if (expression.startsWith("location.hash = ")) {
+      page.url.hash = JSON.parse(expression.slice("location.hash = ".length));
+      return {};
+    }
+    const editor = {
+      ...page.editor,
+      querySelector: (selector: string) => selector === "tr.bzf div[name]" ? {} : null,
+      querySelectorAll: (selector: string) => {
+        const kind = /^tr\.bzf div\[name='(to|cc|bcc)'\] div\[data-hovercard-id\]$/.exec(selector)?.[1] as keyof typeof state.recipients | undefined;
+        return kind ? state.recipients[kind].map(email => ({ getAttribute: () => email })) : [];
+      },
+    };
+    const read = new Function("window", "location", "document", `return ${expression}`);
+    return { result: read({}, page.url, { querySelectorAll: (selector: string) => {
+      if (selector.startsWith("#gb")) return [{ getAttribute: () => "Google Account: Owner (owner@example.test)" }];
+      if (selector.startsWith("input[name")) return [{ value: state.from }];
+      if (!page.reply) return [];
+      const target = selector.includes('aria-label="Message Body"') ? page.body : selector.includes('data-tooltip^="Send"') ? page.button : undefined;
+      const mark = /\[data-sh-reply='([^']+)'\]/.exec(selector)?.[1];
+      return target && (!mark || target.getAttribute("data-sh-reply") === mark) ? [{ ...target, closest: () => editor }] : [];
+    } }) };
+  };
+  const kit = new SiteKit(send);
+  return { mail: gmail(kit), state, kit };
+}
+
+test("a reply to an outgoing message shows the editor's To, Cc and Bcc, with no typing or sending", async () => {
+  const { mail, state } = replyBrowser();
+  const draft = await mail.reply(0, ID, { body: "yes" });
+  expect(draft).toMatchObject({ status: "draft", from: "owner@example.test", to: "team@example.test", text: "Cc: copy@example.test\nBcc: blind@example.test\n\nyes" });
+  expect(state.writes).toEqual([]);
+  expect(state.closed).toEqual([2]);
 });
 
 test("Gmail confirms the approved sender on the compose tab before uploading or sending", async () => {
@@ -199,44 +282,57 @@ test("Gmail confirms the approved sender on the compose tab before uploading or 
   }
 });
 
-test("Gmail checks the reply editor's From address before typing or sending", async () => {
-  const mailUrl = "https://mail.google.com/mail/u/0/";
-  const widget = "https://ogs.google.com/u/0/widget/account?hl=en";
-  const writes: string[] = [];
-  let from = "alias@example.test";
-  let tabCount = 0;
-  const send: Invoke = async (tool, args) => {
-    if (tool === "open") return { id: String(args.url) === widget ? 1 : ++tabCount + 1 };
-    if (tool === "tabs") return { tabs: [{ id: 2, url: `${mailUrl}#inbox`, title: "Inbox - Gmail" }] };
-    if (tool === "fetch") return { status: 200, url: widget, text: "<div>approved@example.test</div>" };
-    if (tool === "wait") return { found: true };
-    if (tool === "type") { writes.push("body"); return { ok: true }; }
-    if (tool === "click") {
-      if (args.ref !== ".ams") writes.push("send");
-      return { ok: true };
-    }
-    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
-    if (Number(args.tab) === 1) return { result: widget };
-    if (Number(args.tab) === 2) return { result: { status: 200, url: `${mailUrl}?view=pt&th=${ID}`, subject: "Lunch", messages: [
-      { from: "Pat <pat@example.test>", date: "Sat, Sep 26, 2026 at 12:51 AM", lines: ["To: approved@example.test"], body: "<p>Lunch?</p>", attachments: [] },
-    ] } };
-    if (String(args.expression).startsWith("location.hash = ")) return { result: true };
-    const read = new Function("window", "location", "document", `return ${String(args.expression)}`);
-    return { result: read({}, new URL(`${mailUrl}#all/${ID}`), { querySelectorAll: (sel: string) => sel.includes("#gb") ?
-      [{ getAttribute: () => "Google Account: Approved (approved@example.test)" }] : [{ value: from }] }) };
-  };
-  const kit = new SiteKit(send);
-  const mail = gmail(kit);
+test("Gmail refuses a changed sender or recipient before sending or uploading", async () => {
+  const { mail, state, kit } = replyBrowser();
   const opts = { body: "yes" };
   const draft = await mail.reply(0, ID, opts);
   kit.run++;
+  state.from = "alias@example.test";
   await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow(/could not verify the approved Gmail sender/);
-  expect(writes).toEqual([]);
-  from = "approved@example.test";
+  state.from = "owner@example.test";
+  state.recipients.cc = ["changed@example.test"];
+  await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow(/recipient.*differs/);
+  expect(state.writes).toEqual([]);
+
+  state.recipients.cc = ["copy@example.test"];
+  state.afterType = () => { state.recipients.bcc = ["changed@example.test"]; };
+  await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow(/changed the approved reply/);
+  expect(state.writes).toEqual(["body"]);
+  expect(state.closed).toEqual([2, 3, 4]);
+
+  state.afterType = undefined;
   const approved = await mail.reply(0, ID, opts);
   kit.run++;
   expect(await mail.reply(0, ID, { ...opts, approved: approved.draftId })).toMatchObject({ result: { sent: true } });
-  expect(writes).toEqual(["body", "send"]);
+  expect(state.writes).toEqual(["body", "body", "send"]);
+});
+
+test("an approved openReplyComposer fills the verified editor but never presses Send", async () => {
+  const { mail, kit, state } = replyBrowser();
+  const opts = { body: "yes" };
+  const draft = await mail.openReplyComposer(0, ID, opts);
+  kit.run++;
+  expect(await mail.openReplyComposer(0, ID, { ...opts, approved: draft.draftId })).toMatchObject({ result: { tab: 3 } });
+  expect(state.writes).toEqual(["body", "activate"]);
+  expect(state.closed).toEqual([2]);
+});
+
+test("Gmail leaves a reply open for inspection if its attachment never finishes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gmail-reply-file-"));
+  try {
+    const file = join(dir, "fixture.txt");
+    await Bun.write(file, "synthetic file");
+    const { mail, kit, state } = replyBrowser();
+    const opts = { body: "yes", files: [file] };
+    const draft = await mail.reply(0, ID, opts);
+    state.fileReady = false;
+    kit.run++;
+    await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow("the tab is open for the owner");
+    expect(state.writes).toEqual(["body", "upload"]);
+    expect(state.closed).toEqual([2]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 afterEach(() => {

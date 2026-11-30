@@ -502,11 +502,6 @@ export function gmail(kit: SiteKit) {
       next: "check the Gmail account and From address before approving again",
     });
   }
-  // Gmail's Reply goes to the thread's last message's Reply-To, or else its sender.
-  async function replyTo(n: number, id: string): Promise<string> {
-    const last = (await thread(n, id, false)).messages.at(-1);
-    return (last?.replyTo?.length ? last.replyTo : last ? [last.from] : []).map((s) => s.email).join(", ");
-  }
 
   function composeText(o: Compose): string {
     return [`To: ${o.to ?? ""}`, o.cc ? `Cc: ${o.cc}` : "", o.bcc ? `Bcc: ${o.bcc}` : "", `Subject: ${o.subject ?? ""}`, "", o.body ?? ""].filter((l, i) => l !== "" || i === 4).join("\n") + attached(o.files);
@@ -515,6 +510,42 @@ export function gmail(kit: SiteKit) {
   // Gmail's Send button, in a compose window or a reply box; its tooltip
   // names the shortcut after the word.
   const SEND = 'div[role="button"][data-tooltip^="Send"]';
+  const REPLY_BODY = 'div[role="textbox"][aria-label="Message Body"]';
+  const FILE_INPUT = 'input[type="file"][name="Filedata"]';
+  type Recipients = { to: string[]; cc: string[]; bcc: string[] };
+
+  async function replyRecipients(tab: number, mark: string, capture = false): Promise<Recipients> {
+    const expression = String.raw`(() => {
+      if (location.origin !== ${JSON.stringify(MAIL)}) return null;
+      const tag = ${JSON.stringify(mark)};
+      const selector = "[data-sh-reply='" + tag + "']";
+      const one = (q) => {
+        const visible = [...document.querySelectorAll(q)].filter((node) => node.getClientRects().length);
+        return visible.length === 1 ? visible[0] : null;
+      };
+      const body = one(${JSON.stringify(REPLY_BODY)} + (${capture} ? "" : selector));
+      const button = one(${JSON.stringify(SEND)} + (${capture} ? "" : selector));
+      const editor = body?.closest(".M9, .AD");
+      if (!editor || !button || button.closest(".M9, .AD") !== editor || (!${capture} && editor.getAttribute("data-sh-reply") !== tag)) return null;
+      const result = {};
+      const modern = editor.querySelector("tr.bzf div[name]");
+      for (const kind of ["to", "cc", "bcc"]) {
+        const header = "tr.bzf div[name='" + kind + "']";
+        const pending = modern ? header + " input:not([type=hidden])" : "textarea[name='" + kind + "'], input[name='" + kind + "']:not([type=hidden])";
+        if ([...editor.querySelectorAll(pending)].some(node => node.value.trim())) return null;
+        const committed = modern ? header + " div[data-hovercard-id]" : ".GS input[type=hidden][name='" + kind + "']";
+        const emails = [...editor.querySelectorAll(committed)].map(node => (modern ? node.getAttribute("data-hovercard-id") : node.value)?.trim().toLowerCase());
+        if (emails.some(email => !email || !/^[^\s<>@]+@[^\s<>@]+$/.test(email))) return null;
+        result[kind] = [...new Set(emails)].sort();
+      }
+      if (!result.to.length) return null;
+      if (${capture}) for (const node of [editor, body, button]) node.setAttribute("data-sh-reply", tag);
+      return result;
+    })()`;
+    const answer = await kit.invoke("eval", { tab, expression, page: true, ...(!capture ? { read: true } : {}) }) as { result?: Recipients | null };
+    if (answer?.result) return answer.result;
+    throw new HarnessError("stale_view", "could not verify the recipients in Gmail's reply editor; nothing was sent", { effect: "none" });
+  }
 
   // A compose window prefilled in a new tab, ready once its Send button
   // shows: 5 s on 10-04, where waiting for quiet took 13 to 16 s.
@@ -532,37 +563,76 @@ export function gmail(kit: SiteKit) {
     return { tab: t.id, url };
   }
 
-  // The thread in a new tab with its reply box open and the body typed. A
-  // thread address loaded straight never settles (Gmail rewrites the id
-  // and reloads), so the inbox opens first and the thread comes in by
-  // hash. The bottom "Reply" link is the first .ams.
-  async function replyTab(actor: GoogleAccount, id: string, o: { body?: string; files?: string[] }): Promise<{ tab: number; url: string }> {
-    const box = 'div[role="textbox"][aria-label="Message Body"]';
-    const t = (await kit.invoke("open", { url: `${MAIL}/mail/u/${actor.index}/#inbox` })) as { id: number };
-    await kit.invoke("wait", { tab: t.id, selector: "tr.zA, .TC", ms: 25000 });
-    await verifySender(t.id, actor, false);
-    await kit.invoke("eval", { tab: t.id, expression: `location.hash = ${JSON.stringify(`#all/${id}`)}` });
-    const reply = (await kit.invoke("wait", { tab: t.id, selector: ".ams", ms: 25000 })) as { found: boolean };
-    if (!reply.found) throw new Error("Gmail did not open the thread; its tab is open for the owner");
-    await kit.invoke("click", { tab: t.id, ref: ".ams" });
-    const { found } = (await kit.invoke("wait", { tab: t.id, selector: box, ms: 15000 })) as { found: boolean };
-    if (!found) throw new Error("Gmail did not open the reply box; the thread is open in the new tab");
-    const url = await verifySender(t.id, actor);
-    if (o.body) await kit.invoke("type", { tab: t.id, ref: box, text: o.body });
-    if (o.files?.length) {
-      if (o.body) await verifySender(t.id, actor);
-      await attach(t.id, o.files);
+  async function openReplyTab(tab: number, actor: GoogleAccount, id: string): Promise<void> {
+    await kit.invoke("wait", { tab, selector: "tr.zA, .TC", ms: 25000 });
+    await verifySender(tab, actor, false);
+    await kit.invoke("eval", { tab, expression: `location.hash = ${JSON.stringify(`#all/${id}`)}` });
+    const reply = (await kit.invoke("wait", { tab, selector: ".ams", ms: 25000 })) as { found: boolean };
+    if (!reply.found) throw new Error("Gmail did not open the thread");
+    await kit.invoke("click", { tab, ref: ".ams" });
+    const { found } = (await kit.invoke("wait", { tab, selector: REPLY_BODY, ms: 15000 })) as { found: boolean };
+    if (!found) throw new Error("Gmail did not open the reply box");
+  }
+
+  type ReplyOptions = { body?: string; files?: string[]; approved?: string | boolean };
+
+  async function replyDraft(account: number | string, threadId: string, o: ReplyOptions, sendNow: boolean) {
+    const actor = await sender(account);
+    const id = legacyThreadId(threadId);
+    const fileHash = await filesHash(o.files);
+    const { id: tab } = await kit.invoke("open", { url: `${MAIL}/mail/u/${actor.index}/#inbox`, background: true }) as { id: number };
+    let keep = false;
+    try {
+      await openReplyTab(tab, actor, id);
+      const url = await verifySender(tab, actor);
+      const mark = crypto.randomUUID();
+      const recipients = await replyRecipients(tab, mark, true);
+      const approvedRecipients = JSON.stringify(recipients);
+      const verify = async () => {
+        if (await verifySender(tab, actor) !== url || JSON.stringify(await replyRecipients(tab, mark)) !== approvedRecipients) {
+          throw new HarnessError("stale_view", "Gmail changed the approved reply; make a new draft", { effect: "none" });
+        }
+      };
+      const headers = [recipients.cc.length ? `Cc: ${recipients.cc.join(", ")}\n` : "", recipients.bcc.length ? `Bcc: ${recipients.bcc.join(", ")}\n` : ""].join("");
+      const tag = `[data-sh-reply="${mark}"]`;
+      return await draftOrSend(kit, {
+        site: "Gmail",
+        action: sendNow ? `send a reply on thread ${id}` : `open a reply on thread ${id} (nothing is sent until the owner presses Send)`,
+        from: actor.email,
+        to: recipients.to.join(", "),
+        text: `${headers}${headers ? "\n" : ""}${o.body ?? ""}${attached(o.files)}`,
+        bind: JSON.stringify([approvedRecipients, fileHash]),
+        approved: o.approved,
+        send: async () => {
+          await verify();
+          if (o.body) {
+            keep = true;
+            await kit.invoke("type", { tab, ref: REPLY_BODY + tag, text: o.body });
+          }
+          if (o.files?.length) {
+            if (o.body) await verify();
+            keep = true;
+            await attach(tab, o.files, `${tag} `);
+          }
+          if (sendNow) return pressSend(tab, async () => { await verify(); keep = true; }, SEND + tag);
+          await verify();
+          await kit.invoke("activate", { tab });
+          keep = true;
+          return { tab, url };
+        },
+      });
+    } finally {
+      if (!keep) await kit.invoke("close", { tab }).catch(() => {});
     }
-    return { tab: t.id, url };
   }
 
   // Files attached in the compose window open in tab, each waited on until
   // Gmail labels it "Attachment: <name>" in place of "Uploading attachment".
-  async function attach(tab: number, files: string[]): Promise<void> {
+  async function attach(tab: number, files: string[], scope = ""): Promise<void> {
     if (files.length === 0) return;
-    const { files: names } = (await kit.invoke("upload", { tab, ref: 'input[type="file"][name="Filedata"]', paths: files })) as { files: string[] };
+    const { files: names } = (await kit.invoke("upload", { tab, ref: `${scope}${FILE_INPUT}`, paths: files })) as { files: string[] };
     for (const name of names) {
-      const { found } = (await kit.invoke("wait", { tab, selector: `div[aria-label^=${JSON.stringify(`Attachment: ${name}`)}]`, ms: 30000 })) as { found: boolean };
+      const { found } = (await kit.invoke("wait", { tab, selector: `${scope}div[aria-label^=${JSON.stringify(`Attachment: ${name}`)}]`, ms: 30000 })) as { found: boolean };
       if (!found) throw new Error(`Gmail is still attaching ${name}; nothing was sent, and the tab is open for the owner`);
     }
   }
@@ -570,9 +640,9 @@ export function gmail(kit: SiteKit) {
   // Send pressed in tab, then Gmail's "Message sent" awaited. The tab stays
   // open, as Gmail may still hold the message for its Undo window. A send
   // it does not see confirmed is never pressed again: it may be in Sent.
-  async function pressSend(tab: number, actor: GoogleAccount): Promise<{ sent: true; tab: number }> {
-    await verifySender(tab, actor);
-    await kit.invoke("click", { tab, ref: SEND });
+  async function pressSend(tab: number, verify: () => Promise<unknown>, ref = SEND): Promise<{ sent: true; tab: number }> {
+    await verify();
+    await kit.invoke("click", { tab, ref });
     const { found } = (await kit.invoke("wait", { tab, text: "Message sent", ms: 20000 })) as { found: boolean };
     if (!found) throw new Error('Gmail did not show "Message sent"; look in Sent before sending again (the tab is open)');
     return { sent: true, tab };
@@ -674,47 +744,19 @@ export function gmail(kit: SiteKit) {
         text: composeText(opts),
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: async () => pressSend((await composeTab(actor, opts)).tab, actor),
+        send: async () => {
+          const { tab } = await composeTab(actor, opts);
+          return pressSend(tab, () => verifySender(tab, actor));
+        },
       });
     },
 
-    // A draft reply on a thread; approved, it opens the thread in a new tab
-    // for the owner, presses Reply there, types the body into the reply
-    // box, and attaches the files. Nothing is sent. Opening the thread in
-    // Gmail marks it read; its draft reads it from the print view, which
-    // does not.
-    async openReplyComposer(account: number | string, threadId: string, opts: { body?: string; files?: string[]; approved?: string | boolean } = {}) {
-      const actor = await sender(account);
-      const id = legacyThreadId(threadId);
-      return draftOrSend(kit, {
-        site: "Gmail",
-        action: `open a reply on thread ${id} (nothing is sent until the owner presses Send)`,
-        from: actor.email,
-        to: await replyTo(actor.index, id),
-        text: `${opts.body ?? ""}${attached(opts.files)}`,
-        bind: await filesHash(opts.files),
-        approved: opts.approved,
-        send: () => replyTab(actor, id, opts),
-      });
+    openReplyComposer(account: number | string, threadId: string, opts: ReplyOptions) {
+      return replyDraft(account, threadId, opts, false);
     },
 
-    // A draft reply on a thread, Gmail's Reply: to the sender of its last
-    // message. Approved, it sends it from the thread's reply box and
-    // returns once Gmail shows "Message sent". Opening the thread marks it
-    // read.
-    async reply(account: number | string, threadId: string, opts: { body: string; files?: string[]; approved?: string | boolean }) {
-      const actor = await sender(account);
-      const id = legacyThreadId(threadId);
-      return draftOrSend(kit, {
-        site: "Gmail",
-        action: `send a reply on thread ${id}`,
-        from: actor.email,
-        to: await replyTo(actor.index, id),
-        text: `${opts.body}${attached(opts.files)}`,
-        bind: await filesHash(opts.files),
-        approved: opts.approved,
-        send: async () => pressSend((await replyTab(actor, id, opts)).tab, actor),
-      });
+    reply(account: number | string, threadId: string, opts: ReplyOptions & { body: string }) {
+      return replyDraft(account, threadId, opts, true);
     },
   };
 }
