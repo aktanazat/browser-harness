@@ -4,11 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ASK_TOOLS } from "./ask.ts";
 import * as phone from "./phone.ts";
-import * as telegram from "./telegram.ts";
+import * as tell from "./tell-aktan.ts";
 
-// ask puts an agent's question on the user's phone when he is away from the
-// Mac, and sends nothing when he is at it. Telegram is a fake that records
-// each line.
+// The fake phone helper records each message.
 
 let dir = "";
 let sent: string[] = [];
@@ -20,7 +18,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "safari-ask-"));
   sent = [];
   spyOn(phone, "dataFile").mockImplementation((name) => join(dir, name));
-  spyOn(telegram, "sendTelegram").mockImplementation(async (line) => void sent.push(line));
+  spyOn(tell, "sendAlert").mockImplementation(async (line) => void sent.push(line));
 });
 afterEach(() => {
   mock.restore();
@@ -45,6 +43,6 @@ test("away, the question goes to his phone once, and the call returns without wa
 
 test("a lost phone receipt does not tell the caller nothing was sent", async () => {
   process.env.BROWSER_HARNESS_AWAY = "1";
-  spyOn(telegram, "sendTelegram").mockRejectedValueOnce(new Error("delivery confirmation timed out"));
+  spyOn(tell, "sendAlert").mockRejectedValueOnce(new Error("delivery confirmation timed out"));
   expect(await ask({ question: "which color?" })).toMatchObject({ sent: null, why: "delivery confirmation timed out", hint: expect.stringContaining("may have gone through") });
 });

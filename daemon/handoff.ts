@@ -1,22 +1,13 @@
-// handoff, the caller's half: gives the user the tab for a step only they
-// can take (a passkey, Touch ID). The daemon holds the handoff
-// (handoffWait in tools.ts): it brings the tab to the front with a
-// notification, watches the page, and gives back the tab and app the user
-// had in front once they are done. This half alerts their phone when they
-// are away from the Mac, once per handoff, with a picture of the page, and
-// puts the handoff in Akyl's phone app beside the alert, where they can clear
-// it with the window live. They cannot answer the alert; the handoff ends
-// when the page clears, or shows the text until names. A background call
-// starts or checks on the handoff, sends the alert if one is due, and returns
-// at once: its agent goes on with other steps and checks back with the id
-// the first one returned.
+// The daemon shows the tab and watches for the user to finish. This caller
+// sends one phone alert if they are away and includes the viewer link when
+// configured. A background call returns the handoff ID for later checks.
 
 import { removeCapture } from "./evidence.ts";
 import { BROWSER_NAME } from "./front.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Challenge } from "./challenge.ts";
-import { akyl, alert, alertFailureText, dataFile, isAway, readJson } from "./phone.ts";
+import { alert, alertFailureText, dataFile, isAway, readJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 import { resolveTab, TAB, type Tool } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
@@ -36,30 +27,8 @@ const SLICE_MS = 15000;
 // why is what the user is to do, as the call that started it said.
 type Handed = { done: boolean; waitedMs: number; url?: string; title?: string; challenge?: Challenge; byItself?: true; joined?: true; alerted?: string; alert?: true; id?: number; why?: string; hint?: string };
 
-// Who checks the page, by the kind challenge.ts names, for the card's title.
-const VENDOR: Record<string, string> = { cloudflare: "Cloudflare", akamai: "Akamai", datadome: "DataDome", imperva: "Imperva", perimeterx: "HUMAN", "aws-waf": "AWS", kasada: "Kasada", apple: "Apple", recaptcha: "reCAPTCHA", hcaptcha: "hCaptcha", arkose: "Arkose", geetest: "GeeTest", webshield: "WebShield" };
-
-// The handoff as Akyl's app shows it (akyl in phone.ts). Sent again while
-// calls wait on it, it stays up as long as the daemon would watch it with no
-// call waiting: 5 minutes, or 30 for one a background call started.
-function card(tab: number, h: Handed, background: boolean): Record<string, unknown> {
-  const site = h.url && URL.canParse(h.url) ? new URL(h.url).hostname.replace(/^www\./, "") : "a site";
-  const why = h.why ?? "";
-  const reason = h.challenge ? "botCheck" : /passkey/i.test(why) ? "passkey" : /touch id|face id|fingerprint/i.test(why) ? "biometric" : /sign.?in|log.?in|password|code/i.test(why) ? "login" : "other";
-  return {
-    key: `safari-${tab}-${h.id}`,
-    reason,
-    title: h.challenge ? `${VENDOR[h.challenge.kind] ?? "Bot"} check on ${site}` : `${site} needs you`,
-    task: why,
-    app: BROWSER_NAME,
-    ...(h.title ? { window: h.title } : {}),
-    from: "Safari helper",
-    minutes: background ? 30 : 5,
-  };
-}
-
 // A picture of the page (in front by now), with one plain line under it.
-async function alertUser(tab: number, h: Handed, end: number, shown: Record<string, unknown>): Promise<string> {
+async function alertUser(tab: number, h: Handed, end: number): Promise<string> {
   const site = h.url && URL.canParse(h.url) ? new URL(h.url).hostname.replace(/^www\./, "") : "a site";
   const [what, until] = h.challenge ? ["a check", "clear it"] : ["you", "are done"];
   const viewer = readJson(dataFile("screen-viewer.json"));
@@ -71,7 +40,7 @@ async function alertUser(tab: number, h: Handed, end: number, shown: Record<stri
     // The call may have ended while the picture was being taken. Remove
     // that late picture, but do not start a phone send after the deadline.
     if (Date.now() >= end) return "not sent: the call ended before the picture arrived";
-    await alert(line, shot ? undefined : picture, () => akyl("/handoff", shown));
+    await alert(line, shot ? undefined : picture);
     return shot ? `sent, without the picture: ${shot}` : "sent";
   } finally {
     await removeCapture(picture);
@@ -96,28 +65,16 @@ async function handoff(given: unknown, why: string | undefined, ms = 60000, unti
   try {
     const tab = await beforeEnd(resolveTab(given, async () => rowsOf(await rpc("tabs"))));
     if (Date.now() < end) {
-      // Once the alert went, Akyl's card follows each answer: kept up while
-      // the user has the step, ended with the handoff.
       const wait = async (o: { ms: number; away?: boolean; alerted?: string; id?: number; until?: string; background?: true }) => {
-        try {
-          h = (await beforeEnd(rpc("handoff_wait", { tab, ...(why === undefined ? {} : { why }), ...o }))) as Handed;
-        } catch (e) {
-          // the tab closed, or the site blocked the browser: nobody can do the step now
-          if (e !== expired && h.alerted?.startsWith("sent")) await akyl("/handoff/end", { key: `safari-${tab}-${h.id}`, state: "cancelled" }).catch(() => undefined);
-          throw e;
-        }
+        h = (await beforeEnd(rpc("handoff_wait", { tab, ...(why === undefined ? {} : { why }), ...o }))) as Handed;
         heardAt = Date.now();
-        if (h.alerted?.startsWith("sent")) {
-          if (h.done) await beforeEnd(akyl("/handoff/end", { key: `safari-${tab}-${h.id}`, state: "done" }).catch(() => undefined));
-          else void akyl("/handoff", card(tab, h, background)).catch(() => undefined);
-        }
         return h;
       };
       // until and background go with the call that starts the handoff; the
       // later ones join it, and a background check names it by id
       first = await wait({ ms: 0, ...(until === undefined ? {} : { until }), ...(background ? { background: true } : {}), ...(id === undefined ? {} : { id }) });
       while (!h.done && Date.now() < end) {
-        const alerted = h.alert ? await beforeEnd(alertUser(tab, h, end, card(tab, h, background)).catch((error: unknown) => `${alertFailureText(error)}; tell the user in your chat`)) : undefined;
+        const alerted = h.alert ? await beforeEnd(alertUser(tab, h, end).catch((error: unknown) => `${alertFailureText(error)}; tell the user in your chat`)) : undefined;
         if (alerted !== undefined) h = { ...h, alerted };
         // A probe that fails reads as at the Mac: the notification is up either way.
         const away = alerted === undefined && h.alerted === undefined && (await beforeEnd(isAway().catch(() => false)));

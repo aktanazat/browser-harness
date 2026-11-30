@@ -1,9 +1,5 @@
-// The harness's alerts to the user's phone, on Telegram (telegram.ts):
-// handoff's, ask's, and the news of watch routines. Every alert goes out
-// through here, and a handoff's goes to Akyl's phone app beside it (akyl). A
-// log of them (alerts.jsonl), shared by every process that sends one, holds
-// them to LIMIT an hour across all agents and routines. It keeps when each
-// went and from which process, and why one failed, never the line.
+// Phone alerts for handoffs, questions, and watch routines share one
+// hourly allowance. The log records outcomes, never the message.
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -12,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { replacePrivateText, withLockedDirectory } from "./flock.ts";
-import { AlertNotSent, alertsOff, sendTelegram } from "./telegram.ts";
+import { AlertNotSent, alertsOff, sendAlert } from "./tell-aktan.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -143,10 +139,7 @@ export function alertFailureText(error: unknown): string {
   return `${sent === false ? "not sent" : "delivery unconfirmed"}: ${why}`;
 }
 
-// Sends line to his phone, with a picture's path when there is one, unless
-// LIMIT went in the last hour: then the error says so, and when the next
-// may go. beside starts with the send and never changes how it goes.
-export async function alert(line: string, picture?: string, beside?: () => Promise<void>): Promise<void> {
+export async function alert(line: string, picture?: string): Promise<void> {
   const log = dataFile("alerts.jsonl");
   const folder = dirname(log);
   const sent = await withLockedDirectory(folder, () => {
@@ -167,9 +160,8 @@ export async function alert(line: string, picture?: string, beside?: () => Promi
     }
     return entry;
   }).catch((error: unknown) => { throw new AlertNotSent(alertFailure(error).why, { cause: error }); });
-  beside?.().catch(() => undefined);
   try {
-    await sendTelegram(line, picture);
+    await sendAlert(line, picture);
   } catch (e) {
     const failed: Sent = { ...sent, failed: true, ...(e instanceof AlertNotSent ? {} : { uncertain: true }), error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) };
     await withLockedDirectory(folder, () => appendFileSync(log, `${JSON.stringify(failed)}\n`, { mode: 0o600 })).catch((error: unknown) => {
@@ -177,18 +169,4 @@ export async function alert(line: string, picture?: string, beside?: () => Promi
     });
     throw e;
   }
-}
-
-// Akyl, the user's agent on this Mac, shows a handoff in its phone app: a
-// card with the window live, which the user can clear from the phone, and
-// which says when it ended. It is told beside the Telegram alert, never
-// instead of it: Akyl not running, or not answering in AKYL_MS, costs the
-// alert nothing. BROWSER_HARNESS_AKYL points at another Akyl, such as a test
-// one.
-const AKYL_MS = 1500;
-
-export async function akyl(path: "/handoff" | "/handoff/end", body: Record<string, unknown>): Promise<void> {
-  const base = process.env.BROWSER_HARNESS_AKYL ?? "http://127.0.0.1:7745";
-  const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(AKYL_MS) });
-  if (!r.ok) throw new Error(`Akyl answered ${r.status} to ${path}`);
 }
