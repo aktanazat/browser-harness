@@ -34,19 +34,21 @@ enum Private {
   }
 
   // Every frame of the page, as _WKFrameTreeNode objects.
-  static func frames(_ web: WKWebView, _ done: @escaping ([(info: WKFrameInfo, id: UInt64)]) -> Void) {
+  static func frames(_ web: WKWebView, _ done: @escaping ([(info: WKFrameInfo, id: UInt64)], Bool) -> Void) {
     let selector = require(web, "_frames:")
     typealias Block = @convention(block) (AnyObject?) -> Void
     typealias Call = @convention(c) (AnyObject, Selector, Block) -> Void
     let block: Block = { root in
       var out: [(WKFrameInfo, UInt64)] = []
+      var complete = true
       func walk(_ node: AnyObject?) {
-        guard let node = node as? NSObject else { return }
+        guard let node = node as? NSObject else { complete = false; return }
         if let info = node.value(forKey: "info") as? WKFrameInfo, let id = frameID(info) { out.append((info, id)) }
+        else { complete = false }
         for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
       }
       walk(root)
-      done(out)
+      done(out, complete)
     }
     unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, block)
   }

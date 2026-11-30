@@ -178,6 +178,33 @@ test("an offscreen WebKit tab runs browser timers and animation frames without a
   }
 });
 
+test("frame discovery drops detached frames but keeps a live sibling", async () => {
+  const context = await page("<title>Frame owner</title>");
+  const make = (name: string) => evaluate(context, `(() => {
+    const { promise, resolve } = Promise.withResolvers();
+    const iframe = document.createElement("iframe");
+    iframe.id = ${JSON.stringify(name)};
+    iframe.srcdoc = ${JSON.stringify(`<title>${name}</title>`)};
+    iframe.onload = () => resolve(true);
+    document.body.appendChild(iframe);
+    return promise;
+  })()`);
+  type Node = { context: string; children: Node[] };
+  const children = async () => (await host.call<{ contexts: Node[] }>("browsingContext.getTree", { root: context })).contexts[0].children;
+  await make("kept");
+  const [kept] = await children();
+  for (const name of ["first", "second", "third"]) {
+    await make(name);
+    const gone = (await children()).find((child) => child.context !== kept.context)!.context;
+    await evaluate(context, `document.getElementById(${JSON.stringify(name)}).remove()`);
+    if (name === "first") await host.call("webkit:refreshFrames", { context });
+    expect(await evaluate(kept.context, "document.title")).toBe("kept");
+    expect((await children()).map((child) => child.context)).toEqual([kept.context]);
+    expect(events).toContainEqual({ method: "browsingContext.contextDestroyed", params: { context: gone, parent: context } });
+  }
+  await host.call("browsingContext.close", { context });
+});
+
 // Marks counts the F20 press each input action ends with (Input.swift), so a
 // read after it sees everything the action sent.
 const MARKS = "<script>window.marks = 0; addEventListener('keydown', (e) => { if (e.key === 'F20') marks++; }, true)</script>";

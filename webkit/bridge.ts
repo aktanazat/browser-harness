@@ -534,14 +534,27 @@ class Browser {
     };
   }
 
+  #fileScripts = new Map<string, Promise<string>>();
+
+  scriptFiles(files: string[], world: string): Promise<string> {
+    const key = JSON.stringify([world, files]);
+    let script = this.#fileScripts.get(key);
+    if (!script) {
+      script = Promise.all(files.map((file) => Bun.file(join(EXT, file)).text()))
+        .then((sources) => injected(`function () {\n${sources.join("\n;\n")}\n}`, world));
+      this.#fileScripts.set(key, script);
+    }
+    return script;
+  }
+
   // Contexts of a tab's frames for an executeScript target.
-  targets(target: { tabId: number; frameIds?: number[]; allFrames?: boolean }): Frame[] {
+  targets(target: { tabId: number; frameIds?: number[]; allFrames?: boolean }, partial = false): Frame[] {
     this.tab(target.tabId);
     const all = [...this.frames.values()].filter((f) => f.tabId === target.tabId);
     if (target.allFrames) return all;
     const ids = target.frameIds ?? [0];
     const out = all.filter((f) => ids.includes(f.frameId));
-    if (out.length < ids.length) throw new Error(`No frame with id ${ids.find((i) => !out.some((f) => f.frameId === i))} in tab ${target.tabId}.`);
+    if (!partial && out.length < ids.length) throw new Error(`No frame with id ${ids.find((i) => !out.some((f) => f.frameId === i))} in tab ${target.tabId}.`);
     return out;
   }
 
@@ -859,13 +872,9 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     scripting: {
       async executeScript(inj: { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...a: never[]) => unknown; args?: unknown[]; files?: string[]; world?: string }) {
         const world = inj.world ?? "ISOLATED";
-        let decl: string;
-        if (inj.func) decl = injected(inj.func.toString(), world);
-        else {
-          const sources = await Promise.all((inj.files ?? []).map((f) => Bun.file(join(EXT, f)).text()));
-          decl = injected(`function () {\n${sources.join("\n;\n")}\n}`, world);
-        }
-        const frames = b.targets(inj.target);
+        if (inj.target.allFrames) await b.host.call("webkit:refreshFrames", { context: b.tab(inj.target.tabId).context });
+        const decl = inj.func ? injected(inj.func.toString(), world) : await b.scriptFiles(inj.files ?? [], world);
+        const frames = b.targets(inj.target, (inj.target.frameIds?.length ?? 0) > 1);
         const results = await Promise.allSettled(frames.map((f) => b.run(f, decl, inj.args ?? [], ctx.preloads, world)));
         if (results.every((r) => r.status === "rejected") && results.length) throw (results[0] as PromiseRejectedResult).reason;
         return frames.map((f, i) => ({ frameId: f.frameId, documentId: f.context, result: results[i].status === "fulfilled" ? results[i].value : undefined }));

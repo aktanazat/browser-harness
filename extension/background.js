@@ -902,7 +902,12 @@ function putContent(tabId, frames, ms, refused = () => {}) {
       return true;
     },
     args: [LOAD],
-  }).then((marked) => Promise.allSettled(marked.filter((r) => r.result === true).map((r) => api.scripting.executeScript({ target: { tabId, frameIds: [r.frameId] }, files: ["content.js"] }))), refused);
+  }).then((marked) => {
+    const frameIds = marked.filter((row) => row.result === true).map((row) => row.frameId);
+    if (!frameIds.length) return;
+    const inject = (ids) => api.scripting.executeScript({ target: { tabId, frameIds: ids }, files: ["content.js"] });
+    return Promise.allSettled(api.harness ? [inject(frameIds)] : frameIds.map((id) => inject([id])));
+  }, refused);
   const late = Promise.withResolvers();
   const timer = setTimeout(late.resolve, ms);
   return Promise.race([put, late.promise]).finally(() => clearTimeout(timer));
