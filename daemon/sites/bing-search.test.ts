@@ -53,3 +53,28 @@ const EXAMPLE = [{ title: "Example result", url: "https://example.com/a", snippe
 test("a fresh results page with its pager is read at the first look, with no wait for a reload", async () => {
   expect(await readPage(COLLECT, { search: "", nows: [0] })).toEqual({ waits: 1, results: EXAMPLE });
 });
+
+// News, image and video searches load that kind's own page in Bing's tab.
+// The images page rewrites its address to add first=1 as it loads, which
+// ended a read in progress (11-30), so it is asked with it.
+test("a news, image or video search loads that kind's Bing page and keeps a site: search to the site", async () => {
+  const pages: string[] = [];
+  const send: Invoke = async (tool, args) => {
+    if (tool !== "search_page") throw new Error(`no ${tool} here`);
+    const url = new URL(String(args.url));
+    pages.push(`${url.pathname}?${url.searchParams.toString()}`);
+    return { url: url.href, captcha: false, results: [
+      { title: "Postgres 19 Is Out", url: "https://www.youtube.com/watch?v=1", snippet: "", site: "YouTube", duration: "8:48", age: "1 week ago" },
+      { title: "Postgres 19 notes", url: "https://www.postgresql.org/about/news/19", snippet: "Released.", age: "9 days ago" },
+    ] };
+  };
+  const search = bingSearch(new SiteKit(send));
+  expect((await search.vertical("postgres 19", "videos")).results[0]).toEqual({ title: "Postgres 19 Is Out", url: "https://www.youtube.com/watch?v=1", snippet: "", site: "YouTube", duration: "8:48", age: "1 week ago" });
+  expect((await search.vertical("postgres 19 site:postgresql.org", "news")).results.map((r) => r.url)).toEqual(["https://www.postgresql.org/about/news/19"]);
+  await search.vertical("golden gate", "images");
+  expect(pages).toEqual([
+    "/videos/search?q=postgres+19&setlang=en-US",
+    "/news/search?q=postgres+19+postgresql.org&setlang=en-US",
+    "/images/search?q=golden+gate&setlang=en-US&first=1",
+  ]);
+});

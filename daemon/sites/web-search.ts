@@ -21,7 +21,7 @@
 
 import { HarnessError } from "../failures.ts";
 import { SEARCH_GAP_MS } from "../pace.ts";
-import { bingSearch } from "./bing-search.ts";
+import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
 
@@ -41,6 +41,8 @@ const REPEAT_MS = 10 * 60_000;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 export type WebSearch = { engine: "google" | "bing" | "stored"; results: SearchResult[]; notes: string[]; read: PageHit[] };
+export type SearchType = "web" | Vertical;
+export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos"];
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -121,10 +123,28 @@ export function webSearch(kit: SiteKit) {
   }
 
   return {
-    async search(query: string, opts: { limit?: number } = {}): Promise<WebSearch> {
+    // type: news, images or videos read Bing's page for that kind, never
+    // the store (it keeps web results) and never Google (its pages for
+    // these are not read yet).
+    async search(query: string, opts: { limit?: number; type?: SearchType } = {}): Promise<WebSearch> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");
       const limit = opts.limit ?? 10;
+      const type = opts.type ?? "web";
+      if (type !== "web") {
+        const busy: SearchBusy[] = [];
+        const deadline = Date.now() + MAX_WAIT_MS;
+        for (let step = NEAR_MS; ; step *= 2) {
+          try {
+            const { results } = await bing.vertical(q, type, { limit, maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
+            return { engine: "bing", results, notes: [], read: [] };
+          } catch (e) {
+            if (!(e instanceof SearchBusy)) throw e;
+            busy.push(e);
+          }
+          if (step >= MAX_WAIT_MS) throw busyError(busy);
+        }
+      }
       const [repeat, local] = await Promise.all([searched(kit, q, REPEAT_MS), readBefore(kit, q)]);
       if (repeat) return { engine: "stored", results: repeat.results.slice(0, limit), notes: [`The same search ran at ${clock(repeat.at)} (${repeat.engine}); these are its results.`], read: local };
       try {

@@ -36,20 +36,26 @@ import { nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
 import { met } from "./reads.ts";
 import { closeTab, evaluate, heldSearchTab, navigate, openSearchTab, resolveTab } from "./tools.ts";
 
-// Each engine's host, and the read that collects its results page, loaded
-// as the engine is first searched: every CLI call and MCP server loads
-// this file, and the site modules are the repl's (startup.test.ts).
+// Each results page a search loads, by host and path, and the read that
+// collects it, loaded as the engine is first searched: every CLI call and
+// MCP server loads this file, and the site modules are the repl's
+// (startup.test.ts). An engine's pages share its tab and its turns.
+const bing = () => import("./sites/bing-search.ts");
 const READS: Record<string, () => Promise<{ COLLECT: string }>> = {
-  "www.google.com": () => import("./sites/google-search.ts"),
-  "www.bing.com": () => import("./sites/bing-search.ts"),
+  "www.google.com/search": () => import("./sites/google-search.ts"),
+  "www.bing.com/search": bing,
+  "www.bing.com/news/search": () => bing().then((m) => ({ COLLECT: m.NEWS_COLLECT })),
+  "www.bing.com/images/search": () => bing().then((m) => ({ COLLECT: m.IMAGES_COLLECT })),
+  "www.bing.com/videos/search": () => bing().then((m) => ({ COLLECT: m.VIDEOS_COLLECT })),
 };
+const ENGINES = new Set(Object.keys(READS).map((page) => page.slice(0, page.indexOf("/"))));
 
 // Whether url is a page a search loads on its engine's site: its results,
 // or its robot check. Another page there (Google's travel or shopping
 // pages) may hold a form the user typed in.
 export function onSearchEngine(url: string | undefined): boolean {
   const u = url === undefined ? null : URL.parse(url);
-  return u !== null && Object.hasOwn(READS, u.hostname) && (u.pathname === "/search" || u.pathname.startsWith("/sorry/"));
+  return u !== null && ENGINES.has(u.hostname) && (Object.hasOwn(READS, `${u.hostname}${u.pathname}`) || u.pathname.startsWith("/sorry/"));
 }
 
 // A failure of the tab, not of the search: the tab is gone, its page
@@ -98,8 +104,8 @@ function stalledSince(engine: Engine, now: number): number | undefined {
 // a time is let through to learn whether Safari answers again.
 export async function searchPage(url: string, maxWait?: number): Promise<unknown> {
   const u = URL.parse(url);
-  const read = u && u.protocol === "https:" && u.port === "" && !u.username && !u.password && u.pathname === "/search" && Object.hasOwn(READS, u.hostname) ? READS[u.hostname] : undefined;
-  if (!u || read === undefined) throw new HarnessError("invalid_argument", "url must be a results page of Google or Bing: https://www.google.com/search?q=… or https://www.bing.com/search?q=…");
+  const read = u && u.protocol === "https:" && u.port === "" && !u.username && !u.password && Object.hasOwn(READS, `${u.hostname}${u.pathname}`) ? READS[`${u.hostname}${u.pathname}`] : undefined;
+  if (!u || read === undefined) throw new HarnessError("invalid_argument", "url must be a results page of Google or Bing: https://www.google.com/search?q=…, or https://www.bing.com/search, /news/search, /images/search or /videos/search?q=…");
   const engine = engines.get(u.hostname) ?? { queue: Promise.resolve(), waiting: 0 };
   engines.set(u.hostname, engine);
   const asked = Date.now();

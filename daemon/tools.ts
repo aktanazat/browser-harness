@@ -51,7 +51,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
-import { formatResults, read as webRead, search as webSearch, withText } from "./web-api.ts";
+import { formatResults, read as webRead, search as webSearch, searchType, withText } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4316,11 +4316,11 @@ export const TOOLS: Record<string, Tool> = {
   // The search and read any client gets (web-api.ts): MCP clients such as
   // Claude Code call these in place of their own web search and fetch.
   web_search: {
-    desc: "Web search through the owner's browser (Bing; Google when busy or for site: searches): titles, addresses, snippets. read: n also returns the top n pages' text.",
-    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, count: { type: "number", description: "results, 1-10, default 10" }, read: { type: "number", description: "read the top n results too" } },
+    desc: "Web search through the owner's browser (Bing; Google when busy or for site: searches): titles, addresses, snippets. type news, images or videos searches those (ages, thumbnails, durations). read: n also returns the top n pages' text.",
+    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, type: { type: "string", enum: ["web", "news", "images", "videos"], description: "default web" }, count: { type: "number", description: "results, default 10; up to 10 for web, 30 for the others" }, read: { type: "number", description: "read the top n results too" } },
     required: ["query"],
     run: async (a) => {
-      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"));
+      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type));
       const n = a.read === undefined ? 0 : num(a.read, "read");
       return formatResults(found.engine, n > 0 ? await withText(found, n, 8000) : found.results, found.notes);
     },
