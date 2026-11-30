@@ -2688,11 +2688,12 @@ never synced to his other devices), with no Touch ID: the user's orders
 of 11-13 and 11-29. Nothing asks Apple Passwords anything. Where several
 logins are kept for the site, `fill` names them
 until `username` picks one; a login the copy lacks fails `not_content`
-and fills nothing; its `next` says how to rebuild the copy. `bun
-scripts/import-apple-passwords.ts <file>` rebuilds the whole copy,
-verification-code keys included, from Apple Passwords' File > Export All
-Passwords to File, and deletes the file; a password changed or a code set
-up since that export is lost by it. The copy is a mem-secret store
+and fills nothing. `bun scripts/import-apple-passwords.ts <file>`
+rebuilds the whole copy, verification-code keys included, from Apple
+Passwords' File > Export All Passwords to File, and deletes the file. A
+rebuild that would drop or change any login the copy keeps (a password
+changed or a code set up since that export lives only here) refuses,
+naming how many, unless run with `--replace`. The copy is a mem-secret store
 in `~/.config/engram-logins`, run with the `mem-secret` on the daemon's
 PATH and opened with this Mac's age key: `SOPS_AGE_KEY_CMD` or
 `SOPS_AGE_KEY_FILE` from the daemon's environment, else
@@ -2735,7 +2736,12 @@ makes the store, sealed to that key alone.
   (Paradox resets on another site), or the page's own host with
   `username` for a new login (this is how a new account's password is
   made). Given another host as `site`, a form asking the current password
-  is refused.
+  is refused. A login the vault keeps with the same username and
+  password for other hosts is one account used on several sites: `change`
+  refuses before making anything and names them; when they are one
+  account behind one sign-on (USC's login, netid, and you hosts), pass
+  `shared: true` to keep the new password for each, named in the
+  result's `sharedWith`.
   A site that states rules the made password misses (Costco wants one
   of `!@#$&`) takes them as the new-password field's `passwordrules`
   attribute in Apple's syntax, set with `eval` before `change`
@@ -2744,7 +2750,11 @@ makes the store, sealed to that key alone.
   uppercase letter and a digit where allowed, and 20 characters where
   the lengths allow. It keeps before it types, as Safari saves before it
   fills: a vault that refuses the new password fails the call with
-  nothing typed, while the site and the vault keep the old one. Submit
+  nothing typed, while the site and the vault keep the old one; one that
+  stalls and cannot be read back fails saying the vault's state is
+  unknown. Typing that reached no field puts the old password back in
+  the vault and fails saying nothing changed (or, when that fails too,
+  that the vault holds only the new one). Submit
   the form next; the result's `ifRefused` says what the vault holds: if
   the site refuses the new password, the vault already holds it, so
   reset the password through the site's email link and call `change`
@@ -2752,10 +2762,12 @@ makes the store, sealed to that key alone.
   true`, never a password. A Flutter form gets each field once the page
   has taken it, as `fill` does.
 - `passwords {do: "setup-code", tab}` turns on an authenticator-app
-  code: with the site's QR code in view, it reads the code's key off a
-  screenshot inside the daemon and keeps it in the vault with the login
-  kept for the site (the QR's account, else the only one); with no such
-  login it fails `not_content` and keeps nothing. Then `code` types the
+  code on an https page: with the site's QR code in view, it reads the
+  code's key off a screenshot inside the daemon and keeps it in the vault
+  with the login kept for the site (the QR's account, else the only one);
+  with no such login it fails `not_content` and keeps nothing. A login
+  that already has a key keeps it, and the call fails, unless `replace:
+  true` (the site replaced its authenticator key). Then `code` types the
   first 6-digit code into the site's confirm field. The result names the
   code's issuer and account, never its key.
 - The form may sit in an embedded frame; the tools find it in any frame

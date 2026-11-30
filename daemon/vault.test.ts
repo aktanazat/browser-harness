@@ -155,13 +155,32 @@ test.skipIf(!ready)("logins kept for several usernames on one host are all found
 }, 30_000);
 
 // The import from Apple Passwords' export replaces the copy, so a login
-// deleted there is not filled from here.
-test.skipIf(!ready)("rebuild keeps exactly the logins it is given", async () => {
+// deleted there is not filled from here. Since 11-29 a changed password
+// lives in the vault alone, so a rebuild that would drop or change a login
+// refuses, naming only counts, until it is told to replace.
+test.skipIf(!ready)("rebuild adds logins freely, refuses to drop or change one without replace, and with replace keeps exactly the logins it is given", async () => {
   const vault = scratchVault();
-  await vault.keep([{ host: "old.example.org", username: "gone@example.org", password: "stale" }, { host: "new.example.org", username: "me@example.org", password: "old" }]);
-  await vault.rebuild([{ host: "new.example.org", username: "me@example.org", password: "fresh" }]);
+  const gone = { host: "old.example.org", username: "gone@example.org", password: "stale" };
+  const mine = { host: "new.example.org", username: "me@example.org", password: "old" };
+  await vault.keep([gone, mine]);
+  await vault.rebuild([gone, mine, { host: "added.example.org", username: "me@example.org", password: "added" }]);
+  const refused = await vault.rebuild([{ ...mine, password: "fresh" }]).then(() => "no error", (e: Error) => e.message);
+  expect(refused).toStartWith("the rebuild would drop 2 and change 1 of the 3 logins the vault keeps");
+  expect(refused).not.toContain("stale");
+  expect(await vault.logins("old.example.org")).toEqual([{ ...gone }]);
+  await vault.rebuild([{ ...mine, password: "fresh" }], { replace: true });
   expect(await vault.logins("old.example.org")).toEqual([]);
   expect(await vault.logins("new.example.org")).toEqual([{ username: "me@example.org", password: "fresh", host: "new.example.org" }]);
+}, 60_000);
+
+// One account kept for several sites (USC's sign-on hosts, 10-19) is
+// found by its username and password, its hosts read back from the
+// store's names, dashes included.
+test.skipIf(!ready)("copies names every host that keeps a username with the same password", async () => {
+  const vault = scratchVault();
+  const me = { username: "me@example.edu", password: "same" };
+  await vault.keep([{ ...me, host: "sso.my-school.edu" }, { ...me, host: "xn--bcher-kva.example" }, { ...me, host: "other.example.org", password: "different" }, { host: "sso.my-school.edu", username: "you@example.edu", password: "same" }]);
+  expect(await vault.copies(me.username, me.password)).toEqual(["sso.my-school.edu", "xn--bcher-kva.example"]);
 }, 30_000);
 
 // A code key kept with a login must outlive a password change, or the

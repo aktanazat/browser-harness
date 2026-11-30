@@ -13,7 +13,7 @@ import { HarnessError } from "./failures.ts";
 import { filledOf, type Navigated } from "./navigated.ts";
 import { qrCodes } from "./pdf.ts";
 import { keepSecret } from "./redact.ts";
-import { memSecretVault, REBUILD, totp, type Vault } from "./vault.ts";
+import { memSecretVault, totp, type Vault } from "./vault.ts";
 
 // "Sep 28, 8:40 PM": a time in the Mac's own time zone.
 export function localTime(at = new Date()): string {
@@ -146,7 +146,7 @@ export class Passwords {
     const kept = await this.vault.logins(site);
     if (username === undefined && kept.length > 1) throw new HarnessError("invalid_argument", `several saved logins for ${site}; pass username: ${kept.map((l) => l.username).join(", ")}`);
     const login = kept.find((l) => username === undefined || l.username === username);
-    if (!login) throw new HarnessError("not_content", `no saved login${username === undefined ? "" : ` ${username}`} for ${site} in the vault${kept.length ? `; kept: ${kept.map((l) => l.username).join(", ")}` : ""}`, { next: `sign in another way, or ${REBUILD}` });
+    if (!login) throw new HarnessError("not_content", `no saved login${username === undefined ? "" : ` ${username}`} for ${site} in the vault${kept.length ? `; kept: ${kept.map((l) => l.username).join(", ")}` : ""}`, { next: "sign in another way" });
     const secret = form.password ? login.password : null;
     keepSecret(tab, secret);
     const res = await bridge.tab(tab, "fillLogin", [site, login.username, secret], 30000, form.frame);
@@ -165,7 +165,7 @@ export class Passwords {
     const keys = (await this.vault.logins(site)).filter((l) => l.otpauth !== undefined && (username === undefined || l.username === username));
     if (keys.length > 1) throw new HarnessError("invalid_argument", `several logins on ${site} have verification-code keys; pass username: ${keys.map((l) => l.username).join(", ")}`);
     const key = keys[0];
-    if (key?.otpauth === undefined) throw new HarnessError("not_content", `the vault keeps no verification-code key for ${username ?? "any login"} on ${site}`, { next: `use the code the site emails or texts, or ${REBUILD}` });
+    if (key?.otpauth === undefined) throw new HarnessError("not_content", `the vault keeps no verification-code key for ${username ?? "any login"} on ${site}`, { next: "use the code the site emails or texts" });
     const code = totp(key.otpauth);
     const login = key.username;
     keepSecret(tab, code);
@@ -174,11 +174,14 @@ export class Passwords {
   }
 
   // Keeps the authenticator key in the QR code png shows with the login
-  // the vault keeps for the site (the QR's account, else the only one), so
-  // code types its codes with no Touch ID. The key never leaves the
-  // daemon; the result names only the issuer and account, which the code
-  // shows as text.
-  async setUpCode(site: string, png: Buffer): Promise<{ kept: true; site: string; issuer: string; account: string }> {
+  // the vault keeps for the https page at url (the QR's account, else the
+  // only one), so code types its codes with no Touch ID. A login that has
+  // a key already keeps it unless replace: the vault is its only copy
+  // since 11-29, and a QR anywhere on the page would otherwise overwrite
+  // it unseen. The key never leaves the daemon; the result names only the
+  // issuer and account, which the code shows as text.
+  async setUpCode(url: string, png: Buffer, replace = false): Promise<{ kept: true; site: string; issuer: string; account: string }> {
+    const site = httpsHost(url);
     const uri = (await qrCodes(png)).find((m) => m.toLowerCase().startsWith("otpauth://totp/"));
     if (!uri) throw new Error("no authenticator QR code in view on this page; open the site's authenticator-app step and scroll the code into view, then call again");
     const parsed = new URL(uri);
@@ -186,7 +189,8 @@ export class Passwords {
     const kept = await this.vault.logins(site);
     const only = kept.length === 1 && (!account || kept[0].otpauth === undefined) ? kept[0] : undefined;
     const login = kept.find((l) => l.username === account) ?? only;
-    if (!login) throw new HarnessError("not_content", `none of the ${kept.length} logins the vault keeps for ${site} is ${account || labelIssuer}, so the key was not kept`, { next: `${REBUILD}, then call setup-code again` });
+    if (!login) throw new HarnessError("not_content", `none of the ${kept.length} logins the vault keeps for ${site} is ${account || labelIssuer}, so the key was not kept`, { next: "set the code up for a login the vault keeps, or use the code the site emails or texts" });
+    if (login.otpauth !== undefined && !replace) throw new HarnessError("invalid_argument", `the vault already keeps a verification-code key for ${login.username} on ${login.host}, so the new one was not kept`, { next: "if the site has replaced its authenticator key, call setup-code again with replace: true" });
     await this.vault.keep([{ ...login, otpauth: uri }]);
     return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: account || labelIssuer };
   }
@@ -197,25 +201,37 @@ export class Passwords {
   // one into an empty current-password field. It is kept before it is
   // typed, as Safari saves the one it suggests, so no password the site
   // takes lives only in the page: a vault that cannot keep it gets
-  // nothing made or typed. The result never carries either password.
-  async change(tab: number, username?: string, entry?: string): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string; newLogin?: true; saved: true; ifRefused: string }> {
+  // nothing made or typed, and typing that reached no field puts the old
+  // one back. A login the vault keeps with the same password for other
+  // hosts is one account used on several sites (USC's sign-on hosts,
+  // 10-19): changing one copy would leave the others with a password the
+  // site no longer takes, so it is refused unless shared, which keeps the
+  // new password for every copy in one save. The result never carries
+  // either password.
+  async change(tab: number, username?: string, entry?: string, shared = false): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string; sharedWith?: string[]; newLogin?: true; saved: true; ifRefused: string }> {
     await this.vault.ready().catch((e: Error) => {
       throw new HarnessError("unavailable", `the vault cannot keep a new password (${e.message}), so none was made or typed`, { effect: "none", retryable: false, next: "fix what the login vault line of browser doctor names, then call change again" });
     });
     const form = (await probe(tab, "change")).find((f) => (f.fresh ?? 0) > 0);
     if (!form) throw new Error("no new-password field on this page; if its one unmarked password field takes the new password, set autocomplete=\"new-password\" on it with eval, then call change again");
     const own = httpsHost(form.origin);
-    const { login, site, current: kept } = await this.changedLogin(own, username, entry);
+    const { login, site, current: old } = await this.changedLogin(own, username, entry);
     let current: string | null = null;
     if (form.current === "empty") {
       if (entry !== undefined && site !== own) throw new Error("the form asks for the current password, which is filled only on the site it is saved for; call change without site");
-      if (kept === undefined) throw new Error(`the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`);
-      current = kept;
+      if (old === undefined) throw new Error(`the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`);
+      current = old;
     }
+    const hosts = old === undefined ? [site] : [...new Set([site, ...(await this.vault.copies(login, old))])];
+    const sharedWith = hosts.filter((h) => h !== site);
+    if (sharedWith.length && !shared) throw new HarnessError("invalid_argument", `the login ${login} for ${site} is also kept with the same password for ${sharedWith.join(", ")}; changing it here would leave those with a password the site no longer takes. If they are all one account behind one sign-on, call change again with shared: true; otherwise change it on each site's own page. No password was made, kept, or typed`);
     const secret = strongPassword(form.maxLength, form.rules);
-    await this.vault.keep([{ host: site, username: login, password: secret }]).catch(async (e: Error) => {
+    const keepFor = (password: string) => this.vault.keep(hosts.map((host) => ({ host, username: login, password })));
+    await keepFor(secret).catch(async (e: Error) => {
       // A keep stopped at its time limit may have written all the same.
-      const now = await this.vault.logins(site).catch(() => []);
+      const now = await this.vault.logins(site).catch((read: Error) => {
+        throw new HarnessError("unavailable", `the vault did not confirm keeping the new password for ${login} on ${site} (${e.message}), and reading it back failed (${read.message}), so what the vault holds is unknown: it may hold a new password that was never typed or returned. Nothing was typed`, { effect: "possibly_effected", retryable: false, next: "fix what the login vault line of browser doctor names; if fill on this site then no longer signs in, reset the password through the site's email link" });
+      });
       if (now.some((l) => l.username === login && l.password === secret)) return;
       throw new HarnessError("unavailable", `the vault did not keep the new password for ${login} on ${site} (${e.message}), so nothing was typed: the site and the vault keep the old password`, { effect: "none", retryable: false, next: "fix what the login vault line of browser doctor names, then call change again" });
     });
@@ -224,14 +240,24 @@ export class Passwords {
     const filled = await bridge
       .tab(tab, "fillNewPassword", [own, current, secret], 30000, form.frame)
       .then((res) => filledOf(res, sent, "new password"))
-      .catch((e: unknown) => {
-        throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${e instanceof Error ? e.message : String(e)}): the vault holds a new password the site never took, and not the old one`, { effect: e instanceof HarnessError ? e.effect : "possibly_effected", next: "read the page; if its form is still there and filled, submit it, else reset the password through the site's email link and call change on its form" });
+      .catch(async (e: unknown) => {
+        const why = e instanceof Error ? e.message : String(e);
+        const next = "read the page; if its form is still there and filled, submit it, else reset the password through the site's email link and call change on its form";
+        // Typing that provably reached no field left the site on the old
+        // password, so the vault goes back to it.
+        if (e instanceof HarnessError && e.effect === "none" && old !== undefined) {
+          const back = await keepFor(old).then(() => undefined, (r: Error) => r.message);
+          if (back === undefined) throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}) before any field took it, and the vault was put back to the old password: nothing changed`, { effect: "none", retryable: false, next: "read the page, then call change again on its form" });
+          throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}) before any field took it, and putting the old password back in the vault failed (${back}): the vault holds a new password the site never took, and not the old one`, { effect: "possibly_effected", retryable: false, next: "reset the password through the site's email link and call change on its form" });
+        }
+        throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}): the vault holds a new password the site may not have taken, and not the old one`, { effect: "possibly_effected", retryable: false, next });
       });
     return {
       ...filled,
       username: login,
       site,
-      ...(kept === undefined ? { newLogin: true as const } : {}),
+      ...(sharedWith.length ? { sharedWith } : {}),
+      ...(old === undefined ? { newLogin: true as const } : {}),
       saved: true,
       ifRefused: "the vault holds the new password now; the site takes it only once this form is submitted. If the site refuses it, the vault no longer has the old password: get a reset link from the site and call change on its form",
     };

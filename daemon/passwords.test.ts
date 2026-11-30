@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
-import { failureOf } from "./failures.ts";
+import { failureOf, HarnessError } from "./failures.ts";
 import { Passwords } from "./passwords.ts";
 import { tabSecrets } from "./redact.ts";
 import type { Vault } from "./vault.ts";
@@ -41,6 +41,7 @@ function memoryVault(logins: Record<string, Kept[]> = { [SITE]: [{ username: USE
     },
     ready: async () => {},
     health: async () => ({ ok: true, detail: "kept in memory" }),
+    copies: async (username, password) => [...kept].flatMap(([host, logins]) => (logins.some((l) => l.username === username && l.password === password) ? [host] : [])).sort(),
   };
   return { kept, vault };
 }
@@ -214,16 +215,70 @@ test("a keep that fails after its write landed still types the new password", as
   expect(page.fresh).toBe((await memory.logins(SITE))[0].password);
 });
 
-// The tab moved on between the keep and the typing: the vault already
-// holds the new password, and the error says so rather than the page's.
-test("typing that fails after the vault kept the new password says what the vault holds", async () => {
+// The tab moved on between the keep and the typing, and the page may have
+// taken some of it: the vault holds the new password, and the error says
+// so rather than the page's.
+test("typing that may have reached the page after the vault kept the new password says what the vault holds", async () => {
   const { kept, vault } = memoryVault();
   const p = scratch(vault);
   fakeTab(`https://${SITE}/account/password`);
   spyOn(bridge, "tab").mockRejectedValue(new Error("the tab moved"));
   const error = await p.change(7).catch((e: unknown) => e);
-  expect((error as Error).message).toBe(`typing the new password for ${USER} on ${SITE} into the page failed (the tab moved): the vault holds a new password the site never took, and not the old one`);
+  expect((error as Error).message).toBe(`typing the new password for ${USER} on ${SITE} into the page failed (the tab moved): the vault holds a new password the site may not have taken, and not the old one`);
   expect(kept.get(SITE)?.[0].password).not.toBe(SECRET);
+});
+
+// Review of 11-29: the page refused before any field took text, so the
+// site kept the old password while the vault held only the new one.
+test("typing that reached no field puts the old password back in the vault and says nothing changed, or says the vault holds the new one when that fails", async () => {
+  const { kept, vault } = memoryVault();
+  fakeTab(`https://${SITE}/account/password`);
+  spyOn(bridge, "tab").mockRejectedValue(new HarnessError("command_failed", "the frame is gone", { effect: "none" }));
+  const error = await scratch(vault).change(7).catch((e: unknown) => e);
+  expect((error as Error).message).toEndWith("before any field took it, and the vault was put back to the old password: nothing changed");
+  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "none" });
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
+
+  let keeps = 0;
+  const stuck = scratch({ ...vault, keep: async (logins) => (++keeps === 1 ? vault.keep(logins) : Promise.reject(new Error("the vault refused: locked"))) });
+  const stuckError = await stuck.change(7).catch((e: unknown) => e);
+  expect((stuckError as Error).message).toEndWith("putting the old password back in the vault failed (the vault refused: locked): the vault holds a new password the site never took, and not the old one");
+  expect(failureOf(stuckError, { effectful: true })).toMatchObject({ effect: "possibly_effected" });
+  expect(kept.get(SITE)?.[0].password).not.toBe(SECRET);
+});
+
+// Review of 11-29: a keep that stalled and a read-back that failed were
+// reported as the old password kept, though the vault had the new one.
+test("a keep that fails and cannot be read back says the vault's state is unknown, and that it may have changed", async () => {
+  const memory = memoryVault();
+  let reads = 0;
+  const p = scratch({
+    ...memory.vault,
+    logins: async (host) => (++reads === 1 ? memory.vault.logins(host) : Promise.reject(new Error("mem-secret did not answer"))),
+    keep: async (logins) => { await memory.vault.keep(logins); throw new Error("the vault did not answer within 15 s"); },
+  });
+  const page = fakeTab(`https://${SITE}/account/password`);
+  const error = await p.change(7).catch((e: unknown) => e);
+  expect((error as Error).message).toContain("so what the vault holds is unknown");
+  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "possibly_effected", retryable: false });
+  expect(page).toEqual({});
+});
+
+// Review of 11-29, and USC's NetID login (10-19): one account kept for
+// several sites changed on one left the others with a password the site
+// no longer takes.
+test("change refuses a login kept with the same password for another site unless shared, which keeps the new password for each", async () => {
+  const other = "sso.example.com";
+  const { kept, vault } = memoryVault({ [SITE]: [{ username: USER, password: SECRET }], [other]: [{ username: USER, password: SECRET }] });
+  const p = scratch(vault);
+  const url = `https://${SITE}/reset`;
+  const page = fakeTab(url, { frame: 0, url, current: "none" });
+  expect(await message(p.change(7))).toContain(`is also kept with the same password for ${other}`);
+  expect(page).toEqual({});
+  expect(kept.get(other)?.[0].password).toBe(SECRET);
+  expect(await p.change(7, undefined, undefined, true)).toMatchObject({ site: SITE, sharedWith: [other] });
+  expect(page.fresh).toBeString();
+  expect([kept.get(SITE)?.[0].password, kept.get(other)?.[0].password]).toEqual([page.fresh, page.fresh]);
 });
 
 // Paradox's login is saved for login.paradoxplaza.com, and its reset page
@@ -346,13 +401,29 @@ function run(argv) {
   return rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).base64EncodedStringWithOptions(0).js;
 }`;
 
+const pdfkit = existsSync(join(import.meta.dir, "..", "scripts", "pdfkit"));
+const qrOf = (text: string) => Buffer.from(Bun.spawnSync(["osascript", "-l", "JavaScript", "-e", QR, text]).stdout.toString().trim(), "base64");
+
 // 11-13: codes come from the vault alone; 11-29: so does a setup code.
-test.skipIf(!existsSync(join(import.meta.dir, "..", "scripts", "pdfkit")))("a verification code set up from the page's QR code is kept with the vault's login, and code then types it", async () => {
+test.skipIf(!pdfkit)("a verification code set up from the page's QR code is kept with the vault's login, and code then types it", async () => {
   setSystemTime(T59);
   const p = scratch(memoryVault({ [SITE]: [{ username: USER, password: SECRET }] }).vault);
   const page = fakeTab(`https://${SITE}/security/2fa`);
-  const png = Buffer.from(Bun.spawnSync(["osascript", "-l", "JavaScript", "-e", QR, OTPAUTH]).stdout.toString().trim(), "base64");
-  expect(await p.setUpCode(SITE, png)).toEqual({ kept: true, site: SITE, issuer: "Example", account: USER });
+  expect(await p.setUpCode(`https://${SITE}/security/2fa`, qrOf(OTPAUTH))).toEqual({ kept: true, site: SITE, issuer: "Example", account: USER });
   await p.fillCode(7);
   expect(page).toEqual({ code: OTP });
+}, 10000);
+
+// Review of 11-29: a QR anywhere on the page replaced the only copy of a
+// login's key unseen, and a page that was not https was taken.
+test.skipIf(!pdfkit)("setup-code keeps a login's existing key unless replace, and refuses a page that is not https", async () => {
+  const { kept, vault } = memoryVault();
+  const p = scratch(vault);
+  const next = OTPAUTH.replace("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U");
+  expect(await message(p.setUpCode(`https://${SITE}/security/2fa`, qrOf(next)))).toStartWith(`the vault already keeps a verification-code key for ${USER} on ${SITE}`);
+  expect(kept.get(SITE)?.[0].otpauth).toBe(OTPAUTH);
+  expect(await message(p.setUpCode(`http://${SITE}/security/2fa`, qrOf(next)))).toContain("https");
+  expect(kept.get(SITE)?.[0].otpauth).toBe(OTPAUTH);
+  expect(await p.setUpCode(`https://${SITE}/security/2fa`, qrOf(next), true)).toMatchObject({ kept: true });
+  expect(kept.get(SITE)?.[0].otpauth).toBe(next);
 }, 10000);
