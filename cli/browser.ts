@@ -163,8 +163,8 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              rows (max 20); --continue H reads on
   browser console start|read --tab N         console capture
   browser cookies --tab N                    cookies for the page
-  browser cookies clear --tab N|--url U      forget the site (cookies, storage);
-                                             closes your tabs on it
+  browser cookies clear --tab N|--url U      clear only that origin's storage
+                                             and that hostname's cookies
   browser shot --tab N [--out file.png | file.png] [--ref R] [--annotate] [--full] [--live] [--tiles] [--ifChanged]
                                              protected screenshot and source receipt;
                                              unchanged pixels can return the prior receipt

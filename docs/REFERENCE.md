@@ -2676,26 +2676,19 @@ when the page needs clicks.
 ## cookies
 
 - `cookies` with `do: "set"` adds a cookie for the tab's site (`name`,
-  `value`); an extension cannot set an HttpOnly one. `do: "clear"` makes
-  the browser forget the tab's site (or `url`'s), so a sign-up can start over:
-  every cookie of the site and its subdomains goes, the local and session
-  storage, databases, caches, and service workers of each origin it
-  reaches are emptied, and your tabs on the site close. It signs the user
-  out of the site in all of the browser, so use it only on a site the task is
-  about. Safari gives an extension no way to clear a site's data at once,
-  so storage is emptied from a page of each origin: your tabs there, then
-  a background tab it opens and closes on `/robots.txt`, where the site's
-  own scripts do not run, for the address's origin, the bare site, and
-  `www.`. That page also deletes, by script, each cookie its script can
-  read, since Safari keeps a copy for the site's scripts that removing
-  the stored cookie leaves behind. The answer names the origins emptied,
-  under `notReached` those it could not (a bare site that sends its pages
-  to `www.`), the tabs it closed, and how many cookies the site had and
-  has left, never a value. It refuses while one of the user's tabs is on
-  the site, a tab you kept for him included, naming each by id and
-  origin: a clear would sign him out there, and his page would set the
-  cookies again. It cannot reach partitioned cookies, a private window's
-  or another profile's, or the storage of any other origin.
+  `value`); an extension cannot set an HttpOnly one. `do: "clear"` clears
+  storage for the exact origin of the tab or `url` and cookies stored for
+  that hostname. It can sign you out of that host. It does not clear
+  parent-domain cookies or storage on neighboring origins. A cookie set
+  for a domain may also be used by its subdomains, so open tabs there can
+  block the clear.
+  If your task has no tab on the exact origin, the command uses a temporary
+  background tab on `/robots.txt`. If that page redirects to another
+  origin, the command does not clear it. The result names the storage
+  cleared, your tabs that closed, and the cookie counts without values.
+  Failures appear under `notReached`, with any cookie count that could not
+  be confirmed shown as `null`. Private profiles and partitioned cookies
+  are outside this command's scope.
 - `cookies` returns cookie values: use it only when the task needs one,
   and never put a value in a reply or a file.
 
