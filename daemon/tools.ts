@@ -5,7 +5,7 @@ import { bridge, type RequestOptions } from "./bridge.ts";
 import { localTime, loginForm, passwords } from "./passwords.ts";
 import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesByItself, settledChallenge, TEXT_MAX, type Challenge } from "./challenge.ts";
 import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
-import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, splitNews, withTabNews } from "./continuity.ts";
+import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { BROWSER_NAME, httpPort, inFront, input, LADYBIRD, notify, raiseSafari, show } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
@@ -1084,7 +1084,7 @@ bridge.onTab = (e) => {
   const keeper = keepers.get(e.opener);
   if (from) {
     own(e.tab, from.owner, from.task);
-    if (from.owner !== undefined) queuePopup(from.owner, { tab: e.tab, url: e.url });
+    if (from.owner !== undefined) queuePopup(from.owner, { tab: e.tab, url: e.url }, e.opener);
   } else if (keeper !== undefined) {
     keptBy(e.tab, keeper);
     queuePopup(keeper, { tab: e.tab, url: e.url, kept: true });
@@ -1799,11 +1799,11 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
   // bridge.tab: code past it is told so, not that the request timed out.
   const sourceArgs = opts.source === undefined ? [] : [opts.source];
   const inPage = (refused: string) => bridge.request("evalPage", [tab, code, Number(frame), limit, ...sourceArgs], limit + 2000).catch((e: unknown) => {
-    throw e instanceof HarnessError && e.code === "blocked" && e.effect === "none" && e.next === undefined
-      ? new HarnessError("blocked", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
+    throw e instanceof HarnessError && e.code === "eval_compile_refused" && e.effect === "none"
+      ? new HarnessError("eval_compile_refused", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
   });
   const answer = opts.page ? inPage(PAGE_EVAL_BLOCKED) : bridge.tab(tab, "eval", [code, ...sourceArgs], limit, Number(frame)).catch((e: unknown) => {
-    if (e instanceof Error && e.message === EVAL_BLOCKED) return inPage(EVAL_BLOCKED);
+    if (e instanceof HarnessError && e.code === "eval_compile_refused" && e.effect === "none") return inPage(EVAL_BLOCKED);
     throw e;
   });
   // eval's own world gets no animation frame while its tab is hidden: the
@@ -3528,7 +3528,10 @@ function action(run: (a: Record<string, unknown> & { tab: number }) => Promise<u
     const result = withEffect(await run({ ...a, tab }));
     const opened = newTabOf(result);
     const from = harnessTabs.get(tab);
-    if (opened && from) own(opened.id, from.owner, from.task);
+    if (opened && from) {
+      own(opened.id, from.owner, from.task);
+      if (from.owner !== undefined && from.owner === currentOwner()) reportActionPopup(from.owner, tab, { tab: opened.id, url: opened.url });
+    }
     return withPage(result, tab, a.snapshot);
   };
 }
@@ -4256,6 +4259,18 @@ export const TOOLS: Record<string, Tool> = {
     params: { tab: TAB },
     hidden: true,
     run: async () => ({}),
+  },
+  popup_wait: {
+    desc: "Wait for a popup reported from the specified opener.",
+    params: { tab: TAB, since: { type: "number", description: "when the popup wait began, in epoch milliseconds" }, ms: { type: "number", description: "how long to wait in milliseconds" } },
+    required: ["tab", "since", "ms"],
+    hidden: true,
+    run: async (a) => {
+      const owner = currentOwner();
+      if (owner === undefined) return [];
+      const popup = await waitForPopupFrom(owner, num(a.tab, "tab"), num(a.since, "since"), num(a.ms, "ms"));
+      return popup ? [popup] : [];
+    },
   },
   // The element marked for the helper's press, and its window's size
   // (pressMark in content.js).

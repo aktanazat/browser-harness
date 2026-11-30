@@ -23,8 +23,8 @@ function session(refusal: "thrown" | "returned" = "thrown") {
     calls.push([tool, args]);
     if (tool === "open") return { id: 7, url: String(args.url), title: "Example" };
     if (tool === "tabs") return { tabs: [{ id: 7, url: "https://example.com/", title: "Example" }] };
-    if (tool === "eval" && args.page && refusal === "thrown") throw new Error(BLOCKED);
-    if (tool === "eval" && args.page) return { error: WEBKIT };
+    if (tool === "eval" && args.page && refusal === "thrown") throw new HarnessError("eval_compile_refused", BLOCKED);
+    if (tool === "eval" && args.page) return { error: WEBKIT, failure: { code: "eval_compile_refused", effect: "none" } };
     if (tool === "eval") return { result: "extension" };
     if (tool === "snapshot") return { url: "https://example.com", title: "Example", snapshot: 'heading "Example"', truncated: false };
     return { ok: true };
@@ -42,6 +42,74 @@ test.each([
 test.each(["thrown", "returned"] as const)("page.evaluate on a page whose policy refuses eval answers from the extension's world (refusal %s)", async (refusal) => {
   const { repl } = session(refusal);
   expect(await repl.run("await openTab('https://example.com')\nawait page.evaluate(() => document.title)")).toEqual({ output: "extension" });
+});
+
+test("page.evaluate does not rerun code after a runtime policy error", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-eval-refusal-"));
+  let writes = 0;
+  try {
+    const repl = new ReplSession("eval", { cwd, invoke: async (tool, args) => {
+      if (tool === "open") return { id: 7, url: args.url };
+      if (tool === "tabs") return { tabs: [] };
+      if (tool === "eval") {
+        writes++;
+        if (args.page === true) throw new Error("Content Security Policy refused a later operation");
+        return { result: "ran again" };
+      }
+      throw new Error(`unexpected ${tool}`);
+    } });
+    const result = await repl.run("const p = await openTab('https://example.test/'); await p.evaluate(() => document.title)");
+    expect(result).toMatchObject({ error: expect.stringContaining("refused a later operation"), failure: { effect: "possibly_effected" } });
+    expect(writes).toBe(1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a popup wait does not attach an unrelated tab that appears during the wait", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-popup-"));
+  let arrived = false;
+  try {
+    const repl = new ReplSession("popup", { cwd, invoke: async (tool, args) => {
+      if (tool === "open") return { id: 7, url: args.url };
+      if (tool === "tabs") return { tabs: [{ id: 7 }, ...(arrived ? [{ id: 8, url: "https://other.example.test/" }] : [])] };
+      if (tool === "click") { arrived = true; return { ok: true }; }
+      if (tool === "popup_wait") return [];
+      throw new Error(`unexpected ${tool}`);
+    } });
+    const result = await repl.run("const p = await openTab('https://example.test/'); const [w] = await Promise.all([p.waitForEvent('popup', {timeout: 1100}), p.click('Open')]); w.id");
+    expect(result.error).toContain("no browser-reported popup");
+    expect(repl.tabs.map((tab) => tab.id)).toEqual([7]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("an unconfirmed click cannot return another task's completed download", async () => {
+  const home = mkdtempSync(join(tmpdir(), "repl-download-"));
+  try {
+    const script = `
+      import { mkdirSync, writeFileSync } from "node:fs";
+      import { ReplSession } from ${JSON.stringify(new URL("./repl.ts", import.meta.url).href)};
+      import { HarnessError } from ${JSON.stringify(new URL("./failures.ts", import.meta.url).href)};
+      const downloads = process.env.HOME + "/Downloads";
+      mkdirSync(downloads);
+      const repl = new ReplSession("download", { cwd: process.env.HOME, invoke: async (tool, args) => {
+        if (tool === "open") return { id: 7, url: args.url };
+        if (tool === "tabs") return { tabs: [] };
+        if (tool !== "download") throw new Error("unexpected " + tool);
+        writeFileSync(downloads + "/independent.txt", "Other task's file");
+        throw new HarnessError("effect_unknown", "the click started no download the page could see");
+      } });
+      const result = await repl.run("const p = await openTab('https://example.test/'); const [file] = await Promise.all([p.waitForEvent('download'), p.click('Export')]); file.suggestedFilename()");
+      console.log(JSON.stringify(result));
+    `;
+    const proc = Bun.spawnSync([process.execPath, "-e", script], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+    expect({ exitCode: proc.exitCode, stderr: proc.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(proc.stdout.toString())).toMatchObject({ failure: { code: "effect_unknown" }, error: expect.stringContaining("the click started no download") });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // On 10-16 `const page = await openTab(url)` failed with "undefined is not

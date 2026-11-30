@@ -43,6 +43,11 @@ function answer(op: string, args: unknown[]): unknown {
   }
   reached.push(tab.id);
   if (args[1] === "snapshot") return { url: tab.url, title: "A", nodes: 1, truncated: false, snapshot: "- heading \"A\"" };
+  if (args[1] === "click" && (args[2] as string[])[0] === "#popup") {
+    const popup = { id: ++nextTab, url: "https://click.example/", windowId: tab.windowId };
+    tabs.set(popup.id, popup);
+    return { ok: true, newTab: { id: popup.id, url: popup.url } };
+  }
   return { ok: true, url: tab.url };
 }
 const ext = {
@@ -73,7 +78,8 @@ const fromExtension = (event: Exclude<TabEvent, { kind: "renumbered" }>) => {
   bridge.handleMessage(JSON.stringify({ op: "tab", ...event }));
 };
 
-const agent = Bun.spawn(["sleep", "60"]);
+const startAgent = () => Bun.spawn([process.execPath, "-e", "process.stdin.resume()"], { stdin: "pipe", stdout: "ignore" });
+const agent = startAgent();
 // Exit alone is not task authority. The fixture explicitly admits cleanup
 // before it releases its owned resources.
 afterAll(async () => {
@@ -134,6 +140,28 @@ test("a popup an agent's tab opens on its own is that agent's, and its next resu
   expect(await as("info", { tab: opener })).not.toHaveProperty("popup");
 });
 
+test("a pending popup wait claims only an event from the reported opener", async () => {
+  const first = await open();
+  const second = await open();
+  const since = Date.now();
+  const waiting = as("popup_wait", { tab: second, since, ms: 1000 });
+  fromExtension({ kind: "popup", tab: 261, opener: first, url: "https://first.example/" });
+  fromExtension({ kind: "popup", tab: 262, opener: second, url: "https://second.example/" });
+  expect(await waiting).toEqual([{ tab: 262, url: "https://second.example/" }]);
+  expect(await as("info", { tab: first })).toMatchObject({ popup: { tab: 261, url: "https://first.example/" } });
+});
+
+test("a popup returned by a click finishes its pending wait without taking the next popup", async () => {
+  const opener = await open();
+  const pending = as("popup_wait", { tab: opener, since: Date.now(), ms: 5000 });
+  const click = await as("click", { tab: opener, ref: "#popup" });
+  expect(click).toMatchObject({ newTab: { url: "https://click.example/" } });
+  expect(await pending).toEqual([{ tab: nextTab, url: "https://click.example/" }]);
+  const later = as("popup_wait", { tab: opener, since: Date.now(), ms: 1000 });
+  fromExtension({ kind: "popup", tab: 263, opener, url: "https://next.example/" });
+  expect(await later).toEqual([{ tab: 263, url: "https://next.example/" }]);
+});
+
 // On 10-02 an agent kept a TikTok sign-up for the user. Before, a popup a
 // kept tab opened was reported to no one, that agent included.
 test("popups from a tab an agent kept, and theirs, reach that agent's next results as the user's, and stay open as its turn ends", async () => {
@@ -159,7 +187,7 @@ test("popups from a tab an agent kept, and theirs, reach that agent's next resul
 // A pid comes back as another process's: a popup its agent's page opened
 // after the agent's last call went, before, to that later process's call.
 test("a popup its agent exited without hearing of is news to no later caller with that agent's pid", async () => {
-  const gone = Bun.spawn(["sleep", "60"]);
+  const gone = startAgent();
   await runAs(gone.pid, () => callTool("open", { url: "https://a.example/", background: true }));
   fromExtension({ kind: "popup", tab: 290, opener: nextTab, url: "https://login.example/" });
   gone.kill();

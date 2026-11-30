@@ -14,6 +14,8 @@ import { currentOwner } from "./owner.ts";
 
 type Replaced = { from: number; to: number };
 type Popup = { tab: number; url: string; kept?: true };
+type PendingPopup = { popup: Popup; opener?: number; at: number };
+type PopupListener = (entry: PendingPopup) => boolean;
 type News = { replaced?: Replaced; popup?: Popup };
 
 // Old id to newest, for the extension connection it was reported on. Once
@@ -25,9 +27,10 @@ type News = { replaced?: Replaced; popup?: Popup };
 // the next is recorded.
 const moved = new Map<number, { to: number; connectedAt: number | undefined }>();
 // Popups not yet reported, by the agent that owns them.
-const popups = new Map<number, Popup[]>();
+const popups = new Map<number, PendingPopup[]>();
 // Calls waiting for an agent's next popup (popupWaiting).
 const waiters = new Map<number, Set<() => void>>();
+const sourceWaiters = new Map<number, Set<PopupListener>>();
 
 // A tab swapped twice is reached by its first id too: every id that led to
 // the old one leads to the new one.
@@ -54,9 +57,22 @@ export function followTab(id: number): number {
   return m && m.connectedAt === bridge.extensionInfo?.connectedAt ? m.to : id;
 }
 
-export function queuePopup(owner: number, popup: Popup): void {
-  popups.set(owner, [...(popups.get(owner) ?? []), popup]);
+export function queuePopup(owner: number, popup: Popup, opener?: number): void {
+  const entry = { popup, opener, at: Date.now() };
+  if (offerPopup(owner, entry)) return;
+  const waiting = popups.get(owner);
+  if (waiting) waiting.push(entry);
+  else popups.set(owner, [entry]);
   for (const wake of waiters.get(owner) ?? []) wake();
+}
+
+function offerPopup(owner: number, entry: PendingPopup): boolean {
+  for (const listen of sourceWaiters.get(owner) ?? []) if (listen(entry)) return true;
+  return false;
+}
+
+export function reportActionPopup(owner: number, opener: number, popup: Popup): void {
+  offerPopup(owner, { popup, opener, at: Date.now() });
 }
 
 // Settles once the agent has a popup waiting to be reported, or after ms.
@@ -71,6 +87,38 @@ export function popupWaiting(owner: number, ms: number): Promise<void> {
   };
   const timer = setTimeout(wake, ms);
   waiters.set(owner, (waiters.get(owner) ?? new Set()).add(wake));
+  return promise;
+}
+
+function takePopup(owner: number, matching: (entry: PendingPopup) => boolean): Popup | undefined {
+  const waiting = popups.get(owner);
+  const at = waiting?.findIndex(matching) ?? -1;
+  if (at < 0 || !waiting) return undefined;
+  const [entry] = waiting.splice(at, 1);
+  if (!waiting.length) popups.delete(owner);
+  return entry.popup;
+}
+
+export function waitForPopupFrom(owner: number, opener: number, since: number, ms: number): Promise<Popup | undefined> {
+  const matches = (entry: PendingPopup) => !entry.popup.kept && entry.at >= since &&
+    entry.opener !== undefined && followTab(entry.opener) === followTab(opener);
+  const held = takePopup(owner, matches);
+  if (held) return Promise.resolve(held);
+  const { promise, resolve } = Promise.withResolvers<Popup | undefined>();
+  const finish = (popup?: Popup) => {
+    clearTimeout(timer);
+    waiting.delete(listen);
+    if (waiting.size === 0) sourceWaiters.delete(owner);
+    resolve(popup);
+  };
+  const listen: PopupListener = (entry) => {
+    if (!matches(entry)) return false;
+    finish(entry.popup);
+    return true;
+  };
+  const timer = setTimeout(finish, ms);
+  const waiting = sourceWaiters.get(owner) ?? new Set<PopupListener>();
+  sourceWaiters.set(owner, waiting.add(listen));
   return promise;
 }
 
@@ -91,12 +139,7 @@ export async function withTabNews(tab: unknown, run: () => Promise<unknown>): Pr
   const id = typeof tab === "number" ? tab : typeof tab === "string" && tab.trim() !== "" ? Number(tab) : NaN;
   if (Number.isInteger(id) && followTab(id) !== id) news.replaced = { from: id, to: followTab(id) };
   const owner = currentOwner();
-  const waiting = owner === undefined ? undefined : popups.get(owner);
-  if (owner !== undefined && waiting?.length) {
-    news.popup = waiting[0];
-    if (waiting.length > 1) popups.set(owner, waiting.slice(1));
-    else popups.delete(owner);
-  }
+  if (owner !== undefined) news.popup = takePopup(owner, () => true);
   return news.replaced || news.popup ? { ...result, ...news } : result;
 }
 

@@ -13,13 +13,13 @@ const ran: string[] = [];
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string; failure?: unknown } {
   if (op === "relay" && args[1] === "eval") {
     const code = Array.isArray(args[2]) ? String(args[2][0]) : "";
-    if (code.includes("strict")) return { error: BLOCKED };
+    if (code.includes("strict")) return { error: BLOCKED, failure: { code: "eval_compile_refused", effect: "none" } };
     ran.push("extension");
     if (code.includes("throw")) return { error: "TypeError: undefined is not an object" };
     return { value: { ok: true, result: "extension" } };
   }
   if (op === "evalPage") {
-    if (String(args[1]).includes("csp")) return { error: WEBKIT, failure: { code: "blocked", effect: "none" } };
+    if (String(args[1]).includes("csp")) return { error: WEBKIT, failure: { code: "eval_compile_refused", effect: "none" } };
     ran.push("page");
     if (String(args[1]).includes("runtime")) return { error: "the script reports a Content Security Policy error" };
     return { value: { ok: true, result: "page" } };
@@ -44,7 +44,7 @@ test("code the page's policy refuses in the extension's world runs once, in the 
 });
 
 test("code refused in both worlds fails with words that say what to use instead", async () => {
-  await expect(run("'strict csp'")).rejects.toMatchObject({ code: "blocked", effect: "none", message: BLOCKED });
+  await expect(run("'strict csp'")).rejects.toMatchObject({ code: "eval_compile_refused", effect: "none", message: BLOCKED });
   expect(ran).toEqual([]);
 });
 

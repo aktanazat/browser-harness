@@ -1354,7 +1354,7 @@ async function pageEval(src) {
   }
   try {
     let v, run;
-    const blocked = (e) => ({ error: String(e && e.message || e), failure: { code: "blocked", effect: "none" } });
+    const blocked = (e) => ({ error: String(e && e.message || e), failure: { code: "eval_compile_refused", effect: "none" } });
     try {
       run = new Function(code);
     } catch (e) {
