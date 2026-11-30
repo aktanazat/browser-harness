@@ -732,6 +732,96 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "select applies the named option even when two options share a value",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<label>Plan <select><option value="shared">Basic</option><option value="shared">Team</option></select></label><p></p>';
+        const select = document.querySelector("select");
+        select.onchange = () => document.querySelector("p").textContent = "Page chose " + select.selectedOptions[0].label;
+        return true;
+      })()` },
+      { op: "select", args: ["Plan", "Team"], answer: { value: { ok: true, value: "Team" } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Page chose Team") } } },
+    ],
+  },
+  {
+    name: "select refuses an option inside a disabled group without changing the choice",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<label>Plan <select><option>Basic</option><optgroup label="Unavailable" disabled><option>Team</option></optgroup></select></label>', true)` },
+      { op: "select", args: ["Plan", "Team"], answer: { error: expect.stringContaining("disabled"), failure: { effect: "none" } } },
+      { pageEval: "document.querySelector('select').selectedOptions[0].label", answer: { value: "Basic" } },
+    ],
+  },
+  {
+    name: "scripted typing leaves a read-only text field unchanged",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<input aria-label="Record" readonly value="original">', true)` },
+      { op: "type", args: ["Record", "replacement"], answer: { error: expect.stringContaining("read-only"), failure: { effect: "none" } } },
+      { pageEval: "document.querySelector('input').value", answer: { value: "original" } },
+    ],
+  },
+  {
+    name: "scripted typing refuses a field its focus handler replaced before writing",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<input aria-label="Note">';
+        const note = document.querySelector("input");
+        note.onfocus = () => note.replaceWith(note.cloneNode(true));
+        note.oninput = () => { document.title = "typed into the old input"; };
+        return true;
+      })()` },
+      { op: "type", args: ["Note", "hello"], answer: { failure: { effect: "none" } } },
+      { pageEval: "[document.title, document.querySelector('input').value]", answer: { value: ["Blank", ""] } },
+    ],
+  },
+  {
+    name: "a rich editor that restores its text does not report a successful clear",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<div contenteditable aria-label="Note">Existing note</div>';
+        const note = document.querySelector("div");
+        note.oninput = () => { note.textContent = "Existing note"; };
+        return true;
+      })()` },
+      { op: "type", args: ["Note", ""], answer: { value: { ok: true, kept: false } } },
+      { pageEval: "document.querySelector('div').textContent", answer: { value: "Existing note" } },
+    ],
+  },
+  ...[[ "42", "-42" ], [ "-42", "42" ]].map(([asked, changed]) => ({
+    name: `a price that changes ${asked} to ${changed} is not kept`,
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<input aria-label="Price">';
+        document.querySelector("input").onchange = (e) => e.currentTarget.value = ${JSON.stringify(changed)};
+        return true;
+      })()` },
+      { op: "type", args: ["Price", asked], answer: { value: { ok: true, kept: false } } },
+    ],
+  })),
+  {
+    name: "a section-derived name shared by another field cannot silently target it",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<fieldset><legend>Mailing city</legend><input></fieldset><label>Mailing city <input></label>', true)` },
+      { op: "type", args: ["Mailing city", "Davis"], answer: { error: expect.stringContaining("more than one"), failure: { effect: "none" } } },
+      { pageEval: "[...document.querySelectorAll('input')].map(el => el.value)", answer: { value: ["", ""] } },
+    ],
+  },
+  {
+    name: "snapshot reports inherited disabled controls and native required valueMissing",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<fieldset disabled><input aria-label="Unavailable" required></fieldset><button aria-disabled="true">Unavailable action</button><label>Plan <select required><option>Basic</option><option value="" selected>No plan</option></select></label>', true)` },
+      { op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/textbox "Unavailable" \{disabled\}[\s\S]*button "Unavailable action" \{disabled\}[\s\S]*combobox "Plan" \{value="No plan", 2 options, required\}/) } } },
+    ],
+  },
+  {
     name: "select with noWaitAfter picks the option and answers without watching the page settle",
     page: "select.html",
     steps: [

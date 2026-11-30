@@ -273,8 +273,9 @@
         if (field !== el && selectPart(field).toLowerCase() === part.toLowerCase()) return "";
       }
     }
-    const name = shownFieldText(label, NAME_MAX).replace(/\s*\*+$/, "");
-    return name && part ? `${name} ${clip(part, NAME_MAX - 1)}` : name;
+    const suffix = clip(part, NAME_MAX - 3);
+    const name = shownFieldText(label, suffix ? NAME_MAX - suffix.length - 2 : NAME_MAX).replace(/\s*\*+$/, "");
+    return name && suffix ? `${name} ${suffix}` : name;
   }
 
   // The name an element states itself: aria-labelledby, aria-label, an
@@ -400,7 +401,8 @@
 
   function stateOf(el) {
     const s = [];
-    if (el.hasAttribute("disabled")) s.push("disabled");
+    const blocked = controlRestriction(el);
+    if (blocked) s.push(blocked);
     if (el.getAttribute("aria-expanded") === "true") s.push("expanded");
     if (el.getAttribute("aria-checked") === "true" || el.checked === true) s.push("checked");
     if (el.getAttribute("aria-selected") === "true" || el.selected === true) s.push("selected");
@@ -427,16 +429,15 @@
 
   function formState(el, role, states) {
     const native = (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") && el.matches(FORM_FIELD);
-    if ((!native && !FORM_ROLES.has(role)) || el.matches(':disabled, [aria-disabled="true"]')) return;
+    if ((!native && !FORM_ROLES.has(role)) || states.includes("disabled") || states.includes("inert")) return;
     const question = native ? el.closest(".form_question") : null;
     const alone = question?.querySelectorAll(FORM_FIELD).length === 1;
     const slateRequired = question?.classList.contains("form_required") &&
       ((alone && !/^(radio|checkbox)$/.test(el.type)) || /^(month|day|year)$/i.test(selectPart(el)));
     if (el.required || el.getAttribute("aria-required") === "true" || slateRequired) {
-      const empty = native && (
-        el.type === "checkbox" ? !el.checked : el.type === "radio" ? el.validity.valueMissing
-          : el.tagName === "SELECT" && el.multiple ? !el.selectedOptions.length : !el.value
-      );
+      const empty = native && (el.required ? el.validity.valueMissing :
+        el.type === "checkbox" || el.type === "radio" ? !el.checked
+          : el.tagName === "SELECT" && el.multiple ? !el.selectedOptions.length : !el.value);
       states.push(empty ? "required empty" : "required");
     }
     const marked = el.getAttribute("aria-invalid");
@@ -1456,8 +1457,10 @@
   // target's match at i in matchesOf's order, counted from the end when i
   // is negative.
   const NTH = /^(.*\S)\s*>>\s*nth=(-?\d+)$/s;
+  let ambiguousText = false;
   function resolve(target, keepLabel = false) {
     const key = String(target).trim();
+    ambiguousText = false;
     if (NTH.test(key)) return matchesOf(key, keepLabel)[0] ?? null;
     if (key.startsWith("text=")) return byText(key.slice(5), keepLabel);
     if (/^\d+$/.test(key)) {
@@ -1466,7 +1469,9 @@
       if (el || fingerprints.has(key) || carried?.[key]) return heal(key);
       return null;
     }
-    return CSS_HINT.test(key) ? bySelector(key) ?? byText(key, keepLabel) : byText(key, keepLabel) ?? bySelector(key);
+    if (CSS_HINT.test(key)) return bySelector(key) ?? byText(key, keepLabel);
+    const matched = byText(key, keepLabel);
+    return matched ?? (ambiguousText ? null : bySelector(key));
   }
 
   // Every element a target names, in page order, for a locator's count,
@@ -1627,20 +1632,27 @@
     const all = [document.body, ...inlineBodies()].flatMap((b) => [...deepElements(b)]);
     let partial = null;
     let found = null;
-    let question = null;
-    let ambiguous = false;
+    let section = null;
+    let distinct = false;
     for (const el of all) {
       if (!isInteractive(el)) continue;
-      const name = accessibleName(el, false).replace(/\s+/g, " ").toLowerCase();
-      if (name === want && shown(el)) { found = el; break; }
-      if (!partial && name.includes(want) && shown(el)) partial = el;
-      if (!ambiguous && questionName(el).toLowerCase() === want && shown(el)) {
-        ambiguous = question !== null;
-        question = el;
+      const name = norm(accessibleName(el, false)).toLowerCase();
+      if (name === want && shown(el)) {
+        if (found && fieldOf(found) !== fieldOf(el)) distinct = true;
+        found ??= el;
+      } else if (!found && !partial && name.includes(want) && shown(el)) partial = el;
+      if (norm(questionName(el)).toLowerCase() !== want || !shown(el)) continue;
+      if (section && section !== el) {
+        ambiguousText = true;
+        return null;
       }
+      section = el;
     }
-    if (!found && ambiguous) return null;
-    found ??= question;
+    if (section && found && (distinct || fieldOf(found) !== section)) {
+      ambiguousText = true;
+      return null;
+    }
+    found ??= section;
     let holding = null;
     for (const el of found ? [] : all) {
       if (found && !found.contains(el)) break;
@@ -1662,6 +1674,7 @@
   function missing(target) {
     const key = String(target).trim();
     if (!key) return { error: EMPTY_TARGET, failure: UNSENT };
+    if (ambiguousText) return { error: `more than one control matches ${target}; use the specific ref from snapshot`, failure: UNSENT };
     if (changedNow?.ref === key) return { error: `that control changed since the snapshot: it was ${changedNow.was}, now ${changedNow.now}; re-run snapshot`, failure: UNSENT };
     return { error: /^\d+$/.test(key) ? `stale ref ${target}; re-run snapshot` : `nothing on the page matches ${target}`, failure: UNSENT };
   }
@@ -1897,6 +1910,15 @@
     return { error: `that target is not visible (${cause}); open or show that control before clicking`, reason: "hidden", next: "open or show the control before clicking" };
   }
 
+  function controlRestriction(el) {
+    if (el.matches(":disabled")) return "disabled";
+    for (let node = el; node; node = node.assignedSlot ?? parentOf(node)) {
+      if (node.inert) return "inert";
+      if (node.getAttribute("aria-disabled") === "true") return "disabled";
+    }
+    return null;
+  }
+
   function clickBlocked(el) {
     if (!el.isConnected) return { error: "that target left the page; re-run snapshot", reason: "detached" };
     const control = el.tagName === "LABEL" ? el.control : el;
@@ -1907,10 +1929,9 @@
     // A label must not activate a field disabled by ARIA or an inert wrapper,
     // even when that field is hidden and the label is elsewhere on the page.
     for (const target of control && control !== el ? [control, el] : [el]) {
-      for (let node = target; node; node = node.assignedSlot ?? parentOf(node)) {
-        if (node.inert) return { error: "that control is inert; close the active dialog or wait for the page to enable it", reason: "inert", next: "close the active dialog or wait for the page to enable the control" };
-        if (node.getAttribute("aria-disabled") === "true" || node.matches(":disabled")) return { error: "that control is disabled; wait for the page to enable it before clicking", reason: "disabled", next: "wait for the page to enable the control before clicking" };
-      }
+      const reason = controlRestriction(target);
+      if (reason === "inert") return { error: "that control is inert; close the active dialog or wait for the page to enable it", reason, next: "close the active dialog or wait for the page to enable the control" };
+      if (reason === "disabled") return { error: "that control is disabled; wait for the page to enable it before clicking", reason, next: "wait for the page to enable the control before clicking" };
     }
     const visibility = (el.ownerDocument.defaultView || window).getComputedStyle(el).visibility;
     if (visibility !== "visible") return hiddenClick(el, `visibility: ${visibility}`);
@@ -2266,8 +2287,9 @@
   // <select>'s options and a combobox's are matched alike.
   function optionNamed(options, choice) {
     const want = String(choice).trim().toLowerCase();
-    return options.find((o) => o.label.toLowerCase() === want || o.value.toLowerCase() === want) ??
-      options.find((o) => o.label.toLowerCase().includes(want));
+    return options.find((o) => o.label.trim().toLowerCase() === want) ??
+      options.find((o) => o.value.toLowerCase() === want) ??
+      options.find((o) => o.label.trim().toLowerCase().includes(want));
   }
 
   const noOption = (choice, options) => ({ error: `no option "${choice}"; options: ${options.slice(0, 40).map((o) => o.label).join(" | ")}` });
@@ -2277,15 +2299,19 @@
   const optionsOf = (el) => [...el.options].map((o) => ({ label: o.label.trim(), value: o.value }));
 
   function selectOption(el, choice) {
-    watchTarget(el);
-    const options = optionsOf(el);
+    const options = [...el.options];
     const opt = optionNamed(options, choice);
     if (!opt) return noOption(choice, options);
-    // the native setter, so framework value trackers see a real change
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, opt.value);
+    if (opt.matches(":disabled")) return { error: `option "${opt.label.trim()}" is disabled`, failure: UNSENT };
+    watchTarget(el);
+    selectNativeOption(el, opt);
+    return { ok: true, value: opt.label.trim() };
+  }
+
+  function selectNativeOption(el, option) {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex").set.call(el, option.index);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
-    return { ok: true, value: opt.label };
   }
 
   // A combobox draws its list of options itself: EOIR's nationality box
@@ -2990,6 +3016,7 @@
     const inputType = text ? "insertText" : "deleteContent";
     const data = text || null;
     if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType, data }))) return;
+    if (!el.isConnected || !el.isContentEditable) return;
     const range = document.createRange();
     range.selectNodeContents(el);
     if (append) range.collapse(false);
@@ -3000,11 +3027,22 @@
     el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data }));
   }
 
-  // A price field reformats what goes in ("$1,234.00" for 1234): the same
-  // figures, typed with no letters, are the text kept. DriveCentric's
-  // answered kept false for a price it showed as "$200,000" (09-29).
-  const figures = (t) => t.replace(/[^\d.]/g, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
-  const keeps = (value, want) => value === want || (/\d/.test(want) && !/\p{L}/u.test(want) && figures(value) === figures(want));
+  function figures(text) {
+    const value = text.trim().replaceAll("−", "-");
+    const number = /^[\p{Sc}\s]*([+-]?)[\p{Sc}\s]*(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?[\p{Sc}\s]*$/u.exec(value);
+    if (number) {
+      const [, sign, whole, fraction] = number;
+      return (sign === "-" ? "-" : "") + whole.replaceAll(",", "") + (fraction ?? "").replace(/0+$/, "").replace(/\.$/, "");
+    }
+    if (/^(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}$/.test(value) || /^\d+(?:[ /]\d+)+$/.test(value)) return value.replace(/\D/g, "");
+    return null;
+  }
+
+  const keeps = (value, want) => {
+    if (value === want) return true;
+    const expected = figures(want);
+    return expected !== null && figures(value) === expected;
+  };
 
   // What the page says is wrong with a field a moment after text went in:
   // the message its aria-invalid points to, or an alert it raised. GEICO's
@@ -3031,19 +3069,32 @@
 
   let lastTyped = null; // the field type last put text in (typedForm)
 
+  const TEXT_INPUTS = new Set(["text", "search", "email", "url", "tel", "password", "number"]);
+  const SCRIPTED_INPUTS = new Set(["date", "time", "datetime-local", "month", "week", ...TEXT_INPUTS]);
+
+  function typingRefusal(el) {
+    if (!el.isConnected) return "that field left the page; re-run snapshot";
+    if (!el.isContentEditable && el.localName !== "textarea" && !(el.localName === "input" && SCRIPTED_INPUTS.has(el.type))) return "that control is not a text field";
+    if (el.readOnly || el.getAttribute("aria-readonly") === "true") return "that field is read-only";
+    const reason = controlRestriction(el);
+    return reason ? `that field is ${reason}, so the page would ignore text typed into it` : null;
+  }
+
   async function typeText(ref, text, opts = {}) {
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
-    if (!el.isContentEditable && el.localName !== "input" && el.localName !== "textarea") return { error: `that is a ${el.localName}, not a text field: click it, or choose its option with select`, failure: UNSENT };
+    const blocked = typingRefusal(el);
+    if (blocked) return { error: blocked, failure: UNSENT };
     const lineBreak = /[\r\n]/.test(text);
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
-    if (el.matches(":disabled")) return { error: "that field is disabled, so the page would ignore text typed into it", failure: UNSENT };
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (!(await focusField(el))) return { ...untaken("the field"), failure: UNSENT };
+    const afterFocus = typingRefusal(el);
+    if (afterFocus) return { error: afterFocus, failure: UNSENT };
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     lastTyped = el;
     lookBeforeTyping(opts.secret ? null : text);
-    const before = el.isContentEditable ? "" : String(el.value || "");
+    const before = opts.append ? textIn(el) : "";
     const alerts = new Map(deepQueryAll("[role=alert]").map((a) => [a, textOf(a, 160)]));
     // A code typed into a box of a row of code boxes (PayPal's, Delta's)
     // goes one character to a box, as a person types it, and the whole
@@ -3054,6 +3105,8 @@
     if (spread) {
       for (const [i, box] of boxes.entries()) {
         if (!(await focusField(box))) return untaken("a code box");
+        const blockedBox = typingRefusal(box);
+        if (blockedBox) return { error: blockedBox, ...(i === 0 ? { failure: UNSENT } : {}) };
         setValue(box, text[i], text[i]);
       }
     } else if (el.isContentEditable) {
@@ -3067,9 +3120,9 @@
     // adds dashes) or cut it (a length limit). The text itself never comes
     // back: type once echoed a one-time code into the transcript.
     if (!opts.noWaitAfter) await whenPage(() => false, RECEIPT_SPAN.min);
-    const kept = spread ? boxes.map((b) => b.value).join("") === text
-      : el.isContentEditable ? (el.textContent ?? "").includes(text)
-      : keeps(el.value, (opts.append ? before : "") + text);
+    const kept = el.isConnected && (spread ? boxes.every((box) => box.isConnected) && boxes.map((b) => b.value).join("") === text
+      : el.isContentEditable ? norm(textIn(el)) === norm(before + text)
+      : keeps(el.value, before + text));
     const invalid = opts.secret ? null : complaint(el, alerts, text);
     return { ok: true, kept, ...(invalid ? { invalid } : {}), ...(foreignFrame() ? { next: "if the page ignores it, use real_input type with ref" } : {}) };
   }
@@ -3092,7 +3145,6 @@
   // (multiline), and whether it holds plain text that more can be set
   // after (plain); field: false where ref, or with no ref the focused
   // element, holds no text to check.
-  const TEXT_INPUTS = new Set(["text", "search", "email", "url", "tel", "password", "number"]);
   const textIn = (el) => (el.isContentEditable ? el.innerText ?? "" : String(el.value ?? ""));
   // mark -> { el, before, boxes }: a code row's boxes are typed each under
   // its own mark while the row's is still to be checked
@@ -3105,11 +3157,16 @@
     const el = ref === null ? focusedNow() : fieldOf(resolve(ref));
     if (!el && ref !== null) return missing(ref);
     if (!el || !(el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && TEXT_INPUTS.has(el.type)))) return { field: false };
-    if (/[\r\n]/.test(text) && slackControl(el, "texty_input")) return slackRefused();
-    if (el.matches(":disabled")) return { error: "that field is disabled, so the page would ignore text typed into it", failure: UNSENT };
+    const blocked = typingRefusal(el);
+    if (blocked) return { error: blocked, failure: UNSENT };
+    const lineBreak = /[\r\n]/.test(text);
+    if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     lookBeforeTyping(text);
     el.setAttribute("autocorrect", "off");
     el.focus();
+    const afterFocus = typingRefusal(el);
+    if (afterFocus) return { error: afterFocus, failure: UNSENT };
+    if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     const row = text.length > 1 ? codeBoxes() : [];
     const run = row.includes(el) ? row.slice(row.indexOf(el), row.indexOf(el) + text.length) : [];
     const boxes = run.length === text.length ? run : [];
@@ -3140,9 +3197,9 @@
       return { sent: !holding() };
     }
     const want = before + text;
-    const kept = () => boxes.length > 0 ? boxes.map((b) => b.value).join("") === text
+    const kept = () => el.isConnected && (boxes.length > 0 ? boxes.every((box) => box.isConnected) && boxes.map((b) => b.value).join("") === text
       : el.isContentEditable ? flat(textIn(el)) === flat(want)
-      : keeps(el.value, want);
+      : keeps(el.value, want));
     const received = Date.now();
     const typed = boxes.length ? undefined : nativeInputAt.get(el);
     if (typed !== undefined && typed >= since && typed < received && kept()) {
@@ -3701,7 +3758,7 @@
     const weak = [];
     const zips = [];
     for (const el of deepQueryAll("input, select")) {
-      if (el.disabled || el.readOnly || !shown(el) || /^(hidden|submit|button|checkbox|radio|file|image|reset)$/.test(el.type)) continue;
+      if (el.readOnly || controlRestriction(el) || !shown(el) || /^(hidden|submit|button|checkbox|radio|file|image|reset)$/.test(el.type)) continue;
       const { token, weak: unsure } = cardToken(el);
       if (token === "postal-code") zips.push(el);
       else if (token && !found.has(token)) {
@@ -3737,7 +3794,7 @@
   // The option a person would pick: by what it shows, then by its value,
   // so a list whose values count months from 0 gets July by its name.
   function pickOption(select, test) {
-    const options = [...select.options].filter((o) => !o.disabled);
+    const options = [...select.options].filter((o) => !o.matches(":disabled"));
     return options.find((o) => test(o.textContent.trim())) ?? options.find((o) => test(o.value.trim())) ?? null;
   }
 
@@ -3786,14 +3843,12 @@
       if (value === undefined || value === "") continue;
       if (el.tagName === "SELECT") {
         const option = typeof value === "string" ? chooseOption(el, [value]) : value;
-        if (!option) {
+        if (!option || option.matches(":disabled")) {
           missed.push({ field: CARD_NAMES[token], token });
           continue;
         }
-        el.value = option.value;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        set.push([token, el, option.value]);
+        selectNativeOption(el, option);
+        set.push([token, el, option]);
         continue;
       }
       if (!(await focusField(el))) return untaken(`the card's ${CARD_NAMES[token]} field`);
@@ -3804,7 +3859,7 @@
     await whenPage(() => false, RECEIPT_SPAN.min);
     const filled = [];
     for (const [token, el, value] of set) {
-      if (el.tagName === "SELECT" ? el.value === value : keeps(el.value, value)) filled.push(CARD_NAMES[token]);
+      if (el.isConnected && (el.tagName === "SELECT" ? el.selectedOptions[0] === value : keeps(el.value, value))) filled.push(CARD_NAMES[token]);
       else missed.push(el.tagName === "SELECT" ? { field: CARD_NAMES[token], token } : { field: CARD_NAMES[token], token, ref: ensureRef(el) });
     }
     return { ok: true, filled, ...(missed.length ? { missed } : {}) };
@@ -6217,6 +6272,7 @@
     let out;
     healedNow = null;
     changedNow = null;
+    ambiguousText = false;
     adopt(msg.kept);
     acting = ACTS.has(msg.op) || (msg.op === "locate" && msg.args?.[1]?.act === true);
     peeking = msg.op === "formDraft";
