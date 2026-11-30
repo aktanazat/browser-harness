@@ -188,7 +188,10 @@ function daemonCheck(health: Health | null, loaded: boolean, deploying: number |
 function alertsCheck(a: AlertHealth): Check {
   const name = "phone alerts";
   if (!a.on) return { name, status: "fail", detail: `${a.why}, so handoff, ask, and watch routines cannot reach the user's phone`, fix: `put back ${TELL_SHOWN}: it reads the text on stdin, takes a picture's path as its one argument, and exits 0 once sent` };
-  if (a.lastFailed !== undefined && a.lastAt !== undefined) return { name, status: "warn", detail: `the last alert, at ${new Date(a.lastAt).toLocaleString("sv").slice(5, 16)}, failed: ${a.lastFailed}`, fix: `send one by hand to see why: echo test | ${TELL_SHOWN}` };
+  if (a.lastFailed !== undefined && a.lastAt !== undefined) return {
+    name, status: "warn", detail: `the last alert, at ${new Date(a.lastAt).toLocaleString("sv").slice(5, 16)}, ${a.lastUnconfirmed ? "was unconfirmed" : "failed"}: ${a.lastFailed}`,
+    fix: a.lastUnconfirmed ? "check the phone before repeating the alert" : `send one by hand to see why: echo test | ${TELL_SHOWN}`,
+  };
   return { name, status: "ok", detail: `${TELL_SHOWN} is there to run${a.lastAt === undefined ? "" : `; the last alert went at ${new Date(a.lastAt).toLocaleString("sv").slice(5, 16)}`}` };
 }
 

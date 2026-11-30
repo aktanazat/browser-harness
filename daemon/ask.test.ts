@@ -42,3 +42,9 @@ test("away, the question goes to his phone once, and the call returns without wa
   expect(await ask({ question: "which color?" })).toMatchObject({ sent: true });
   expect(sent).toEqual([expect.stringContaining("which color?")]);
 });
+
+test("a lost phone receipt does not tell the caller nothing was sent", async () => {
+  process.env.BROWSER_HARNESS_AWAY = "1";
+  spyOn(telegram, "sendTelegram").mockRejectedValueOnce(new Error("delivery confirmation timed out"));
+  expect(await ask({ question: "which color?" })).toMatchObject({ sent: null, why: "delivery confirmation timed out", hint: expect.stringContaining("may have gone through") });
+});

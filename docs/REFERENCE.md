@@ -932,14 +932,12 @@ which the terminal has and the daemon does not. Sending needs the terminal to
 be allowed to control Messages (System Settings > Privacy & Security >
 Automation); the first send asks.
 
-The harness alerts the user's phone at most 6 times an hour, counting every
-agent's questions and handoffs and every watch routine's notes. Past that,
-the call fails and says when the next alert can go. The alerts go through
-`~/.local/bin/tell-aktan` (the text on stdin, a picture's path as its one
-argument), which sends to his Telegram chat with Akyl; his replies there
-never reach the harness. When it is missing or fails, nothing claims an
-alert went: the call says "the phone alert is off" (or "failed") and why,
-so tell him in your chat. `browser status` and `browser doctor` show it.
+All agents and watch routines share six phone alert slots per hour. If
+delivery cannot be confirmed, the alert still counts. A refused call says
+when another slot opens. `~/.local/bin/tell-aktan` sends to the user's
+Telegram chat with Akyl; replies there do not reach the harness.
+`browser status` and `browser doctor` show missing alert support and
+unconfirmed delivery.
 
 ## Confirm before anything irreversible
 
@@ -3258,8 +3256,9 @@ does not prove the send failed. The tool never retries a send automatically.
   sends nothing and returns `{atMac: true}`: ask in your own chat. Away from
   the Mac, it puts the question on his phone (Telegram) and returns `{sent:
   true}` at once. He cannot answer there: ask in your own chat too, and he
-  answers there once he is back. When the alert cannot go it returns
-  `{sent: false, why, hint}`: ask in your chat. `browser ask "<question>"`
+  answers there once he is back. It returns `{sent: false, why, hint}` if
+  nothing was sent, or `{sent: null, why, hint}` when delivery was not
+  confirmed. Ask in your chat in either case. `browser ask "<question>"`
   does the same.
 
 ## routine

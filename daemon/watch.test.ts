@@ -89,7 +89,7 @@ test("a change the user could not be told about is noted with why, and the next 
   await runWatch("stock", WATCH);
   page = { value: "2 left" };
   spyOn(telegram, "sendTelegram").mockImplementationOnce(async () => {
-    throw new Error("the phone alert is off: tell is missing");
+    throw new telegram.AlertNotSent("the phone alert is off: tell is missing");
   });
   expect(await runWatch("stock", WATCH)).toEqual({ code: 1, note: "changed: 3 left -> 2 left; the user was not told: the phone alert is off: tell is missing" });
   expect(await runWatch("stock", WATCH)).toEqual({ code: 0, note: "changed: 3 left -> 2 left; alerted the user" });

@@ -1006,7 +1006,7 @@ async function main() {
       : e.stuck ? `extension stuck: connected, but its calls time out (${missed})${answered}; ${e.reloadIgnored ? `${BROWSER_NAME} ignored its reload: quit ${BROWSER_NAME} and open it again${LADYBIRD ? "" : ", or turn Safari Harness Bridge off and on in Safari Settings > Extensions"}` : `the next call that needs it reloads it by itself; if that call fails too, quit ${BROWSER_NAME} and open it again`}`
       : `extension connected${e.connectedAt ? ` since ${at(e.connectedAt)}` : ""}${answered}${missed ? `; timed out: ${missed}` : ""}`);
     console.log(!alerts.on ? `${alerts.why}: handoff, ask, and watch routines cannot reach the user's phone; tell him in your chat`
-      : alerts.lastFailed !== undefined && alerts.lastAt !== undefined ? `phone alerts on, but the last one, at ${at(alerts.lastAt)}, failed: ${alerts.lastFailed}`
+      : alerts.lastFailed !== undefined && alerts.lastAt !== undefined ? `phone alerts on, but the last one, at ${at(alerts.lastAt)}, ${alerts.lastUnconfirmed ? "was unconfirmed" : "failed"}: ${alerts.lastFailed}`
       : "phone alerts on");
     if (upstream && upstream.ahead > 0) console.log(`live release is ${upstream.ahead} commit(s) ahead of origin/master, from branch ${upstream.branch}, as its deploy at ${at(upstream.at)} found it: merge it`);
     if (calls) {
