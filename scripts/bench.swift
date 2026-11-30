@@ -6,9 +6,10 @@
 // work in, and sends content.js the requests background.js sends. The web
 // view is Safari's own WebKit, so the page's DOM, styles, and layout are
 // the ones Safari computes.
-//   bench EXTENSION_DIR
-//     Reads one JSON request a line on stdin, until stdin closes, and prints
-//     one JSON line for each, in order:
+//   bench EXTENSION_DIR [--rows]
+//     Without --rows, reads one JSON request per line. With --rows, each
+//     input line is an array of JSON request strings, run in a fresh view
+//     and data store. Both modes print one JSON line per request, in order:
 //       {"load": URL, "frames": N, "untouched": true, "timeout": MS}
 //           opens URL, and answers once the page has loaded and content.js
 //           has reported in from it and from N embedded frames (default 0):
@@ -132,7 +133,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     let window: NSWindow
     var waiting: [String] = []
     var busy = false
-    var inputEnded = false
+    var inputEnded: (() -> Void)?
+    var deadline: Timer?
     var nextId = 0
     // The request being answered: what ends it early, and a load's progress.
     var abort: ((String) -> Void)?
@@ -197,8 +199,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         next()
     }
 
-    func endInput() {
-        inputEnded = true
+    func endInput(_ finished: @escaping () -> Void = { exit(0) }) {
+        inputEnded = finished
         next()
     }
 
@@ -207,7 +209,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     func next() {
         guard !busy else { return }
         guard !waiting.isEmpty else {
-            if inputEnded {
+            if let finished = inputEnded {
+                inputEnded = nil
                 web.stopLoading()
                 web.navigationDelegate = nil
                 let scripts = web.configuration.userContentController
@@ -216,18 +219,20 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: .page)
                 window.contentView = nil
                 window.close()
-                exit(0)
+                finished()
             }
             return
         }
         busy = true
         let text = waiting.removeFirst()
         var answered = false
-        let reply = { [self] (data: Data) in
-            guard !answered else { return }
+        let reply = { [weak self] (data: Data) in
+            guard let self, !answered else { return }
             answered = true
             abort = nil
             progress = nil
+            deadline?.invalidate()
+            deadline = nil
             FileHandle.standardOutput.write(data)
             FileHandle.standardOutput.write("\n".data(using: .utf8)!)
             busy = false
@@ -262,6 +267,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             after(limit) { reply(problem("content.js did not report in from every frame within \(limit) ms")) }
             adopt(reply: reply)
         } else if request["sent"] as? Bool == true {
+            let limit = ms ?? 5000
+            after(limit) { reply(problem("the page's messages did not answer within \(limit) ms")) }
             web.callAsyncJavaScript("return JSON.stringify({ value: __benchSent() })", arguments: [:], in: nil, in: world) { result in
                 switch result {
                 case .success(let answer as String): reply(Data(answer.utf8))
@@ -292,9 +299,10 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         }
     }
 
-
     func after(_ ms: Int, _ run: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: run)
+        let timer = Timer(timeInterval: Double(ms) / 1000, repeats: false) { _ in run() }
+        deadline = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     // ---------- load ----------
@@ -381,8 +389,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     }
 
     func putContent(_ frame: WKFrameInfo) {
-        web.evaluateJavaScript(extensionScript("content.js", content) + "\ntrue", in: frame, in: world) { [self] result in
-            if case .failure(let error) = result { abort?("content.js did not go in: \(error.localizedDescription)") }
+        web.evaluateJavaScript(extensionScript("content.js", content) + "\ntrue", in: frame, in: world) { [weak self] result in
+            if case .failure(let error) = result { self?.abort?("content.js did not go in: \(error.localizedDescription)") }
         }
     }
 
@@ -422,10 +430,10 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             message["kept"] = ["url": snap["url"] ?? NSNull(), "last": snap["last"] ?? NSNull(), "fingerprints": [ref: fingerprint]]
         }
         guard let json = String(data: line(message), encoding: .utf8) else { return reply(problem("cannot encode \(op)")) }
-        web.callAsyncJavaScript("return await __benchSend(message)", arguments: ["message": json], in: frame, in: world) { [self] result in
+        web.callAsyncJavaScript("return await __benchSend(message)", arguments: ["message": json], in: frame, in: world) { [weak self] result in
             switch result {
             case .success(let answer as String):
-                if op == "snapshot" { keep(answer, at) }
+                if op == "snapshot" { self?.keep(answer, at) }
                 reply(Data(answer.utf8))
             case .success: reply(problem("no copy of content.js answered \(op)"))
             case .failure(let error):
@@ -456,14 +464,16 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             reply(line(["value": ["url": mainURL]]))
         }
         let script = "__benchReload(); window.__safariHarnessInjected = null; " + extensionScript("content.js", content) + "\ntrue"
-        web.evaluateJavaScript(script, in: nil, in: world) { [self] result in
-            if case .failure(let error) = result { abort?("content.js did not run again: \(error.localizedDescription)") }
+        web.evaluateJavaScript(script, in: nil, in: world) { [weak self] result in
+            if case .failure(let error) = result { self?.abort?("content.js did not run again: \(error.localizedDescription)") }
         }
     }
 }
 
 let argv = Array(CommandLine.arguments.dropFirst())
-guard argv.count == 1 else { fail("usage: bench EXTENSION_DIR, then one JSON request a line on stdin", 2) }
+guard argv.count == 1 || (argv.count == 2 && argv[1] == "--rows") else {
+    fail("usage: bench EXTENSION_DIR [--rows], then JSON lines on stdin", 2)
+}
 let dir = URL(fileURLWithPath: argv[0])
 func source(_ name: String) -> String {
     guard let text = try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8) else { fail("cannot read \(name) in \(dir.path)") }
@@ -471,11 +481,32 @@ func source(_ name: String) -> String {
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-let bench = Bench(start: source("start.js"), content: source("content.js"), dialogs: source("dialogs.js"))
-Thread.detachNewThread {
-    while let request = readLine() {
-        DispatchQueue.main.async { bench.take(request) }
+let start = source("start.js"), content = source("content.js"), dialogs = source("dialogs.js")
+func fixture() -> Bench { Bench(start: start, content: content, dialogs: dialogs) }
+if argv.count == 2 {
+    Thread.detachNewThread {
+        while let row = readLine() {
+            guard let requests = (try? JSONSerialization.jsonObject(with: Data(row.utf8))) as? [String], !requests.isEmpty else {
+                fail("a benchmark row needs an array of requests", 2)
+            }
+            let ended = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                let bench = fixture()
+                for request in requests { bench.take(request) }
+                bench.endInput { ended.signal() }
+            }
+            ended.wait()
+        }
+        DispatchQueue.main.async { exit(0) }
     }
-    DispatchQueue.main.async { bench.endInput() }
+    app.run()
+} else {
+    let bench = fixture()
+    Thread.detachNewThread {
+        while let request = readLine() {
+            DispatchQueue.main.async { bench.take(request) }
+        }
+        DispatchQueue.main.async { bench.endInput() }
+    }
+    withExtendedLifetime(bench) { app.run() }
 }
-withExtendedLifetime(bench) { app.run() }

@@ -58,7 +58,13 @@ benchRows("a click's watch", [
   {
     name: "a click whose page draws a WebSocket answer 600 ms later reports the drawing",
     page,
-    steps: [{ op: "click", args: ["Socket"], answer: drew("Socket answered after 600 ms") }],
+    steps: [
+      { pageEval: `socket.readyState === WebSocket.OPEN || new Promise((resolve, reject) => {
+        socket.addEventListener("open", () => resolve(true), { once: true });
+        socket.addEventListener("error", () => reject(new Error("fixture could not connect")), { once: true });
+      })`, answer: { value: true } },
+      { op: "click", args: ["Socket"], answer: drew("Socket answered after 600 ms") },
+    ],
   },
   {
     name: "a page whose world cannot tell its timers keeps the 2 s and reports a drawing 800 ms later",
