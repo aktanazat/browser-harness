@@ -13,8 +13,8 @@ import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
-import { closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
-import { agentPlacement, uncover } from "./place.ts";
+import { agentScreenWindow, closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
+import { agentPlacement, uncover, windowOfSize } from "./place.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
@@ -1339,14 +1339,18 @@ async function showTab(tab: number): Promise<unknown> {
 
 type Rect = { x: number; y: number; width: number; height: number };
 
-// Moves an agent window, found by its size (scripts/input window), inside
-// the part of the main display the menu bar and Dock leave free: no further
-// than that takes, and at its own size, by which sheets.ts finds it
-// (spaces.ts); a window of no size gets 1000 by 800. Safari counts left and
-// top from the top-left of the screen the window is on. Answers where the
-// window is, in global points from the main display's top-left.
-async function ontoMainDisplay(tab: number, size: { width: number; height: number }): Promise<Rect> {
-  const { window: w, screen, visible: v } = (await input(["window", String(size.width), String(size.height)])) as Record<"window" | "screen" | "visible", Rect>;
+// Moves an agent window, found by its window number (spaces.ts), inside the
+// part of the main display the menu bar and Dock leave free: no further
+// than that takes, and at its own size; a window of no size gets 1000 by
+// 800. Safari counts left and top from the top-left of the screen the
+// window is on. A window whose number is not known, as one opened before
+// numbers were kept or in a Safari since quit, is found by the size Safari
+// gives it now, when no other window has it. Answers where the window is,
+// in global points from the main display's top-left.
+async function ontoMainDisplay(tab: number, shown: { windowId: number; width: number; height: number }): Promise<Rect> {
+  const at = await windowOfSize(shown, agentScreenWindow(shown.windowId));
+  if (at === undefined) throw new HarnessError("unavailable", `tab ${tab}'s agent window was not found on screen, so it was not shown`, { effect: "none", next: "nothing was sent to the page; try again in a moment." });
+  const { window: w, screen, visible: v } = (await input(["window", String(at.window), String(at.pid)])) as Record<"window" | "screen" | "visible", Rect>;
   const width = w.width || 1000;
   const height = w.height || 800;
   const x = Math.max(v.x, Math.min(w.x, v.x + v.width - width));

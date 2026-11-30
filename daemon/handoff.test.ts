@@ -93,17 +93,25 @@ function mac(tab: number, page: Page, agents = false): Mac {
       if (m.prompt) throw new Error(`input activate failed: ${args[1]} did not come to the front within 2 s; ${m.prompt} is in front`);
     }
     if (args[0] === "window") {
-      const w = [...windows.values()].find((r) => r.width === Number(args[1]) && r.height === Number(args[2]))!;
+      if (Number(args[2]) !== SAFARI) throw new Error(`input window failed: Safari started again since its window ${args[1]} was seen`);
+      const w = windows.get(Number(args[1]))!;
       return { window: { ...w }, screen: screenOf(w).frame, visible: MAIN.visible };
     }
-    if (args[0] === "windows") return { windows: [...windows.values()].map((r) => ({ ...r, safari: true })), screens: agents ? [MAIN, AGENTS] : [MAIN] };
+    if (args[0] === "windows") return { windows: [...windows].map(([number, r]) => ({ ...r, safari: true, number })), screens: agents ? [MAIN, AGENTS] : [MAIN], safari: SAFARI };
     return args[0] === "front" ? (m.prompt ? { bundleId: m.prompt, under: m.app } : { bundleId: m.app }) : {};
   });
   spyOn(front, "notify").mockImplementation((text) => void m.notices.push(text));
   spyOn(telegram, "sendTelegram").mockImplementation(async (line, picture) => void m.texts.push({ line, picture: picture !== undefined && existsSync(picture) }));
-  if (agents) spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, process.pid]]));
+  if (agents) {
+    spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, process.pid]]));
+    // its window on screen, numbered here as the extension's id for it
+    spyOn(spaces, "agentScreenWindow").mockImplementation((window) => ({ window, pid: SAFARI }));
+  }
   return m;
 }
+
+// Safari's process id, in which the window numbers above name windows.
+const SAFARI = 4242;
 
 // setImmediate runs once every promise job has, and the fake clock leaves it be.
 const settled = () => new Promise<void>((r) => setImmediate(r));
@@ -689,6 +697,23 @@ test("a handoff shows an agent window on the main display, and puts it back on t
   await tick();
   expect(await handed).toMatchObject({ done: true });
   expect([during, screenOf(m.windows.get(2)!).name]).toEqual([MAIN.name, AGENTS.name]);
+});
+
+// A window number names a window only in the Safari it was learned in: one
+// that started again since numbers its windows anew, and the agent window
+// is found by the size Safari gives it now.
+test("a handoff whose agent window's number is from a Safari since quit shows the window found by its size", async () => {
+  const page: Page = { url: "https://shop.example/login", check: "box" };
+  const m = mac(83, page, true);
+  spyOn(spaces, "agentScreenWindow").mockImplementation(() => ({ window: 1, pid: SAFARI - 1 }));
+  const t = taken(waits("Clear the check"));
+  const handed = handoff(83, "Clear the check");
+  await t;
+  const during = [screenOf(m.windows.get(2)!).name, { ...m.windows.get(1)! }];
+  page.check = undefined;
+  await tick();
+  expect(await handed).toMatchObject({ done: true });
+  expect(during).toEqual([MAIN.name, MAIN.visible]);
 });
 
 test("a handoff no one answers puts its agent window back on the Agents display once it runs out", async () => {

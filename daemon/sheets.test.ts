@@ -6,13 +6,13 @@ import * as sheets from "./sheets.ts";
 import { cancelSheets } from "./sheets.ts";
 
 // Two windows as the space tool lists them (spaces.ts).
-const listed = [{ id: "a", width: 1100, height: 801, look: 3 }, { id: "b", width: 1101, height: 801, look: 4 }];
+const listed = [{ id: "a", window: 4101, look: 3 }, { id: "b", window: 4102, look: 4 }];
 
-// The helper finds a window by its size alone, so it is asked by the size
+// The helper finds a window by its number, so it is asked by the number
 // the daemon gave. A caller without Accessibility permission, or one that
 // finds Safari not running, makes no look: another caller's must still
 // find that window due.
-test("each listed window is looked at by its size, and one the helper could not look at stays the next caller's", async () => {
+test("each listed window is looked at by its number, and one the helper could not look at stays the next caller's", async () => {
   const asked: unknown[] = [];
   const told: unknown[] = [];
   const answers: Answer[] = [{ ok: true, cancelled: true }, { ok: false, error: "the terminal the agent runs in has no Accessibility permission" }];
@@ -26,7 +26,7 @@ test("each listed window is looked at by its size, and one the helper could not 
     return { ok: true };
   }, () => ({ helper, stop() {} }));
   expect({ asked, told }).toEqual({
-    asked: [{ op: "cancelPrint", width: 1100, height: 801 }, { op: "cancelPrint", width: 1101, height: 801 }],
+    asked: [{ op: "cancelPrint", window: 4101 }, { op: "cancelPrint", window: 4102 }],
     told: [{ op: "looked", id: "a", look: 3, cancelled: true }],
   });
 });
