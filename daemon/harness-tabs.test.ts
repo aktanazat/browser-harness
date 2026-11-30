@@ -133,6 +133,28 @@ test("a restarted daemon closes an exited agent's tabs by itself, never another 
   expect(JSON.parse(readFileSync(file, "utf8")).tabs).not.toHaveProperty("11");
 });
 
+test("restart cleanup leaves an unrelated background tab open at the old address", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "harness-tabs-"));
+  const file = join(dir, "tabs.json");
+  const url = "https://shared.example/";
+  try {
+    showing = [{ id: 701, url }];
+    const connection = bridge.extensionInfo!;
+    setSystemTime(new Date(connection.connectedAt + 10 * 60_000));
+    writeFileSync(file, JSON.stringify({ version: 2, tabs: {
+      700: { owner: process.pid, used: connection.connectedAt - 1, seen: connection.connectedAt - 1, url },
+    } }));
+    loadTabs(file);
+
+    await endTurn(process.pid);
+
+    expect(gone.has(701)).toBe(false);
+    expect(JSON.parse(readFileSync(file, "utf8")).tabs).not.toHaveProperty("700");
+  } finally {
+    setSystemTime();
+  }
+});
+
 // 10-29: four tabs agents had handed to the user were still theirs 13 to
 // 137 hours after they exited, and their cleanup ran again at every window
 // sweep, noted failing 510 times in 18 hours.
