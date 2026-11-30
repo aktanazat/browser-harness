@@ -3005,13 +3005,13 @@ it reads the page's own script variables.
 
 - A model's plain `extract` (no `selector`, `query`, `as`, `fields`,
   `expand`, `scroll` or `save`) and the default extract on each `map` page
-  use a matching reader. The reply puts its JSON in `text`, alongside
-  `url`, `title`, `reader` and `note`. There is no `data` field. The
-  usual marking and size limits apply; `as: "text"` reads the page's own words.
-- The reader is the shipped one whose path matches, or the saved one
-  whose `source` fits that kind of page, at the nearest site with a match.
-  If two fit, or a reader fails or finds nothing, the reply keeps the
-  page's text.
+  use a matching reader shipped with Browser Harness. The reply puts its
+  JSON in `text`, alongside `url`, `title`, `reader` and `note`. There is
+  no `data` field. The usual size limits apply; `as: "text"` reads the
+  page's own words.
+  If no shipped reader matches, two fit, or the reader fails or finds
+  nothing, the reply keeps the page's text. Readers saved with `learn`
+  never run on an ordinary read.
 - `eval {tab, reader: "listings"}` (CLI `browser eval --tab N --reader
   listings`) runs a named reader and returns its value under `result`.
   `map {urls, what: "eval", reader}` runs it on each page.
@@ -3029,8 +3029,8 @@ it reads the page's own script variables.
   names the paths it reads): eBay, Depop, Grailed, Poshmark, Mercari,
   ShopGoodwill, and Instagram; each site's guide says what they return.
   `learn {site}` lists them as shipping with the harness. One saved by the
-  same name takes its place; forgetting that brings the shipped one back,
-  which itself cannot be forgotten.
+  same name replaces it only when named explicitly. Forgetting the saved
+  copy restores the shipped reader for named calls.
 - A model that keeps reading one kind of page in a task (one origin and
   path, ids aside) by `snapshot`, `extract` or `map` gets a `hint` on its
   third read, once, naming the readers saved for the site, or how to save
