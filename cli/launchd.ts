@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { BROWSER_CHOICE, DAEMONS, readChoice, type Mode } from "../daemon/front.ts";
+import { BROWSER_CHOICE, DAEMONS, readChoice, WEBKIT_BRIDGE, type Mode } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
 import { alert, alertFailureText } from "../daemon/phone.ts";
