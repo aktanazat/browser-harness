@@ -18,7 +18,7 @@ test.skipIf(!runner)("the benchmark reuses its process without sharing browser s
     expect(code, error).toBe(0);
     expect(output.trim().split("\n").map((line) => JSON.parse(line))).toMatchObject([
       { url: fixture.url.href }, { value: null }, { value: "only in this row" },
-      { error: "the page's script did not answer within 100 ms" },
+      { error: "bench: the page's script did not answer within 100 ms" },
       { url: fixture.url.href }, { value: null },
     ]);
   } finally {
