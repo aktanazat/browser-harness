@@ -28,15 +28,16 @@ import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
-import { ownerOf, runAs } from "./owner.ts";
+import { isCurrentUser, isTerminalLogin, ownerOf, runAs } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
 import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
 import { displaysChanged, loadSpaces } from "./spaces.ts";
 import { watchDisplayChanges } from "./display-watch.ts";
 import { loadsFile, openLoads } from "./loads.ts";
-import { fromAutomation } from "./automation.ts";
+import { fromAutomation, ownsLocalSocket } from "./automation.ts";
 import { failureOf, HarnessError, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
+import { nameIn } from "./guard.ts";
 import { openMissionHistory } from "./mission.ts";
 import { localRequest } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
@@ -259,7 +260,8 @@ const rpcServer = Bun.serve({
   hostname: "127.0.0.1",
   port: HTTP_PORT,
   idleTimeout: 0,
-  async fetch(req) {
+  async fetch(req, srv) {
+    const peerPort = srv.requestIP(req)?.port ?? 0;
     const url = new URL(req.url);
     // The agent windows' pages call back from their own origin, which the
     // check below refuses: mission.ts checks its routes itself.
@@ -316,7 +318,11 @@ const rpcServer = Bun.serve({
         // news: false leaves the agent's news to a later call (rpc.ts).
         const pid = Number.isInteger(caller) && Number(caller) > 1 ? Number(caller) : undefined;
         owner = pid === undefined ? undefined : own === true ? pid : await ownerOf(pid);
-        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, () => callTool(tool, args ?? {}, model === true, news !== false), task, verbatim === true));
+        const listing = typeof tool === "string" && nameIn(["tabs"], tool) === "tabs";
+        const trustedOwner = listing && pid !== undefined && await isCurrentUser(pid) &&
+          await ownsLocalSocket(pid, peerPort, srv.port ?? 0) ? owner : undefined;
+        const terminal = trustedOwner !== undefined && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
+        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, () => callTool(tool, args ?? {}, model === true, news !== false), task, verbatim === true, { owner: trustedOwner, terminal }));
         reply = { ok: true, value };
       } catch (e) {
         const failure = failureOf(e, { effectful: affectsPage(tool, args ?? {}) });
