@@ -4,7 +4,7 @@
 import { bridge, type RequestOptions } from "./bridge.ts";
 import { localTime, loginForm, passwords } from "./passwords.ts";
 import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesByItself, settledChallenge, TEXT_MAX, type Challenge } from "./challenge.ts";
-import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
+import { forgetCheckVisit, handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
 import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show, WEBKIT } from "./front.ts";
@@ -1070,6 +1070,7 @@ function closeLater(tab: number, t: HarnessTab, why: string): void {
 
 function forget(tab: number) {
   conditionalCaptures.forgetTab(tab);
+  forgetCheckVisit(tab);
   const t = harnessTabs.get(tab);
   if (!t) return;
   harnessTabs.delete(tab);
@@ -1298,6 +1299,8 @@ function moveKept(from: number, to: number): boolean {
   if (to !== from) forgetSnapshots(to);
   conditionalCaptures.forgetTab(from);
   conditionalCaptures.forgetTab(to);
+  forgetCheckVisit(from);
+  forgetCheckVisit(to);
   move(handoffs, from, to);
   move(tabSecrets, from, to);
   move(handOver, from, to);
@@ -1392,10 +1395,10 @@ async function withChallenge<T extends { url?: string }>(result: T | Promise<T>,
 // remembers a check that stays, and forgets it once a page of its site
 // loads with none (reads.ts). visit is the visit's pacing (paced).
 async function afterWall(t: TabInfo, tab: number, visit: { gap?: number; note?: string } = {}): Promise<object> {
-  const { challenge, top, note } = await settledVisit(tab, t.url ?? "", visit.gap);
+  const { challenge, top, note } = await settledVisit(tab, t.url ?? "", visit.gap, harnessTabs.has(tab));
   const { title: _, ...rest } = t;
   const page = top ? { ...rest, url: top.url, ...(top.title ? { title: top.title } : {}) } : t;
-  met(page.url ?? "", challenge ?? null);
+  if (challenge !== null) met(page.url ?? "", challenge ?? null);
   const result = challenge ? { ...page, challenge } : page;
   const notes = [visit.note, note].filter((n) => n !== undefined);
   return notes.length ? { ...result, note: notes.join("; ") } : result;

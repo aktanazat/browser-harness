@@ -13,7 +13,7 @@
 
 import { PASS_MS, passesByItself, SETTLE_MS, settledChallenge, type Challenge } from "./challenge.ts";
 import { checkLearned, learnCheck, pageHost, type CheckLearned } from "./notes.ts";
-import { WAIT_MS } from "./pace.ts";
+import { ExpiringMap, WAIT_MS } from "./pace.ts";
 
 // reflex-gate on 11-12 turned away visits 7 to 30 s after the one before
 // and let through every one 40 s or more after it.
@@ -22,10 +22,8 @@ const PACE_MIN_MS = 20_000;
 // waiting is given up on a check after it failed this many visits running
 const VAIN = 2;
 
-// When each host's last visit started, and each tab's visit: its host and
-// the gap since the visit to that host before it.
-const visits = new Map<string, number>();
-const gaps = new Map<number, { host: string; gap: number }>();
+const visits = new ExpiringMap<string, number>();
+const gaps = new Map<number, { address: string; gap: number }>();
 
 const today = () => new Date().toLocaleDateString("sv");
 const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
@@ -53,16 +51,17 @@ export function waitsInVain(url: unknown): boolean {
 export async function paced(url: string): Promise<{ gap?: number; note?: string }> {
   const host = pageHost(url);
   if (host === undefined) return {};
-  const last = visits.get(host);
-  const need = spacing(checkLearned(url));
   const now = Date.now();
+  const last = visits.get(host, now);
+  const need = spacing(checkLearned(url));
   const start = last !== undefined && need !== undefined ? Math.max(now, last + need) : now;
   const wait = start - now;
   if (wait > WAIT_MS) throw new Error(`not loaded: ${host} turned away visits that came too soon after the last (learned bot check), and its next turn is in ${seconds(wait)}: visit it then`);
-  visits.set(host, start);
+  visits.set(host, start, start + PACE_MS);
   if (wait > 0) await Bun.sleep(wait);
   const note = wait > 0 ? `waited ${seconds(wait)} before loading: ${host} turned away visits that came too soon after the last (learned bot check)` : undefined;
-  return { ...(last === undefined ? {} : { gap: start - last }), ...(note ? { note } : {}) };
+  const gap = last === undefined ? undefined : start - last;
+  return { ...(gap === undefined ? {} : { gap }), ...(note ? { note } : {}) };
 }
 
 type Seen = { challenge: Challenge | null | undefined; signal?: string; waitedOn?: number };
@@ -96,10 +95,10 @@ function learnt(url: string, gap: number | undefined, s: Seen): void {
 // open and goto's wait on a check that lets the browser through
 // (settledChallenge), as long as the site learned it takes, then learning
 // what it showed. gap is the visit's, from paced.
-export async function settledVisit(tab: number, url: string, gap: number | undefined) {
+export async function settledVisit(tab: number, url: string, gap: number | undefined, remember: boolean) {
   const host = pageHost(url);
-  if (gap === undefined || host === undefined) gaps.delete(tab);
-  else gaps.set(tab, { host, gap });
+  if (!remember || gap === undefined || host === undefined) gaps.delete(tab);
+  else gaps.set(tab, { address: Bun.hash(url).toString(16), gap });
   const was = checkLearned(url);
   const vain = waitsInVain(url);
   const waited = was?.clearedMs !== undefined ? Math.min(PASS_MS, Math.max(SETTLE_MS, was.clearedMs + 2000)) : SETTLE_MS;
@@ -110,13 +109,15 @@ export async function settledVisit(tab: number, url: string, gap: number | undef
   return { ...s, ...(note ? { note } : {}) };
 }
 
-// A check a later read of the tab showed (snapshot, a missed wait): a block
-// there is learned against the gap before the tab's visit, when it is of
-// the site that visit loaded.
+export function forgetCheckVisit(tab: number): void {
+  gaps.delete(tab);
+}
+
+// A later block may use the owned tab's gap only at the address that was paced.
 export function seenLater(tab: number, url: string | undefined, found: { challenge: Challenge; signal: string } | null | undefined): void {
   if (!url || !found || found.challenge.where !== "block") return;
   const visit = gaps.get(tab);
-  learnt(url, visit?.host === pageHost(url) ? visit?.gap : undefined, found);
+  learnt(url, visit?.address === Bun.hash(url).toString(16) ? visit.gap : undefined, found);
 }
 
 // How a handoff on a page of url went: the check let Safari through by

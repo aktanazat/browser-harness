@@ -2953,9 +2953,10 @@ plain sentence of at most 300 characters.
     and the result's `note` says how long it waited. Visits asked for at
     once (a `map`, two agents) each take their own turn; one whose turn
     is more than 30 s off fails at once, naming when it comes, and loads
-    nothing. A block a minute or more after the visit before, or one a
-    vendor's firewall served (Cloudflare, Akamai, DataDome, Imperva), is
-    no pacing: the site stays a wall that is not loaded again;
+    nothing. A block at an observed gap of at least a minute, or one from
+    a vendor firewall (Cloudflare, Akamai, DataDome, Imperva), is not a sign
+    of visits being too close together. An unavailable probe or a gap the
+    browser did not observe does not clear a previous observation;
   - a check that let the browser through by itself is waited on as long as it
     took (up to 35 s); `handoff` calls the user without its 35 s wait on
     one that stayed through that wait twice, while `open` still waits its
