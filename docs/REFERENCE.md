@@ -2766,12 +2766,16 @@ when the page needs clicks.
 ## cookies
 
 - `cookies` with `do: "set"` adds a cookie for the tab's site (`name`,
-  `value`); an extension cannot set an HttpOnly one. `do: "clear"` clears
-  storage for the exact origin of the tab or `url` and cookies stored for
-  that hostname. It can sign you out of that host. It does not clear
-  parent-domain cookies or storage on neighboring origins. A cookie set
-  for a domain may also be used by its subdomains, so open tabs there can
-  block the clear.
+  `value`); an extension cannot set an HttpOnly one. It confirms the
+  requested entry in the tab's cookie store without returning its value.
+  The result says `stored`, `deleted`, or `absent` (it was already gone).
+  For persistent cookies, `expirationDate` is the actual expiry the
+  browser reported; it can be earlier than requested.
+- `do: "clear"` clears storage for the exact origin of the tab or `url`
+  and cookies stored for that hostname. It can sign you out of that host.
+  It does not clear parent-domain cookies or storage on neighboring
+  origins. A domain cookie can also be used by its subdomains, so open
+  tabs there can block the clear.
   If your task has no tab on the exact origin, the command uses a temporary
   background tab on `/robots.txt`. If that page redirects to another
   origin, the command does not clear it. The result names the storage

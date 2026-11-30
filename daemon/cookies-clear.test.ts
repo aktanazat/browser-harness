@@ -23,6 +23,7 @@ let nextWindow = 0;
 let jar = 5;
 let refuseCookieClear = false;
 let databaseOutcome: "blocked" | "legacy" | "deleted" = "deleted";
+let oldCookieExtension = false;
 function answer(op: string, args: unknown[]): unknown {
   if (op === "windows.open") return { windowId: ++nextWindow, tabId: 900 + nextWindow };
   if (op === "tabs.open") {
@@ -50,6 +51,10 @@ function answer(op: string, args: unknown[]): unknown {
     return { left: jar };
   }
   if (op === "probe") return [];
+  if (op === "cookies.writeVerified") {
+    if (oldCookieExtension) throw new Error(`unknown bg op ${op}`);
+    return { status: "stored", expirationDate: 2_000_000 };
+  }
   return { ok: true };
 }
 connect({
@@ -203,4 +208,32 @@ test.each([
     databaseOutcome = "deleted";
     await runAs(process.pid, () => callTool("close", { tab }));
   }
+});
+
+test("a cookie domain outside the selected hostname is refused before writing", async () => {
+  showing = [{ id: 7001, url: "https://shop.example.test/", windowId: 7000 }];
+  sent.length = 0;
+  await expect(callTool("cookies", { do: "set", tab: 7001, name: "fixture", value: "synthetic", domain: "elsewhere.example.test" })).rejects.toThrow("cookie domain does not match");
+  expect(sent.filter(({ op, args }) => op.startsWith("cookies.") || (op === "relay" && args[1] === "eval"))).toEqual([]);
+});
+
+test("an older extension cannot receive an unverified cookie write", async () => {
+  showing = [{ id: 7001, url: "https://shop.example.test/", windowId: 7000 }];
+  oldCookieExtension = true;
+  sent.length = 0;
+  try {
+    await expect(callTool("cookies", { do: "set", tab: 7001, name: "fixture", value: "synthetic" })).rejects.toMatchObject({
+      code: "unavailable", effect: "none", message: expect.stringContaining("reload the browser extension"),
+    });
+    expect(sent.map(({ op }) => op)).toEqual(["relay", "cookies.writeVerified"]);
+  } finally { oldCookieExtension = false; }
+});
+
+test("the selected origin sets the write route and the receipt only shows verified storage details", async () => {
+  showing = [{ id: 7001, url: "https://shop.example.test/", windowId: 7000 }];
+  sent.length = 0;
+  const set = (url: string) => callTool("cookies", { do: "set", tab: 7001, name: "fixture", value: "synthetic", url });
+  expect(await set("https://shop.example.test/receipts")).toEqual({ ok: true, status: "stored", domain: "shop.example.test", name: "fixture", path: "/", expirationDate: 2_000_000 });
+  expect(await set("https://other.example.test/")).toMatchObject({ ok: true, status: "stored", domain: "other.example.test" });
+  expect(sent.filter(({ op }) => op === "cookies.writeVerified").map(({ args }) => args[2])).toEqual([true, false]);
 });

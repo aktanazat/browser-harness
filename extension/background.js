@@ -1876,6 +1876,55 @@ async function screenshotInWindow(tabId, windowId, opts) {
   return { data: canvas ? await pngOf(canvas) : first.png, ...result, source, ...(beforeDocument ? { document: beforeDocument } : {}), ...(opts.tiles ? { tiles: await captureTiles(canvas, tileHeight) } : {}) };
 }
 
+function writePageCookie(origin, assignment) {
+  if (location.origin !== origin) return false;
+  window.document.cookie = assignment;
+  return true;
+}
+
+async function writeCookie(tabId, cookie, onPage) {
+  const tab = await api.tabs.get(tabId);
+  const { hostname, origin } = new URL(cookie.url);
+  let storeId = tab.cookieStoreId;
+  if (storeId === undefined && api.cookies.getAllCookieStores) {
+    const stores = await api.cookies.getAllCookieStores().catch(() => []);
+    storeId = stores.find((store) => store.tabIds.includes(tabId))?.id;
+  }
+  if (storeId === undefined && tab.incognito !== false) return { status: "store_unavailable" };
+  const scope = storeId === undefined ? {} : { storeId };
+  const domain = cookie.domain ?? hostname;
+  const exact = async () => (await api.cookies.getAll({ domain, name: cookie.name, ...scope })).filter((c) =>
+    c.name === cookie.name && c.domain.replace(/^\./, "") === domain && c.path === cookie.path &&
+    c.hostOnly === (cookie.domain === undefined) && c.partitionKey == null && !c.firstPartyDomain &&
+    (storeId === undefined || c.storeId === storeId));
+  const expired = cookie.expirationDate !== undefined && cookie.expirationDate <= Date.now() / 1000;
+  try {
+    const existed = expired && (await exact()).length > 0;
+    if (onPage) {
+      const attrs = [`${cookie.name}=${cookie.value}`, `path=${cookie.path}`];
+      if (cookie.domain !== undefined) attrs.push(`domain=${cookie.domain}`);
+      if (cookie.expirationDate !== undefined) attrs.push(`expires=${new Date(cookie.expirationDate * 1000).toUTCString()}`);
+      if (cookie.secure) attrs.push("secure");
+      const [write] = await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: writePageCookie, args: [origin, attrs.join("; ")] });
+      if (write?.result === false) return { status: "tab_changed" };
+      if (write?.result !== true) return { status: "unverified" };
+    } else {
+      await api.cookies.set({ ...cookie, ...scope, ...(expired ? { expirationDate: 1 } : {}) });
+    }
+    const [entry, duplicate] = await exact();
+    if (expired && !entry) return { status: existed ? "deleted" : "absent" };
+    const actual = entry?.expirationDate;
+    const requested = cookie.expirationDate;
+    const lifetime = requested === undefined ? actual === undefined : typeof actual === "number" && actual > Date.now() / 1000 && Math.floor(actual) <= requested;
+    if (!expired && entry && !duplicate && !entry.httpOnly && entry.value === cookie.value && entry.secure === cookie.secure && lifetime) {
+      return actual === undefined ? { status: "stored" } : { status: "stored", expirationDate: actual };
+    }
+  } catch {
+    // The attempt may already have reached the browser, and its error may contain the value.
+  }
+  return { status: "unverified" };
+}
+
 async function emptyStorage(expectedOrigin) {
   const { origin } = window.location;
   if (origin !== expectedOrigin) return { origin };
@@ -2121,12 +2170,8 @@ async function handle(msg) {
       const all = await api.cookies.getAll({ url });
       return all.map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly, expirationDate: c.expirationDate }));
     }
-    case "cookies.set": {
-      const [cookie] = args;
-      const c = await api.cookies.set(cookie);
-      if (!c) throw new Error("Safari refused the cookie; check its url, domain, and secure flag");
-      return { ok: true, name: c.name, domain: c.domain, path: c.path };
-    }
+    case "cookies.writeVerified":
+      return writeCookie(args[0], args[1], args[2]);
     case "cookies.count":
     case "cookies.clear": {
       const [host] = args;
