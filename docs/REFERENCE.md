@@ -2427,13 +2427,17 @@ be refilled.
   only when `click`, `type`, or `press` did nothing on a site that ignores
   scripted events. Bot checks are where it matters most (`browser guide reference bot checks`): `holdMs` keeps the button down for a press-and-hold check.
   A single left click on a ref in a tab that is not in front is pressed
-  through the browser's accessibility tree and answers `background: true`:
-  nothing comes to the front, and the pointer stays put. The page gets a
-  trusted mousedown, mouseup, and click at the element's middle, with no
-  pointer events and a `detail` of 0. A tab behind another in its agent
-  window is shown there for the click. The errors the page threw in the
-  300 ms after come as `pageErrors`, with `next` when the page refused for
-  want of focus, as `browser guide reference acting` says. The real mouse clicks instead, and the answer
+  through the browser's accessibility tree. When the browser confirms
+  the click reached the selected control, the answer includes
+  `background: true` and `delivered: true`. Nothing comes to the front,
+  and the pointer stays put. The page gets a trusted mousedown, mouseup,
+  and click at the element's middle, with no pointer events and a `detail`
+  of 0. A tab behind another in its agent window is shown there for the
+  click. Page errors come as `pageErrors`, with `next` if the page refused
+  for want of focus. If more than one control matches, nothing is pressed.
+  If Safari does not confirm the click reached the control, read the page
+  before trying again. The harness does not repeat the click.
+  The real mouse clicks instead, and the answer
   has `at`, for a point, a double or right click, a select, a date,
   color, or file input, an element the browser cannot press (a canvas), a tab
   behind another in one of the user's windows, and the tab in front while

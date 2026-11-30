@@ -4407,7 +4407,13 @@ export const TOOLS: Record<string, Tool> = {
     params: { tab: TAB, ref: REF },
     required: ["tab", "ref"],
     hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "pressMark", [str(String(a.ref), "ref")]),
+    run: async (a) => {
+      const tab = await resolveTab(a.tab);
+      const result = await relay(tab, "pressMark", [str(String(a.ref), "ref")]);
+      if (!result || typeof result !== "object" || !("mark" in result)) return result;
+      const window = await bridge.request("windows.frame", [tab], 2000).catch(() => undefined);
+      return { ...result, window };
+    },
   },
   // Unmarked once the press has reached it, or after ms. The answer is the
   // errors the page threw from the mark on; news of a tab the press opened
@@ -4421,9 +4427,9 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "ref", "mark", "ms"],
     hidden: true,
     run: async (a) => {
-      const done = await relay(await resolveTab(a.tab), "pressDone", [str(String(a.ref), "ref"), str(a.mark, "mark"), num(a.ms, "ms")], 2000) as { errors?: unknown; tab?: boolean } | null;
+      const done = await relay(await resolveTab(a.tab), "pressDone", [str(String(a.ref), "ref"), str(a.mark, "mark"), num(a.ms, "ms")], 2000) as { delivered?: boolean; errors?: unknown; tab?: boolean } | null;
       const owner = currentOwner();
-      if (done?.tab && owner !== undefined) await popupWaiting(owner, POPUP_REPORT_MS);
+      if (done?.delivered === true && done.tab && owner !== undefined) await popupWaiting(owner, POPUP_REPORT_MS);
       return done;
     },
   },

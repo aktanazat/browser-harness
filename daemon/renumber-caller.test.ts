@@ -22,6 +22,7 @@ const pressed: number[] = [];
 
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string } {
   if (op === "tabs.list") return { value: tabs };
+  if (op === "windows.frame") return { value: { left: 4, top: 30, width: 1200, height: 800, state: "normal" } };
   if (op !== "relay") return { error: `no ${op} here` };
   const [tab, dom] = args as [number, string];
   const row = tabs.find((t) => t.id === (tabNow[tab] ?? tab));
@@ -30,7 +31,7 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
     pressed.push(row.id);
     return { value: { mark: "__sh_press_t", width: 1200, height: 800 } };
   }
-  if (dom === "pressDone") return { value: { errors: [] } };
+  if (dom === "pressDone") return { value: { delivered: true, errors: [] } };
   return { error: `no ${dom} here` };
 }
 
@@ -121,6 +122,6 @@ test("real input from an agent's own process reaches its tab by the id it held b
   await deploy(first);
   process.env.BROWSER_HARNESS_HTTP = `http://127.0.0.1:${httpPort}`;
   spyOn(front, "input").mockImplementation(async (args) => (args[0] === "front" ? { bundleId: "com.mitchellh.ghostty" } : args[0] === "press" ? { pressed: true } : {}));
-  expect(await INPUT_TOOLS.real_input.run({ tab: held, do: "click", ref: "#go" })).toEqual({ ok: true, background: true, replaced: { from: held, to: tabNow[held] } });
+  expect(await INPUT_TOOLS.real_input.run({ tab: held, do: "click", ref: "#go" })).toEqual({ ok: true, background: true, delivered: true, replaced: { from: held, to: tabNow[held] } });
   expect(pressed).toEqual([tabNow[held]]);
 });

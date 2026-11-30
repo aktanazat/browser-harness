@@ -957,9 +957,9 @@
     // GitHub's OAuth Authorize button does (11-18): the real mouse goes there.
     if (clickBlocked(el)?.reason === "disabled") return { disabled: true };
     el.scrollIntoView({ block: "center", behavior: "instant" });
-    const mark = `__sh_press_${Math.random().toString(36).slice(2, 10)}`;
+    const mark = `__sh_press_${Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("")}`;
     const heard = Promise.withResolvers();
-    const listen = (e) => { if (e.isTrusted) heard.resolve(performance.now()); };
+    const listen = (e) => { if (e.isTrusted && e.composedPath().includes(el)) heard.resolve(performance.now()); };
     el.classList.add(mark);
     el.addEventListener("click", listen, true);
     presses.set(mark, { el, heard: heard.promise, listen, since: Date.now() });
@@ -980,13 +980,14 @@
     if (!p) return { error: missing(ref).error };
     presses.delete(mark);
     const clicked = await Promise.race([p.heard, sleep(ms).then(() => null)]);
+    const targetCurrent = clicked === null && p.el.isConnected && p.el.classList.contains(mark) && resolve(ref) === p.el;
     p.el.classList.remove(mark);
     p.el.removeEventListener("click", p.listen, true);
     if (clicked !== null) {
       const left = clicked + RECEIPT_SPAN.min - performance.now();
       if (left > 0) await sleep(left);
     }
-    return { errors: hear(p.since)?.errors ?? [], ...(tabSaid >= p.since ? { tab: true } : {}) };
+    return { delivered: clicked !== null, targetCurrent, errors: clicked === null ? [] : hear(p.since)?.errors ?? [], ...(clicked !== null && tabSaid >= p.since ? { tab: true } : {}) };
   }
 
   // Safari runs no extension script in srcdoc and about:blank frames, so

@@ -63,7 +63,7 @@ async function pageState(tab: number, want: InputStateOptions, frame = 0): Promi
   }
 }
 
-async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, completion?: () => Promise<boolean>): Promise<unknown> {
+async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, completion?: () => Promise<boolean>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
   const admitted = await rpc("action_admit", { tab }) as { ok?: boolean; tab?: number; permit?: string };
   if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string") throw new HarnessError("unavailable", "native input was not admitted", { effect: "none", retryable: true });
   const picture = args[0] !== "key" || args[1] !== "cmd+a";
@@ -78,6 +78,7 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
   }
   try {
     result = await input(args, timeout, stdin, completion);
+    if (confirm) await confirm(result);
   } catch (e) {
     try {
       await rpc("action_finish", { tab, permit: admitted.permit, uncertain: true, picture });
@@ -279,6 +280,20 @@ type Mark = { mark: string; width: number; height: number };
 const isMark = (v: unknown): v is Mark =>
   !!v && typeof v === "object" && "mark" in v && typeof v.mark === "string" && "width" in v && typeof v.width === "number" && "height" in v && typeof v.height === "number";
 
+type PressWindow = { left: number; top: number; width: number; height: number };
+function isPressWindow(value: unknown): value is PressWindow {
+  return !!value && typeof value === "object" &&
+    "left" in value && typeof value.left === "number" && Number.isFinite(value.left) &&
+    "top" in value && typeof value.top === "number" && Number.isFinite(value.top) &&
+    "width" in value && typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0 &&
+    "height" in value && typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0 &&
+    "state" in value && (value.state === "normal" || value.state === "maximized" || value.state === "fullscreen");
+}
+
+type NativePress = { pressed: boolean; blocked?: unknown; why?: unknown };
+const isNativePress = (value: unknown): value is NativePress =>
+  !!value && typeof value === "object" && "pressed" in value && typeof value.pressed === "boolean";
+
 // Runs act where Safari's accessibility tree holds tab's page. The tree
 // holds only the tab each window shows, so a tab behind another in its
 // agent window is shown there for act and put back after. Returns null,
@@ -314,17 +329,42 @@ async function pressBehind(tab: number, ref: unknown): Promise<string[] | null> 
     const marked = await rpc("press_mark", { tab, ref });
     if (marked && typeof marked === "object" && ("picker" in marked || "disabled" in marked)) return null;
     if (!isMark(marked)) throw new Error(`press_mark returned no mark for ${String(ref)}: ${JSON.stringify(marked)}`);
-    let pressed = false;
-    let done: unknown;
+    let finished = false;
+    let errors: string[] = [];
+    const release = async (ms: number) => {
+      finished = true;
+      return await rpc("press_done", { tab, ref, mark: marked.mark, ms }).catch(() => null);
+    };
+    const unpressed = async () => {
+      const done = await release(0);
+      if (!done || typeof done !== "object" || !("targetCurrent" in done) || done.targetCurrent !== true) {
+        throw new HarnessError("stale_view", "the selected control changed before the background press; nothing was pressed");
+      }
+      return null;
+    };
     try {
-      const r = await deliver(tab, ["press", marked.mark, String(marked.width), String(marked.height)]);
-      pressed = !!r && typeof r === "object" && "pressed" in r && r.pressed === true;
+      const bounds = "window" in marked ? marked.window : undefined;
+      if (!isPressWindow(bounds) || !Number.isFinite(marked.width) || !Number.isFinite(marked.height) ||
+          Math.abs(bounds.width - marked.width) >= 1 || Math.abs(bounds.height - marked.height) >= 1) {
+        return await unpressed();
+      }
+      const result = await deliver(tab, ["press", marked.mark, String(bounds.left), String(bounds.top), String(bounds.width), String(bounds.height)],
+        undefined, undefined, undefined, undefined, async (reply) => {
+          if (isNativePress(reply) && !reply.pressed) return;
+          const done = await release(500);
+          if (!isNativePress(reply) || !done || typeof done !== "object" || !("delivered" in done) || done.delivered !== true) {
+            throw new HarnessError("effect_unknown", "Safari did not confirm the background press reached the selected control; check the page before trying again");
+          }
+          if ("errors" in done && Array.isArray(done.errors)) errors = done.errors.filter((e): e is string => typeof e === "string");
+        });
+      if (isNativePress(result) && !result.pressed) {
+        if (result.blocked === true) throw new HarnessError("stale_view", typeof result.why === "string" ? result.why : "the background press target was ambiguous");
+        return await unpressed();
+      }
+      return errors;
     } finally {
-      done = await rpc("press_done", { tab, ref, mark: marked.mark, ms: pressed ? 500 : 0 }).catch(() => null);
+      if (!finished) await release(0);
     }
-    if (!pressed) return null;
-    const errors = done && typeof done === "object" && "errors" in done ? done.errors : [];
-    return Array.isArray(errors) ? errors.filter((e): e is string => typeof e === "string") : [];
   });
 }
 
@@ -449,7 +489,7 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     // a "press and hold" human check.
     if (count === 1 && button === "left" && a.ref !== undefined && holdMs === undefined) {
       const errors = await pressBehind(tab, a.ref);
-      if (errors) return { ok: true, background: true, ...pageErrorsOf(errors) };
+      if (errors) return { ok: true, background: true, delivered: true, ...pageErrorsOf(errors) };
     }
     const at = await inFront(tab, VIA_RPC, () => clickAt(tab, a, count, button, holdMs));
     return { ok: true, at };
