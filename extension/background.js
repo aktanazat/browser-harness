@@ -235,6 +235,7 @@ function smaller(msg) {
     case "snapshot":
       return "set a smaller maxNodes";
     case "fetch":
+    case "fetchLimited":
       return "set a smaller maxBytes";
     case "eval":
     case "evalPage":
@@ -1677,12 +1678,61 @@ async function dataUrlBitmap(url) {
 
 async function pngOf(canvas) {
   const blob = await canvas.convertToBlob({ type: "image/png" });
+  return base64Blob(blob);
+}
+
+function base64Blob(blob) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
     r.onerror = () => reject(r.error);
     r.readAsDataURL(blob);
   });
+}
+
+async function fetchLimited(url, limit, base64) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("maxBytes must be a positive integer");
+  const res = await fetch(url, { credentials: "omit" });
+  const address = res.url || url;
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    return { status: res.status, url: address, type: null, ...(base64 ? { data: "" } : { text: "" }), truncated: false };
+  }
+  const head = { status: res.status, url: address, type: res.headers.get("content-type") };
+  const decoder = base64 ? undefined : new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunks = base64 ? [] : undefined;
+  let size = 0, text = "", truncated = false;
+  const reader = res.body?.getReader();
+  if (reader) {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        const part = decoder ? decoder.decode(value, { stream: !done }) : value;
+        if (part?.length) {
+          const n = Math.min(limit - size, part.length);
+          if (decoder) {
+            const last = part.charCodeAt(n - 1);
+            text += part.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+          }
+          else if (n) chunks.push(part.slice(0, n));
+          size += n;
+          if (n < part.length) {
+            truncated = true;
+            void reader.cancel().catch(() => {});
+            break;
+          }
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const encoding = res.headers.get("content-encoding");
+  const bytes = base64 && res.type !== "cors" && (!encoding || encoding.toLowerCase() === "identity") ? Number(res.headers.get("content-length")) : NaN;
+  const total = !truncated ? size : Number.isSafeInteger(bytes) && bytes > limit ? bytes : undefined;
+  return { ...head, ...(base64 ? { data: await base64Blob(new Blob(chunks)) } : { text }),
+    truncated, ...(total === undefined ? {} : { total }) };
 }
 
 // A PNG's pixel size from its header (IHDR's width and height, bytes
@@ -2364,17 +2414,14 @@ async function handle(msg) {
     }
     case "upgrade.native":
       return upgradeNativePreflight(args[0], args[1]);
+    case "fetchLimited":
+      return fetchLimited(args[0], args[1], args[2]);
     case "fetchFile": {
       const [url] = args;
       const res = await fetch(url, { credentials: "include" });
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
       const blob = await res.blob();
-      const data = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-        r.onerror = () => reject(r.error);
-        r.readAsDataURL(blob);
-      });
+      const data = await base64Blob(blob);
       return { name: "", type: blob.type, size: blob.size, disposition: res.headers.get("content-disposition"), url: res.url, status: res.status, data };
     }
     case "shot":

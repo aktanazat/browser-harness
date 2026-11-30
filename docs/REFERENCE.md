@@ -2672,6 +2672,8 @@ without it.
   refused so is asked again from the extension, outside the page's rules
   and without the site's sign-in, and its `note` says so: a file on
   raw.githubusercontent.com reads from any page this way.
+  The fallback stops at the requested prefix. It omits `total` when the
+  full length cannot be established without reading the rest.
 - A site's API call from the shell goes through `fetch`, never `eval
   "fetch(…)"`: `browser fetch --tab T <url>`, with `--method POST --body
   '<json>'` for a POST. The tab is one of yours on that site, so the

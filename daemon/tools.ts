@@ -2684,23 +2684,18 @@ export async function pageFetch(opts: { tab?: number; url: string; method?: stri
     });
 }
 
-// A GET as the extension sends it (fetchFile in background.js), outside the
-// page's rules and without the site's sign-in, answered as the page's fetch
-// answers, with a note saying whose request it was.
+// Retry only an ordinary GET, without the page's cookies.
 async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: boolean }, why: unknown) {
   const note = "the page's rules refused its own request, so this is the extension's, which carries none of the site's sign-in";
-  const f = await bridge.request("fetchFile", [url], 60000).then((v) => v as FilePayload & { status?: number }, (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-  if (f instanceof Error) {
-    const status = /^download failed: HTTP (\d+)$/.exec(f.message)?.[1];
-    if (status === undefined) throw new Error(`${why instanceof Error ? why.message : String(why)}; the extension's own request failed too: ${f.message}`);
-    return { status: Number(status), url, type: null, text: "", truncated: false, note };
+  try {
+    const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || 50000, !!opts.base64], 60000) as Record<string, unknown>;
+    return { ...fetched, note };
+  } catch (error) {
+    if (error instanceof Error && error.message === "unknown bg op fetchLimited") {
+      throw new HarnessError("unavailable", "reload the browser extension to use the plain GET fallback", { effect: "none" });
+    }
+    throw new Error(`${why instanceof Error ? why.message : String(why)}; the extension's own request failed too: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const head = { ...(typeof f.status === "number" ? { status: f.status } : {}), url: f.url || url, type: f.type };
-  const body = Buffer.from(f.data, "base64");
-  const limit = opts.maxBytes || 50000;
-  if (opts.base64) return { ...head, data: body.subarray(0, limit).toString("base64"), truncated: body.length > limit, total: body.length, note };
-  const text = body.toString("utf8");
-  return { ...head, text: text.slice(0, limit), truncated: text.length > limit, total: text.length, note };
 }
 
 function ownedReadTab(value: unknown): number {
@@ -4681,7 +4676,7 @@ export function formatResult(value: unknown, max = Infinity): string {
       // fetch and pdf read: their other fields, then the text as it is
       const { text, ...rest } = v;
       const { total } = value as { total?: unknown };
-      const cut = v.truncated && typeof total === "number" ? `showing the first ${text.length} of ${total} characters; maxBytes or save reads more\n` : "";
+      const cut = v.truncated ? `showing the first ${text.length}${typeof total === "number" ? ` of ${total}` : ""} characters; maxBytes or save reads more\n` : "";
       return `${JSON.stringify(rest)}\n${cut}\n${fence(text)}`;
     }
     if (v.page !== undefined) {
