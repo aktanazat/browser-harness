@@ -3299,10 +3299,9 @@ browser routine remove price-watch
   (below): no model, and an alert only when the value changes.
 - A bot check or a locked vault in a routine is reported in its summary,
   never solved or waited out.
-- A daily routine missed while the Mac slept runs when it wakes. A routine
-  set for one day keeps the Mac awake until an hour past its time (on
-  power, lid open); woken on a later day, it runs nothing and texts him that
-  it missed its day.
+- Routines do not keep the Mac awake. A missed daily routine runs when it
+  wakes. A routine set for one date can catch up later that same day; if
+  the Mac wakes on a later date, it skips the run and reports it missed.
 - Routines need the daemon always on: `browser daemon install`.
 - Runs of the same routine cannot overlap, including separate CLI processes.
   A delayed schedule cannot revive paused, removed or replaced work.

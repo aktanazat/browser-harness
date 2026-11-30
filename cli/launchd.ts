@@ -268,7 +268,7 @@ async function withState<T>(n: string, action: () => Promise<T>): Promise<T> {
   try { return await action(); } finally { await lock.close(); }
 }
 
-// Ends the recorded caffeinate only while its executable still matches.
+// Release wake holds recorded by older versions when a routine is changed.
 function stopAwake(meta: RoutineMeta | undefined): void {
   if (meta?.awake === undefined) return;
   const comm = spawnSync("ps", ["-p", String(meta.awake), "-o", "comm="], { encoding: "utf8" }).stdout.trim();
@@ -294,14 +294,6 @@ async function saveRoutine(meta: RoutineMeta): Promise<void> {
   await writeMeta(meta);
   try {
     await installRoutine(meta);
-    const s = meta.schedule;
-    if ("at" in s && s.on) {
-      const runs = new Date(s.on.year, s.on.month - 1, s.on.day, s.at.hour, s.at.minute).getTime();
-      const child = spawn("caffeinate", ["-i", "-s", "-t", String(Math.max(1, Math.ceil((runs - Date.now()) / 1000) + 3600))], { detached: true, stdio: "ignore" });
-      child.unref();
-      meta.awake = child.pid;
-      await writeMeta(meta);
-    }
   } catch (e) {
     await writeMeta({ ...meta, paused: true, pauseReason: "schedule could not be installed" });
     throw e;

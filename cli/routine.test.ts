@@ -189,6 +189,22 @@ test("an earlier occurrence of a dated schedule leaves it loaded for the intende
   expect(routineMeta(name).paused).toBe(true);
 });
 
+test("adding a dated routine does not keep the Mac awake until its run", async () => {
+  const name = "future-during-sleep";
+  const path = join(home, `${name}.js`);
+  const holdFile = join(home, "power-hold-attempt");
+  const caffeinate = join(home, ".bun", "bin", "caffeinate");
+  writeFileSync(path, 'console.log("ran after wake")');
+  writeFileSync(caffeinate, `#!/bin/sh\nprintf '%s\\n' "$*" > "${holdFile}"\n`, { mode: 0o700 });
+  const added = await command(["routine", "add", name, "--at", "09:00", "--on", "2031-01-17", "--script", path], new Date("2030-01-17T09:00:00Z"));
+  expect(added).toMatchObject({ code: 0, err: "" });
+  expect(routineMeta(name)).not.toHaveProperty("awake");
+  expect(existsSync(holdFile)).toBe(false);
+  const late = await command(["routine", "run", name, "--scheduled", "--generation", routineMeta(name).generation], new Date("2031-01-17T12:00:00Z"));
+  expect(late.code).toBe(0);
+  expect(outputLog(late.out).split("\n")[0]).toBe("ran after wake");
+});
+
 test("selecting the default browser leaves an already-open reader its original complete file", async () => {
   const file = join(home, ".local", "share", "browser-harness", "browser.json");
   const installed = join(home, ".local", "share", "browser-harness", "current", "daemon");
