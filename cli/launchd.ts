@@ -13,7 +13,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { BROWSER_CHOICE, DAEMONS, readChoice, type Mode } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
-import { heliumProfile, quitHelium } from "../daemon/passwords.ts";
 import { alert } from "../daemon/phone.ts";
 import { ReplSession } from "../daemon/repl.ts";
 import { history, lastValue, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
@@ -153,14 +152,10 @@ export async function setMode(mode: Mode): Promise<string> {
   return `${was.mode === mode ? "default stays" : "default set to"} ${mode} for calls without --browser, for every agent on this Mac${started}. For one call, pass --browser instead.`;
 }
 
-// The hidden Helium for Apple Passwords outlives a daemon restart on
-// purpose (passwords.ts); with the daemons gone for good, it goes too, and
-// the pairing with it.
 export async function daemonUninstall(): Promise<string> {
   const had: Mode[] = [];
   for (const mode of Object.keys(DAEMONS) as Mode[]) {
     if (await unload(DAEMONS[mode].label)) had.push(mode);
-    await quitHelium(heliumProfile(DAEMONS[mode].ws));
   }
   return had.length > 0 ? `uninstalled the ${had.join(" and ")} daemon${had.length > 1 ? "s" : ""}` : "no daemon was installed";
 }

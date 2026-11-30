@@ -1,16 +1,17 @@
 // Logins and their verification-code keys kept on this Mac only, the one
-// source of every fill and code, so none needs Touch ID: a mem-secret store
-// of their own (sops and age), sealed to this Mac's age key alone and never
-// synced, so no other host can open them. A password a change saves to
-// Apple Passwords is copied here, and the whole store can be dropped and
-// rebuilt from its export (scripts/import-apple-passwords.ts). On 10-13 the
-// user chose fewer prompts over Apple Passwords asking on every fill; on
-// 10-23, that no website login sit where the VPS can read it; on 11-13, that
-// Apple Passwords never be asked for a password or a code.
-// 11-20: a change made on a Mac whose store did not exist yet saved the new
-// password to Apple Passwords alone, and every fill after it failed; the
-// first keep now makes the store, and change proves it can keep one before
-// it makes any (passwords.ts).
+// source of every fill, code, and login list, so none needs Touch ID: a
+// mem-secret store of their own (sops and age), sealed to this Mac's age
+// key alone and never synced, so no other host can open them. It was
+// built from an Apple Passwords export (scripts/import-apple-passwords.ts).
+// On 10-13 the user chose fewer prompts over Apple Passwords asking on
+// every fill; on 10-23, that no website login sit where the VPS can read
+// it; on 11-13, that Apple Passwords never be asked for a password or a
+// code; on 11-29, that a changed password or a setup code be kept here
+// alone, so a rebuild from an export refuses to undo one unless told to
+// replace. 11-20: a change made on a Mac whose store did not exist yet
+// failed every fill after it; the first keep now makes the store, and
+// change proves it can keep one before it makes any
+// (passwords.ts).
 
 import { createHmac } from "node:crypto";
 import { homedir } from "node:os";
@@ -35,12 +36,16 @@ export type Vault = {
   // Where mem-secret is, the key's source, and the store's state, in plain
   // words, for status and doctor; never throws.
   health(): Promise<{ ok: boolean; detail: string }>;
+  // Every host the vault keeps username for with password: the copies of
+  // one login an account uses on several sites.
+  copies(username: string, password: string): Promise<string[]>;
 };
 
-const LOGINS_DIR = join(homedir(), ".config", "engram-logins");
+// What a rebuild would undo of the logins kept: those it would drop, and
+// those whose password or verification-code key it would change.
+type Undone = { dropped: number; changed: number; kept: number };
 
-// How a login missing from the copy gets there, as an error's next step.
-export const REBUILD = `rebuild the copy from Apple Passwords: in the Passwords app, File > Export All Passwords to File, then bun ${join(import.meta.dir, "..", "scripts", "import-apple-passwords.ts")} <that file>`;
+const LOGINS_DIR = join(homedir(), ".config", "engram-logins");
 
 // What ready writes to prove a write lands: the time of the last proof,
 // no secret, and no login (logins are LOGIN_ names).
@@ -61,6 +66,17 @@ function prefix(host: string): string {
 function names(host: string, username: string): { username: string; password: string; otpauth: string } {
   const key = `${prefix(host)}${new Bun.CryptoHasher("sha256").update(username).digest("hex").slice(0, 12).toUpperCase()}`;
   return { username: `${key}_USERNAME`, password: `${key}_PASSWORD`, otpauth: `${key}_OTPAUTH` };
+}
+
+// The host a LOGIN_ name is kept for: prefix read back, its first run of
+// three "_" ending the host.
+function hostOf(name: string): string {
+  let host = "";
+  for (const [part] of name.slice("LOGIN_".length).matchAll(/_+|[^_]+/g)) {
+    if (part.length === 3 && part[0] === "_") return host;
+    host += part[0] !== "_" ? part.toLowerCase() : part.length === 1 ? "." : "-".repeat(part.length / 2);
+  }
+  return host;
 }
 
 // Why the vault cannot keep login, or undefined when it can.
@@ -104,11 +120,11 @@ export function totp(uri: string, now = Date.now()): string {
   return String(n % 10 ** digits).padStart(digits, "0");
 }
 
-export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Login[]): Promise<void> } {
+export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Login[], options?: { replace?: boolean }): Promise<void> } {
   const store = memSecretStore(dir, "vault");
 
-  // Removes the names stale picks from those the store keeps.
-  async function write(logins: Login[], stale: (kept: string[]) => string[]): Promise<void> {
+  // The names and values logins are kept under.
+  function entries(logins: Login[]): Record<string, string> {
     const set: Record<string, string> = {};
     for (const login of logins) {
       const why = refusal(login);
@@ -118,8 +134,42 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
       set[v.password] = login.password;
       if (login.otpauth !== undefined) set[v.otpauth] = login.otpauth;
     }
+    return set;
+  }
+
+  // The values the store keeps under vars.
+  async function values(vars: string[]): Promise<Map<string, string>> {
+    const env = new Map<string, string>();
+    if (!vars.length) return env;
+    const out = await store.call(["run", ...vars, "--", "/usr/bin/env"]);
+    const wanted = new Set(vars);
+    for (const line of out.split("\n")) {
+      const name = line.slice(0, line.indexOf("="));
+      if (wanted.has(name)) env.set(name, line.slice(name.length + 1));
+    }
+    return env;
+  }
+
+  // Removes the names stale picks from those the store keeps.
+  async function write(set: Record<string, string>, stale: (kept: string[]) => string[]): Promise<void> {
     const { names: kept = [] } = await store.open(true);
     await store.call(["batch"], JSON.stringify({ version: 1, set, remove: stale(kept).filter((n) => !(n in set)) }));
+  }
+
+  // What replacing every login kept with set would undo, by name alone.
+  async function undone(set: Record<string, string>): Promise<Undone> {
+    const { names: all = [] } = await store.open(true);
+    const kept = all.filter((n) => n.startsWith("LOGIN_"));
+    const users = kept.filter((n) => n.endsWith("_USERNAME"));
+    const env = await values(kept);
+    let dropped = 0;
+    let changed = 0;
+    for (const n of users) {
+      const key = n.slice(0, -"_USERNAME".length);
+      if (!(n in set)) dropped++;
+      else if (env.get(`${key}_PASSWORD`) !== set[`${key}_PASSWORD`] || (env.has(`${key}_OTPAUTH`) && env.get(`${key}_OTPAUTH`) !== set[`${key}_OTPAUTH`])) changed++;
+    }
+    return { dropped, changed, kept: users.length };
   }
 
   return {
@@ -129,13 +179,7 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
         const p = prefix(h);
         const vars = all.filter((n) => n.startsWith(p));
         if (!vars.length) continue;
-        const out = await store.call(["run", ...vars, "--", "/usr/bin/env"]);
-        const wanted = new Set(vars);
-        const env = new Map<string, string>();
-        for (const line of out.split("\n")) {
-          const name = line.slice(0, line.indexOf("="));
-          if (wanted.has(name)) env.set(name, line.slice(name.length + 1));
-        }
+        const env = await values(vars);
         const logins = vars.flatMap((n) => {
           if (!n.endsWith("_USERNAME")) return [];
           const key = n.slice(0, -"_USERNAME".length);
@@ -149,7 +193,16 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
       return [];
     },
 
-    keep: (logins) => write(logins, () => []),
+    async copies(username, password) {
+      const all = (await store.call(["list"])).split("\n").filter((n) => n.startsWith("LOGIN_") && (n.endsWith("_USERNAME") || n.endsWith("_PASSWORD")));
+      const env = await values(all);
+      return all.flatMap((n) => {
+        if (!n.endsWith("_USERNAME") || env.get(n) !== username) return [];
+        return env.get(`${n.slice(0, -"_USERNAME".length)}_PASSWORD`) === password ? [hostOf(n)] : [];
+      }).sort();
+    },
+
+    keep: (logins) => write(entries(logins), () => []),
 
     // A store that only reads (its folder not writable, say) fails here,
     // through the same mem-secret batch a keep runs.
@@ -167,7 +220,17 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
         (e: Error) => ({ ok: false, detail: e.message }),
       ),
 
-    // Replaces every login kept with logins.
-    rebuild: (logins) => write(logins, (kept) => kept.filter((n) => n.startsWith("LOGIN_"))),
+    // Replaces every login kept with logins. Since 11-29 a changed password
+    // or a setup code lives in the vault alone, so a rebuild from an older
+    // export would undo it: without replace, one that would drop or change
+    // any login kept refuses, naming only how many.
+    rebuild: async (logins, { replace = false } = {}) => {
+      const set = entries(logins);
+      if (!replace) {
+        const { dropped, changed, kept } = await undone(set);
+        if (dropped || changed) throw new Error(`the rebuild would drop ${dropped} and change ${changed} of the ${kept} logins the vault keeps, which may include passwords changed or codes set up since the export; nothing was replaced. Pass --replace to replace them anyway`);
+      }
+      await write(set, (kept) => kept.filter((n) => n.startsWith("LOGIN_")));
+    },
   };
 }

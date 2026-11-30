@@ -348,33 +348,28 @@ const observedCall = <T>(owner: number, tool: string, args: Record<string, unkno
 const native = (owner: number, args: Record<string, unknown>) => watched(owner, "action_admit", args, () => runAs(owner, () => admitNativeAction(args)));
 const fullView = { snapshot: "[1] button Continue", truncated: false };
 
-test.each(["change", "change-type"])("password changes queued during takeover require a fresh view before %s writes", async (operation) => {
+test("a password change queued during takeover requires a fresh view before it writes", async () => {
   const a = agent();
   const tab = await open(a.pid, "https://password-change.example/");
   const page = pageOf(tab);
   const effects: string[] = [];
-  const save = spyOn(passwords, "change").mockImplementation(async () => {
-    effects.push("vault update");
-    return { username: "fixture-user", site: "password-change.example" };
-  });
-  const fill = spyOn(passwords, "typeChange").mockImplementation(async () => {
-    effects.push("form update");
-    return { filled: ["new password"], username: "fixture-user", site: "password-change.example", saved: true };
+  const change = spyOn(passwords, "change").mockImplementation(async () => {
+    effects.push("vault and form update");
+    return { filled: ["new password"], username: "fixture-user", site: "password-change.example", saved: true, ifRefused: "" };
   });
   try {
     expect((await press(page, "drive")).status).toBe(200);
-    const queued = call(a.pid, "passwords", { tab, do: operation }).then(() => "changed", (error: unknown) => failureOf(error).code);
+    const queued = call(a.pid, "passwords", { tab, do: "change" }).then(() => "changed", (error: unknown) => failureOf(error).code);
     await settled();
     expect(effects).toEqual([]);
     expect((await press(page, "giveback")).status).toBe(200);
     expect(await queued).toBe("stale_view");
     expect(effects).toEqual([]);
     await call(a.pid, "snapshot", { tab });
-    await call(a.pid, "passwords", { tab, do: operation });
-    expect(effects).toEqual([operation === "change" ? "vault update" : "form update"]);
+    await call(a.pid, "passwords", { tab, do: "change" });
+    expect(effects).toEqual(["vault and form update"]);
   } finally {
-    fill.mockRestore();
-    save.mockRestore();
+    change.mockRestore();
     await call(a.pid, "snapshot", { tab });
     await call(a.pid, "close", { tab });
   }

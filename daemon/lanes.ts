@@ -36,7 +36,7 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   },
   card_fill: always,
   refill: always,
-  passwords: (a) => a.do === "fill" || a.do === "code" || a.do === "change" || a.do === "change-type",
+  passwords: (a) => a.do === "fill" || a.do === "code" || a.do === "change",
   dialog: (a) => a.do === "accept" || a.do === "dismiss",
   native_preflight: always,
 };

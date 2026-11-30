@@ -3,16 +3,20 @@
 // that file, which holds every password in plain text. Verification-code
 // keys (its OTPAuth column) are kept with their logins, so code fills need
 // no Touch ID either. Prints counts and hosts, never a username or password.
+// A rebuild that would drop or change any login the vault keeps refuses
+// unless --replace is passed: since 11-29 changed passwords and setup
+// codes live in the vault alone, so an older export would undo them.
 //
-//   bun scripts/import-apple-passwords.ts /path/to/Passwords.csv
+//   bun scripts/import-apple-passwords.ts [--replace] /path/to/Passwords.csv
 
 import { readFileSync, rmSync } from "node:fs";
 import { parseCsv } from "../daemon/csv.ts";
 import { type Login, memSecretVault, refusal } from "../daemon/vault.ts";
 
-const file = process.argv[2];
+const replace = process.argv.includes("--replace");
+const file = process.argv.slice(2).find((a) => a !== "--replace");
 if (!file) {
-  console.error("usage: bun scripts/import-apple-passwords.ts /path/to/Passwords.csv");
+  console.error("usage: bun scripts/import-apple-passwords.ts [--replace] /path/to/Passwords.csv");
   process.exit(2);
 }
 try {
@@ -35,7 +39,7 @@ try {
     if (why) skipped.set(why, [...(skipped.get(why) ?? []), host]);
     else logins.set(`${host}\n${login.username}`, login);
   }
-  await memSecretVault().rebuild([...logins.values()]);
+  await memSecretVault().rebuild([...logins.values()], { replace });
   console.log(`kept ${logins.size} logins for ${new Set([...logins.values()].map((l) => l.host)).size} sites, ${[...logins.values()].filter((l) => l.otpauth).length} with a verification-code key`);
   for (const [why, hosts] of skipped) {
     const named = [...new Set(hosts.filter(Boolean))];

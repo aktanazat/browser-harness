@@ -3561,22 +3561,13 @@ function capture(ops: Record<string, Capture>, a: Record<string, unknown>): Prom
   return ops[key]({ tab: a.tab as number | undefined });
 }
 
-// passwords: pair, unlock, status, and done take no tab; logins, fill,
-// code, and change act on the tab's own site, and logins also on a site
-// named. Each agent session holds the pairing until it calls done or
-// exits, and the pairing ends hours after the last.
+// passwords: status takes no tab; logins, fill, code, change, and
+// setup-code act on the tab's own site, and logins and change also on a
+// site named. All of them read and write the vault alone (passwords.ts).
 async function applePasswords(a: Record<string, unknown>): Promise<unknown> {
   switch (a.do) {
-    case "pair": {
-      const paired = await passwords.pair();
-      return "codeShown" in paired ? { ...paired, next: 'ask the user for the 6-digit code on their Mac, then call passwords with do: "unlock" and code' } : paired;
-    }
-    case "unlock":
-      return passwords.unlock(str(a.code, "code"));
     case "status":
       return passwords.status();
-    case "done":
-      return passwords.done();
     case "logins":
       return a.site === undefined ? passwords.loginsFor(await resolveTab(a.tab)) : passwords.loginsAt(str(a.site, "site"));
     case "fill":
@@ -3585,20 +3576,14 @@ async function applePasswords(a: Record<string, unknown>): Promise<unknown> {
       return passwords.fillCode(await resolveTab(a.tab), a.username === undefined ? undefined : str(a.username, "username"));
     case "change":
       return passwords.change(await resolveTab(a.tab), a.username === undefined ? undefined : str(a.username, "username"), a.site === undefined ? undefined : str(a.site, "site"), a.shared === true);
-    // The halves of change the caller runs around the helper's window
-    // (fill.ts); not in the tool's enum.
-    case "change-type":
-      return passwords.typeChange(await resolveTab(a.tab));
-    case "change-drop":
-      return passwords.dropChange(await resolveTab(a.tab));
     case "setup-code": {
       const tab = await resolveTab(a.tab);
       const url = (await listTabs()).find((t) => t.id === tab)?.url;
       if (!url) throw new Error("the tab has no address to set a code up for");
-      return passwords.setUpCode(new URL(url).hostname, Buffer.from((await captureTab(tab)).data, "base64"));
+      return passwords.setUpCode(url, Buffer.from((await captureTab(tab)).data, "base64"), a.replace === true);
     }
     default:
-      throw new Error("do must be pair, unlock, status, done, logins, fill, code, change, or setup-code");
+      throw new Error("do must be status, logins, fill, code, change, or setup-code");
   }
 }
 
@@ -4377,8 +4362,8 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   passwords: {
-    desc: "Never reveal/ask secrets. fill and code come from the vault, no Touch ID; setup-code confirms a setup-code QR; logins lists users; change saves/fills strong password (set passwordrules; caller submits). Locked calls pair on Mac. cards lists, card-fill fills (no Touch ID), card-save keeps one he gave. done releases access; status explains locks.",
-    params: { do: { type: "string", enum: ["pair", "unlock", "status", "done", "logins", "fill", "code", "change", "setup-code", "cards", "card-save", "card-fill", "card-rm"] }, code: { type: "string", description: "6 digits off the Mac" }, tab: TAB, username: { type: "string", description: "which login, if several" }, site: { type: "string", description: "logins, change: host if not the page's" }, shared: { type: "boolean" }, card: { type: "string", description: "label or last 4" } },
+    desc: "Never reveal/ask secrets. Logins live in the vault, no Touch ID: fill and code type them; logins lists users; change makes, keeps and fills a strong password (set passwordrules; caller submits); setup-code keeps a setup-code QR's key. cards lists, card-fill fills (no Touch ID), card-save keeps one he gave. status says whether the vault opens.",
+    params: { do: { type: "string", enum: ["status", "logins", "fill", "code", "change", "setup-code", "cards", "card-save", "card-fill", "card-rm"] }, tab: TAB, username: { type: "string", description: "which login, if several" }, site: { type: "string", description: "logins, change: host if not the page's" }, shared: { type: "boolean", description: "change: one account on several sites" }, replace: { type: "boolean", description: "setup-code: replace a kept key" }, card: { type: "string", description: "label or last 4" } },
     // what card-save saves, when the user gave the card in chat
     unlisted: { number: { type: "string", description: "card number" }, exp: { type: "string", description: "MM/YY" }, cvc: { type: "string", description: "security code" }, name: { type: "string", description: "name on the card" }, zip: { type: "string", description: "billing ZIP" } },
     required: ["do"],

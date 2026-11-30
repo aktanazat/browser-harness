@@ -43,7 +43,7 @@ A `FAIL` that says `timed out`, `stuck` or `no page loaded` can come from Safari
 ## Never
 
 - Never deploy (`scripts/dev-install.sh`) without Aktan's explicit yes. A deploy of an unmerged branch blocks every later deploy of master until that branch is merged.
-- Never run `scripts/check-live.ts --restart`, `--before-install` or `--after-install`, `scripts/check-pairing.ts`, `safari extension reload`, or POST to `/shutdown`. Each one restarts or reloads the harness everyone shares.
+- Never run `scripts/check-live.ts --restart`, `--before-install` or `--after-install`, `safari extension reload`, or POST to `/shutdown`. Each one restarts or reloads the harness everyone shares.
 - Never run `bun scripts/check-live.ts` (`bun run check`) to check a change that is not deployed. It tests the deployed release, not this checkout. It also brings Safari forward, resizes a window and runs a handoff self-test.
 
 ## After Aktan approves a deploy

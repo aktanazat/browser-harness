@@ -2198,7 +2198,7 @@ what an action reports).
   finds none fails after 30 s saying where it looked and what it passed
   over. The answer comes as soon as the code does; a Gmail tab still
   opening then closes after it. `secret: "passwords"` types the code his
-  Apple Passwords keeps for the site instead, as `passwords {do: "code"}`
+  login vault keeps for the site instead, as `passwords {do: "code"}`
   does. A code shown in a tab: pass `secret: "page", from: <that
   tab>`; the one code it shows (4 to 8 digits standing alone, 6 when
   lengths differ, or 6 to 8 letters and digits on a line that says code)
@@ -2682,30 +2682,31 @@ when the page needs clicks.
 `passwords` fills saved logins, codes, and cards without showing a secret
 (sign-in order: `browser guide reference logged-in`).
 
-Saved logins and verification codes come only from the copy of Apple
-Passwords kept on this Mac (sealed to its key, never synced), with no
-pairing and no Touch ID: the user's order of 11-13, since all his Apple
-Passwords were imported there. Nothing asks Apple Passwords for a password
-or a code. Where several logins are kept for the site, `fill` names them
+Saved logins, verification codes, changed passwords, and setup codes live
+only in the copy of Apple Passwords kept on this Mac (sealed to its key,
+never synced to his other devices), with no Touch ID: the user's orders
+of 11-13 and 11-29. Nothing asks Apple Passwords anything. Where several
+logins are kept for the site, `fill` names them
 until `username` picks one; a login the copy lacks fails `not_content`
-and fills nothing; its `next` says how to rebuild the copy. `bun
-scripts/import-apple-passwords.ts <file>` rebuilds the whole copy,
-verification-code keys included, from Apple Passwords' File > Export All
-Passwords to File, and deletes the file. The copy is a mem-secret store
+and fills nothing. `bun scripts/import-apple-passwords.ts <file>`
+rebuilds the whole copy, verification-code keys included, from Apple
+Passwords' File > Export All Passwords to File, and deletes the file. A
+rebuild that would drop or change any login the copy keeps (a password
+changed or a code set up since that export lives only here) refuses,
+naming how many, unless run with `--replace`. The copy is a mem-secret store
 in `~/.config/engram-logins`, run with the `mem-secret` on the daemon's
 PATH and opened with this Mac's age key: `SOPS_AGE_KEY_CMD` or
 `SOPS_AGE_KEY_FILE` from the daemon's environment, else
 `~/.config/sops/age/keys.txt`, else the Keychain's through the
 `_age-key-cmd` installed beside `mem-secret`. The first kept password
 makes the store, sealed to that key alone.
-- `passwords {do: "status"}` returns `{unlocked, sessions, ends}` for the
-  pairing that `logins`, `change` and `setup-code` use, or `{unlocked:
-  false, reason}`, and `vault: {ok, detail}`: where `mem-secret` is, the
-  key's source, and whether the copy opens and how many logins it keeps,
-  or why it cannot be used. `browser doctor` shows it as `login vault`.
-- `passwords {do: "logins", tab}` lists the usernames Apple Passwords
-  saves for the sign-in form's site, and `{do: "logins", site:
-  "accounts.google.com"}` those saved for a host before its page is open.
+- `passwords {do: "status"}` returns `vault: {ok, detail}`: where
+  `mem-secret` is, the key's source, and whether the copy opens and how
+  many logins it keeps, or why it cannot be used. `browser doctor` shows
+  it as `login vault`.
+- `passwords {do: "logins", tab}` lists the usernames the vault keeps
+  for the sign-in form's site, and `{do: "logins", site:
+  "accounts.google.com"}` those kept for a host before its page is open.
   `passwords {do: "fill", tab}` fills the form (pass `username` when
   several are kept). The result names the fields filled, never the
   password. A form that submits itself once filled also returns
@@ -2723,88 +2724,54 @@ makes the store, sealed to that key alone.
   change-password, reset, or sign-up form. It first makes sure the vault
   takes a write (making the copy on its first use, then writing the
   `HARNESS_VAULT_PROBE` marker, no secret, through mem-secret); when it
-  cannot, it fails with nothing made, saved, or typed, naming why. It makes a
-  strong password in
-  Safari's shape (shorter, without hyphens, when the fields allow fewer
-  than 20 characters), saves it to Apple Passwords as the password of
-  the one login saved on the page's site, keeps it in the vault, so
-  the next `fill` has it (this is how a new account's
-  password is made), for the page's host or for
-  another of the site's hosts (FHDA and ETS reset on a host of their
-  own), and types it into every new-password field. An empty
-  current-password field gets the password the vault keeps. With several
-  such logins, or none, it names the
-  logins Apple Passwords lists and saves nothing: pass `username`, and
-  `site`, the host the login is saved for (Paradox resets on another
-  site), or the page's own host for a new login. Given another host as
-  `site`, a form asking the current password is refused.
-  A saved login attached to several websites is one entry, so changing it
-  changes all of them: `change` refuses before generating, saving, or
-  typing a new password, and names the other websites. When they are one
+  cannot, it fails with nothing made or typed, naming why. It makes a
+  strong password in Safari's shape (shorter, without hyphens, when the
+  fields allow fewer than 20 characters), keeps it in the vault as the
+  password of the one login kept for the page's host (or the nearest of
+  its parent hosts), so the next `fill` has it, and types it into every
+  new-password field. An empty current-password field gets the password
+  the vault kept before. With several such logins it names them and keeps
+  nothing: pass `username`. With none it names what the vault keeps for
+  the site and keeps nothing: pass `site`, the host the login is kept for
+  (Paradox resets on another site), or the page's own host with
+  `username` for a new login (this is how a new account's password is
+  made). Given another host as `site`, a form asking the current password
+  is refused. A login the vault keeps with the same username and
+  password for other hosts is one account used on several sites: `change`
+  refuses before making anything and names them; when they are one
   account behind one sign-on (USC's login, netid, and you hosts), pass
-  `shared: true`: the result's `sharedWith` names them, and the vault
-  keeps the new password for each. Otherwise separate the login in Apple
-  Passwords first; naming one website does not bypass this check.
+  `shared: true` to keep the new password for each, named in the
+  result's `sharedWith`.
   A site that states rules the made password misses (Costco wants one
   of `!@#$&`) takes them as the new-password field's `passwordrules`
   attribute in Apple's syntax, set with `eval` before `change`
   (`minlength: 8; maxlength: 16; required: lower; required: [!@#$&]`):
   the password then has one character from each required set, an
   uppercase letter and a digit where allowed, and 20 characters where
-  the lengths allow. Apple's helper asks in its own window whether to
-  update the saved password; the call presses Update Password there,
-  only in the window naming the login's site. For a new login the window
-  asks only "Save Password?", naming no site; the call presses Save
-  Password when exactly one such window is up. Both need the calling
-  terminal's Accessibility permission. It saves before it types, as Safari
-  does, and types only once the vault keeps the new password: a vault
-  that refuses it fails the call with nothing typed, and says Apple
-  Passwords now holds a password the site never took, while the site and
-  the vault keep the old one. Submit the form next; the result's
-  `ifRefused` says what each store holds: if the site refuses the new
-  password, both stores already hold it, so reset the password through
-  the site's email link and call `change` again on its form. The result
-  names the fields filled, with `saved: true`, never a password. A
-  Flutter form gets each field once the page has taken it, as `fill`
-  does.
+  the lengths allow. It keeps before it types, as Safari saves before it
+  fills: a vault that refuses the new password fails the call with
+  nothing typed, while the site and the vault keep the old one; one that
+  stalls and cannot be read back fails saying the vault's state is
+  unknown. Typing that reached no field puts the old password back in
+  the vault and fails saying nothing changed (or, when that fails too,
+  that the vault holds only the new one). Submit
+  the form next; the result's `ifRefused` says what the vault holds: if
+  the site refuses the new password, the vault already holds it, so
+  reset the password through the site's email link and call `change`
+  again on its form. The result names the fields filled, with `saved:
+  true`, never a password. A Flutter form gets each field once the page
+  has taken it, as `fill` does.
 - `passwords {do: "setup-code", tab}` turns on an authenticator-app
-  code: with the site's QR code in view, it reads the code's key off a
-  screenshot inside the daemon, keeps it in the vault with the login kept
-  for the site (the QR's account, else the only one; `vault` says why it
-  could not), and hands it to Apple Passwords, as Safari's Set Up
-  Verification Code menu does. The Passwords app opens and asks which
-  saved login the code is for; pick it there (macos-harness). Then `code`
-  types the first 6-digit code into the site's confirm field. The result
-  names the code's issuer and account, never its key.
+  code on an https page: with the site's QR code in view, it reads the
+  code's key off a screenshot inside the daemon and keeps it in the vault
+  with the login kept for the site (the QR's account, else the only one);
+  with no such login it fails `not_content` and keeps nothing. A login
+  that already has a key keeps it, and the call fails, unless `replace:
+  true` (the site replaced its authenticator key). Then `code` types the
+  first 6-digit code into the site's confirm field. The result names the
+  code's issuer and account, never its key.
 - The form may sit in an embedded frame; the tools find it in any frame
   of the tab, and the login's site is that frame's own address.
-When Apple Passwords is locked, `logins`, `change`, `setup-code`, and
-`pair` first pair, read the 6-digit code off the Mac's window, and go on,
-with no Touch ID; `fill` and `code` never pair. The reader
-accepts the no-break space between the two halves of the code on
-macOS 27. Reading it needs the calling terminal's Accessibility
-permission. A call that fails for any other reason, such as no sign-in
-form on the page or a tab that moved, pairs nothing and shows no prompt.
-Where it cannot be read, a prompt on the Mac asks him to type the code,
-hidden as he types,
-and the digits go straight to the harness: the answer is
-`{paired: true}`, or `{paired: false, why}` when he cancels or 3 minutes
-pass, never the code. Never ask for the code in the chat. The pairing
-runs in a process of its own, so a call from the CLI or through MCP
-waits 25 s for him, as a `fill` does; past that, `why` says what
-the Mac is asking him (to type the code) while the pairing goes on:
-ask him to act on it, then call again, and that call, from any agent
-on the Mac, waits on the same pairing with no second prompt. While he is
-away and the code cannot be read, the call says he must come to the
-Mac: the prompt shows only there. Do not route around
-the lock; the locked error says why (never paired since the hidden
-helper started, the helper restarted, every session was done with it,
-or Apple Passwords was turned off or asked to sign in again).
-The pairing serves every agent session on the Mac and survives a daemon
-restart. Each session holds it from its first `passwords` call until it
-calls `passwords {do: "done"}` or exits; eight hours after the last
-hold ends, the pairing ends and the hidden Helium quits. `done` lets go
-of the caller's own hold only; there is no lock.
 
 Payment cards use the same `passwords` tool, but live in the card vault,
 a mem-secret store of their own (`~/.config/engram-cards`) sealed to this
@@ -2848,8 +2815,8 @@ Touch ID, no Face ID, no window, at the Mac or away from it (his order,
 
 ## fill
 
-- `browser fill login [--user name] --tab N` fills the tab's site's saved
-  Apple Passwords login, as `passwords {do: "fill"}` does: it reports which
+- `browser fill login [--user name] --tab N` fills the login the vault
+  keeps for the tab's site, as `passwords {do: "fill"}` does: it reports which
   fields it filled, never the password, and `navigated` when the form
   submitted itself.
 
@@ -3368,8 +3335,8 @@ its own `browser` command.
 `browser doctor` checks every part the harness needs on this Mac and prints
 the fix under each failure: the browser, the daemon and its launchd job, the
 extension (connected, stuck, or disconnected, and whether it is the
-deployed release's), Accessibility, Messages access, the passwords
-pairing, free disk, swap, and Apple's safaridriver lane. It answers in
+deployed release's), Accessibility, Messages access, the login vault,
+free disk, swap, and Apple's safaridriver lane. It answers in
 about 3 s, changes no setting, starts no browser, and exits 1 when a check
 fails (`--json` for data; `-q` prints only the failed checks, a line each
 on stderr with its fix). `--deep` adds a round trip through a hidden tab

@@ -11,7 +11,6 @@ import { join } from "node:path";
 const PARTS: Record<string, (file: string) => boolean> = {
   daemon: (f) => !f.endsWith(".test.ts"),
   docs: () => true,
-  "passwords-bridge": () => true,
   scripts: (f) => f.endsWith(".swift"),
 };
 

@@ -68,7 +68,7 @@ console.log(`changed against ${BASE}: ${changed.length ? changed.join(" ") : "no
 const isTest = (f: string) => f.endsWith(".test.ts");
 // What daemon/codehash.ts hashes: the daemon runs it, so only a deploy makes it live.
 const daemonCode = (f: string) => f === "package.json" || f === "bun.lock" || (f.startsWith("daemon/") && !isTest(f)) ||
-  f.startsWith("docs/") || f.startsWith("passwords-bridge/") || /^scripts\/[^/]+\.swift$/.test(f);
+  f.startsWith("docs/") || /^scripts\/[^/]+\.swift$/.test(f);
 
 // ---------- targeted unit tests ----------
 
@@ -108,7 +108,7 @@ console.log(`live daemon: pid ${health.pid}, code ${health.code}, ${health.root}
 console.log(`this checkout's daemon code: ${ours}`);
 const differs = async (dir: string) => (await sh(["diff", "-rq", join(ROOT, dir), join(CURRENT, dir)])).code !== 0;
 const notLive: string[] = [];
-if (health.code !== ours && changed.some(daemonCode)) notLive.push("daemon (daemon/, docs/, passwords-bridge/, scripts/*.swift, package.json)");
+if (health.code !== ours && changed.some(daemonCode)) notLive.push("daemon (daemon/, docs/, scripts/*.swift, package.json)");
 if (changed.some((f) => f.startsWith("extension/") || f.startsWith("Safari Harness/")) && ((await differs("extension")) || (await differs("Safari Harness")))) {
   notLive.push("extension or app (extension/, Safari Harness/)");
 }

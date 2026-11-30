@@ -6,9 +6,8 @@
 // Every call carries this process's pid, from which the daemon finds the
 // agent it works for (owner.ts), except one bound for another Mac, whose
 // daemon cannot see this Mac's processes. A process that works for itself
-// says so (ownCalls), as does one that works for an agent another process
-// found (the pairing's, pair.ts), and one whose BROWSER_OWNER names a lease
-// works for that lease (lease.ts), on this Mac or another. A call the
+// says so (ownCalls), and one whose BROWSER_OWNER names a lease works for
+// that lease (lease.ts), on this Mac or another. A call the
 // daemon never took, refused while it restarts or answered 503 while it
 // finishes its calls in flight first, is made again, once, as soon as a
 // daemon answers again.
@@ -82,8 +81,8 @@ export function deployingFor(): number | undefined {
 let ownsCalls: number | undefined;
 const asker = new AsyncLocalStorage<number>();
 
-export function ownCalls(pid = process.pid): void {
-  ownsCalls = pid;
+export function ownCalls(): void {
+  ownsCalls = process.pid;
 }
 
 // The agent a call made now works for, as the daemon finds it (main.ts).
