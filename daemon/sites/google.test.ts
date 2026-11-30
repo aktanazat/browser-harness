@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Invoke } from "../call.ts";
 import { gmail, googleDocs, googleSheets, type GmailThreadSummary } from "./google.ts";
 import { SiteKit } from "./kit.ts";
+import { BROWSER_NAME } from "../front.ts";
 
 // Safari as the gmail global sees it: the n-th tab opened lands on the Gmail
 // inbox of account landing[n - 1]. In a live tab, an eval that sets a search
@@ -109,7 +110,7 @@ test("a Gmail tab gone since the last call gives way to a new one, checked for i
   expect((await mail.getThread(0, ID)).messages[0].body).toBe("Hi");
   // The third tab lands on /u/1/, as when account 0 signed out meanwhile.
   close(2);
-  await expect(mail.getThread(0, ID)).rejects.toThrow("no Google account at index 0 in Safari (Gmail opened /u/1/ instead)");
+  await expect(mail.getThread(0, ID)).rejects.toThrow(`no Google account at index 0 in ${BROWSER_NAME} (Gmail opened /u/1/ instead)`);
 });
 
 function replyBrowser() {

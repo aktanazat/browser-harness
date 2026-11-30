@@ -339,33 +339,12 @@ async function beforeDeadline(until, phase, start) {
   timeLeft(until);
   return bounded(start(), phase, until);
 }
-// dims, a point taller at a time while another window has its size: the
-// daemon learns a new agent window's number by its size (place.ts
-// windowNumberOf). On 11-11 a window left from the morning had
-// the size a new one was given. A window list Safari does not give within
-// LIST_MS leaves the size as asked.
-async function untakenSize(dims, own) {
-  const all = await bounded(api.windows.getAll(), "windows.getAll", Date.now() + LIST_MS).catch(() => []);
-  const others = all.filter((w) => w.id !== own);
-  let height = dims.height;
-  while (others.some((w) => w.width === dims.width && w.height === height)) height++;
-  return { width: dims.width, height };
-}
-
 // Safari may give a window another size than it was asked, and still tell
-// windows.get the size asked: on 11-29 it opened a window on the Agents
-// display at that display's size, 2560 by 1410, as it had eleven others,
-// and reported 1162 by 820. A size set once the window is open stays, so
-// the window is always set to the size asked.
-function ownSize(id, asked, place = {}) {
-  return api.windows.update(id, { ...asked, ...place });
-}
-
-function creationPosition(bounds, size) {
-  if (!bounds) return {};
-  const { area } = bounds;
-  if (size.width > area.width || size.height > area.height) throw new Error("The Agents display is too small for this Safari window; no window was opened.");
-  return { left: Math.min(bounds.left, Math.floor(area.x + area.width - size.width)), top: Math.min(bounds.top, Math.floor(area.y + area.height - size.height)) };
+// windows.get the size asked: on 11-29 it opened a window at its display's
+// size, 2560 by 1410, and reported 1162 by 820. A size set once the window
+// is open stays, so the window is always set to the size asked.
+function ownSize(id, asked) {
+  return api.windows.update(id, asked);
 }
 // The page lays out at a window's new size a moment after Safari sizes it,
 // so the window tool reads the viewport again until it changes, for up to
@@ -2217,12 +2196,10 @@ async function handle(msg) {
         }
         if (frames.some((frame) => frame.result?.dirty === true)) return { ok: false, protected: "form" };
       }
-      // resolve once Safari has dropped the tab, so a following list omits
-      // it, with the window it was in: a print sheet a frame of the page
-      // raised stays on that window (sheets.ts)
+      // resolve once Safari has dropped the tab, so a following list omits it
       let onRemoved;
       const gone = new Promise((resolve) => {
-        onRemoved = (id, info) => { if (id === tabId) resolve({ ok: true, ...(typeof info?.windowId === "number" ? { windowId: info.windowId } : {}) }); };
+        onRemoved = (id) => { if (id === tabId) resolve({ ok: true }); };
         api.tabs.onRemoved.addListener(onRemoved);
       });
       // A native sheet on the tab (a sign-in or permission prompt) or a
@@ -2264,14 +2241,10 @@ async function handle(msg) {
       if (failedPage(t)) throw unopened(url);
       return { id: t.id, url: file ? url : t.url, ...(realTitle(t) ? { title: t.title } : {}), ...(loading ? { loading: true } : {}), ...fileFields(file) };
     }
-    // Optional bounds are relative to the window's current screen.
-    // The daemon confirms the window independently before asking to move it.
     case "tabs.activate": {
-      const [tabId, bounds, expectedWindow] = args;
-      if (bounds) await bounded(listsChanged, "window lists", Date.now() + LIST_MS);
+      const [tabId] = args;
       const t = await api.tabs.get(tabId);
-      if (bounds && (t.windowId !== expectedWindow || !windowLists.agentWindows.includes(expectedWindow))) throw new Error("the tab is no longer in the confirmed agent window");
-      const w = await api.windows.update(t.windowId, bounds ? { focused: true, ...bounds, state: "normal" } : { focused: true });
+      const w = await api.windows.update(t.windowId, { focused: true });
       await api.tabs.update(tabId, { active: true });
       return { ok: true, windowId: t.windowId, width: w.width, height: w.height };
     }
@@ -2321,30 +2294,12 @@ async function handle(msg) {
       await api.windows.update(windowId, { focused: true });
       return { ok: true };
     }
-    // A tab's window: its size, by which the daemon finds it among the
-    // windows on screen (daemon/place.ts), and its state. With bounds it
-    // moves first, taking no focus: left and top count from the top-left of
-    // the screen it is on, as with tabs.activate. Safari moves only a normal
-    // window; one minimized, zoomed or in full screen stays as it is.
-    case "windows.frameOwned": {
-      const [tabId, bounds, claim] = args;
-      const tab = await resizeTarget(tabId, claim);
-      if (!await resizeSameWindow(tab, claim)) throw new Error("that is not a verified agent window");
-      return api.windows.update(tab.windowId, { left: Math.round(bounds.left), top: Math.round(bounds.top) });
-    }
-    case "windows.frameAt": {
-      const [claim, expected, target] = args;
-      const { windowId, tabs } = claim;
-      const present = await api.tabs.query({ windowId });
-      if (!windowLists.agentWindows.includes(windowId) || !present.some((tab) => tabs?.includes(tab.id))) throw new Error("the original agent window could not be verified");
-      const frame = await api.windows.get(windowId);
-      if (!target || frame.left !== expected?.left || frame.top !== expected?.top || frame.state !== "normal") return frame;
-      return api.windows.update(windowId, target);
-    }
+    // A tab's window: its size and state, which a press through Safari's
+    // accessibility tree finds it by (press_mark in daemon/tools.ts).
     case "windows.frame": {
-      const [tabId, bounds] = args;
+      const [tabId] = args;
       const { windowId } = await api.tabs.get(tabId);
-      const w = bounds ? await api.windows.update(windowId, { left: Math.round(bounds.left), top: Math.round(bounds.top) }) : await api.windows.get(windowId);
+      const w = await api.windows.get(windowId);
       return { windowId, width: w.width, height: w.height, left: w.left, top: w.top, state: w.state };
     }
     case "cookies": {
@@ -2425,28 +2380,26 @@ async function handle(msg) {
     case "shot":
       return screenshot(args[0], args[1] || {});
     case "window.resizeOwned": {
-      const [tabId, size, claim, bounds, isolated] = args;
+      const [tabId, size, claim, isolated] = args;
       const t = await resizeTarget(tabId, claim);
       const dims = { width: Math.round(size.width), height: Math.round(size.height) };
       const view = () => blankTab(t) ? undefined : toTab(tabId, "tabInfo", [], 5000).then((r) => r?.value?.viewport, () => undefined);
       const was = await view();
       let sized;
       if (await resizeSameWindow(t, claim)) {
-        const untaken = await untakenSize(dims, t.windowId);
         if (!await resizeSameWindow(await resizeTarget(tabId, claim), claim)) throw new Error("the owned window changed before resizing");
-        sized = await api.windows.update(t.windowId, { ...untaken, state: "normal" });
+        sized = await api.windows.update(t.windowId, { ...dims, state: "normal" });
         const stillOwned = await resizeTarget(tabId, claim).then((tab) => resizeSameWindow(tab, claim)).catch(() => false);
         if (!stillOwned) return { ok: false, windowId: t.windowId, size: { width: sized.width, height: sized.height }, missed: "the window changed tabs after resizing; no further resize was applied" };
-        sized = await ownSize(t.windowId, untaken);
+        sized = await ownSize(t.windowId, dims);
       } else {
         if (isolated) throw new Error("the screenshot tab is no longer in its capture window");
-        const fresh = await untakenSize(dims);
         await resizeTarget(tabId, claim);
-        const w = await api.windows.create({ tabId, focused: false, ...creationPosition(bounds, fresh) });
+        const w = await api.windows.create({ tabId, focused: false });
         const moved = await api.tabs.query({ windowId: w.id });
         if (w.id === t.windowId || moved.length !== 1 || moved[0].id !== tabId) throw new Error("the browser did not put the owned tab alone in a new window");
         await markAgentWindow(w.id);
-        sized = await ownSize(w.id, fresh);
+        sized = await ownSize(w.id, dims);
       }
       let viewport = await view();
       for (const end = Date.now() + VIEWPORT_MS; viewport && was && viewport.w === was.w && viewport.h === was.h && Date.now() < end;) {
@@ -2457,14 +2410,12 @@ async function handle(msg) {
       }
       return { ok: true, windowId: sized.id, size: { width: sized.width, height: sized.height }, viewport };
     }
-    // A window of an agent's own (daemon/spaces.ts), made behind the user's
-    // without focus, of a size no other window has (ownSize), by which the
-    // daemon learns its window number.
+    // A window of an agent's own (daemon/spaces.ts), made without focus.
     case "windows.open": {
-      const [url, size, bounds] = args;
-      const dims = size ? await untakenSize({ width: Math.round(size.width), height: Math.round(size.height) }) : {};
+      const [url, size] = args;
+      const dims = size ? { width: Math.round(size.width), height: Math.round(size.height) } : {};
       const [tab] = await harnessMade(async () => {
-        const w = await api.windows.create({ url, focused: false, ...dims, ...creationPosition(bounds, dims) });
+        const w = await api.windows.create({ url, focused: false, ...dims });
         return w.tabs && w.tabs.length ? w.tabs : api.tabs.query({ windowId: w.id });
       });
       // Only a window that holds this page alone is one of the agent's: a
@@ -2480,7 +2431,7 @@ async function handle(msg) {
       await markAgentWindow(tab.windowId);
       await ownTab(tab.id);
       if (!size) return { windowId: tab.windowId, tabId: tab.id };
-      const sized = await ownSize(tab.windowId, dims, creationPosition(bounds, dims));
+      const sized = await ownSize(tab.windowId, dims);
       return { windowId: tab.windowId, tabId: tab.id, size: { width: sized.width, height: sized.height } };
     }
     // The id a window the daemon knew before the extension reloaded has
@@ -3019,13 +2970,11 @@ async function moveKeptProof(from, to) {
   }
 }
 
-// A tab of the user's leaves an agent window, which sits on the Agents
-// display he does not look at (daemon/place.ts), for the end of the window
-// he had in front last, taking no focus: a tab kept for him, or one Safari
-// put there (leaveAgentWindow). Only a normal, shown window as private as
-// the tab takes it: Safari refuses to move a tab into a popup or across
-// private browsing. With no such window, it goes to a new one. Answers
-// where it went.
+// A tab kept for the user leaves its agent window, which he does not look
+// at, for the end of the window he had in front last, taking no focus.
+// Only a normal, shown window as private as the tab takes it: the browser
+// refuses to move a tab into a popup or across private browsing. With no
+// such window, it goes to a new one. Answers where it went.
 async function toHis(tabId, proof) {
   const until = Date.now() + LIST_MS;
   if (adopted) await bounded(adopted.catch(() => {}), "adopt", until);
@@ -3313,31 +3262,23 @@ api.tabs.onCreated.addListener(async (t) => {
   timeStray(entry, entry.at + POPUP_MS);
 });
 
-// A tab Safari made in an agent window that no call of the harness's made
-// and no page claimed (announce) is the user's: Safari puts a link he
-// opens from another app in the window it had in front last, which may be
-// an agent's, out of his sight on the Agents display (11-19). Once no page
-// can claim it, it goes to his window (toHis), showing there if it showed
-// where it landed, and his window comes to the front if that one was. Only
-// a tab at a web or file address goes, as a link does: Safari leaves a
-// blank tab or its Start Page (favorites://) in a window whose last page
-// closed, and on 11-20 one left in check-live's ended window went to his.
-// A link may show no address yet: on 11-20 the work Mac's showed none for
-// over 740 ms after its tab appeared, and one by 1.5 s. A tab with none is
-// looked at again when Safari reports its address, until ADDRESS_MS after
-// it appeared; a blank tab Safari made itself and a page loads in later
-// stays.
+// A tab the browser made in an agent window that no call of the harness's
+// made waits for a page to claim it (announce), as a popup is. A tab may
+// show no address yet: on 11-20 one showed none for over 740 ms after it
+// appeared, and one by 1.5 s. A tab with none is looked at again when the
+// browser reports its address, until ADDRESS_MS after it appeared. One no
+// page claims stays where it is: agent windows hold no tab of the user's.
 function timeStray(entry, deadline) {
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => {
-    leaveAgentWindow(entry).catch((e) => {
+    claimLate(entry).catch((e) => {
       if (unclaimed.get(entry.tab.id) === entry) unclaimed.delete(entry.tab.id);
-      log("tab not moved out of an agent window", String(e));
+      log("tab in an agent window not claimed", String(e));
     });
   }, Math.max(0, deadline - Date.now()));
 }
 
-async function leaveAgentWindow(entry) {
+async function claimLate(entry) {
   const tabId = entry.tab.id;
   await Promise.all([adopted?.catch(() => {}), listsChanged, drivenRead]);
   const t = await api.tabs.get(tabId);
@@ -3355,13 +3296,6 @@ async function leaveAgentWindow(entry) {
   if (!entry.url && Date.now() - entry.at < ADDRESS_MS) return timeStray(entry, entry.at + ADDRESS_MS);
   unclaimed.delete(tabId);
   clearTimeout(entry.timer);
-  if (!windowLists.agentWindows.includes(t.windowId) || drivenTabs.has(tabId) || await ownsTab(tabId)) return;
-  if (!/^(https?|file):/i.test(t.pendingUrl || t.url || "")) return;
-  const from = await api.windows.get(t.windowId);
-  const { windowId } = await toHis(tabId);
-  if (t.active) await api.tabs.update(tabId, { active: true });
-  if (from.focused) await api.windows.update(windowId, { focused: true });
-  send({ op: "note", kind: "user tab moved", tab: tabId, from: t.windowId, to: windowId });
 }
 api.tabs.onUpdated.addListener((id, info, tab) => {
   const entry = unclaimed.get(id);

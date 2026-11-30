@@ -1,6 +1,5 @@
-import { connectionRefused, daemonBack, everyDaemon, onDaemon, type Missed } from "../daemon/rpc.ts";
+import { connectionRefused, daemonBack, everyDaemon, type Missed } from "../daemon/rpc.ts";
 import { setSessionTask } from "../daemon/session-task.ts";
-import { cancelLeftSheets } from "../daemon/sheets.ts";
 import { weeklySweep } from "../daemon/storage-sweep.ts";
 import { newRun, unanswered, webResult, type Block, type ToolResult } from "./walls.ts";
 import { browserSubcommand, ownWords, pipelinesOf } from "./shell.ts";
@@ -261,10 +260,7 @@ const RELEASE_MS = 30_000;
 // A release the daemon missed as it restarted (a deploy) goes again once
 // it answers: before 11-06 it was dropped, and the turn's pages stayed
 // until the idle close (AuditSafariHarness-10). It goes to each browser's
-// daemon, as an agent may have pages in both. Once a daemon has answered,
-// a print sheet a page left on a window the turn closed (sheets.ts) is
-// cancelled from here, where the terminal's Accessibility permission is; a
-// tab that would not close may be one that sheet held.
+// daemon, as an agent may have pages in both.
 async function release(pi: ExtensionApi, task?: string): Promise<void> {
   const admission = { owner: process.pid, ...(task === undefined ? {} : { task }) };
   const warn = (e: unknown) => {
@@ -272,29 +268,16 @@ async function release(pi: ExtensionApi, task?: string): Promise<void> {
     pi.logger?.warn(`browser-harness turn end: ${timedOut ? `no answer within ${RELEASE_MS / 1000} s; its pages close when unused for 2 minutes or when this process exits` : e instanceof Error ? e.message : String(e)}`);
   };
   const bases = everyDaemon();
-  const answered = await Promise.all(bases.map(async (base) => {
+  await Promise.all(bases.map(async (base) => {
     try {
       let answer = await releaseOnce(base, admission);
       if (typeof answer === "string" && await daemonBack(base, answer)) answer = await releaseOnce(base, admission);
       if (answer === "restarting") throw new Error(`the daemon at ${base} was restarting, and did not answer again in time`);
-      if (typeof answer === "string") return false;
-      if (answer.failed > 0) warn(new Error(`could not close ${answer.failed} tab(s); they close when this process exits`));
-      return true;
+      if (typeof answer !== "string" && answer.failed > 0) warn(new Error(`could not close ${answer.failed} tab(s); they close when this process exits`));
     } catch (e: unknown) {
       warn(e);
-      return false;
     }
   }));
-  // Each daemon that released pages is asked for the print sheets they
-  // left (sheets.ts), not only the default browser's (review, 11-29).
-  for (const [i, base] of bases.entries()) {
-    if (!answered[i]) continue;
-    try {
-      await onDaemon(base, cancelLeftSheets);
-    } catch (e: unknown) {
-      warn(e);
-    }
-  }
 }
 
 async function releaseOnce(base: string, admission: { owner: number; task?: string }): Promise<Missed | { failed: number }> {

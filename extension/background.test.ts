@@ -1707,28 +1707,22 @@ test("a popup an owned page opens on its own goes to the agent, and one the user
   ]);
 });
 
-// 11-19: a link he opened from the terminal landed in the agent window
-// Safari had in front last, out of his sight on the Agents display.
-test("a tab Safari puts in an agent window unasked goes to the user's window, in front as it landed, and a popup an agent's page opens there stays", async () => {
+// A tab the browser puts in an agent window unasked stays there, as a
+// popup an agent's page opens there does: agent windows hold no tab of the
+// user's (Safari opens none since 11-30).
+test("a tab the browser puts in an agent window unasked stays there, as a popup an agent's page opens there does", async () => {
   const b = await start();
-  const his = b.open("https://x.com/home");
-  b.focus(his);
   const window = await b.agentWindow();
   const agents = b.open("https://example.com/", true, window);
   await b.own(agents);
   const link = b.create(undefined, false, window);
-  b.focus(link);
   await b.clock.advance(2000);
   b.announce(agents);
   const popup = b.create(undefined, false, window);
   await b.clock.advance(2000);
   const { value } = await b.request("tabs.list", []);
-  const listed = new Map((value as { id: number; windowId: number; shown?: true }[]).map((t) => [t.id, t]));
-  expect([listed.get(link.id), listed.get(popup.id)?.windowId, listed.get(agents.id)?.windowId]).toEqual([
-    { id: link.id, url: "https://example.com/popup", title: "", active: true, windowId: 1, front: true, shown: true },
-    window,
-    window,
-  ]);
+  const listed = new Map((value as { id: number; windowId: number }[]).map((t) => [t.id, t.windowId]));
+  expect([listed.get(link.id), listed.get(popup.id), listed.get(agents.id)]).toEqual([window, window, window]);
 });
 
 // A window whose last page closes may keep a tab of Safari's own, blank or
@@ -1756,23 +1750,6 @@ test("a blank tab Safari made in an agent window stays there when a page loads i
   await b.clock.advance(100);
   const { value } = await b.request("tabs.list", []);
   expect((value as { id: number; windowId: number }[]).find((t) => t.id === blank.id)?.windowId).toBe(window);
-});
-
-// 11-20, work Mac: a link opened from the terminal showed no address to the
-// extension for over 740 ms after its tab appeared, and a web address by
-// 1.5 s, so a look at 1 s found nothing to move and the tab stayed.
-test("a link whose tab shows its address only after the popup window still goes to the user's window", async () => {
-  const b = await start();
-  const his = b.open("https://x.com/home");
-  b.focus(his);
-  const window = await b.agentWindow();
-  const link = b.create(undefined, true, window);
-  b.focus(link);
-  await b.clock.advance(1500);
-  b.navigate(link, new Doc("https://example.com/?landed=after"));
-  await b.clock.advance(100);
-  const { value } = await b.request("tabs.list", []);
-  expect((value as { id: number; windowId: number; shown?: true }[]).find((t) => t.id === link.id)).toMatchObject({ windowId: 1, active: true, shown: true });
 });
 
 // 09-30: a blank tab taken as an owned page's popup never reported in, and
@@ -2456,8 +2433,8 @@ test("automatic cleanup never replaces a page with a blank page when Safari refu
 
 // 10-07: each size an agent asked for split its tab out of its window into
 // one that named no agent, and the user saw one agent's work in two
-// windows. A sheet's caller finds the window by a size no other window has.
-test("sizing a tab in its agent's window sizes that window, at a size no other window has, and the tab stays in it", async () => {
+// windows.
+test("sizing a tab in its agent's window sizes that window, and the tab stays in it", async () => {
   const b = await start();
   const his = b.open("https://example.org/");
   b.size(1, 390, 844);
@@ -2468,11 +2445,11 @@ test("sizing a tab in its agent's window sizes that window, at a size no other w
   await b.own(tab);
   const sized = await b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, { windowId, tabs: [marker, tab.id] }]);
   expect(tab.window).toBe(windowId);
-  expect(sized.value).toMatchObject({ windowId, size: { width: 390, height: 845 } });
-  expect([b.sizeOf(windowId), b.sizeOf(his.window ?? 1)]).toEqual([{ width: 390, height: 845 }, { width: 390, height: 844 }]);
+  expect(sized.value).toMatchObject({ windowId, size: { width: 390, height: 844 } });
+  expect([b.sizeOf(windowId), b.sizeOf(his.window ?? 1)]).toEqual([{ width: 390, height: 844 }, { width: 390, height: 844 }]);
 });
 
-test("resizing or moving a verified window refuses when an unrelated tab joined it", async () => {
+test("resizing a verified window refuses when an unrelated tab joined it", async () => {
   const b = await start();
   const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
   await b.clock.advance(0);
@@ -2482,7 +2459,6 @@ test("resizing or moving a verified window refuses when an unrelated tab joined 
   const claim = { windowId, tabs: [marker, tab.id] };
   const other = b.open("https://unrelated.example/", true, windowId);
   expect((await b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, claim])).error).toContain("changed tabs");
-  expect((await b.request("windows.frameOwned", [tab.id, { left: 80, top: 80 }, claim])).error).toContain("changed tabs");
   expect([tab.window, other.window, b.sizeOf(windowId)]).toEqual([windowId, windowId, { width: 1001, height: 777 }]);
 });
 
@@ -2500,39 +2476,6 @@ test("resizing preserves the receipt if another tab joins between browser update
   expect(b.sizeOf(windowId)).toEqual({ width: 390, height: 844 });
 });
 
-test("restoration returns the original window even if another tab joined after uncovering", async () => {
-  const b = await start();
-  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
-  await b.clock.advance(0);
-  const { windowId, tabId: marker } = (await made).value as { windowId: number; tabId: number };
-  const tab = b.open("https://example.test/", true, windowId);
-  await b.own(tab);
-  const claim = { windowId, tabs: [marker, tab.id] };
-  const before = { left: 20, top: 40 };
-  const exposed = { left: 90, top: 70 };
-  await b.request("windows.frameOwned", [tab.id, before, claim]);
-  expect((await b.request("windows.frameOwned", [tab.id, exposed, claim])).value).toMatchObject(exposed);
-  b.open("https://another-task.example/", true, windowId);
-  tab.window = 1;
-  expect((await b.request("windows.frameAt", [claim, exposed, before])).value).toMatchObject(before);
-  expect((await b.request("windows.frameAt", [claim, exposed, { left: 0, top: 0 }])).value).toMatchObject(before);
-});
-
-// 11-11: a window left from the morning had the size a new agent window
-// was given, and a sheet's caller would have found two windows of that
-// size.
-test("an agent's window opens at a size no other window has, and the daemon is told the size Safari gave it", async () => {
-  const b = await start();
-  const his = b.open("https://example.org/");
-  b.size(1, 1001, 777);
-  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
-  await b.clock.advance(0);
-  const { value } = await made;
-  const { windowId } = value as { windowId: number };
-  expect(value).toMatchObject({ size: { width: 1001, height: 778 } });
-  expect([b.sizeOf(windowId), b.sizeOf(his.window ?? 1)]).toEqual([{ width: 1001, height: 778 }, { width: 1001, height: 777 }]);
-});
-
 // 11-29: Safari opened every agent window on the Agents display at
 // 2560 by 1410, 15 windows at once, and the real click that found its
 // window by size found another.
@@ -2548,17 +2491,14 @@ test("an agent's window Safari opened at another size is set to the size asked",
   }
   expect(sizes).toEqual([
     [{ width: 1001, height: 777 }, { width: 1001, height: 777 }],
-    [{ width: 1001, height: 778 }, { width: 1001, height: 778 }],
+    [{ width: 1001, height: 777 }, { width: 1001, height: 777 }],
   ]);
 });
 
-// 11-29: check-live sized a tab beside its agent's page to 420 by 380 in
-// a window of its own while a window of that size from its last run was
-// still open: two windows of one size.
-test("a tab sized out of its agent's window gets a window of a size no other window has", async () => {
+// 11-29: check-live sized a tab beside its agent's page to 420 by 380, and
+// the tab went to a window of its own.
+test("a tab sized out of its agent's window gets a window of its own at the size asked", async () => {
   const b = await start();
-  const left = b.open("https://example.org/");
-  b.size(left.window ?? 1, 420, 380);
   const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
   await b.clock.advance(0);
   const { windowId } = (await made).value as { windowId: number };
@@ -2566,19 +2506,8 @@ test("a tab sized out of its agent's window gets a window of a size no other win
   await b.own(tab);
   const sized = b.request("window.resizeOwned", [tab.id, { width: 420, height: 380 }, { windowId }]);
   await b.clock.advance(1000);
-  expect((await sized).value).toMatchObject({ size: { width: 420, height: 381 } });
-  expect([tab.window === windowId, b.sizeOf(tab.window ?? 1)]).toEqual([false, { width: 420, height: 381 }]);
-});
-
-// Safari took up to 8.5 s to list its windows, 34 times from 11-09 to
-// 11-11 (journal), and the harness models a list it never gives.
-test("an agent's window still opens, at the size asked, when Safari will not list its windows in time", async () => {
-  const b = await start();
-  b.open("https://example.org/");
-  b.stallWindows();
-  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
-  await b.clock.advance(2500);
-  expect((await made).value).toMatchObject({ size: { width: 1001, height: 777 } });
+  expect((await sized).value).toMatchObject({ size: { width: 420, height: 380 } });
+  expect([tab.window === windowId, b.sizeOf(tab.window ?? 1)]).toEqual([false, { width: 420, height: 380 }]);
 });
 
 // Through 10-16 a page silent to a ping held each request to it for the

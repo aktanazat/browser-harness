@@ -25,23 +25,15 @@
 //                                 with no Dock icon holds the front, "under":
 //                                 the one with a Dock icon whose window is topmost
 //   input activate BUNDLEID       brings that app to the front
-//   input window N PID            Safari's window numbered N on screen, while
-//                                 Safari is still process PID, the screen
-//                                 holding most of it, and the main display's
-//                                 free part: {"window","screen","visible"}
-//   input windows                 every app's windows on screen, front to
-//                                 back, each with its number, every screen,
-//                                 and Safari's process id:
-//                                 {"windows","screens","safari"}
 // Points are global screen points with the origin at the top-left of the main
 // display, the space of both the Accessibility API and CGEvent. Each command
 // prints JSON lines. click, drag, type, paste, and key end with F20 (see
-// mark). All but idle, front, activate, window, and windows need
-// Accessibility permission for the app that runs this.
+// mark). All but idle, front, and activate need Accessibility permission for
+// the app that runs this.
 import AppKit
 import ApplicationServices
 
-// The browser the harness drives: Safari, or Ladybird Harness (daemon/front.ts).
+// The browser the harness drives with real input: Safari (daemon/front.ts).
 let BROWSER = ProcessInfo.processInfo.environment["BROWSER_HARNESS_BUNDLE"] ?? "com.apple.Safari"
 
 var emergencyRelease: CGEvent?
@@ -652,65 +644,11 @@ func cameForward(_ app: NSRunningApplication, within seconds: TimeInterval) -> B
     return true
 }
 
-// ---------- window ----------
-
-func rectJSON(_ r: CGRect) -> [String: Any] {
-    ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height]
-}
+// ---------- screens ----------
 
 // AppKit counts screen rects up from the bottom of the main display.
 func topDown(_ r: NSRect) -> CGRect {
     CGRect(x: r.minX, y: NSScreen.screens[0].frame.maxY - r.maxY, width: r.width, height: r.height)
-}
-
-// Where Safari's window numbered N is (daemon/spaces.ts learns an agent
-// window's number as it opens): its frame; the screen holding most of it,
-// from whose top-left Safari's windows.update counts a window's left and
-// top; and the part of the main display the menu bar and Dock leave free.
-// A number names a window only in the Safari process it was learned in, PID:
-// a Safari started again numbers its windows anew. A window a print sheet
-// holds is drawn above every app's, at any level. Window bounds and screens
-// need no permission.
-func window(_ args: [String]) {
-    guard args.count == 2, let n = UInt32(args[0]), let pid = Int32(args[1]) else { fail("usage: input window N PID", 2) }
-    guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: BROWSER).first else { fail("\(BROWSER) is not running") }
-    guard safari.processIdentifier == pid else { fail("\(BROWSER) started again since its window \(n) was seen") }
-    let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-    let found = list.lazy.compactMap { info -> CGRect? in
-        guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == safari.processIdentifier,
-              (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == n,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
-    }.first
-    guard let frame = found else { fail("Safari's window \(n) is not on screen") }
-    let share = { (s: CGRect) -> CGFloat in s.intersection(frame).width * s.intersection(frame).height }
-    let screen = NSScreen.screens.map { topDown($0.frame) }.max { share($0) < share($1) }!
-    printJSON(["window": rectJSON(frame), "screen": rectJSON(screen), "visible": rectJSON(topDown(NSScreen.screens[0].visibleFrame))])
-}
-
-// Every app's windows on screen at the normal level, front to back, each
-// marked when it is Safari's, and every screen with its display id, its
-// name and the part of it the menu bar and Dock leave free: daemon/place.ts
-// finds in them a spot no window covers, and the agents' display by its
-// name. A window drawn fully transparent covers nothing and is left out.
-func windows() {
-    let safari = NSRunningApplication.runningApplications(withBundleIdentifier: BROWSER).first?.processIdentifier
-    let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-    let shown = list.compactMap { info -> [String: Any]? in
-        guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-              ((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let r = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
-        var w = rectJSON(r)
-        w["safari"] = safari != nil && (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == safari
-        w["number"] = (info[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
-        return w
-    }
-    let screens = NSScreen.screens.map { s -> [String: Any] in
-        ["id": (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, "name": s.localizedName, "frame": rectJSON(topDown(s.frame)), "visible": rectJSON(topDown(s.visibleFrame))]
-    }
-    guard let reference = NSScreen.main else { fail("no display has keyboard focus") }
-    printJSON(["windows": shown, "screens": screens, "reference": rectJSON(topDown(reference.frame)), "safari": Int(safari ?? 0)])
 }
 
 // ---------- webarea ----------
@@ -932,8 +870,6 @@ case "key": keyCombo(rest)
 case "idle": idle(rest)
 case "front": front()
 case "activate": activate(rest)
-case "window": window(rest)
-case "windows": windows()
-default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] [--hold MS] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID | window N PID | windows", 2)
+default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] [--hold MS] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID", 2)
 }
 #endif

@@ -5,6 +5,9 @@ import { join } from "node:path";
 import * as front from "./front.ts";
 import { INPUT_TOOLS } from "./input.ts";
 
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/renumber-caller.safari.ts");
+
 // real_input runs in the agent's own process (the CLI, the MCP server), and
 // only the daemon hears which new id each old one names once a deploy has
 // reloaded the extension. Here the daemon runs in a process of its own, as

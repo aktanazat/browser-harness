@@ -292,38 +292,19 @@ test("what an agent types appears neither in its record nor in the pages' JSON, 
 
 const listed = async (owner: number) => ((await (await ask("http://127.0.0.1:37334/agents.json")).json()) as Overview).agents.find((a) => a.owner === owner);
 
-test("window housekeeping does not announce a working browser task", async () => {
+// A session from before 11-30 asks for print sheets at each turn end: it
+// gets nothing to look at, and no record of a working agent comes of it.
+test("an old session's look for print sheets finds none and announces no browser task", async () => {
   const a = agent();
-  await call(a.pid, "space", { op: "sheets" });
+  expect(await call(a.pid, "space", { op: "sheets" })).toEqual({ windows: [] });
   expect(await listed(a.pid)).toBeUndefined();
 });
 
-test("window housekeeping cannot revive a completed window beside a kept page", async () => {
-  const [a, b, finished] = [agent(), agent(), agent()];
-  const kept = await open(a.pid, "https://kept.example/");
-  const working = await open(b.pid, "https://working.example/");
-  const marker = [...s.tabs.values()].find(tab => tab.url === pageOf(kept).href)!.id;
-  await call(a.pid, "keep", { tab: kept });
-  await endTurn(a.pid);
-  await call(a.pid, "space", { op: "sheets" });
-  s.tabs.delete(kept);
-  await endTurn(finished.pid);
-  expect(s.tabs.has(marker)).toBe(false);
-  expect(s.tabs.has(working)).toBe(true);
-  expect(s.tabs.has(1)).toBe(true);
-});
-
-test("window housekeeping inside a scripted run answers", async () => {
-  const a = agent();
-  expect(await call(a.pid, "run", { steps: [{ tool: "space", args: { op: "sheets" } }] })).toMatchObject({
-    steps: [{ step: 1, tool: "space", value: { windows: [] } }],
-    notRun: 0,
-  });
-});
-
 // 10-07: Safari came in front about 30 times in 30 minutes over the
-// terminal he typed in, and no record said for which agent.
-test("each agent's record counts the times it brought Safari to the front, and another agent's does not", async () => {
+// terminal he typed in, and no record said for which agent. On 11-30 the
+// owner gave agents Harness Browser, where activating a tab brings nothing
+// to the front.
+test("an agent activating its own tab brings nothing to the front, and no record counts a raise", async () => {
   const raised = spyOn(front, "input").mockResolvedValue({});
   try {
     const [a, b] = [agent(), agent()];
@@ -331,8 +312,8 @@ test("each agent's record counts the times it brought Safari to the front, and a
     await open(b.pid, "https://b.example/");
     await call(a.pid, "activate", { tab });
     await call(a.pid, "activate", { tab });
-    expect([(await listed(a.pid))?.raised, (await listed(b.pid))?.raised]).toEqual([2, 0]);
-    expect(raised.mock.calls.filter(([args]) => args[0] === "activate")).toHaveLength(2);
+    expect([(await listed(a.pid))?.raised ?? 0, (await listed(b.pid))?.raised ?? 0]).toEqual([0, 0]);
+    expect(raised.mock.calls.filter(([args]) => args[0] === "activate")).toHaveLength(0);
   } finally {
     mock.restore();
   }
@@ -1184,7 +1165,7 @@ test.each(["guess", "another window", "another origin", "cross-site"] as const)(
 test("a window page without a registration cannot authorize closing a user's window", async () => {
   const id = randomUUID();
   const marker = 1_004_000;
-  s.tabs.set(marker, { id: marker, title: "Copied page", url: `http://127.0.0.1:37334/space?id=${id}&name=copied&size=1100x800`, windowId: USER_WINDOW, active: false });
+  s.tabs.set(marker, { id: marker, title: "Copied page", url: `http://127.0.0.1:${front.httpPort()}/space?id=${id}&name=copied&size=1100x800`, windowId: USER_WINDOW, active: false });
   try {
     const before = [...s.tabs.values()];
     const response = await closeRegisteredWindow({ id, closeSecret: "a-guess" });

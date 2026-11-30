@@ -1,0 +1,50 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { bridge } from "./bridge.ts";
+import { connect } from "./fake-safari.ts";
+import * as front from "./front.ts";
+import { callTool } from "./tools.ts";
+
+// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
+if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/activate.safari.ts");
+
+// activate in Safari, which holds only the user's own tabs, brings his tab
+// and Safari to the front, and moves no window. Safari and the helper are
+// fakes.
+
+type Rect = { x: number; y: number; width: number; height: number };
+
+// The user's window 1 shows his tab 3. The Mac records the window focused
+// last and the app in front.
+function mac(his: Rect) {
+  const windows = new Map([[1, { ...his }]]);
+  const m = { app: "com.mitchellh.ghostty", focused: 0, windows, asked: [] as unknown[][] };
+  connect({
+    send(data: string) {
+      const { id, op, args } = JSON.parse(data);
+      const answer = (value: unknown) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
+      if (op === "tabs.list") return answer([{ id: 3, windowId: 1, active: true, front: true }]);
+      if (op !== "tabs.activate") return queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: `no ${op} here` })));
+      m.asked.push(args);
+      m.focused = 1;
+      const w = windows.get(1)!;
+      answer({ ok: true, windowId: 1, width: w.width, height: w.height });
+    },
+    close() {},
+  });
+  spyOn(front, "input").mockImplementation(async (args) => {
+    if (args[0] === "activate") m.app = args[1];
+    return {};
+  });
+  return m;
+}
+
+afterEach(() => {
+  mock.restore();
+});
+
+test("a tab of the user's comes to the front with his window left where he put it", async () => {
+  const his = { x: 29, y: -1410, width: 1076, height: 790 };
+  const m = mac(his);
+  expect(await callTool("activate", { tab: 3 })).toEqual({ ok: true });
+  expect({ window: m.windows.get(1), focused: m.focused, app: m.app, asked: m.asked }).toEqual({ window: his, focused: 1, app: front.BROWSER, asked: [[3]] });
+});

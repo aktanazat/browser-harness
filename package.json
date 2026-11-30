@@ -4,8 +4,8 @@
   "private": true,
   "safariHarnessCheckpointFormat": 2,
   "safariHarnessBrowserMemoryFormat": 2,
-  "browserHarnessRuntimeHelpers": ["pdfkit", "input", "spaces", "attachments"],
-  "browserHarnessDeveloperHelpers": ["bench", "window-watch"],
+  "browserHarnessRuntimeHelpers": ["pdfkit", "input", "attachments"],
+  "browserHarnessDeveloperHelpers": ["bench"],
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -16,8 +16,7 @@
     "mcp": "bun daemon/mcp.ts",
     "helpers": "target=\"$(uname -m)-apple-macos26.0\"; names=$(jq -er '.browserHarnessRuntimeHelpers[]' package.json) || exit; for name in $names; do swiftc -O -target \"$target\" \"scripts/$name.swift\" -o \"scripts/$name\" || exit; done",
     "check": "bun scripts/check-live.ts",
-    "check:research": "bun scripts/check-research.ts",
-    "check:hidden": "bun scripts/check-hidden-windows.ts"
+    "check:research": "bun scripts/check-research.ts"
   },
   "dependencies": {
     "ajv": "8.17.1",
