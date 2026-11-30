@@ -71,6 +71,31 @@ export function matchOf(query: string): string | undefined {
   return words.length ? [...new Set(words.map((w) => w.toLowerCase()))].map((w) => `"${w}"`).join(" ") : undefined;
 }
 
+const hostName = (url: URL) => url.hostname.replace(/\.$/, "");
+
+function siteOf(query: string): { host: string; path: string } | undefined {
+  const found = /(?:^|\s)site:([^\s]*)/i.exec(query);
+  if (!found) return;
+  const raw = found[1];
+  const authority = raw.replace(/^https?:\/\//i, "").split("/", 1)[0];
+  const url = authority && !/[?#%]/.test(authority) && !raw.includes("\\") &&
+    URL.parse(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+  if (!url || url.username || url.password || url.search || url.hash ||
+      !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(hostName(url))) {
+    throw new Error("site: needs a hostname and, optionally, a path");
+  }
+  if (/(?:^|\s)site:/i.test(query.slice(found.index + found[0].length))) throw new Error("name just one site: filter");
+  return { host: hostName(url), path: url.pathname.replace(/\/+$/, "") };
+}
+
+function addressOnSite(raw: string, host: string, path: string): number {
+  const url = URL.parse(raw);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return 0;
+  const name = hostName(url);
+  return Number((name === host || name.endsWith(`.${host}`)) &&
+    (!path || url.pathname === path || url.pathname.startsWith(`${path}/`)));
+}
+
 export class PageStore {
   private readonly db: Database;
 
@@ -84,6 +109,7 @@ export class PageStore {
     this.db = new Database(path, { create: true, strict: true });
     this.db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     this.db.exec(SCHEMA);
+    this.db.function("address_on_site", { deterministic: true }, addressOnSite);
   }
 
   put(page: { url: string; title: string; text: string; source: string; readAt?: number }): boolean {
@@ -100,12 +126,12 @@ export class PageStore {
   // with the part of its text around the words; with site:, only pages at
   // that site.
   find(query: string, limit = 3): PageHit[] {
+    const site = siteOf(query);
     const match = matchOf(query);
     if (!match) return [];
-    const site = /(?:^|\s)site:(\S+)/i.exec(query)?.[1]?.toLowerCase().replace(/^https?:\/\//, "") ?? null;
     return this.db.query<PageHit, [string, string | null, string | null, string | null, number]>(
-      "SELECT p.url, p.title, p.readAt, snippet(pages_fts, 1, '', '', ' … ', 32) AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND (? IS NULL OR p.url LIKE '%://' || ? || '%' OR p.url LIKE '%.' || ? || '%') ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
-    ).all(match, site, site, site, limit);
+      "SELECT p.url, p.title, p.readAt, snippet(pages_fts, 1, '', '', ' … ', 32) AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND (? IS NULL OR address_on_site(p.url, ?, ?)) ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
+    ).all(match, site?.host ?? null, site?.host ?? null, site?.path ?? null, limit);
   }
 
   get(url: string): { url: string; title: string; text: string; readAt: number } | undefined {
