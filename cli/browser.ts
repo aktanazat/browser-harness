@@ -1198,7 +1198,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
         fail('type in run needs text; use "" to clear the field or --text=then to enter the word then', 2);
       }
       if (ref !== undefined || positional[0] !== undefined) args.ref = ref ?? positional[0];
-      if (words.length > 0) args.text = words.join(" ").replace(/^"|"$/g, "");
+      if (words.length > 0) args.text = words.join(" ");
       else if (textFlag !== undefined) args.text = textFlag;
       else if (jargs?.text === undefined) args.text = "";
       args.append = hasFlag("append", rest, named) || jargs?.append === true;
