@@ -174,18 +174,25 @@ test("Safari's latest answer to the memory settings decides the status: a late c
 });
 
 const FOREGROUND_SCRIPT = `
+import { join } from "node:path";
+import { homedir } from "node:os";
 import { bridge } from ${JSON.stringify(new URL("./bridge.ts", import.meta.url).href)};
 import { connect } from ${JSON.stringify(new URL("./fake-safari.ts", import.meta.url).href)};
-import { browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
+import { BrowserMemory, browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
 import { browserMemoryTool, startBrowserMemory, stopBrowserMemory } from ${JSON.stringify(new URL("./browser-memory-runtime.ts", import.meta.url).href)};
 const captures = [];
 const configured = Promise.withResolvers();
+const changed = Promise.withResolvers();
 const started = Promise.withResolvers();
 let revision;
 const socket = {
   send(data) {
     const { id, op, args } = JSON.parse(data);
-    if (op === "memory.configure") { revision = args[1]; configured.resolve(); }
+    if (op === "memory.configure") {
+      if (revision !== undefined) changed.resolve(args[2]);
+      revision = args[1];
+      configured.resolve();
+    }
     if (op === "memory.capture") {
       captures.push(args);
       if (captures.length === 1) { started.resolve({ id, url: args[1] }); return; }
@@ -208,14 +215,21 @@ visit(1, "first");
 const first = await started.promise;
 visit(2, "middle");
 visit(3, "latest");
-const forget = process.env.RESEARCH_FAILURE_FIXTURE === "forget";
-if (forget) {
+const mode = process.env.RESEARCH_FAILURE_FIXTURE;
+const forget = mode === "forget" || mode === "peer-forget";
+if (mode === "forget") {
   await browserMemoryTool({ do: "forget", approved: true, all: true });
   visit(4, "stale", revision - 1);
+}
+if (mode === "peer-forget") {
+  const peer = new BrowserMemory({ directory: join(homedir(), ".local/share/browser-harness/browser-memory") });
+  peer.forget({ all: true });
+  peer.close();
 }
 answer(first.id, forget ? { url: first.url, title: "Earlier fixture", body: "An obsolete observation." } : { skipped: true });
 await new Promise((resolve) => setImmediate(resolve));
 if (forget) {
+  if (mode === "peer-forget" && await changed.promise !== false) throw new Error("forget should not recapture the current page");
   visit(5, "fresh");
   await new Promise((resolve) => setImmediate(resolve));
 }
@@ -230,8 +244,8 @@ test("the latest foreground visit is captured when the previous visit is skipped
   });
 });
 
-test("remembering resumes only from fresh events after a forget", async () => {
-  expect(await readFixture("forget", FOREGROUND_SCRIPT)).toEqual({
+test.each(["forget", "peer-forget"])("remembering resumes only from fresh events after %s", async (mode) => {
+  expect(await readFixture(mode, FOREGROUND_SCRIPT)).toEqual({
     captures: [[1, "https://example.com/first", 0], [5, "https://example.com/fresh", 1]],
     saved: ["https://example.com/fresh"],
   });

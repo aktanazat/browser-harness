@@ -11,11 +11,12 @@
 // keeps a day from its last save, and goes once its form's last step went
 // through.
 
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { HarnessError } from "./failures.ts";
+import { replacePrivateText, withLockedDirectory } from "./flock.ts";
 import { beside } from "./guard.ts";
 import { secretLook } from "./notes.ts";
 import { classifyPage } from "./page-state.ts";
@@ -43,12 +44,8 @@ const LOOK_MS = 5000;
 export type DraftField = { key: string; type: string; autocomplete: string; name: string; id: string; label: string } & ({ value: string | string[] } | { checked: boolean });
 // form and page are hashes of formDraft's form key and page: an address
 // can hold a token, and a draft is only ever matched to them.
-export type Draft = { origin: string; form: string; page: string; at: number; fields: DraftField[] };
-// A click or an Enter that sent a form on with its draft kept: the site,
-// the form and page as its draft has them, whether it was the form's last
-// step, and the keys of the draft's fields, for the look after it; or why
-// its draft was not kept.
-export type Sent = { origin: string; form: string; scope: string; page: string; final: boolean; keys: string[] } | { unsaved: string };
+export type Draft = { origin: string; form: string; page: string; at: number; fields: DraftField[]; revision?: string };
+export type Sent = { origin: string; scope: string; page: string; final: boolean; keys: string[]; revision: string } | { unsaved: string };
 // A frame as draftFrame in content.js saw it after the click.
 export type Look = { frame: number; origin: string; page?: string; forms?: string[]; scopedDraft?: boolean; present: number; empty: number; signIn: boolean; url?: string; title?: string; alerts?: string; text?: string };
 export type Outcome = "unseen" | "kept" | "emptied" | "signIn" | "error" | "sent";
@@ -114,7 +111,8 @@ function draftOf(v: unknown, origin: string): Draft | null {
   if (!v || typeof v !== "object") return null;
   const d = v as Record<string, unknown>;
   if (!short(d.form) || !short(d.page) || typeof d.at !== "number" || !Number.isFinite(d.at) || !Array.isArray(d.fields)) return null;
-  return { origin, form: d.form, page: d.page, at: d.at, fields: d.fields.slice(0, FIELDS_MAX).map(fieldOf).filter((f): f is DraftField => f !== null) };
+  return { origin, form: d.form, page: d.page, at: d.at, fields: d.fields.slice(0, FIELDS_MAX).map(fieldOf).filter((f): f is DraftField => f !== null),
+    ...(typeof d.revision === "string" ? { revision: d.revision } : {}) };
 }
 
 // A site's file as written, or null for none: a file cut short or written
@@ -147,36 +145,27 @@ function readSite(origin: string, now: number): Draft[] {
   return site?.origin === origin ? site.drafts.filter((d) => live(d, now)) : [];
 }
 
-// Writes a site's drafts whole, or deletes its file when none are left: the
-// folder 0700 and the file 0600 before a value is in it, renamed over the
-// old one so a reader never finds half of it.
+// Called with the draft directory locked, including any preceding read.
 function writeSite(origin: string, drafts: Draft[]): void {
   const file = fileOf(origin);
   if (drafts.length === 0) {
     rmSync(file, { force: true });
     return;
   }
-  const dir = folder();
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const partial = `${file}.${process.pid}`;
-  rmSync(partial, { force: true });
-  writeFileSync(partial, JSON.stringify({ origin, drafts }), { mode: 0o600, flag: "wx" });
-  renameSync(partial, file);
+  chmodSync(folder(), 0o700);
+  replacePrivateText(file, JSON.stringify({ origin, drafts }));
 }
 
 // Each site's drafts past DRAFT_MS are deleted, and a site's file with none
 // left, or that is no site's drafts, goes; then a timer comes back when the
 // oldest draft left is due. A draft so never outlives its day on disk.
 let due: Timer | undefined;
-export function sweepDrafts(now = Date.now()): void {
-  let names: string[];
-  try {
-    names = readdirSync(folder());
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "ENOENT") return;
-    throw e;
-  }
+export function sweepDrafts(now?: number): Promise<void> {
+  return withLockedDirectory(folder(), () => sweepLocked(now ?? Date.now()));
+}
+
+function sweepLocked(now: number): void {
+  const names = readdirSync(folder());
   let oldest = Infinity;
   for (const name of names) {
     const path = join(folder(), name);
@@ -188,11 +177,7 @@ export function sweepDrafts(now = Date.now()): void {
   }
   clearTimeout(due);
   due = oldest === Infinity ? undefined : setTimeout(() => {
-    try {
-      sweepDrafts();
-    } catch {
-      // the next save or refill sweeps again
-    }
+    void sweepDrafts().catch(() => {});
   }, Math.max(1000, oldest + DRAFT_MS - now));
   due?.unref();
 }
@@ -217,30 +202,34 @@ function takenOf(v: unknown): { final: boolean; form: string; page: string; orig
 // draft is kept with two fields at least that are not checkboxes: one is
 // no work to type again. Answers the step with its draft, or null when it
 // sends no form on or its form has none.
-export function saveDraft(tab: number, answer: unknown, now = Date.now()): Sent | null {
+export async function saveDraft(tab: number, answer: unknown, now?: number): Promise<Sent | null> {
   const taken = takenOf(answer);
   if (!taken) return null;
   const form = scopedForm(taken.form);
   const page = hashOf(taken.page);
-  const site = readSite(taken.origin, now);
-  const prior = site.find((d) => d.form === form && d.page === page);
   const fields = withinChars(taken.fields).filter((f) => !secret(tab, f));
-  const chosen = new Set(fields.filter((f) => f.type === "radio").map((f) => f.name));
-  const merged = new Map((prior?.fields ?? []).filter((f) => f.type !== "radio" || !chosen.has(f.name)).map((f) => [f.key, f]));
-  for (const f of fields) merged.set(f.key, f);
-  const sent = new Set(fields);
-  const ranked = [...fields, ...[...merged.values()].filter((f) => !sent.has(f)).reverse()];
-  const keep = new Set(withinChars(ranked).slice(0, FIELDS_MAX));
-  const kept = [...merged.values()].filter((f) => keep.has(f));
-  if (kept.filter((f) => f.type !== "checkbox").length < 2) return null;
-  writeSite(taken.origin, [{ origin: taken.origin, form, page, at: now, fields: kept }, ...site.filter((d) => d !== prior)].slice(0, FORMS_MAX));
-  sweepDrafts(now);
-  return { origin: taken.origin, form, scope: taken.form, page, final: taken.final, keys: kept.map((f) => f.key) };
+  return withLockedDirectory(folder(), () => {
+    const at = now ?? Date.now();
+    const site = readSite(taken.origin, at);
+    const prior = site.find((d) => d.form === form && d.page === page);
+    const chosen = new Set(fields.filter((f) => f.type === "radio").map((f) => f.name));
+    const merged = new Map((prior?.fields ?? []).filter((f) => f.type !== "radio" || !chosen.has(f.name)).map((f) => [f.key, f]));
+    for (const f of fields) merged.set(f.key, f);
+    const sent = new Set(fields);
+    const ranked = [...fields, ...[...merged.values()].filter((f) => !sent.has(f)).reverse()];
+    const keep = new Set(withinChars(ranked).slice(0, FIELDS_MAX));
+    const kept = [...merged.values()].filter((f) => keep.has(f));
+    if (kept.filter((f) => f.type !== "checkbox").length < 2) return null;
+    const revision = randomUUID();
+    writeSite(taken.origin, [{ origin: taken.origin, form, page, at, fields: kept, revision }, ...site.filter((d) => d !== prior)].slice(0, FORMS_MAX));
+    sweepLocked(at);
+    return { origin: taken.origin, scope: taken.form, page, final: taken.final, keys: kept.map((f) => f.key), revision };
+  });
 }
 
-function keepDraft(tab: number, answer: unknown): Sent | null {
+async function keepDraft(tab: number, answer: unknown): Promise<Sent | null> {
   try {
-    return saveDraft(tab, answer);
+    return await saveDraft(tab, answer);
   } catch (e) {
     return { unsaved: e instanceof Error ? e.message : String(e) };
   }
@@ -270,7 +259,7 @@ export async function withDraft(
       || !("frame" in offer) || typeof offer.frame !== "number" || !Number.isSafeInteger(offer.frame) || offer.frame < 0 || !("draft" in offer)) {
       throw new HarnessError("command_failed", "the browser did not finish preparing the form; read it before trying again", { effect: "none" });
     }
-    const sent = keepDraft(tab, offer.draft);
+    const sent = await keepDraft(tab, offer.draft);
     const acted = await action({ token: offer.token, frame: offer.frame });
     if (acted && typeof acted === "object" && "draftOffer" in acted) {
       throw new HarnessError("command_failed", "the browser did not accept the prepared form; read it again", { effect: "none" });
@@ -295,7 +284,7 @@ function unconfirmedDraft(value: unknown): unknown {
 
 async function oldDraftStep(tab: number, args: unknown[], action: () => Promise<unknown>, look: boolean): Promise<unknown> {
   const answer = await bridge.tab(tab, "formDraft", args, TAKE_MS).catch(() => null);
-  const sent = keepDraft(tab, answer);
+  const sent = await keepDraft(tab, answer);
   const result = await action();
   return sent ? afterStep(tab, sent, result, look) : result;
 }
@@ -362,7 +351,11 @@ export async function afterStep(tab: number, sent: Sent, result: unknown, look =
     case "sent":
       if (!sent.final) return result;
       try {
-        writeSite(sent.origin, readSite(sent.origin, Date.now()).filter((d) => d.form !== sent.form || d.page !== sent.page));
+        await withLockedDirectory(folder(), () => {
+          const current = siteFile(fileOf(sent.origin));
+          if (current?.origin !== sent.origin || !current.drafts.some((d) => d.revision === sent.revision)) return;
+          writeSite(sent.origin, current.drafts.filter((d) => d.revision !== sent.revision));
+        });
         return result;
       } catch (e) {
         return beside(result, "note", `the form went through, but its saved fields were not deleted: ${e instanceof Error ? e.message : String(e)}`);
@@ -377,16 +370,17 @@ export async function afterStep(tab: number, sent: Sent, result: unknown, look =
 // fills empty fields only and sends nothing. The answer counts the fields
 // that hold their saved value and names by label those that do not, never
 // a value.
-export async function refill(tab: number, now = Date.now()): Promise<unknown> {
-  sweepDrafts(now);
+export async function refill(tab: number, now?: number): Promise<unknown> {
+  await sweepDrafts(now);
   const answer = await bridge.request("probe", [tab, "draft", null], LOOK_MS);
+  const readAt = now ?? Date.now();
   const frames = Array.isArray(answer) ? answer.map(lookOf).filter((l): l is Look => l !== null) : [];
   const seen = new Map<string, number>();
   const candidates = frames.flatMap(({ frame, origin, page, forms }) => {
     if (page === undefined || !forms?.length) return [];
     const at = hashOf(page);
     const scopes = new Map(forms.map((key) => [scopedForm(key), key]));
-    const drafts = readSite(origin, now).flatMap((draft) => {
+    const drafts = readSite(origin, readAt).flatMap((draft) => {
       const form = scopes.get(draft.form);
       if (draft.page !== at || form === undefined) return [];
       const key = JSON.stringify([origin, at, draft.form]);

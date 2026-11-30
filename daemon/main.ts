@@ -88,11 +88,10 @@ sweepPlaybookLearning();
 // Form drafts past their day, which a stopped daemon's timer never deleted;
 // a folder it cannot read leaves them to the next save or refill.
 try {
-  sweepDrafts();
+  await sweepDrafts();
 } catch (e) {
   console.error("[browser-harness] form drafts not swept:", e instanceof Error ? e.message : String(e));
 }
-startBrowserMemory();
 
 type SocketState =
   | { state: "ready" | "unpaired" }
@@ -374,6 +373,7 @@ const rpcServer = Bun.serve({
     return new Response("not found", { status: 404 });
   },
 });
+startBrowserMemory();
 
 console.log(`[browser-harness] extension ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 
