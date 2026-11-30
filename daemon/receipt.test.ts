@@ -84,8 +84,12 @@ test("a page that did nothing gets none and what to try", () => {
 });
 
 test("errors the page threw come beside the effect, and do not make one", () => {
-  expect(effectOf({ ...QUIET, errors: ["TypeError: x is undefined"] })).toEqual({ effect: "none", next: NO_EFFECT, pageErrors: ["TypeError: x is undefined"] });
-  expect(effectOf({ ...QUIET, added: 3, errors: ["boom"] })).toEqual({ effect: { added: 3 }, pageErrors: ["boom"] });
+  const quiet = effectOf({ ...QUIET, errors: ["TypeError: x is undefined"] });
+  expect(quiet).toMatchObject({ effect: "none", pageErrors: ["TypeError: x is undefined"] });
+  expect(quiet.next).toMatch(/check.*without repeating/i);
+  const changed = effectOf({ ...QUIET, added: 3, errors: ["boom"] });
+  expect(changed).toMatchObject({ effect: { added: 3 }, pageErrors: ["boom"] });
+  expect(changed.next).not.toMatch(/real_input/);
 });
 
 test("a click that did nothing, or changed an element or two in place, lists what failed on the page shortly before", () => {
@@ -117,26 +121,29 @@ test("a page that refused for want of focus or a real click says what the step n
     const got = effectOf({ ...QUIET, focus: "page", errors: [error] });
     expect([error, got.pageErrors, names(got.next)]).toEqual([error, [error], ["activate", "real_input", "handoff"]]);
   }
-  expect(effectOf({ ...QUIET, focus: "page", errors: ["TypeError: x is undefined"] }).next).toBeUndefined();
+  expect(effectOf({ ...QUIET, focus: "page", errors: ["TypeError: x is undefined"] }).next).not.toMatch(/\b(?:activate|real_input|handoff)\b/);
 });
 
-// On 10-01 and 10-02 TikTok's sign-up answered each scripted Next with
-// "Maximum number of attempts reached. Try again later."; the agent changed
-// the address, the network, and the cookies over two days, and a real click
-// went through at once. A job site's Submit answered so on 09-30
-// (greenhouse.md).
-test("a scripted action the site answered with an error says to do it once with real input", () => {
-  const rows: [string[], boolean][] = [
-    [["Maximum number of attempts reached. Try again later."], true],
-    [["There was an error processing your application. Please try again."], true],
-    [["Too many attempts"], true],
-    [["Something went wrong"], true],
-    [["Incorrect code. Please try again."], false],
-    [["Saved"], false],
+test("rate limits require backoff, and an ambiguous action error never asks for a repeat", () => {
+  const messages = [
+    "Maximum number of attempts reached. Try again later.",
+    "There was an error processing your application. Please try again.",
+    "Something went wrong",
   ];
-  for (const [said, real] of rows) expect([said, /\breal_input\b/.test(effectOf({ ...QUIET, added: 1, said }).next ?? "")]).toEqual([said, real]);
-  // its own site turning the request away says the same
-  expect(effectOf({ ...QUIET, requests: [{ method: "POST", url: "https://shop.example.com/api/verify", status: 429 }] }).next).toMatch(/\breal_input\b/);
+  for (const line of messages) {
+    const answer = effectOf({ ...QUIET, added: 1, said: [line] });
+    expect(answer.effect).toEqual({ added: 1, said: [line] });
+    expect(answer.next).toMatch(/check.*without repeating/i);
+    expect(answer.next).not.toMatch(/real_input|try again/i);
+  }
+  const request = { method: "POST", url: "https://shop.example.com/api/verify" };
+  const limited = effectOf({ ...QUIET, requests: [{ ...request, status: 429 }] });
+  expect(limited.effect).toEqual({ net: ["failed: POST /api/verify 429"] });
+  expect(limited.next).toMatch(/Retry-After/);
+  expect(limited.next).not.toMatch(/real_input/);
+  expect(effectOf({ ...QUIET, requests: [{ ...request, status: 500 }] }).next).toMatch(/check.*without repeating/i);
+  expect(effectOf({ ...QUIET, added: 1, requests: [{ ...request, url: "https://cdn.other.com/verify", status: 429 }] }).next).toBeUndefined();
+  expect(effectOf({ ...QUIET, added: 1, said: ["Saved"] }).next).toBeUndefined();
 });
 
 test("an effect quotes the few lines an action brought up, and only counts a whole new section", () => {
