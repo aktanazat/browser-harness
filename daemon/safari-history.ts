@@ -6,7 +6,7 @@
 // The visits agents made are left out, and counted (loads.ts).
 
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdtempSync, renameSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Tool } from "./tools.ts";
@@ -82,8 +82,8 @@ function opened<T>(path: string, read: (db: Database) => T): T {
   }
 }
 
-// Reads the database, or a private copy of it and its WAL when Safari holds
-// a lock that blocks even readers; the copy goes to the Trash afterwards.
+// If Safari's lock blocks a read, use a private copy of the database and
+// its journal files. The copies do not belong in the user's Trash.
 function readHistory<T>(path: string, read: (db: Database) => T): T {
   try {
     try {
@@ -97,7 +97,7 @@ function readHistory<T>(path: string, read: (db: Database) => T): T {
         }
         return opened(join(dir, "History.db"), read);
       } finally {
-        renameSync(dir, join(HOME, ".Trash", dir.split("/").pop() ?? "safari-history"));
+        rmSync(dir, { recursive: true, force: true });
       }
     }
   } catch (e) {

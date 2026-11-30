@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import * as files from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Bridge } from "./bridge.ts";
 import { openLoads, readLoads } from "./loads.ts";
 import { daemonHttp } from "./rpc.ts";
@@ -27,6 +28,46 @@ function historyWith(dir: string, visits: { url: string; at: number; title?: str
   db.close();
   return path;
 }
+
+test.each([["a successful read", true], ["a failed read", false]] as const)("a locked history leaves no private copy after %s", (_outcome, valid) => {
+  const dir = mkdtempSync(join(tmpdir(), "locked-history-"));
+  const url = "https://history.example.test/article";
+  const path = historyWith(dir, [{ url, at: Date.now() - 500, title: "Synthetic history" }]);
+  const writer = new Database(path);
+  if (!valid) writer.run("DROP TABLE history_visits");
+  const original = readFileSync(path);
+  const trash = join(dir, "trash");
+  mkdirSync(trash);
+  const rename = files.renameSync;
+  const trashed = spyOn(files, "renameSync").mockImplementation((from, to) => {
+    if (from === copied) rename(from, join(trash, basename(String(to))));
+    else rename(from, to);
+  });
+  const allocate = files.mkdtempSync;
+  let copied: string | undefined;
+  const scratch = spyOn(files, "mkdtempSync").mockImplementation(new Proxy(allocate, {
+    apply(target, receiver, args) {
+      if (!String(args[0]).endsWith("/safari-history-")) return Reflect.apply(target, receiver, args);
+      copied = allocate(join(dir, "copy-"));
+      return copied;
+    },
+  }));
+  try {
+    writer.run("BEGIN EXCLUSIVE");
+    const search = () => browsingHistory({}, { history: path, loads: join(dir, "loads.jsonl") });
+    if (valid) expect(search()).toMatchObject({ history: [{ url, title: "Synthetic history" }] });
+    else expect(search).toThrow("no such table");
+    expect(copied).toBeDefined();
+    expect(readdirSync(trash)).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(["History.db", "trash"]);
+    expect(readFileSync(path)).toEqual(original);
+  } finally {
+    scratch.mockRestore();
+    writer.close();
+    trashed.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // On 09-30 the live checks' pages were reported as the user's visits.
 // Here an owned page went through /go to /page with no tool call running.
