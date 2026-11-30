@@ -49,6 +49,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFile, mkdtemp, mkdir, readFile, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { getDomain } from "tldts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -2567,27 +2568,33 @@ export async function cookies(opts: { tab?: number; url?: string } = {}) {
 // goes in through the page, the way the site's own script sets one.
 export async function setCookie(opts: { tab?: number; url?: string; name: string; value: string; domain?: string; path?: string; expires?: number }) {
   const tab = await resolveTab(opts.tab);
-  const page = ((await relay(tab, "tabInfo")) as { url?: string }).url;
-  const url = opts.url ?? page;
-  if (!url || !/^https?:/.test(url)) throw new Error("set needs a web page or a url");
+  const page = URL.parse(((await relay(tab, "tabInfo")) as { url?: string }).url ?? "");
+  const url = opts.url === undefined ? page : URL.parse(opts.url);
+  if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) throw new HarnessError("invalid_argument", "set needs an HTTP or HTTPS address without credentials");
   const name = str(opts.name, "name");
   const value = str(opts.value, "value");
   const path = opts.path ?? "/";
-  const expires = opts.expires === undefined ? undefined : num(opts.expires, "expires");
-  const secure = url.startsWith("https:");
-  if (page && /^https?:/.test(page) && new URL(url).origin === new URL(page).origin) {
-    if (/[;\s]/.test(`${name}${value}`) || name.includes("=")) throw new Error("a cookie name or value cannot hold ;, =, or spaces");
-    const attrs = [`${name}=${value}`, `path=${path}`];
-    if (opts.domain !== undefined) attrs.push(`domain=${opts.domain}`);
-    if (expires !== undefined) attrs.push(`expires=${new Date(expires * 1000).toUTCString()}`);
-    if (secure) attrs.push("secure");
-    await relay(tab, "eval", [`document.cookie = ${JSON.stringify(attrs.join("; "))}`], 30000);
-    return { ok: true, name, domain: opts.domain ?? new URL(url).hostname, path };
+  const domain = opts.domain?.toLowerCase().replace(/^\./, "");
+  const expirationDate = opts.expires === undefined ? undefined : Math.floor(num(opts.expires, "expires"));
+  if (!/^[!#$%&'*+\-.^_`|~\w]+$/.test(name) || /[\s;\x00-\x1f\x7f]/.test(value)) throw new HarnessError("invalid_argument", "the cookie name or value contains unsupported characters");
+  if (!path.startsWith("/") || /[;\x00-\x1f\x7f]/.test(path)) throw new HarnessError("invalid_argument", "cookie path must start with / and cannot contain a semicolon or a control character");
+  if (domain !== undefined && (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(domain) || !getDomain(domain, { allowPrivateDomains: true }) || (url.hostname !== domain && !url.hostname.endsWith(`.${domain}`)))) {
+    throw new HarnessError("invalid_argument", "the cookie domain does not match the requested hostname or a registrable parent");
   }
-  const cookie: Record<string, unknown> = { url, name, value, path, secure };
-  if (opts.domain !== undefined) cookie.domain = opts.domain;
-  if (expires !== undefined) cookie.expirationDate = expires;
-  return bridge.request("cookies.set", [cookie]);
+  if (expirationDate !== undefined && !Number.isFinite(new Date(expirationDate * 1000).getTime())) throw new HarnessError("invalid_argument", "cookie expiry must be a valid date in seconds since 1970");
+  const cookie = { url: url.href, name, value, path, secure: url.protocol === "https:", domain, expirationDate };
+  const op = "cookies.writeVerified";
+  const receipt = await bridge.request(op, [tab, cookie, page?.origin === url.origin], 30000).catch((error: unknown) => {
+    if (error instanceof Error && error.message === `unknown bg op ${op}`) throw new HarnessError("unavailable", "reload the browser extension to verify cookie writes; nothing was written", { effect: "none" });
+    throw error;
+  }) as { status?: string; expirationDate?: number } | null;
+  const status = receipt?.status;
+  if (status === "stored" || status === "deleted" || status === "absent") {
+    return { ok: true, status, name, domain: domain ?? url.hostname, path, ...(typeof receipt?.expirationDate === "number" ? { expirationDate: receipt.expirationDate } : {}) };
+  }
+  if (status === "tab_changed") throw new HarnessError("stale_view", "the tab moved away from the requested origin before the cookie write");
+  if (status === "store_unavailable") throw new HarnessError("unavailable", "the browser could not identify this tab's cookie store; no cookie was written", { effect: "none" });
+  throw new HarnessError("effect_unknown", "the browser did not confirm the cookie's requested state", { next: "inspect the cookie in its store before repeating the write" });
 }
 
 export async function clearSite(opts: { tab?: unknown; url?: string }) {

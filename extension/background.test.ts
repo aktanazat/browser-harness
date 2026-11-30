@@ -14,7 +14,7 @@ type Reply = { id: string; value?: unknown; error?: string; failure?: unknown };
 type Answer = { value?: unknown; error?: string; failure?: unknown };
 type Sender = { tab: { id: number; windowId: number }; frameId: number };
 type Inject = { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...args: unknown[]) => unknown; args?: unknown[]; files?: string[] };
-type Cookie = { name: string; value: string; domain: string; path: string; secure: boolean };
+type Cookie = { name: string; value: string; domain: string; path: string; secure: boolean; hostOnly?: boolean; expirationDate?: number; httpOnly?: boolean };
 
 // A fake picture: a PNG's first 24 bytes (signature and IHDR's size, which
 // background.js reads without decoding), then the pixels as JSON.
@@ -394,11 +394,14 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     storage: { local: storage, session },
     cookies: {
       getAll: async ({ domain }: { domain: string }) => jar.filter((c) => c.domain === domain || c.domain.endsWith(`.${domain}`)).map((c) => ({ ...c })),
-      set: async ({ domain, url, name, path, expirationDate }: { domain?: string; url: string; name: string; path: string; expirationDate: number }) => {
-        if (expirationDate > 1) throw new Error("fixture expects a deletion");
+      set: async ({ domain, url, name, value = "", path, secure = false, expirationDate }: { domain?: string; url: string; name: string; value?: string; path: string; secure?: boolean; expirationDate?: number }) => {
         const at = domain ?? new URL(url).hostname;
         const i = jar.findIndex(c => c.domain === at && c.name === name && c.path === path);
-        return i < 0 ? null : jar.splice(i, 1)[0];
+        if (expirationDate !== undefined && expirationDate <= 1) return i < 0 ? null : jar.splice(i, 1)[0];
+        const stored = { name, value, path, secure, domain: at, hostOnly: domain === undefined, expirationDate };
+        if (i < 0) jar.push(stored);
+        else jar[i] = stored;
+        return { ...stored };
       },
     },
     windows: {
@@ -467,7 +470,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   }
 
   new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", SOURCE)(
-    browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor() { super(clock.now); } static now() { return clock.now; } }, { log: () => {} },
+    browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
     RasterCanvas, RasterReader, async (url: string) => {
       fetched.push(url);
       return served.has(url) ? { ok: true, url, headers: served.get(url) } : { blob: async () => new Blob([Buffer.from(url.split(",")[1], "base64")]) };
@@ -2046,6 +2049,56 @@ test("clearing cookies removes only entries rooted at the requested hostname", a
   expect(await b.request("cookies.count", ["sub.example.test"])).toEqual({ value: 2 });
   expect(await b.request("cookies.clear", ["sub.example.test"])).toEqual({ value: { left: 0 } });
   expect(b.jar.map(c => c.domain)).toEqual([".example.test", "one.sub.example.test", "two.example.test"]);
+});
+
+test("a page cookie write needs exact readback and distinguishes stored, deleted, and already absent", async () => {
+  const b = await start();
+  const tab = b.open("https://shop.example.test/account");
+  const cookie = { url: tab.doc.url, name: "fixture", value: "synthetic", path: "/receipts", secure: true };
+  const storage = { ...cookie, domain: "shop.example.test", hostOnly: true };
+  b.jar.push({ ...storage, path: "/" });
+  let accept = false;
+  tab.doc.world.document = { set cookie(assignment: string) {
+    if (!accept) return;
+    const i = b.jar.findIndex((c) => c.path === cookie.path);
+    const expiry = /(?:^|; )expires=([^;]+)/.exec(assignment)?.[1];
+    if (expiry && Date.parse(expiry) <= b.clock.now) {
+      if (i !== -1) b.jar.splice(i, 1);
+    } else {
+      const stored = expiry ? { ...storage, expirationDate: Math.min(Date.parse(expiry) / 1000, 7 * 86400) } : storage;
+      if (i < 0) b.jar.push(stored);
+      else b.jar[i] = stored;
+    }
+  } };
+  const write = (expirationDate?: number) => b.request("cookies.writeVerified", [tab.id, { ...cookie, expirationDate }, true]);
+  expect(await write()).toEqual({ value: { status: "unverified" } });
+  accept = true;
+  expect(await write()).toEqual({ value: { status: "stored" } });
+  expect(await write(30 * 86400)).toEqual({ value: { status: "stored", expirationDate: 7 * 86400 } });
+  await b.clock.advance(1_000);
+  expect(await write(1)).toEqual({ value: { status: "deleted" } });
+  expect(await write(1)).toEqual({ value: { status: "absent" } });
+  expect(b.jar).toEqual([{ ...storage, path: "/" }]);
+});
+
+test("a cookie write to a page that already moved does not touch the new origin", async () => {
+  const b = await start();
+  const tab = b.open("https://other.example.test/");
+  let wrote = false;
+  tab.doc.world.document = { set cookie(_value: string) { wrote = true; } };
+  expect(await b.request("cookies.writeVerified", [tab.id, { url: "https://shop.example.test/", name: "fixture", value: "synthetic", path: "/" }, true])).toEqual({ value: { status: "tab_changed" } });
+  expect(wrote).toBe(false);
+});
+
+test("a cookie for an explicit different origin is verified in storage, never written to the current page", async () => {
+  const b = await start();
+  const tab = b.open("https://other.example.test/");
+  const cookie = { url: "https://shop.example.test/", name: "fixture", value: "synthetic", path: "/", secure: true };
+  expect(await b.request("cookies.writeVerified", [tab.id, cookie, false])).toEqual({ value: { status: "stored" } });
+  expect(b.jar).toMatchObject([{ domain: "shop.example.test", name: "fixture", value: "synthetic", hostOnly: true }]);
+  tab.incognito = true;
+  expect(await b.request("cookies.writeVerified", [tab.id, { ...cookie, value: "private" }, false])).toEqual({ value: { status: "store_unavailable" } });
+  expect(b.jar).toMatchObject([{ domain: "shop.example.test", name: "fixture", value: "synthetic", hostOnly: true }]);
 });
 
 test("the cookie store refuses to clear when a related tab has opened", async () => {

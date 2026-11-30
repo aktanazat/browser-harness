@@ -348,7 +348,7 @@ test("an answer to another kind leaves a stuck kind stuck, and a page or a site 
   ext.answer(ext.asked[2].id, "focused");
   expect(await focus).toBe("focused");
   await expect(bridge.request("tabs.list")).rejects.toThrow("extension stuck:");
-  for (const op of ["relay", "relay", "shot", "shot", "fetchFile", "fetchFile"]) await timesOut(bridge, op, 30000);
+  for (const op of ["relay", "relay", "shot", "shot", "fetchFile", "fetchFile", "cookies.writeVerified", "cookies.writeVerified"]) await timesOut(bridge, op, 30000);
   expect(bridge.health().timeouts).toEqual({ "tabs.list": 2 });
 });
 
