@@ -349,7 +349,7 @@ export function checkWords(c: CheckLearned): string {
     `${what} (signal: ${c.signal})`,
     ...(c.clearedMs === undefined ? [] : [`let Safari through by itself after ${seconds(c.clearedMs)}`]),
     ...(c.waitFailed === undefined ? [] : [`waiting did not clear it ${times(c.waitFailed)}`]),
-    ...(c.person === undefined ? [] : [`a person cleared it ${times(c.person)}`]),
+    ...(c.person === undefined ? [] : [`cleared ${times(c.person)} in handoff (a person or the agent solving it)`]),
     ...(c.blockedGapMs === undefined ? [] : [`turned away a visit ${seconds(c.blockedGapMs)} after the one before`]),
     ...(c.passedGapMs === undefined ? [] : [`let a visit ${seconds(c.passedGapMs)} after the one before through`]),
   ].join("; ");
