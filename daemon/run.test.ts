@@ -191,7 +191,7 @@ test("runs still accept the CLI's empty host and its additional input actions", 
     { tool: "tabs", args: { host: null } },
     { tool: "real_input", args: { tab: 7, do: "drag", ref: "#handle", target: "#drop" } },
     { tool: "real_input", args: { tab: 7, do: "paste", ref: "#cell", text: "fixture" } },
-    { tool: "type", args: { tab: 7, ref: "#field", text: "{{code}}", secret: "env", env: "FIXTURE_CODE" } },
+    { tool: "type", args: { tab: 7, ref: "#field", text: "{{code}}", secret: "sms" } },
   ];
   const result = await runSteps(inputs, t.call, (tool, args) => checkStep(registry, tool, args));
   expect(result).toMatchObject({ notRun: 0, steps: inputs.map(({ tool }) => ({ tool, value: { ok: true } })) });

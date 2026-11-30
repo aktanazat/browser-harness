@@ -22,6 +22,7 @@ import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
 import { rowsOf } from "../daemon/tabs-view.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
+import { fillOrigin } from "../daemon/requests.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
 import { memSecretVault } from "../daemon/vault.ts";
@@ -36,7 +37,7 @@ import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
-import { BROWSER_NAME, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
+import { BROWSER_NAME, httpPort, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
 // Commands beyond the tools (guide, repl, session, do, daemon, routine, doctor)
@@ -95,7 +96,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser type <ref|text|sel> <text> --tab N type into a field; '{{code}}' in text types the
                                              code texted or mailed to him (--secret mail: Gmail only;
                                              --secret passwords: his saved one;
-                                             --secret env --env VAR: this call's variable VAR)
+                                             --secret env --env VAR --origin HTTPS_ORIGIN: local vault value)
   browser press <key> [--ref R] --tab N      press a key (R: ref, text, or selector)
   browser select <ref|text|sel> [option] --tab N
                                              choose a dropdown option; none lists them
@@ -536,7 +537,7 @@ const toolsOf = (tool: string): Record<string, Tool> => (Object.hasOwn(TOOLS, to
 // Flags every command takes, and those a command reads beside its tool's
 // parameters (open --bg, snapshot --max).
 const COMMON_FLAGS = ["json", "host", "help", "tab", "save", "snapshot", "quiet", "owner"];
-const COMMAND_FLAGS: Record<string, string[]> = { tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], eval: ["file", "timeout", "raw"], wait: ["timeout"], window: ["size"], run: ["steps-file"] };
+const COMMAND_FLAGS: Record<string, string[]> = { tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], eval: ["file", "timeout", "raw"], type: ["env", "origin"], wait: ["timeout"], window: ["size"], run: ["steps-file"] };
 const CHAIN_WORDS: Readonly<Record<string, number>> = {
   open: 1, goto: 1, snapshot: 0, extract: 1, info: 0, type: 2,
   select: 2, click: 1, press: 1, wait: 1, close: 1, keep: 1,
@@ -1104,8 +1105,23 @@ async function main() {
   const given = tool === "map" ? flag("out", rest, "map") ?? flag("save", rest, "map") : undefined;
   const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
   if (mapFile !== undefined) delete args.save;
-  // The caller's environment goes with the call, for a type's secret "env".
-  const result = await invoke(tool, args, true, false, process.env);
+  const approved = cmd === "type" && tool === "type" && args.secret === "env" ? (() => {
+    const daemon = URL.parse(daemonHttp());
+    if (host !== "local" || process.env.BROWSER_HARNESS_REMOTE || daemon?.origin !== `http://127.0.0.1:${httpPort()}` || daemon.username || daemon.password) {
+      fail('secret "env" needs a direct connection to the local browser daemon', 2);
+    }
+    const env = flag("env", rest, "type");
+    const origin = fillOrigin(flag("origin", rest, "type"));
+    if (!origin) fail('secret "env" needs --origin with the exact HTTPS origin', 2);
+    if (!env) fail('secret "env" needs --env with the name of the local variable', 2);
+    const value = process.env[env];
+    if (!value) fail('the named environment variable is empty or not set', 2);
+    return { origin, value };
+  })() : undefined;
+  if (cmd === "type" && !approved && (hasFlag("env", rest, "type") || hasFlag("origin", rest, "type"))) {
+    fail('--env and --origin apply only to a direct browser type --secret env call', 2);
+  }
+  const result = await invoke(tool, args, true, false, approved);
   if (raw) return printRaw(result);
   if (cmd === "open" && hasFlag("id", rest)) return printId(result);
   if (mapFile !== undefined) {
@@ -1136,6 +1152,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   const jargs = jsonArgs(cmd, rest, named);
   const positional = rest.filter((a, i) => !isFlag(a) && !isFlagValue(i, rest, named));
   if (chained) {
+    if (cmd === "type" && (hasFlag("env", rest, named) || hasFlag("origin", rest, named))) fail("environment fills need a direct browser type command, not a run step", 2);
     const cliFlag = rest.find((word, i) => !isFlagValue(i, rest, named) &&
       (/^(?:--(?:host|owner|json|id|help)|-h)(?:=|$)/.test(word) || (cmd !== "wait" && /^--quiet(?:=|$)/.test(word))));
     if (cliFlag !== undefined) fail(`${cliFlag} does not belong inside a run step; see browser run --help`, 2);

@@ -27,13 +27,17 @@ const answers: Record<string, unknown> = {
   fillLogin: { ok: true, filled: ["password"] },
 };
 const CUT_NET = { entries: [{ url: "https://my.example/verify", t: 1, body: `{"code":"...","case":"1${CODE}"}` }] };
-// The caller's variable secret env names; no test sets it but its own.
-const VAR = "BROWSER_HARNESS_TEST_SECRET";
+const APPROVED_ORIGIN = "https://my.example";
+let targetOrigin = APPROVED_ORIGIN;
 connect({
   send(data: string) {
     const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: unknown[] };
     const ask = op === "relay" ? String(args[1]) : op;
     const known = Object.hasOwn(answers, ask);
+    if (ask === "typeApprovedSecret" && (args[2] as unknown[])[2] !== targetOrigin) {
+      queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: "the approved fill origin does not match", failure: { code: "stale_view", effect: "none" } })));
+      return;
+    }
     if (op === "relay" && ask !== "extract" && !known) fields.push(args[2]);
     const options = op === "relay" && ask === "extract" ? (args[2] as { selector?: string }[])[0] : undefined;
     const selection = options?.selector === undefined ? { text: shown } : selections.get(options.selector) ?? { error: "source selector matches 0 elements, not one" };
@@ -48,7 +52,7 @@ afterEach(() => {
   tabSecrets.clear();
   selections.clear();
   shown = "";
-  delete process.env[VAR];
+  targetOrigin = APPROVED_ORIGIN;
 });
 const watchedPort = () => spyOn(daemonRpc, "rpc").mockImplementation((tool: string, args: Record<string, unknown> = {}, model = false) => watched(process.pid, tool, args, () => callTool(tool, args, model)));
 
@@ -181,30 +185,27 @@ test("a code typed as a secret is cut from what its tab answers after, the reque
   expect(await invoke("type", { tab: 6003, ref: "1", text: "{{code}}", secret: "page", from: 6002 }, true)).toEqual({ ok: true, kept: true, typed: "code, 6 chars" });
 });
 
-// 10-05: a new password held in the owner's vault, a sign-in code, and a
-// reset link each went through a file on disk to reach a field, since type
-// could take none of them from the environment mem-secret run gives a call.
-const envArgs = (tool: string) => ({ tab: 6001, ref: "1", text: "{{code}}", secret: "env", env: VAR, ...(tool === "real_input" ? { do: "type" } : {}) });
-test.each(SECRET_TOOLS)("%s with secret env types the caller's variable in place of {{code}}, keeps it secret, and says only its length", async (tool) => {
+const envArgs = { tab: 6001, ref: "1", text: "x", secret: "env" };
+const approved = { origin: APPROVED_ORIGIN, value: CODE };
+test("an approved environment value is bound to the top-level site's origin and stays out of replies", async () => {
   watchSecretTyping();
-  expect(await invoke(tool, envArgs(tool), true, false, { [VAR]: CODE })).toEqual({ ok: true, kept: true, typed: "code, 6 chars" });
-  expect(fields).toEqual(tool === "type" ? [["1", CODE, { append: false, secret: true }]] : [{ tab: 6001, ref: "1", do: "type", text: CODE }]);
+  targetOrigin = "https://different.example.test";
+  await expect(invoke("type", envArgs, true, false, approved)).rejects.toThrow("the approved fill origin does not match");
+  expect(fields).toEqual([]);
+  targetOrigin = APPROVED_ORIGIN;
+  expect(await invoke("type", envArgs, true, false, approved)).toEqual({ ok: true, kept: true, typed: "secret, 6 chars" });
+  expect(fields).toEqual([["1", CODE, APPROVED_ORIGIN, { append: false, secret: true }]]);
   expect(await callTool("net", { tab: 6001 })).toEqual(CUT_NET);
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
 });
 
-test.each([["unset", {}], ["empty", { [VAR]: "" }]])("secret env with the variable %s types nothing and names the variable", async (_, caller) => {
-  const port = spyOn(daemonRpc, "rpc");
-  await expect(invoke("type", envArgs("type"), true, false, caller)).rejects.toThrow(`${VAR} is empty or not set`);
-  expect(port).not.toHaveBeenCalled();
-});
-
-// An MCP server's environment is not its caller's, and holds keys a page
-// could ask a model to type into it.
-test.each(SECRET_TOOLS)("%s with secret env through MCP types nothing, though the server's environment has the variable", async (tool) => {
-  process.env[VAR] = CODE;
+test("native typing and MCP cannot read the command's environment value", async () => {
   watchSecretTyping();
-  await expect(mcpCall(tool, envArgs(tool))).rejects.toThrow('secret "env" reads only the environment of a browser CLI call');
+  await expect(invoke("type", envArgs, true, false, approved)).resolves.toMatchObject({ ok: true, typed: "secret, 6 chars" });
+  fields.length = 0;
+  await expect(invoke("type", { ...envArgs, append: true }, true, false, approved)).rejects.toThrow("cannot append");
+  await expect(invoke("real_input", { ...envArgs, do: "type" }, true, false, approved)).rejects.toThrow("secret");
+  await expect(mcpCall("type", envArgs)).rejects.toThrow("requires a direct local browser type call");
   expect(fields).toEqual([]);
 });
 
@@ -218,7 +219,6 @@ test.each([
   { text: "normal", html: "<p>{{code}}</p>" },
   { text: "normal", tsv: "{{code}}\trow" },
   { text: "normal", secret: "page", from: 6002 },
-  { text: "normal", secret: "env", env: VAR },
   { text: "normal", from_selector: "#current-email" },
 ])("rich paste cannot turn a secret source into ordinary clipboard text: %j", async (payload) => {
   const codes = spyOn(imessage, "codeTexts");

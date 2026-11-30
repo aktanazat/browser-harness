@@ -2321,11 +2321,12 @@ what an action reports).
   an emailed code can be read from one selected message without removing
   older messages. pass `from_selector: "<CSS selector>"` with `secret: "page"`.
   the selection must match exactly one message and contain exactly one code.
-  `secret: "env", env: "VAR"` types the value of VAR from the caller's
-  own environment, for a password kept in a vault: `mem-secret run VAR --
-  browser type <ref> '{{code}}' --tab N --secret env --env VAR`. Only a CLI
-  call's environment is read; through MCP, `repl`, or `browser do` the
-  call fails, since their environments are not the caller's.
+  For a value in the local vault, use
+  `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`.
+  `x` is a placeholder, not the value. The command reads only the named
+  variable and fills only a top-level page at the exact approved HTTPS
+  origin. It replaces the field rather than appending. The browser REPL,
+  MCP, native typing, remote hosts, and chained commands cannot use it.
 
 ## press
 

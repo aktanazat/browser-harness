@@ -5,3 +5,10 @@ export function localRequest(req: Request, url: URL): boolean {
   const site = req.headers.get("sec-fetch-site");
   return site === null || site === "same-origin" || (site === "none" && req.method === "GET");
 }
+
+export function fillOrigin(raw: unknown): string | undefined {
+  const address = typeof raw === "string" ? URL.parse(raw) : null;
+  if (!address || address.protocol !== "https:" || address.username || address.password ||
+      (raw !== address.origin && raw !== `${address.origin}/`)) return;
+  return address.origin;
+}

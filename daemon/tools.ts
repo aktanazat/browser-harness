@@ -39,6 +39,7 @@ import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
 import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
 import { admitNativeAction, callNamesTab, finishNativeAction, missionCall, mustReadWhole, withGather } from "./mission.ts";
 import { recoverSnapshot, SnapshotHistory, type SnapshotView, type SnapshotUpdate } from "./snapshot-updates.ts";
+import { fillOrigin } from "./requests.ts";
 import { inputStateTool } from "./input-state.ts";
 import { PACE_TOOL } from "./pace.ts";
 import { PAGES_TOOL } from "./page-store.ts";
@@ -1738,13 +1739,16 @@ async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?:
 // an agent's own typing, or a code the caller filled in (secret.ts), stays
 // out of the transcript. An extension Safari has not reloaded since still
 // sends the value, so it is dropped here too.
-export async function type(opts: { tab?: number; ref: number | string; text: string; append?: boolean; secret?: unknown; noWaitAfter?: boolean }) {
+export async function type(opts: { tab?: number; ref: number | string; text: string; append?: boolean; secret?: unknown; noWaitAfter?: boolean; approvedOrigin?: unknown }) {
   const tab = await resolveTab(opts.tab);
   const text = str(opts.text, "text");
   if (typeof opts.secret === "string" || text.includes("{{code}}")) throw new HarnessError("invalid_argument", "a code is filled in by the browser CLI or MCP tools, not over the daemon's port: call type through them");
-  // the tab's answers have it cut after the page moves on too (redact.ts)
+  const origin = opts.approvedOrigin === undefined ? undefined : fillOrigin(opts.approvedOrigin);
+  if (opts.approvedOrigin !== undefined && (!origin || opts.secret !== true)) throw new HarnessError("invalid_argument", "the approved fill destination must be an HTTPS origin");
   if (opts.secret === true) keepSecret(tab, text);
-  const answer = await relay(tab, "type", [opts.ref, text, { append: !!opts.append, secret: opts.secret === true, ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}) }]);
+  const settings = { append: !!opts.append, secret: opts.secret === true, ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}) };
+  const answer = origin === undefined ? await relay(tab, "type", [opts.ref, text, settings])
+    : await relay(tab, "typeApprovedSecret", [opts.ref, text, origin, settings]);
   if (!answer || typeof answer !== "object" || !("ok" in answer)) return answer;
   return { ...Object.fromEntries(Object.entries(answer).filter(([k]) => k !== "value")), typed: `${text.length} chars` };
 }
@@ -3546,10 +3550,8 @@ export type Tool = {
 };
 
 export const TAB: Param = { description: 'open id or "front"' };
-// The variable secret "env" types (secret.ts): type's and real_input's.
-export const SECRET_ENV: Param = { type: "string", description: "the CLI caller's environment variable for secret env" };
 const CODE_SOURCE = { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" } satisfies Param;
-export const CLI_CODE_SOURCE = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] } satisfies Param;
+const CLI_CODE_SOURCE = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] } satisfies Param;
 const TYPE_CODE_SOURCE: Param = {
   ...CLI_CODE_SOURCE,
   validate(value) {
@@ -4054,9 +4056,7 @@ export const TOOLS: Record<string, Tool> = {
   type: {
     desc: "Set ref's text; append keeps it. Never returns text. {{code}} fills unseen codes, texted or mailed; secret page reads from, scoped by from_selector.",
     params: { tab: TAB, ref: REF, text: { type: "string", description: "text to enter" }, append: { type: "boolean", description: "keep the existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab for secret page" }, from_selector: { type: "string", description: "CSS selecting one email for secret page" }, snapshot: PAGE },
-    // secret "env" reads only a CLI call's environment (secret.ts), so an
-    // MCP client is never offered it: browser type --secret env --env VAR
-    unlisted: { secret: TYPE_CODE_SOURCE, env: SECRET_ENV, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
+    unlisted: { secret: TYPE_CODE_SOURCE, approvedOrigin: { type: "string", description: "internal: HTTPS origin approved for this fill" }, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
     required: ["tab", "ref", "text"],
     run: action(async (a) => {
       if (typeof a.text === "string") await slackSend(a.tab, { tool: "type", text: a.text }, a);

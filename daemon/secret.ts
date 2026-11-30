@@ -6,7 +6,7 @@
 // a code only from that number, address, or domain, and account picks the
 // Gmail account (0 by default). secret: "page" types the one code shown in
 // tab from (an opened email), within from_selector when given; secret:
-// "env" types the value of variable env in the caller's environment;
+// "env" takes one local environment value for an explicitly named HTTPS origin;
 // secret: "passwords" types the code of the key his login vault keeps for the
 // site. real_input's type takes the same, for a field that ignores
 // scripted typing. The answer says only how many characters went in, and
@@ -37,8 +37,8 @@ export function secretType(tool: string, args: Record<string, unknown>): boolean
 
 // Types the code a's source gives with put, which types text as its tool
 // does. model: the call is one a model wrote, which the daemon watches
-// (guard.ts). caller: the environment secret "env" reads (heldValue).
-export async function typeSecret(a: Record<string, unknown>, model: boolean, put: (text: string) => Promise<unknown>, caller?: CallerEnv): Promise<unknown> {
+// (guard.ts).
+export async function typeSecret(a: Record<string, unknown>, model: boolean, put: (text: string, origin?: string) => Promise<unknown>, approved?: EnvironmentFill): Promise<unknown> {
   const source = a.secret;
   if (source === "passwords") {
     // The vault's key types the code into the page's code field itself.
@@ -47,9 +47,15 @@ export async function typeSecret(a: Record<string, unknown>, model: boolean, put
   }
   if (source !== undefined && source !== "sms" && source !== "mail" && source !== "page" && source !== "env") throw new Error('secret must be "sms", "mail", "page", "env", or "passwords"');
   const text = typeof a.text === "string" ? a.text : "";
+  if (source === "env") {
+    if (!approved) throw new Error('secret "env" requires a direct local browser type call with a destination-scoped value');
+    if (a.append === true) throw new Error('secret "env" replaces one field; it cannot append');
+    const answer = await put(approved.value, approved.origin);
+    return answer && typeof answer === "object" && "ok" in answer ? { ...answer, typed: `secret, ${approved.value.length} chars` } : answer;
+  }
   if (!text.includes(CODE)) throw new Error(`put ${CODE} in text where the code goes`);
-  const sent = source === "page" || source === "env" ? undefined : await sentCode(a, source);
-  const code = sent?.code ?? (source === "page" ? await shownCode(a.from, a.from_selector, model) : heldValue(a.env, caller));
+  const sent = source === "page" ? undefined : await sentCode(a, source);
+  const code = sent?.code ?? await shownCode(a.from, a.from_selector, model);
   // however the page shows it again, the tab's answers have it cut from
   // here on (redact.ts)
   await rpc("keep_secret", { tab: a.tab, texts: [code] });
@@ -59,24 +65,7 @@ export async function typeSecret(a: Record<string, unknown>, model: boolean, put
   return { ...answer, typed: `code, ${code.length} chars`, ...(sent ? { source: sent.source } : {}) };
 }
 
-// The environment of whoever ran the browser CLI, which hands it to its
-// tool call (cli/browser.ts), as a vault's runner sets it: mem-secret run
-// VAR -- safari ... An MCP server's or a browser do session's own
-// environment is no caller's, and holds keys of its own (BROWSER_MODEL_KEY)
-// that a page's text could ask a model to type into the page.
-export type CallerEnv = Record<string, string | undefined>;
-
-// The value of variable name in the caller's environment. On 10-05 a new
-// password, a sign-in code, and a reset link each went through a file on
-// disk to reach their fields, since type took none of them from there.
-function heldValue(name: unknown, caller: CallerEnv | undefined): string {
-  if (typeof name !== "string" || !name) throw new Error('secret "env" needs env: the name of the variable that holds the value');
-  const run = `mem-secret run ${name} -- browser type <ref> '{{code}}' --tab N --secret env --env ${name}`;
-  if (!caller) throw new Error(`secret "env" reads only the environment of a browser CLI call, as in: ${run}`);
-  const value = caller[name];
-  if (!value) throw new Error(`environment variable ${name} is empty or not set; set it in the environment of the browser CLI call, as in: ${run}`);
-  return value;
-}
+export type EnvironmentFill = { origin: string; value: string };
 
 // The codes text shows: a run of 4 to 8 digits standing alone, or of 6 to
 // 8 capital letters and digits with both (GEICO's, 09-30) on a line that
