@@ -38,6 +38,7 @@ let current: { code: string | undefined; tools: McpTools | undefined } = { code:
 const loaded: McpTools[] = [];
 let own: Promise<McpTools> | undefined;
 let ownList: unknown[] | undefined;
+let unloadable: string | undefined;
 
 // A check holds for a few seconds, and the calls made while it runs share
 // it: an agent's calls come faster than deploys.
@@ -83,11 +84,15 @@ export function fresh(switched: () => void): Promise<McpTools> {
     current.code ??= codeHash(ROOT);
     if (!health || health.code === current.code) return calls();
     const next = await load(health.root);
-    current = { code: health.code, tools: next ?? current.tools };
-    if (next) {
-      loaded.push(next);
-      switched();
+    if (!next) {
+      if (unloadable !== health.code) console.warn("[browser-harness] the daemon's new tools could not load; this session is still using the previous tools");
+      unloadable = health.code;
+      return calls();
     }
+    unloadable = undefined;
+    current = { code: health.code, tools: next };
+    loaded.push(next);
+    switched();
     return calls();
   });
   last = { at: now, check };
@@ -103,7 +108,9 @@ export async function closeAll(): Promise<void> {
 // keep the code they run on.
 async function load(root: string): Promise<McpTools | undefined> {
   try {
-    return await import(join(root, "daemon", "mcp-tools.ts")) as McpTools;
+    const tools = await import(join(root, "daemon", "mcp-tools.ts")) as Partial<McpTools>;
+    if (typeof tools.listTools !== "function" || typeof tools.callTool !== "function" || typeof tools.closeSession !== "function") return undefined;
+    return { listTools: tools.listTools, callTool: tools.callTool, closeSession: tools.closeSession };
   } catch {
     return undefined;
   }

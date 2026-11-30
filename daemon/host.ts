@@ -17,7 +17,7 @@ export const HOST_FILE = join(homedir(), ".local/share/browser-harness/host.json
 const DAEMON_PORT = DAEMONS[MODE].http;
 // How the other Mac runs its CLI when its shell has not set PATH (ssh runs
 // commands without a login shell).
-const REMOTE_SAFARI = "~/.bun/bin/bun ~/.bun/bin/safari";
+const REMOTE_BROWSER = "~/.bun/bin/bun ~/.bun/bin/browser";
 
 export type HostConfig = { default?: string; hosts?: Record<string, { safari?: string }> };
 
@@ -96,9 +96,9 @@ function shellQuote(s: string): string {
 // this process's calls work for (lease.ts), if any.
 export async function remoteCall(host: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
   if (!/^[a-z_]+$/.test(tool)) throw new Error(`unknown tool ${tool}`);
-  const safari = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_SAFARI;
+  const command = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_BROWSER;
   const owner = process.env.BROWSER_OWNER ? ` --owner ${shellQuote(process.env.BROWSER_OWNER)}` : "";
-  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `BROWSER_HARNESS_MODE=${MODE} ${safari} call ${tool} ${shellQuote(JSON.stringify(args))} --json --host local${owner}`], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `BROWSER_HARNESS_MODE=${MODE} ${command} call ${tool} ${shellQuote(JSON.stringify(args))} --json --host local${owner}`], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) {
     let failure: Failure | undefined;
@@ -132,8 +132,8 @@ export async function remoteCall(host: string, tool: string, args: Record<string
 // ran): the daemon there sees only its own processes. The key is plain
 // (ownerKey), so it needs no quoting.
 export async function remoteLease(host: string, key: string, end = false): Promise<number | undefined> {
-  const safari = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_SAFARI;
-  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `${safari} owner --owner ${key}${end ? " --end" : ""} --json --host local`], { stdout: "pipe", stderr: "pipe" });
+  const command = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_BROWSER;
+  const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `${command} owner --owner ${key}${end ? " --end" : ""} --json --host local`], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   const said: unknown = code === 0 ? JSON.parse(out) : undefined;
   if (said && typeof said === "object" && "pid" in said && (typeof said.pid === "number" || (end && said.pid === null))) return said.pid ?? undefined;
