@@ -1000,12 +1000,6 @@ function idleClosable(tab: number, t: HarnessTab, now: number): boolean {
   return busyFree(tab, t, now) && !(t.owner !== undefined && callNamesTab(t.owner, tab)) && (t.search === true || (!t.site && !t.unsafe && (t.url === undefined || resumeAddress(t.url) !== undefined)));
 }
 
-// Whether the harness holds tab as one of its own: an agent's, a popup an
-// agent's page opened, or a search tab. Any other tab is the user's.
-export function heldTab(tab: number): boolean {
-  return harnessTabs.has(tab);
-}
-
 async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reason?: string): Promise<void> {
   if (harnessTabs.get(tab) !== t || t.closing || reconnectedSince(t)) return;
   t.closing = true;
@@ -3867,6 +3861,17 @@ export const TOOLS: Record<string, Tool> = {
       }
     },
   },
+  // Sessions whose omp hook or repl host loaded a release from before 11-30
+  // still ask, at each turn end and close, for the print sheets agent
+  // windows held (sheets.ts, gone with Safari's agent windows): nothing to
+  // look at. Retire once those sessions have restarted.
+  space: {
+    desc: "Nothing: agent windows hold no print sheet to look at.",
+    params: { op: { type: "string", description: "sheets, looked, or windows" } },
+    required: ["op"],
+    hidden: true,
+    run: (a) => (a.op === "looked" ? { ok: false } : { windows: [] }),
+  },
   // held: close it only while the harness still holds it. A repl session
   // closes the tabs it opened so as it ends (repl.ts): one kept for the user
   // since is his. On 10-02 a session that ended after 30 minutes unused
@@ -4703,7 +4708,7 @@ export async function replyText(value: unknown): Promise<string> {
 // real_input's steps do (input.ts).
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
   const owner = currentOwner();
-  if (calling.getStore()?.live) return invokeTool(name, args, model, news);
+  if (name === "space" || calling.getStore()?.live) return invokeTool(name, args, model, news);
   const arrived = Date.now();
   if (owner === undefined) return queuing(arrived, () => invokeTool(name, args, model, news));
   const task = currentTask();

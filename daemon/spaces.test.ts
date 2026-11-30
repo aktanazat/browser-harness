@@ -6,11 +6,15 @@ import { runInNewContext } from "node:vm";
 import { bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { recent } from "./journal.ts";
+import { httpPort } from "./front.ts";
 import { tracksOwner } from "./mission.ts";
 import { alive, runAs } from "./owner.ts";
 import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, turnEnded } from "./spaces.ts";
 import type * as Spaces from "./spaces.ts";
 import { callTool, endTurn, loadTabs, openTab } from "./tools.ts";
+
+// The daemon's own pages, on its mode's port.
+const DAEMON = `http://127.0.0.1:${httpPort()}`;
 
 // The saved windows of this file's restarted daemons.
 const dir = mkdtempSync(join(tmpdir(), "spaces-test-"));
@@ -202,7 +206,7 @@ test("window management finds a restored registered window without an agent reco
 
 test("a copied or unknown window page never grants manual close authority", async () => {
   const s = safari();
-  const foreign = { id: next++, url: "http://127.0.0.1:37334/space?id=foreign&name=receipt&size=1100x800", windowId: 1, active: false };
+  const foreign = { id: next++, url: `${DAEMON}/space?id=foreign&name=receipt&size=1100x800`, windowId: 1, active: false };
   s.tabs.set(foreign.id, foreign);
   expect(await managedWindows()).toEqual([]);
   await expect(closeManagedWindow("foreign")).rejects.toThrow("no longer tracked");
@@ -394,7 +398,7 @@ test("an older task window still recovers its tabs beside a new helper window", 
   const window = next++;
   const marker = next++;
   const space: Spaces.Space = { key: JSON.stringify([a.pid, main, ""]), id: "mixed-legacy", window, name: "mixed-legacy", size: { width: 1100, height: 800 }, owner: a.pid, task: main };
-  s.tabs.set(marker, { id: marker, url: "http://127.0.0.1:37334/space?id=mixed-legacy&name=mixed-legacy&size=1100x800", windowId: window, active: false });
+  s.tabs.set(marker, { id: marker, url: `${DAEMON}/space?id=mixed-legacy&name=mixed-legacy&size=1100x800`, windowId: window, active: false });
   const path = join(dir, "mixed-legacy.json");
   writeFileSync(path, JSON.stringify({ version: 2, spaces: [space] }));
   loadSpaces(path, () => true);
@@ -1136,9 +1140,9 @@ test("an agent's opens of the daemon's own pages share one window of its own, ne
   const windows = () => [...s.tabs.values()].filter((t) => t.url.includes("/space?")).length;
   try {
     const before = windows();
-    const agents = await runAs(a.pid, () => callTool("open", { url: "http://127.0.0.1:37334/agents", background: true })) as { id: number };
+    const agents = await runAs(a.pid, () => callTool("open", { url: `${DAEMON}/agents`, background: true })) as { id: number };
     const work = await runAs(a.pid, () => openTab("https://work.example/", true));
-    const memory = await runAs(a.pid, () => callTool("open", { url: "http://127.0.0.1:37334/memory", background: true })) as { id: number };
+    const memory = await runAs(a.pid, () => callTool("open", { url: `${DAEMON}/memory`, background: true })) as { id: number };
     expect({ windows: windows(), agents: s.tabs.get(agents.id)?.windowId, memory: s.tabs.get(memory.id)?.windowId }).toEqual({ windows: before + 1, agents: work.windowId, memory: work.windowId });
     expect(work.windowId).not.toBe(1);
   } finally {

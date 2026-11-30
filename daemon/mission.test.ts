@@ -292,6 +292,14 @@ test("what an agent types appears neither in its record nor in the pages' JSON, 
 
 const listed = async (owner: number) => ((await (await ask("http://127.0.0.1:37334/agents.json")).json()) as Overview).agents.find((a) => a.owner === owner);
 
+// A session from before 11-30 asks for print sheets at each turn end: it
+// gets nothing to look at, and no record of a working agent comes of it.
+test("an old session's look for print sheets finds none and announces no browser task", async () => {
+  const a = agent();
+  expect(await call(a.pid, "space", { op: "sheets" })).toEqual({ windows: [] });
+  expect(await listed(a.pid)).toBeUndefined();
+});
+
 // 10-07: Safari came in front about 30 times in 30 minutes over the
 // terminal he typed in, and no record said for which agent. On 11-30 the
 // owner gave agents Harness Browser, where activating a tab brings nothing
@@ -1157,7 +1165,7 @@ test.each(["guess", "another window", "another origin", "cross-site"] as const)(
 test("a window page without a registration cannot authorize closing a user's window", async () => {
   const id = randomUUID();
   const marker = 1_004_000;
-  s.tabs.set(marker, { id: marker, title: "Copied page", url: `http://127.0.0.1:37334/space?id=${id}&name=copied&size=1100x800`, windowId: USER_WINDOW, active: false });
+  s.tabs.set(marker, { id: marker, title: "Copied page", url: `http://127.0.0.1:${front.httpPort()}/space?id=${id}&name=copied&size=1100x800`, windowId: USER_WINDOW, active: false });
   try {
     const before = [...s.tabs.values()];
     const response = await closeRegisteredWindow({ id, closeSecret: "a-guess" });
