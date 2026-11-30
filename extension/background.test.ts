@@ -403,6 +403,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     },
     windows: {
       onFocusChanged: hook(),
+      onCreated: hook(),
       onRemoved: hook(),
       WINDOW_ID_NONE: -1,
       // A window the harness opens on a page, told of as tabs.create's is,
@@ -589,6 +590,11 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       browser.tabs.onCreated.fire({ id: tab.id, windowId: window, url, ...(opener ? { openerTabId: opener.id } : {}) });
       if (!blank) copyIn(tab, tab.doc);
       return tab;
+    },
+    popupWindow(url: string): Tab {
+      const window = nextWindow++;
+      browser.windows.onCreated.fire({ id: window });
+      return this.create(undefined, false, window, url);
     },
     // The page in tab says a tab it opens is coming (content.js).
     announce(tab: Tab, url?: string) {
@@ -1362,6 +1368,71 @@ test.each([true, false])("a known popup waits for its first address without clai
   ]);
 });
 
+test("a redirected popup in a newly opened one-tab window belongs to the acting agent", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
+  await b.own(opener);
+  opener.doc.does = (op) => {
+    if (op !== "click") return {};
+    b.announce(opener, "https://example.com/start");
+    b.popupWindow("https://example.net/redirected");
+    return { ok: true, expect: "tab" };
+  };
+  const click = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect((await click).value).toMatchObject({ newTab: { url: "https://example.net/redirected" } });
+});
+
+test("a redirected target-blank link can be paired in the opener's owned window", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
+  await b.own(opener);
+  opener.doc.does = (op) => {
+    if (op !== "click") return {};
+    b.announce(opener, "https://example.com/start");
+    b.create(undefined, false, window, "https://example.net/redirected");
+    return { ok: true, expect: "tab" };
+  };
+  const click = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect((await click).value).toMatchObject({ newTab: { url: "https://example.net/redirected" } });
+});
+
+test("an exact address can pair a popup in a different existing window", async () => {
+  const b = await start();
+  const opener = b.open("https://example.com/");
+  await b.own(opener);
+  b.open("https://example.net/", true, 2);
+  b.announce(opener, "https://example.com/popup");
+  const popup = b.create(undefined, false, 2, "https://example.com/popup");
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([
+    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" },
+  ]);
+});
+
+test("a redirect is not inferred if another tab in the agent window is unowned", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
+  const unrelated = b.open("https://example.net/already-there", true, window);
+  await b.own(opener);
+  opener.doc.does = (op) => {
+    if (op !== "click") return {};
+    b.announce(opener, "https://example.com/start");
+    b.create(undefined, false, window, "https://example.net/other");
+    return { ok: true, expect: "tab" };
+  };
+  const click = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect((await click).value).toEqual({ ok: true, next: expect.stringContaining("real_input") });
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  const { value } = await b.request("tabs.list", []);
+  expect(value).toContainEqual(expect.objectContaining({ id: unrelated.id, windowId: window }));
+});
+
 // On 10-23 a click on a link that opens a window answered ok after 3 s
 // with nothing opened; real_input on the same ref opened it.
 test("a click whose page asks for a tab that never comes says to click it with real_input", async () => {
@@ -1383,13 +1454,14 @@ test("a click the page refused before any event reaches the daemon with its fail
 
 test("a popup an owned page opens on its own goes to the agent, and one the user's page opens stays his", async () => {
   const b = await start();
-  const owned = b.open("https://example.com/");
+  const window = await b.agentWindow();
+  const owned = b.open("https://example.com/", true, window);
   const his = b.open("https://example.org/");
   await b.own(owned);
   b.announce(owned);
-  const first = b.create();
+  const first = b.create(undefined, false, window);
   await b.clock.advance(2000);
-  const second = b.create();
+  const second = b.create(undefined, false, window);
   b.announce(owned);
   await b.clock.advance(2000);
   b.announce(his);
@@ -1473,10 +1545,11 @@ test("a link whose tab shows its address only after the popup window still goes 
 // each request to it waited 15 s for a page before failing (01a0f14c).
 test("a blank tab a click opens answers a request at once once the click has taken it", async () => {
   const b = await start();
-  const opener = b.open("https://example.com/");
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
   await b.own(opener);
   const made: Tab[] = [];
-  opener.doc.does = (op) => (op === "click" ? (b.announce(opener), made.push(b.create(undefined, true)), { ok: true, expect: "tab" }) : {});
+  opener.doc.does = (op) => (op === "click" ? (b.announce(opener), made.push(b.create(undefined, true, window)), { ok: true, expect: "tab" }) : {});
   const click = b.ask(opener, "click", ["1"]);
   await b.clock.advance(30_000);
   const [blank] = made;
@@ -1492,10 +1565,11 @@ test("a blank tab a click opens answers a request at once once the click has tak
 
 test("a blank tab an owned page opens on its own answers a request at once once taken", async () => {
   const b = await start();
-  const opener = b.open("https://example.com/");
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
   await b.own(opener);
   b.announce(opener);
-  const blank = b.create(undefined, true);
+  const blank = b.create(undefined, true, window);
   await b.clock.advance(10_000);
   let answer: Answer | undefined;
   b.ask(blank, "tabInfo").then((a) => { answer = a; });
@@ -1517,13 +1591,13 @@ const harnessMakes: [string, string, (window: number) => unknown[], number][] = 
 test.each(harnessMakes)("a tab the harness makes for %s is no page's popup, and the page's own tab still is", async (_what, op, args, ms) => {
   const b = await start();
   const window = await b.agentWindow();
-  const opener = b.open("https://example.com/");
+  const opener = b.open("https://example.com/", true, window);
   await b.own(opener);
   b.slowMakes(ms);
   b.announce(opener);
   const made = b.request(op, args(window));
   await b.clock.advance(0);
-  const popup = b.create();
+  const popup = b.create(undefined, false, window);
   await b.clock.advance(10_000);
   expect((await made).error).toBeUndefined();
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([{ op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" }]);
@@ -1580,12 +1654,14 @@ test("each tab the harness makes is journaled with the window asked for, the one
 // which may be another agent's.
 test("a page's tab goes to that page when another page, in its own window, says a tab is coming in the same second", async () => {
   const b = await start();
-  const mine = b.open("https://example.com/");
-  const theirs = b.open("https://example.org/", true, 2);
+  const first = await b.agentWindow();
+  const second = await b.agentWindow();
+  const mine = b.open("https://example.com/", true, first);
+  const theirs = b.open("https://example.org/", true, second);
   await b.own(mine);
   await b.own(theirs);
   const made: Tab[] = [];
-  mine.doc.does = (op) => (op === "click" ? (b.announce(mine), b.announce(theirs), made.push(b.create(), b.create(undefined, false, 2)), { ok: true, expect: "tab" }) : {});
+  mine.doc.does = (op) => (op === "click" ? (b.announce(mine), b.announce(theirs), made.push(b.create(undefined, false, first), b.create(undefined, false, second)), { ok: true, expect: "tab" }) : {});
   const click = b.ask(mine, "click", ["1"]);
   await b.clock.advance(10_000);
   const [own, other] = made;
@@ -1632,11 +1708,13 @@ test("reading the user's tab does not make its later visits the agent's", async 
 
 test("a popup that finished loading before the harness claimed it is recorded once, and later loads are recorded too", async () => {
   const b = await start();
-  const opener = b.open("https://example.com/");
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.com/", true, window);
   await b.own(opener);
   await b.clock.advance(60_000);
+  b.told.length = 0;
   b.announce(opener);
-  const popup = b.create();
+  const popup = b.create(undefined, false, window);
   b.navigate(popup, new Doc("https://example.com/signed-in"));
   await b.clock.advance(0);
   b.update(popup, { url: popup.doc.url, status: "complete" });
