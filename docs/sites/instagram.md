@@ -8,7 +8,7 @@ Public profiles and posts read in the browser as the signed-in user sees them. N
 
 ## Profiles
 - A profile is `www.instagram.com/<user>/`. Wait on the selector `a[href*="/p/"]` (a post's link): a text wait on the user name returned before the grid drew, with no posts on the page.
-- The grid starts with 12 posts; `scroll {to: "bottom"}` adds about 12 each time and drops the first rows from the page, so read the posts after every scroll and keep each link once. Posts are `/p/` and `/reel/` links, some of them on other accounts (collaborations).
+- The grid starts with about 12 posts and drops earlier rows as it draws more. Use `extract {tab, scroll: true}` to gather the list. Post and reel links use `/p/` and `/reel/`; some point to other accounts' collaborations.
 - A grid image's `alt` is the post's whole caption.
 
 ## Posts
@@ -18,6 +18,5 @@ Public profiles and posts read in the browser as the signed-in user sees them. N
 - No post read on 10-23 (7 from nasa, natgeo, natgeotravel) had a location link (`/explore/locations/`).
 
 ## Readers
-Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
-- `profile`: `user`, the profile's description line, and `posts` (url, caption, image) on the page now; run it after each scroll.
+- `profile`: `user`, the profile's description line, and `posts` (url, caption, image) for the cards currently drawn.
 - `post`: url, user, counts, date, caption, the loaded images, `video`, and `more` (more carousel slides behind Next).

@@ -10,7 +10,7 @@ The web app lives at `app.notion.com`. Signed out, the global throws "not signed
 - Google sign-in opens a popup with Google's account chooser; the popup closes itself after the user consents, and the tab signs in. In `browser repl`, catch it with `page.waitForEvent("popup")`.
 - Pick the right Google account. The user's Notion workspace (SacHacks) belongs to his ucdavis.edu Google account. Picking his 99point.co account created a new, empty Notion account ("How do you want to use Notion?" at `app.notion.com/onboarding`, and `notion.listAccounts()` showed no spaces).
 - Notion's email does not point to the right account: its mail sat in his gmail.com inbox. Ask him, or check his notes (`mem-find "notion account"`), before choosing.
-- To switch accounts, load `https://www.notion.so/logout` in your tab, then sign in again and choose the other account.
+- Use `notion.getClient` with the intended account if it is already signed in. If it is not present, ask the user to switch accounts. Do not sign them out.
 
 ## In browser repl
 The `notion` global reads Notion through the browser's session, from one background tab of its own. Nothing in it writes.

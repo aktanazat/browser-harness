@@ -4,7 +4,7 @@ hosts: reportaproblem.apple.com, account.apple.com, idmsa.apple.com
 ---
 # Apple
 
-Apple's account pages block page scripts, so `repl` evaluate fails with "security policy blocks eval". Read them with snapshot, extract, or data.
+Apple's account pages can block `repl` evaluation. Read them with `snapshot` or `extract`.
 
 ## Sign-in
 - account.apple.com/sign-in shows no form to fill; do not wait for "Email or Phone" there.
