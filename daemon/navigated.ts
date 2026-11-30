@@ -14,11 +14,11 @@ export function navigatedOf(res: unknown): Navigated | undefined {
 
 // An action that opened a tab answers with that tab, { newTab: { id, url,
 // title } } (act in background.js).
-export function newTabOf(res: unknown): { id: number } | undefined {
+export function newTabOf(res: unknown): { id: number; url: string } | undefined {
   if (!res || typeof res !== "object" || !("newTab" in res)) return undefined;
   const t = res.newTab;
   if (!t || typeof t !== "object" || !("id" in t) || typeof t.id !== "number") return undefined;
-  return { id: t.id };
+  return { id: t.id, url: "url" in t && typeof t.url === "string" ? t.url : "" };
 }
 
 // What a fill reports: the fields the page says it filled, or, when a form

@@ -5976,7 +5976,7 @@
       } catch (e) {
         // bad code is the caller's to fix; any other refusal is the page's policy
         if (e instanceof SyntaxError) throw e;
-        return { error: EVAL_BLOCKED };
+        return { error: EVAL_BLOCKED, failure: { code: "eval_compile_refused", effect: "none" } };
       }
       const LOAD_FAILED = /^(?:TypeError: )?Load failed$/;
       const unanswered = new WeakMap(); // error -> its request's address
