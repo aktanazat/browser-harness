@@ -15,7 +15,7 @@ const ARTICLE = `<html><head><title>WAL &amp; you</title><script>track()</script
 <nav>Home About</nav><header>Site name</header>
 <main><article><header><h1>Write-ahead logging</h1></header><p>${"WAL lets readers and a writer work at once. ".repeat(20)}</p>
 <ul><li>fast</li><li>safe</li></ul><img hidden src="x.png"><p hidden>hidden note<p>It&rsquo;s fine &mdash; really&hellip; &#99999999;</p>
-<a href="/a">one</a><a href="/b">two</a></article></main>
+<a href="/a">one</a><a href="/b">two</a><div class="related-links">More reading</div></article></main>
 <footer>copyright</footer></body></html>`;
 
 beforeAll(() => {
@@ -48,7 +48,9 @@ test("a page's text keeps its title, article heading, paragraphs and list items 
   expect(text).toContain("\n- fast\n- safe");
   expect(text).toContain("It’s fine — really… &#99999999;");
   expect(text).toContain("one two");
-  expect(text).not.toMatch(/track\(\)|Home About|Site name|copyright|Close icon/);
+  expect(text).not.toMatch(/track\(\)|Home About|Site name|copyright|Close icon|More reading/);
+  const wrapped = await htmlText(`<body><div class="page-layout__banner"><p>${"The whole page sits in a wrapper with a furniture class. ".repeat(12)}</p></div></body>`);
+  expect(wrapped.text).toStartWith("The whole page sits in a wrapper");
 });
 
 test("the local key is made once, private, and every route refuses a request without it", async () => {

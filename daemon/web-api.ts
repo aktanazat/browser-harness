@@ -96,6 +96,13 @@ const tags = (names: string): Record<string, true> => Object.fromEntries(names.s
 const SKIP = tags("script style noscript template svg nav aside form iframe button select canvas dialog");
 // a page's chrome, kept when it sits inside its main region or article
 const CHROME = tags("header footer");
+// the same parts marked by role on a div or ul
+const SKIP_ROLES = tags("navigation search complementary menubar menu dialog alertdialog tablist toolbar");
+const CHROME_ROLES = tags("banner contentinfo");
+// Class and id words Mozilla's Readability takes for a page's furniture,
+// unless they also name its content.
+const UNLIKELY = /-ad-|banner|breadcrumb|combx|comment|community|cover-wrap|disqus|dropdown|extra|gdpr|legends|menu|related|remark|replies|rss|shoutbox|sidebar|skyscraper|social|sponsor|supplemental|ad-break|agegate|pagination|pager|popup|yom-remote/i;
+const LIKELY = /and|article|body|column|content|main|shadow/i;
 const BLOCK = tags("p div section article main br tr pre blockquote figcaption dd dt table ul ol");
 // Tags whose end tag a page may leave out: a hidden one of these is not
 // skipped, as nothing tells where it ends.
@@ -117,36 +124,48 @@ function decode(s: string): string {
 // The readable text of an HTML document: its title, then the main or
 // article region when it holds enough of the words, else the body, with
 // headings as markdown and list items as bullets; scripts, navigation, and
-// chrome out.
+// chrome out. Parts whose class names furniture (UNLIKELY) are left out
+// unless leaving them out takes most of the page, as when such a class
+// sits on a wrapper.
 export async function htmlText(html: string): Promise<{ title: string; text: string }> {
   let title = "";
   let titles = 0;
   let inTitle = false;
   let skip = 0;
+  let soft = 0;
   let main = 0;
-  const all: string[] = [];
-  const mainParts: string[] = [];
+  const parts = { all: [] as string[], main: [] as string[], cleanAll: [] as string[], cleanMain: [] as string[] };
   const push = (s: string) => {
-    all.push(s);
-    if (main > 0) mainParts.push(s);
+    parts.all.push(s);
+    if (main > 0) parts.main.push(s);
+    if (soft > 0) return;
+    parts.cleanAll.push(s);
+    if (main > 0) parts.cleanMain.push(s);
+  };
+  const until = (e: HTMLRewriterTypes.Element, end: () => void): boolean => {
+    if (e.selfClosing || e.removed) return false;
+    try {
+      e.onEndTag(end);
+      return true;
+    } catch {
+      // a void element (img, input) has no end tag and nothing inside
+      return false;
+    }
   };
   const rewriter = new HTMLRewriter()
     .on("head > title", { element(e) { if (titles++ === 0) { inTitle = true; e.onEndTag(() => { inTitle = false; }); } }, text(t) { if (inTitle) title += t.text; } })
     .on("*", {
       element(e) {
         const tag = e.tagName.toLowerCase();
-        const hidden = !OPEN_ENDED[tag] && (e.getAttribute("aria-hidden") === "true" || e.hasAttribute("hidden"));
-        if (SKIP[tag] || (CHROME[tag] && main === 0) || hidden) {
-          if (e.selfClosing || e.removed) return;
-          try {
-            e.onEndTag(() => { skip--; });
-            skip++;
-          } catch {
-            // a void element (img, input) has no end tag and nothing inside
-          }
+        const role = e.getAttribute("role") ?? "";
+        const hidden = !OPEN_ENDED[tag] && (e.getAttribute("aria-hidden") === "true" || e.hasAttribute("hidden") || SKIP_ROLES[role] === true);
+        if (SKIP[tag] || ((CHROME[tag] || CHROME_ROLES[role]) && main === 0) || hidden) {
+          if (until(e, () => { skip--; })) skip++;
           return;
         }
-        if (tag === "main" || tag === "article" || e.getAttribute("role") === "main") {
+        const marks = `${e.getAttribute("class") ?? ""} ${e.getAttribute("id") ?? ""}`;
+        if (!OPEN_ENDED[tag] && tag !== "a" && tag !== "body" && UNLIKELY.test(marks) && !LIKELY.test(marks) && until(e, () => { soft--; })) soft++;
+        if (tag === "main" || tag === "article" || role === "main") {
           main++;
           e.onEndTag(() => { main--; });
         }
@@ -155,19 +174,18 @@ export async function htmlText(html: string): Promise<{ title: string; text: str
         else if (tag === "li") push("\n- ");
         else if (BLOCK[tag]) push("\n");
         else if (tag === "a" || tag === "td" || tag === "th") push(" ");
-        if (/^h[1-6]$/.test(tag) || tag === "p") {
-          try { e.onEndTag(() => { if (skip === 0) push("\n"); }); } catch { /* left open */ }
-        }
+        if (/^h[1-6]$/.test(tag) || tag === "p") until(e, () => { if (skip === 0) push("\n"); });
       },
       text(t) {
         if (skip === 0 && !inTitle && t.text) push(t.text);
       },
     });
   await rewriter.transform(new Response(html)).text();
-  const tidy = (parts: string[]) => decode(parts.join("")).replace(/[ \t\r\f\v]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  const body = tidy(all);
-  const region = tidy(mainParts);
-  return { title: decode(title.trim()).replace(/\s+/g, " "), text: region.length >= body.length * 0.4 && region.length >= THIN ? region : body };
+  const tidy = (p: string[]) => decode(p.join("")).replace(/[ \t\r\f\v]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const pick = (body: string, region: string) => (region.length >= body.length * 0.4 && region.length >= THIN ? region : body);
+  const full = pick(tidy(parts.all), tidy(parts.main));
+  const clean = pick(tidy(parts.cleanAll), tidy(parts.cleanMain));
+  return { title: decode(title.trim()).replace(/\s+/g, " "), text: clean.length >= THIN && clean.length >= full.length * 0.3 ? clean : full };
 }
 
 function cut(text: string, max: number): { text: string; truncated?: true } {
