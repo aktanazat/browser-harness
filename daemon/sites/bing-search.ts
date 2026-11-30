@@ -40,18 +40,19 @@ type Collected = { url: string; captcha: boolean; results: { title: string; url:
 // after 4 s, results ready at 0.55 s), so its read does not wait for one.
 export function collector(reloads: boolean): string {
   return `(async () => {
+  const challenge = "#b_captcha, .b_captcha";
   const until = Date.now() + 6000;
   let last = -1, since = Date.now();
   while (Date.now() < until) {
     await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
     ${reloads ? `if (!/[?&]rdr=1(&|$)/.test(location.search) && performance.now() < 3000) continue;` : ""}
-    if (document.querySelector("#b_results > li.b_pag, #b_results > li.b_no")) break;
+    if (document.querySelector(challenge + ", #b_results > li.b_pag, #b_results > li.b_no")) break;
     const n = document.querySelectorAll("#b_results > li.b_algo").length;
     if (n !== last) { last = n; since = Date.now(); }
     else if (n > 0 && Date.now() - since > 1500) break;
   }
-  const text = document.body ? document.body.innerText : "";
-  const out = { url: location.href, captcha: !!document.querySelector("#b_captcha, .b_captcha") || /One last step|solve the challenge below|verify you are a human/i.test(text), results: [] };
+  const out = { url: location.href, captcha: !!document.querySelector(challenge), results: [] };
+  if (out.captcha) return out;
   const seen = new Set();
   for (const li of document.querySelectorAll("#b_results > li.b_algo")) {
     const a = li.querySelector("h2 a[href]");
