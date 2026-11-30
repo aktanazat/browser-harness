@@ -54,16 +54,28 @@ async function later(run: () => Promise<void>) {
   }
 }
 
+// Bing answers first: its links carry the page's address, where Google's
+// are sealed. A site: search asks Google first, as Bing answers those with
+// unrelated pages.
+test("a search asks Bing first and a site: search asks Google first", () => later(async () => {
+  const { loaded, google, kit } = safari();
+  google.blocked = false;
+  expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "bing", results: [{ url: "https://example.com/keel" }], notes: [] });
+  expect(await webSearch(kit).search("Keel Infrastructure site:example.com")).toMatchObject({ engine: "google", results: TEN, notes: [] });
+  expect(loaded).toEqual(["www.bing.com", "www.google.com"]);
+}));
+
 // The owner's order of 11-08: no solving Google's check; make it rare and
 // fall back. A search that meets it is answered by Bing, and while Google
 // rests no search asks it again.
 test("Google's human check sends the search to Bing and says so; later searches skip Google while it rests", () => later(async () => {
-  const { loaded, kit } = safari();
+  const { loaded, wait, kit } = safari();
+  wait["www.bing.com"] = 10_000;
   const search = webSearch(kit);
   expect(await search.search("Bitfarms renamed Keel Infrastructure")).toMatchObject({
     engine: "bing",
     results: [{ url: "https://example.com/keel" }],
-    notes: [expect.stringMatching(/^Google asked for its human check, so Bing answered; searches use Bing until /)],
+    notes: [expect.stringMatching(/^Google asked for its human check; searches skip Google until /)],
   });
   expect(await search.search("Keel Infrastructure ticker")).toMatchObject({
     engine: "bing",
@@ -83,29 +95,30 @@ test("a Google search from the REPL that meets the human check rests every Googl
   expect(loaded).toEqual(["www.google.com"]);
 }));
 
-// Google's rest ends, and the next search asks it again.
+// Google's rest ends, and the next search Bing cannot start soon asks it
+// again.
 test("after the rest, searches ask Google again", () => later(async () => {
-  const { loaded, google, kit } = safari();
+  const { loaded, google, wait, kit } = safari();
+  wait["www.bing.com"] = 10_000;
   await webSearch(kit).search("Bitfarms renamed Keel Infrastructure");
   google.blocked = false;
   setSystemTime(new Date(Date.now() + 11 * 60_000));
-  expect(await webSearch(kit).search("Keel Infrastructure ticker")).toMatchObject({ engine: "google", notes: [] });
+  expect(await webSearch(kit).search("Keel Infrastructure ticker")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
   expect(loaded).toEqual(["www.google.com", "www.bing.com", "www.google.com"]);
 }));
 
 test("a repeat search gets the whole page the first one fetched, whatever its limit", () => later(async () => {
   const { google, kit } = safari();
   google.blocked = false;
-  expect((await webSearch(kit).search("Keel Infrastructure", { limit: 3 })).results).toHaveLength(3);
-  expect(await webSearch(kit).search("Keel Infrastructure", { limit: 10 })).toMatchObject({ engine: "stored", results: TEN });
+  expect((await webSearch(kit).search("Keel site:example.com", { limit: 3 })).results).toHaveLength(3);
+  expect(await webSearch(kit).search("Keel site:example.com", { limit: 10 })).toMatchObject({ engine: "stored", results: TEN });
 }));
 
 test("a failing page store leaves the search to the engines", () => later(async () => {
-  const { google, kit } = safari(() => {
+  const { kit } = safari(() => {
     throw new Error("database disk image is malformed");
   });
-  google.blocked = false;
-  expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "google", results: TEN, read: [] });
+  expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "bing", results: [{ url: "https://example.com/keel" }], read: [] });
 }));
 
 // On 11-18 32 agents' searches waited in line up to 7.7 minutes.
@@ -121,7 +134,7 @@ test("a search neither engine can start within 45 s fails at once, saying when t
 test("a search takes whichever engine starts it first", () => later(async () => {
   const { google, wait, kit } = safari();
   google.blocked = false;
-  wait["www.google.com"] = 30_000;
-  wait["www.bing.com"] = 10_000;
-  expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "bing", notes: ["Google was busy with other searches, so Bing answered."] });
+  wait["www.google.com"] = 10_000;
+  wait["www.bing.com"] = 30_000;
+  expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
 }));

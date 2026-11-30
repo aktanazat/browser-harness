@@ -18,7 +18,9 @@ const PAGE_SIZE = 10;
 // load in (search-tabs.ts), where the owner or an agent passes it.
 export const GOOGLE_REST_MS = 10 * 60_000;
 
-export type SearchResult = { title: string; url: string; snippet: string };
+// site: the result's host, as Google prints it above the title, for a
+// result whose url is a sealed Google link (COLLECT).
+export type SearchResult = { title: string; url: string; snippet: string; site?: string };
 export type SearchPage = { query: string; start: number; results: SearchResult[]; nextStart?: number };
 
 // Google's "unusual traffic" page, solvable in the tab it shows in.
@@ -43,10 +45,22 @@ type Collected = { url: string; captcha: boolean; results: SearchResult[]; next:
 // data-rpos; the title is the h3 inside a link; the snippet is the block's
 // text after the title and source lines, minus Google's own "Read more"
 // and "Missing: …" notes. Class names churn, so none are used.
+//
+// Harness Browser's Google links go through /url?q=<address> or
+// /goto?url=<sealed>. /url's address is read off it here; /goto's is
+// known only once a browser follows it, and asking Google for many at once
+// makes it answer "Verifying your request" for 35-46 s to every later
+// one, in the browser too (11-30), so a /goto link stays as it is, with
+// the host Google prints above its title as its site.
 export const COLLECT = `(() => {
   const captcha = /^\\/sorry(?:\\/|$)/.test(location.pathname) || !!document.querySelector("form#captcha-form, form[action^='/sorry/']");
   const out = { url: location.href, captcha, results: [], next: null };
   if (captcha) return out;
+  const unsealed = (link) => {
+    const plain = link.hostname === "www.google.com" && link.pathname === "/url" ? new URL(link.href).searchParams.get("q") || new URL(link.href).searchParams.get("url") : null;
+    return plain && /^https?:\\/\\//.test(plain) ? plain : link.href;
+  };
+  const hostOf = (cite) => { try { return /^https?:\\/\\//.test(cite) ? new URL(cite).hostname.replace(/^www\\./, "") : ""; } catch { return ""; } };
   const seen = new Set();
   for (const block of document.querySelectorAll("#rso div[data-rpos], #search div[data-rpos]")) {
     if (block.parentElement.closest("div[data-rpos]")) continue;
@@ -58,36 +72,13 @@ export const COLLECT = `(() => {
     const title = h3.innerText.trim();
     const after = lines.indexOf(title);
     const snippet = lines.slice(after + 1).filter((l) => !/^https?:\\/\\//.test(l) && !l.startsWith(link.hostname) && l.length > 24 && !/^\\d+ days? ago$/.test(l) && !/^Missing: /.test(l)).map((l) => l.replace(/\\s*Read more$/, "")).join(" ").slice(0, 600);
-    out.results.push({ title, url: link.href, snippet });
+    const site = [...block.querySelectorAll("cite")].map((c) => hostOf(c.innerText.split(" ")[0])).find(Boolean) ?? "";
+    out.results.push({ title, url: unsealed(link), snippet, ...(site ? { site } : {}) });
   }
   const next = document.querySelector("a#pnnext");
   out.next = next ? next.href : null;
   return out;
 })()`;
-
-// Harness Browser's Google links each go through /goto?url=<sealed> (or
-// /url?…), which hides the page's address from the agent and costs it a
-// hop through Google. /url carries the address in q or url; /goto answers
-// one plain request with a redirect to it (130 ms on 11-30), so all of a
-// page's links resolve at once. A link that does not resolve in
-// RESOLVE_MS stays as Google gave it.
-const RESOLVE_MS = 1500;
-const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15";
-
-async function destination(href: string): Promise<string> {
-  const u = URL.parse(href);
-  if (!u || u.hostname !== "www.google.com" || !["/goto", "/url"].includes(u.pathname)) return href;
-  const plain = u.searchParams.get("q") ?? u.searchParams.get("url");
-  if (plain && /^https?:\/\//.test(plain)) return plain;
-  try {
-    const res = await fetch(href, { redirect: "manual", headers: { "user-agent": UA }, signal: AbortSignal.timeout(RESOLVE_MS) });
-    const to = res.status >= 300 && res.status < 400 ? URL.parse(res.headers.get("location") ?? "") : null;
-    // Google's own pages (its check, consent) are not the result's address.
-    return to && /^https?:$/.test(to.protocol) && !/(?:^|\.)google\.[a-z.]+$/.test(to.hostname) ? to.href : href;
-  } catch {
-    return href;
-  }
-}
 
 export function googleSearch(kit: SiteKit) {
   return {
@@ -112,7 +103,7 @@ export function googleSearch(kit: SiteKit) {
         throw new HumanCheck(got.url);
       }
       const nextStart = got.next ? Number(new URL(got.next).searchParams.get("start")) : NaN;
-      const results = await Promise.all(got.results.slice(0, limit).map(async (r) => ({ ...r, url: await destination(r.url) })));
+      const results = got.results.slice(0, limit);
       return { query: q, start, results, ...(Number.isFinite(nextStart) ? { nextStart } : {}) };
     },
   };
