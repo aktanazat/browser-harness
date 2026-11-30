@@ -539,12 +539,10 @@
 
   // A ref names an element only while refMap still maps it there: pruneRefs
   // and heal move refs, and a stale one gets the next number.
-  const RECORD = Symbol.for("safari-harness.record-context");
-
   function ensureRef(el) {
     const fp = fingerprintOf(el);
     let ref = refOf.get(el);
-    if (ref === undefined || refMap.get(ref) !== el || fingerprints.get(ref)?.[RECORD] !== fp[RECORD]) {
+    if (ref === undefined || refMap.get(ref) !== el || fingerprints.get(ref)?.record !== fp.record) {
       refSeq += 1;
       ref = String(refSeq);
       refOf.set(el, ref);
@@ -704,7 +702,7 @@
     return withCensus(() => {
       const { role, name, tag, near, path } = candidateOf(el);
       const at = placesOf(tag).get(el);
-      return { role, name, tag, near, path, index: at ? at.index : 0, count: at ? at.counts.get(at.key) : 1, [RECORD]: recordOf(el) };
+      return { role, name, tag, near, path, index: at ? at.index : 0, count: at ? at.counts.get(at.key) : 1, record: recordOf(el) };
     });
   }
 
@@ -757,8 +755,7 @@
   }
 
   function sameRecord(el, fp) {
-    const record = recordOf(el);
-    return record === fp?.[RECORD];
+    return recordOf(el) === fp?.record;
   }
 
   // A page can draw another control into the element a ref names, and the
@@ -1798,7 +1795,7 @@
   function clickShown(ref, opts) {
     const prior = opts?.expectedTarget ? refMap.get(opts.expectedTarget) : null;
     const el = resolve(ref, true);
-    const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { [RECORD]: recordOf(el) }));
+    const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { record: recordOf(el) }));
     const once = () => expectedClick(el, opts, prior) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
     const retry = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : once();
     lastCover = null;
