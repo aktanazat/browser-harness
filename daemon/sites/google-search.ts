@@ -18,9 +18,23 @@ const PAGE_SIZE = 10;
 // load in (search-tabs.ts), where the owner or an agent passes it.
 export const GOOGLE_REST_MS = 10 * 60_000;
 
-// site: the result's host, as Google prints it above the title, for a
-// result whose url is a sealed Google link (COLLECT).
-export type SearchResult = { title: string; url: string; snippet: string; site?: string };
+// site: the result's host (for a Google result whose url is a sealed
+// Google link, the host Google prints above its title). News, image and
+// video results (bing-search.ts) add what their cards show: the image or
+// thumbnail, the age as printed, the channel, views, duration, pixel size.
+export type SearchResult = {
+  title: string;
+  url: string;
+  snippet: string;
+  site?: string;
+  image?: string;
+  thumb?: string;
+  age?: string;
+  by?: string;
+  views?: string;
+  duration?: string;
+  size?: string;
+};
 export type SearchPage = { query: string; start: number; results: SearchResult[]; nextStart?: number };
 
 // Google's "unusual traffic" page, solvable in the tab it shows in.

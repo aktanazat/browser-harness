@@ -14,6 +14,7 @@ import { failureOf, HarnessError } from "./failures.ts";
 import { addressedNote, fence, shieldExtract } from "./injection.ts";
 import { callTool } from "./tools.ts";
 import type { SearchResult } from "./sites/google-search.ts";
+import type { SearchType } from "./sites/web-search.ts";
 
 const KEY_FILE = join(homedir(), ".local/share/browser-harness/search-api-key");
 const READ_MAX = 20_000;
@@ -61,15 +62,25 @@ function keyMatches(given: string | undefined, key: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export type Hit = { title: string; url: string; site: string; snippet: string };
+export type Hit = SearchResult & { site: string };
 export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number };
 export type Read = { url: string; title: string; text: string; via: "plain" | "browser"; ms: number; truncated?: true; addressedToAI?: number };
 export type ReadHit = Hit & { text?: string; error?: string; addressedToAI?: number };
 
 const siteOf = (url: string) => URL.parse(url)?.hostname.replace(/^www\./, "") ?? "";
-const hit = (r: SearchResult): Hit => ({ title: r.title, url: r.url, site: r.site ?? siteOf(r.url), snippet: r.snippet });
+const hit = (r: SearchResult): Hit => ({ ...r, site: r.site ?? siteOf(r.url) });
+// "1062×708" as numbers, in Brave's and SerpAPI's field names.
+function size(text: string | undefined): { width: number; height: number } | undefined {
+  const m = /^(\d+)[×x](\d+)$/.exec(text ?? "");
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : undefined;
+}
+const pixels = (text: string | undefined) => size(text) ?? {};
+const pixelsSerp = (text: string | undefined) => {
+  const s = size(text);
+  return s ? { original_width: s.width, original_height: s.height } : {};
+};
 
-type Searcher = { search(q: string, o: { limit?: number }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> };
+type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> };
 let searcherPromise: Promise<Searcher> | undefined;
 
 // The daemon's own search: its tools called in process. Site modules load
@@ -82,11 +93,23 @@ function searcher(): Promise<Searcher> {
   return searcherPromise;
 }
 
-export async function search(query: string, limit = 10): Promise<Searched> {
+const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos" };
+
+// The search type a request names, web when none.
+export function searchType(value: unknown): SearchType {
+  if (value === undefined || value === null || value === "") return "web";
+  const type = typeof value === "string" ? TYPES[value] : undefined;
+  if (!type) throw new HarnessError("invalid_argument", `type must be web, news, images or videos, not ${JSON.stringify(value)}`);
+  return type;
+}
+
+// A web search answers up to 10 results, as one results page holds; a news,
+// image or video page holds about 30.
+export async function search(query: string, limit = 10, type: SearchType = "web"): Promise<Searched> {
   const t = Date.now();
   const q = query.trim();
   if (!q) throw new HarnessError("invalid_argument", "search needs a query");
-  const found = await (await searcher()).search(q, { limit: Math.max(1, Math.min(10, Math.floor(limit))) });
+  const found = await (await searcher()).search(q, { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type });
   return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t };
 }
 
@@ -310,7 +333,9 @@ export function formatResults(engine: string, results: ReadHit[], notes: string[
   const rows = results.map((r, i) => [
     `${i + 1}. ${r.title}`,
     `   ${r.url}${r.site && r.site !== siteOf(r.url) ? ` (${r.site})` : ""}`,
+    ...([r.age, r.by, r.duration, r.views, r.size].some(Boolean) ? [`   ${[r.age, r.by, r.duration, r.views, r.size].filter(Boolean).join(" · ")}`] : []),
     ...(r.snippet ? [`   ${r.snippet}`] : []),
+    ...(r.image ? [`   image: ${r.image}`] : []),
     ...(r.text ? [fence(r.text)] : r.error ? [`   (not read: ${r.error})`] : []),
   ].join("\n"));
   return [`results from ${engine}${places ? `; ${addressedNote(places)}` : ""}`, ...notes, "", rows.join("\n\n")].join("\n");
@@ -351,21 +376,34 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
   try {
     // the harness's own
     if (p === "/v1/search") {
-      const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10));
+      const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10), searchType(q.get("type") ?? body?.type));
       const n = num(q.get("read") ?? body?.read, 0);
       return json(n > 0 ? { ...found, results: await withText(found, n, num(q.get("max") ?? body?.max, READ_MAX)) } : found);
     }
     if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, READ_MAX)));
-    // Brave Search API: GET /res/v1/web/search?q=&count=
+    // Brave Search API: GET /res/v1/{web,news,images,videos}/search?q=&count=
     if (p === "/brave/res/v1/web/search") {
       const found = await search(q.get("q") ?? "", num(q.get("count"), 10));
       return json({ type: "search", query: { original: found.query }, web: { type: "search", results: found.results.map((r) => ({ type: "search_result", title: r.title, url: r.url, description: r.snippet, meta_url: { hostname: r.site } })) } });
     }
+    if (p === "/brave/res/v1/news/search") {
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "news");
+      return json({ type: "news", query: { original: found.query }, results: found.results.map((r) => ({ type: "news_result", title: r.title, url: r.url, description: r.snippet, ...(r.age ? { age: r.age } : {}), meta_url: { hostname: siteOf(r.url) }, ...(r.image ? { thumbnail: { src: r.image } } : {}) })) });
+    }
+    if (p === "/brave/res/v1/images/search") {
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 30), "images");
+      return json({ type: "images", query: { original: found.query }, results: found.results.map((r) => ({ type: "image_result", title: r.title, url: r.url, source: r.site, thumbnail: { src: r.thumb ?? r.image }, properties: { url: r.image, ...pixels(r.size) } })) });
+    }
+    if (p === "/brave/res/v1/videos/search") {
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "videos");
+      return json({ type: "videos", query: { original: found.query }, results: found.results.map((r) => ({ type: "video_result", title: r.title, url: r.url, description: r.snippet, ...(r.age ? { age: r.age } : {}), meta_url: { hostname: siteOf(r.url) }, ...(r.image ? { thumbnail: { src: r.image } } : {}), video: { ...(r.duration ? { duration: r.duration } : {}), ...(r.views ? { views: r.views } : {}), ...(r.by ? { creator: r.by } : {}), publisher: r.site } })) });
+    }
     // Tavily: POST /search {query, max_results, include_raw_content}, POST /extract {urls}
     if (p === "/tavily/search") {
-      const found = await search(String(body?.query ?? ""), num(body?.max_results, 5));
+      const found = await search(String(body?.query ?? ""), num(body?.max_results, 5), body?.topic === "news" ? "news" : "web");
       const rows: ReadHit[] = body?.include_raw_content ? await withText(found, found.results.length, READ_MAX) : found.results;
-      return json({ query: found.query, answer: null, images: [], results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null })), response_time: found.ms / 1000 });
+      const images = body?.include_images ? (await search(found.query, 5, "images")).results.flatMap((r) => (r.image ? [r.image] : [])) : [];
+      return json({ query: found.query, answer: null, images, results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null, ...(r.age ? { published_date: r.age } : {}) })), response_time: found.ms / 1000 });
     }
     if (p === "/tavily/extract") {
       const urls = Array.isArray(body?.urls) ? body.urls.map(String) : typeof body?.urls === "string" ? [body.urls] : [];
@@ -386,10 +424,16 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const done = await Promise.all(urls.map((u) => read(u).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
       return json({ requestId: crypto.randomUUID(), results: done.flatMap(({ status: _, ...r }) => ("text" in r ? [r] : [])), statuses: done.map((d) => d.status) });
     }
-    // SerpAPI: GET /search.json?q=&num=
+    // SerpAPI: GET /search.json?q=&num=, tbm=nws|isch|vid for news, images, videos
     if (p === "/serpapi/search.json" || p === "/serpapi/search") {
-      const found = await search(q.get("q") ?? "", num(q.get("num"), 10));
-      return json({ search_metadata: { status: "Success", total_time_taken: found.ms / 1000 }, search_parameters: { q: found.query, engine: "google" }, organic_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, displayed_link: r.site, snippet: r.snippet, source: r.site })) });
+      const tbm = q.get("tbm");
+      const type: SearchType = tbm === "nws" ? "news" : tbm === "isch" ? "images" : tbm === "vid" ? "videos" : "web";
+      const found = await search(q.get("q") ?? "", num(q.get("num"), type === "web" ? 10 : 20), type);
+      const head = { search_metadata: { status: "Success", total_time_taken: found.ms / 1000 }, search_parameters: { q: found.query, engine: "google", ...(tbm ? { tbm } : {}) } };
+      if (type === "news") return json({ ...head, news_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, source: r.site, snippet: r.snippet, ...(r.age ? { date: r.age } : {}), ...(r.image ? { thumbnail: r.image } : {}) })) });
+      if (type === "images") return json({ ...head, images_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, source: r.site, original: r.image, thumbnail: r.thumb ?? r.image, ...pixelsSerp(r.size) })) });
+      if (type === "videos") return json({ ...head, video_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, displayed_link: r.site, ...(r.duration ? { duration: r.duration } : {}), ...(r.age ? { date: r.age } : {}), ...(r.by ? { channel: r.by } : {}), ...(r.views ? { views: r.views } : {}), ...(r.image ? { thumbnail: r.image } : {}) })) });
+      return json({ ...head, organic_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, displayed_link: r.site, snippet: r.snippet, source: r.site })) });
     }
     // Jina Reader: GET /<url> (r.jina.ai/<url>), or /r/<url>
     if (p.startsWith("/jina/")) {
