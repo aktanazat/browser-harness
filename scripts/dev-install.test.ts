@@ -393,6 +393,14 @@ test("a sibling deployment is refused before it can create or switch a release",
 // SH-5 (11-06): the live release came from a history the checkout did not
 // contain; a refusal now says which files differ, so a merge can be judged.
 test("a sibling with other files is refused with the files that differ", () => {
+  // the live release made a change the sibling lacks
+  git("checkout", "--quiet", "--detach", installed);
+  writeFileSync(join(checkout, "daemon/live-only.ts"), "export const live = \"a change only the live release made\";\n");
+  git("add", "daemon/live-only.ts");
+  git("commit", "--quiet", "-m", "live change");
+  installed = git("rev-parse", "HEAD");
+  select(short(installed));
+  running(join(releases, installed));
   git("checkout", "--quiet", "--detach", base);
   writeFileSync(join(checkout, "daemon/slack-guard.ts"), "export {};\n");
   git("add", "daemon/slack-guard.ts");
@@ -400,7 +408,7 @@ test("a sibling with other files is refused with the files that differ", () => {
   const changed = git("rev-parse", "HEAD");
   release(short(changed));
   expectRefused(changed, "does not contain");
-  expect(invoke(changed).stderr.toString()).toContain(`files that differ from ${short(installed)} to ${short(changed)}:\n daemon/slack-guard.ts | 1 +`);
+  expect(invoke(changed).stderr.toString()).toContain(`files that differ from ${short(installed)} to ${short(changed)}:\n daemon/live-only.ts   | 1 -\n daemon/slack-guard.ts | 1 +`);
   expectRefused("--same-tree", "does not contain");
 });
 
@@ -410,6 +418,37 @@ test("a sibling with the same files is refused with --same-tree as the way, whic
   expect(git("rev-parse", `${sibling}^{tree}`)).toBe(git("rev-parse", `${installed}^{tree}`));
   expectRefused(sibling, "their files are the same: deploy with --same-tree");
   expectAccepted("--same-tree", sibling);
+});
+
+// On 11-30 release 926a735 was deployed before its pull request merged and
+// was then squash-merged: master held every change it made, but not the
+// commit, so no master release could deploy over it.
+test("a release that already holds every change of the live one is refused with --squashed as the way, which deploys it; one missing a change is refused even with --squashed", () => {
+  git("checkout", "--quiet", "--detach", installed);
+  writeFileSync(join(checkout, "daemon/squash-a.ts"), "export const a = 1;\n");
+  git("add", "daemon/squash-a.ts");
+  git("commit", "--quiet", "-m", "deployed before it merged");
+  const unmerged = git("rev-parse", "HEAD");
+  select(short(unmerged));
+  running(join(releases, short(unmerged)));
+  git("checkout", "--quiet", "--detach", installed);
+  writeFileSync(join(checkout, "daemon/squash-a.ts"), "export const a = 1;\n");
+  writeFileSync(join(checkout, "daemon/squash-b.ts"), "export const b = 2;\n");
+  git("add", "daemon/squash-a.ts", "daemon/squash-b.ts");
+  git("commit", "--quiet", "-m", "squash merge and the next change");
+  const holds = git("rev-parse", "HEAD");
+  release(short(holds));
+  expectRefused(holds, "already holds every change it made (a squash merge): deploy with --squashed");
+  git("checkout", "--quiet", "--detach", installed);
+  writeFileSync(join(checkout, "daemon/squash-b.ts"), "export const b = 2;\n");
+  git("add", "daemon/squash-b.ts");
+  git("commit", "--quiet", "-m", "without the deployed change");
+  const lacks = git("rev-parse", "HEAD");
+  release(short(lacks));
+  const refused = invoke("--squashed", lacks);
+  expect({ code: refused.exitCode, said: refused.stderr.toString().includes(`files that differ from ${short(unmerged)} to ${short(lacks)}:`) }).toEqual({ code: 1, said: true });
+  expect(readlinkSync(current)).toBe(`releases/${short(unmerged)}`);
+  expectAccepted("--squashed", holds);
 });
 
 test.each([7, 40])("a missing %i-character current commit is refused rather than treated as a first install", length => {
