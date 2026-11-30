@@ -67,7 +67,7 @@ export type Read = { url: string; title: string; text: string; via: "plain" | "b
 export type ReadHit = Hit & { text?: string; error?: string; addressedToAI?: number };
 
 const siteOf = (url: string) => URL.parse(url)?.hostname.replace(/^www\./, "") ?? "";
-const hit = (r: SearchResult): Hit => ({ title: r.title, url: r.url, site: siteOf(r.url), snippet: r.snippet });
+const hit = (r: SearchResult): Hit => ({ title: r.title, url: r.url, site: r.site ?? siteOf(r.url), snippet: r.snippet });
 
 type Searcher = { search(q: string, o: { limit?: number }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> };
 let searcherPromise: Promise<Searcher> | undefined;
@@ -260,6 +260,10 @@ export async function read(url: string, max = READ_MAX): Promise<Read> {
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
   try {
     const got = await plainFetch(u);
+    // A sealed Google link (sites/google-search.ts) answers its address with
+    // a redirect, or with "Verifying your request" when Google is checking
+    // this Mac; the browser would only meet the same page.
+    if (got.url.hostname === "www.google.com" && got.url.pathname === "/goto") throw new HarnessError("rate_limited", "Google is verifying link requests from this Mac, so this result's sealed Google link cannot be opened for about a minute; read another result, or search again for its title", { detail: { host: "www.google.com", resetAt: Date.now() + 60_000 } });
     const type = got.res.headers.get("content-type") ?? "";
     const plain = got.res.ok ? decodeBytes(got.bytes, type) : undefined;
     if (plain !== undefined && /text\/html|application\/xhtml/.test(type)) {
@@ -273,7 +277,7 @@ export async function read(url: string, max = READ_MAX): Promise<Read> {
       return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown };
     }
   } catch (e) {
-    if (e instanceof HarnessError && e.code === "blocked") throw e;
+    if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
   }
   const mapped = (await callTool("map", { urls: [u.href], maxBytes: max }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string; addressedToAI?: number; truncated?: boolean }; error?: string }[] };
   const page = mapped.pages?.[0];
@@ -305,7 +309,7 @@ export function formatResults(engine: string, results: ReadHit[], notes: string[
   const places = results.reduce((n, r) => n + (r.addressedToAI ?? 0), 0);
   const rows = results.map((r, i) => [
     `${i + 1}. ${r.title}`,
-    `   ${r.url}`,
+    `   ${r.url}${r.site && r.site !== siteOf(r.url) ? ` (${r.site})` : ""}`,
     ...(r.snippet ? [`   ${r.snippet}`] : []),
     ...(r.text ? [fence(r.text)] : r.error ? [`   (not read: ${r.error})`] : []),
   ].join("\n"));

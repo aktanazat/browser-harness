@@ -2613,10 +2613,13 @@ without it.
 
 ## web_search
 
-- `web_search {query, count?, read?}` searches Google through the
-  browser (Bing when Google is busy or checking) and answers titles, real
-  page addresses (Google's redirect links resolved) and snippets. `read: n`
-  also returns the text of the top n results in the same call.
+- `web_search {query, count?, read?}` searches Bing through the browser
+  (Google when Bing is busy; Google first for `site:`, `inurl:`,
+  `intitle:` and `filetype:` searches) and answers titles, page addresses
+  and snippets. Google's links are sealed `google.com/goto` links with the
+  site beside them; `web_fetch` opens one with a single request, unless
+  Google is verifying requests from this Mac. `read: n` also returns the
+  text of the top n results in the same call.
 - MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
   of the `browser` server; deny their own web search to make it the only one.
 

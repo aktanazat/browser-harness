@@ -4209,8 +4209,8 @@ export const TOOLS: Record<string, Tool> = {
   // The search and read any client gets (web-api.ts): MCP clients such as
   // Claude Code call these in place of their own web search and fetch.
   web_search: {
-    desc: "Web search through the owner's browser (Google, Bing when busy): titles, real addresses, snippets. read: n also returns the top n pages' text.",
-    params: { query: { type: "string", description: "search words; Google operators work" }, count: { type: "number", description: "results, 1-10, default 10" }, read: { type: "number", description: "read the top n results too" } },
+    desc: "Web search through the owner's browser (Bing; Google when busy or for site: searches): titles, addresses, snippets. read: n also returns the top n pages' text.",
+    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, count: { type: "number", description: "results, 1-10, default 10" }, read: { type: "number", description: "read the top n results too" } },
     required: ["query"],
     run: async (a) => {
       const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"));

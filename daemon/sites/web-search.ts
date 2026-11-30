@@ -1,10 +1,16 @@
-// An agent's web search: Google through Safari first, Bing when Google's
-// line is long or Google asks for its human check, and the local page
-// store (page-store.ts) for a repeat of a recent query and for pages agents
-// already read. Never solves a bot check itself: once Google shows its
-// "unusual traffic" page, every search on the Mac goes to Bing for
+// An agent's web search: Bing through the browser first, Google when
+// Bing's line is long or it cannot answer, and the local page store
+// (page-store.ts) for a repeat of a recent query and for pages agents
+// already read. A site: search asks Google first, as Bing answers those
+// with unrelated pages. Never solves a bot check itself: once Google shows
+// its "unusual traffic" page, every search on the Mac skips Google for
 // GOOGLE_REST_MS; an agent can solve it in the search tab and so bring
 // Google back sooner, and the owner is asked only when no engine answers.
+//
+// Bing comes first because its links carry the page's address. On 11-30
+// Harness Browser's Google links were sealed /goto links; resolving ten
+// at once made Google answer "Verifying your request" for 35-46 s to every
+// later link, in the browser too.
 //
 // On 11-02..08, 1,874 searches took 12.0 s median and 59.7 s at p90, with
 // 30.4% failing: every search on the Mac waits for one Google turn 3 s
@@ -22,9 +28,11 @@ import type { SiteKit } from "./kit.ts";
 // The first wait asked of each engine's line; past it the other engine is
 // asked, then both again twice as long, so a search takes whichever load
 // starts first. One gap: an agent searching alone, one search after
-// another, stays on Google, and Bing takes the searches that would queue
-// behind it.
+// another, stays on its first engine, and the other takes the searches
+// that would queue behind it.
 const NEAR_MS = SEARCH_GAP_MS;
+// Search operators Google answers and Bing does not.
+const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
 // The longest a search waits for its load to start: some MCP clients end a
 // call at 60 s, and the load and its read take seconds more.
 const MAX_WAIT_MS = 45_000;
@@ -70,40 +78,43 @@ export function webSearch(kit: SiteKit) {
   const google = googleSearch(kit);
   const bing = bingSearch(kit);
 
-  // Google, unless Bing's load starts first, Google shows its human check
-  // or is resting after one, or finds nothing. Results, the engine, and
-  // what to tell the agent; when neither engine starts it within
-  // MAX_WAIT_MS of the ask, a rate_limited error that says when to search
-  // again.
+  // The first engine (Bing; Google for a site: search) unless the other's
+  // load starts first, it cannot answer, or it finds nothing; Google drops
+  // out while it shows or rests after its human check. Results, the
+  // engine, and what to tell the agent; when neither engine starts it
+  // within MAX_WAIT_MS of the ask, a rate_limited error that says when to
+  // search again.
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
     const busy: SearchBusy[] = [];
-    let googleOpen = true;
+    const order = SITE_QUERY.test(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
+    const open = { google: true, bing: true };
+    const name = { google: "Google", bing: "Bing" };
     const deadline = Date.now() + MAX_WAIT_MS;
     for (let step = NEAR_MS; ; step *= 2) {
-      if (googleOpen) {
+      for (const engine of order) {
+        if (!open[engine]) continue;
         try {
-          const { results } = await google.search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-          if (results.length) return { engine: "google", results, notes };
-          notes.push("Google returned no readable results, so Bing answered.");
-          googleOpen = false;
+          const { results } = await (engine === "google" ? google : bing).search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
+          if (results.length) return { engine, results, notes: engine !== order[0] && open[order[0]] ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+          notes.push(`${name[engine]} returned no readable results.`);
+          open[engine] = false;
         } catch (e) {
-          if (e instanceof SearchBusy) busy.push(e);
-          else {
-            const until = limitedUntil(e);
-            if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}, so Bing answered.`);
-            else if (e instanceof HumanCheck) notes.push(`Google asked for its human check, so Bing answered; searches use Bing until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
-            else throw e;
-            googleOpen = false;
+          if (e instanceof SearchBusy) {
+            busy.push(e);
+            continue;
           }
+          const until = limitedUntil(e);
+          if (engine === "bing") notes.push(`Bing could not answer (${message(e)}).`);
+          else if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
+          else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
+          else throw e;
+          open[engine] = false;
         }
       }
-      try {
-        const { results } = await bing.search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-        return { engine: "bing", results, notes: googleOpen ? [...notes, "Google was busy with other searches, so Bing answered."] : notes };
-      } catch (e) {
-        if (!(e instanceof SearchBusy)) throw e;
-        busy.push(e);
+      if (!open.google && !open.bing) {
+        if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
+        throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
       }
       if (step >= MAX_WAIT_MS) throw busyError(busy);
     }
