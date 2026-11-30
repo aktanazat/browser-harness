@@ -2093,8 +2093,10 @@ Wait for the page, not the clock.
   included), and `quiet: true` for 500 ms without a change to the page
   (clocks, progress bars, and video aside) and with no request to its own
   site still out (one out past 2 s, such as a long poll, does not count).
-  Given together, all must hold. `url` and `quiet` read the top page, not
-  its frames; `gone` holds once neither the page nor any frame shows it.
+  Given together, all must hold. A selector and text can match in an
+  embedded frame while `url` and `quiet` are checked in the top page.
+  `gone` requires confirmed absence in the top page and each embedded
+  frame; an unreadable frame does not count as absent.
   `ms` alone, with nothing named, waits for quiet up to `ms`; a wait with
   neither fails.
 - `snapshot: true`, the words to keep, or `{query, root, diff, full}`

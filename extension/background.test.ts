@@ -231,7 +231,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     if (w.__safariHarnessInjected) return;
     const claim = {};
     w.__safariHarnessInjected = claim;
-    const reportIn = () => onMessage.fire({ __safariHarnessReady: 1 }, { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId });
+    const reportIn = () => onMessage.fire({ __safariHarnessReady: 1, token: doc.world.__safariHarnessFrame }, { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId });
     let unsaid = report && doc.live && doc.late;
     const answer = async (m: Msg): Promise<Reply> => {
       if (m.op === "ping") return { id: m.id, value: true };
@@ -383,6 +383,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
             trips.push(`script ${m.op}`);
             if (doc.held) return never();
           }
+          doc.world.length = frameId === 0 ? (tab.frames?.size ?? 0) : 0;
           const result = doc.unreadable ? undefined : await new Function("window", "location", "innerWidth", "innerHeight", `return (${func})`)(doc.world, new URL(doc.url), doc.world.innerWidth, doc.world.innerHeight)(...args);
           // Safari may fail a script whose document went away while it ran.
           if (frameOf(frameId) !== doc) throw new Error("the frame's document went away");
@@ -628,6 +629,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       (tab.frames ??= new Map()).set(frameId, doc);
       copyIn(tab, doc, true, frameId);
       return doc;
+    },
+    removeFrame(tab: Tab, frameId: number) { tab.frames?.delete(frameId); },
+    waitState(tab: Tab, frameId: number, monitor: { wait: string; token: string }, id: string, sample: unknown, initial = false) {
+      onMessage.fire({ __safariHarnessWaitState: 1, ...monitor, id, sample, initial }, { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId });
     },
     // A tab whose page holds no script yet.
     bare(url: string): Tab {
@@ -2378,21 +2383,128 @@ async function sheerid() {
   return { b, tab, form };
 }
 
+type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number };
+
+type WaitStateSender = { waitState(tab: Tab, frameId: number, monitor: { wait: string; token: string }, id: string, sample: WaitSample, initial: boolean): void };
+
+function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, initial: WaitSample) {
+  let sample = initial;
+  let watch: { id: string; monitor: { wait: string; token: string } } | undefined;
+  const reply = Promise.withResolvers<unknown>();
+  const publish = (first: boolean) => {
+    if (watch) b.waitState(tab, frameId, watch.monitor, watch.id, sample, first);
+  };
+  doc.does = (op, msg) => {
+    if (op === "waitStop") { reply.resolve({ found: false, meanwhile: ["the page did not change"] }); return { ok: true }; }
+    if (op === "waitSample") return msg.args?.[0] === watch?.id ? sample : null;
+    if (op !== "wait") return { url: doc.url };
+    const monitor = msg.args?.[3] as { wait: string; token: string } | undefined;
+    if (!monitor) return frameId === 0 ? { found: initial.gone, already: true } : reply.promise;
+    watch = { id: String(msg.args?.[2]), monitor };
+    publish(true);
+    return reply.promise;
+  };
+  return {
+    update(next: Partial<WaitSample>, announce = true) {
+      sample = { ...sample, ...next };
+      if (announce) publish(false);
+    },
+    fail() { reply.reject(new Error("the frame did not answer")); },
+  };
+}
+
 test("a wait for text to go holds while an embedded frame still shows it, and ends once the frame no longer does", async () => {
   const { b, tab, form } = await sheerid();
-  tab.doc.does = (op) => (op === "wait" ? { found: true, already: true, hint: '"Add documents" was not on the page as the wait began' } : { url: tab.doc.url });
-  const left = Promise.withResolvers<unknown>();
-  form.does = (op) => {
-    if (op !== "wait") return { url: form.url };
-    return left.promise;
-  };
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: true, children: 1 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, gone: false, children: 0 });
   let answer: Answer | undefined;
   void b.ask(tab, "wait", [null, { gone: "Add documents" }]).then((a) => (answer = a));
-  await b.clock.advance(1000);
+  await b.clock.advance(0);
   expect(answer).toBeUndefined();
-  left.resolve({ found: true });
+  child.update({ gone: true });
   await b.clock.advance(0);
   expect(answer).toEqual({ value: { found: true } });
+});
+
+test("an unreadable frame is not proof of absence; confirmed removal is", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: true, children: 1 };
+  const top = watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, gone: false, children: 0 });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Add documents" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  child.fail();
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  b.removeFrame(tab, 5);
+  top.update({ children: 0 });
+  await b.clock.advance(0);
+  expect(answer).toEqual({ value: { found: true } });
+});
+
+test("a replaced frame cannot lend its previous evidence to the new document", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: false, children: 1 };
+  const top = watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, gate: true, children: 0 });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Add documents", quiet: true }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  const replacement = b.frame(tab, 5, "https://fixture.test/new");
+  const current = watchPageWait(b, tab, replacement, 5, { ...initial, gate: true, gone: false, children: 0 });
+  child.update({ local: { found: true, which: "old" } });
+  top.update({ gate: true });
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  current.update({ gone: true });
+  await b.clock.advance(0);
+  expect(answer).toEqual({ value: { found: true } });
+});
+
+test("frame-only text succeeds with a top URL and quiet only while the text still holds", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: null, gone: true, gate: false, children: 1 };
+  const top = watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, gate: true, local: { found: true }, children: 0 });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", ["#inside", { text: "Ready", url: "/confirmed", quiet: true }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  child.update({ local: null }, false);
+  top.update({ gate: true });
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  child.update({ local: { found: true, which: "Ready" } });
+  await b.clock.advance(0);
+  expect(answer).toEqual({ value: { found: true, which: "Ready" } });
+});
+
+test("a stopped composite wait describes a top redirect without repeating its query", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.test/start?ticket=placeholder");
+  const initial: WaitSample = { local: null, gone: true, gate: false, children: 0 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  const reply = b.ask(tab, "wait", [null, { text: "Ready", url: "/finished" }]);
+  await b.clock.advance(0);
+  const next = new Doc("https://fixture.test/next");
+  watchPageWait(b, tab, next, 0, initial);
+  b.navigate(tab, next);
+  await b.clock.advance(0);
+  await b.ask(tab, "waitStop");
+  await b.clock.advance(0);
+  expect((await reply).value).toEqual({ found: false, meanwhile: ["url was: https://fixture.test/start"] });
+});
+
+test("a composite wait ends when its tab closes", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: null, gone: false, gate: true, children: 1 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  watchPageWait(b, tab, form, 5, { ...initial, children: 0 });
+  const reply = b.ask(tab, "wait", [null, { gone: "Add documents" }]);
+  await b.clock.advance(0);
+  b.close(tab);
+  expect((await reply).error).toContain("that tab is gone");
 });
 
 test("extract reads an embedded frame shown in what it read, which the page cannot read itself, after the page's own text", async () => {
