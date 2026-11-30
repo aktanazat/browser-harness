@@ -45,7 +45,7 @@ const SECRET_KEY = /^(?:.*token|.*key|sig|signature|x-amz-.*|x-goog-.*|code|auth
 // The address a public page is kept under: no fragment, no tracking
 // parameters. Undefined for a page that is not public, so nothing private
 // reaches the store whoever calls it.
-export function canonicalUrl(raw: string): string | undefined {
+function canonicalUrl(raw: string): string | undefined {
   const url = URL.parse(raw);
   if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || PRIVATE_HOST.test(url.hostname)) return undefined;
   url.hash = "";

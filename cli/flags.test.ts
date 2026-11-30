@@ -97,7 +97,7 @@ test("secret env sends only the local command's destination-scoped value", async
   const fixture = {
     BROWSER_HARNESS_HTTP_PORT: String(server.port),
     VAULT_FIXTURE: value,
-    BROWSER_MODEL_KEY: "synthetic unrelated value",
+    OTHER_SECRET_FIXTURE: "synthetic unrelated value",
   };
   calls.length = 0;
   expect(await safariOut(argv, undefined, fixture)).toMatchObject({ code: 2, err: expect.stringContaining("HTTPS origin") });

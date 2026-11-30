@@ -622,7 +622,7 @@ test.each([
   ["a browser failure before another display step still reports its exit status", "browser map https://example.test 2>&1 | head -1; browser snapshot --tab 7 | tail -1", 0, "first map\nlast map\nThe page did not load\nfirst snapshot\nlast snapshot\n", "\nbrowser: exit 23\n"],
   ["a final filter followed by a comment still exits with the browser's status", "browser map https://example.test | head -1;\n# check result", 23, "first map\nlast map\n", "The page did not load\n"],
   ["select is a browser command, not shell control flow", 'browser select 5 "opt" --tab 7 | head -5', 0, "first select\nlast select\n", ""],
-  ["do is a browser command, not shell control flow", 'browser do "find pricing" | head -5', 0, "first do\nlast do\n", ""],
+  ["do right after browser is an argument, not shell control flow", 'browser do "find pricing" | head -5', 0, "first do\nlast do\n", ""],
   ["a shell keyword passed as an argument does not stop a rewrite", "browser map https://example.test | head -1; echo done", 0, "first map\nlast map\ndone\n", "The page did not load\n\nbrowser: exit 23\n"],
   ["grep and cut that read only stdin can be rewritten", "browser snapshot --tab 7 | grep -i 'sign in' | cut -d: -f1", 0, "first snapshot\nlast snapshot\n", ""],
   ["a browser choice before the command keeps its whole output too (11-29)", "browser --browser safari snapshot --tab 7 | head -1", 0, "first --browser\nlast --browser\n", ""],

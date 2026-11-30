@@ -9,12 +9,12 @@ import { listTools } from "./mcp-tools.ts";
 
 // Every CLI command and every MCP session starts a bun process, and each
 // module it imports adds to that start. A tool call needs the tools, not
-// the modules of the repl (node:vm and the site kits), agent sessions,
+// the modules of the repl (node:vm and the site kits),
 // guides, or launchd and its watch routines: loaded by every command, they
 // were 5 of the 26 ms `browser info` took, and 2 MB of each MCP server for its
 // whole session. ajv, which only a site action's schema needs, was 11 of
 // the 53 ms `browser --help` took (11-08).
-const COMMAND_ONLY = /\/daemon\/(repl|repl-host|sessions|agent|guides|watch)\.ts$|\/daemon\/sites\/|\/cli\/launchd\.ts$|\/node_modules\/ajv\//;
+const COMMAND_ONLY = /\/daemon\/(repl|repl-host|guides|watch)\.ts$|\/daemon\/sites\/|\/cli\/launchd\.ts$|\/node_modules\/ajv\//;
 
 const REPO = join(import.meta.dir, "..");
 const home = await mkdtemp(join(tmpdir().startsWith("/private/var/tmp/") ? tmpdir() : "/private/var/tmp", "browser-startup-"));
@@ -57,7 +57,7 @@ async function mcpCall(name: string, args: Record<string, unknown>) {
   return { text: reply.result.content[0].text, modules: await modules() };
 }
 
-test("a tool call from the CLI loads none of the repl's, sessions', guides', launchd's, or ajv's modules", async () => {
+test("a tool call from the CLI loads none of the repl's, guides', launchd's, or ajv's modules", async () => {
   const { proc, modules } = spawn([join(REPO, "cli/browser.ts"), "info", "--tab", "7"]);
   proc.stdin.end();
   expect(await new Response(proc.stdout).text()).toContain("Example Domain");

@@ -10,7 +10,6 @@
 //   browser extract --tab 7
 //   browser shot --tab 7
 //   browser repl "const p = await openTab('https://example.com'); console.log(await p.title())"
-//   browser do "find the price of X on example.com"
 //   browser serve            # start the daemon (the extension connects to it)
 //
 import "./choose.ts";
@@ -18,8 +17,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { TOOLS, formatResult, resolveTab, type Tool } from "../daemon/tools.ts";
-import { rowsOf } from "../daemon/tabs-view.ts";
+import { TOOLS, formatResult, type Tool } from "../daemon/tools.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { fillOrigin } from "../daemon/requests.ts";
@@ -30,8 +28,6 @@ import { alertHealth } from "../daemon/phone.ts";
 import { ownerOf } from "../daemon/owner.ts";
 import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } from "../daemon/host.ts";
 import { endLease, holdLease, ownerKey } from "../daemon/lease.ts";
-import type { AgentEvent } from "../daemon/agent.ts";
-import type { SessionRecord } from "../daemon/sessions.ts";
 import type { JournalEvent } from "../daemon/journal.ts";
 import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
@@ -40,7 +36,7 @@ import { SAVED_DIR } from "../daemon/save.ts";
 import { BROWSER_NAME, httpPort, isMode, MODE, MODES, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
-// Commands beyond the tools (guide, repl, session, do, daemon, routine, doctor)
+// Commands beyond the tools (guide, repl, daemon, routine, doctor)
 // import their own modules when they run: imported here, those modules
 // would add 5 ms to the start of every command.
 
@@ -226,14 +222,6 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser repl --list | --close <name>       sessions still running; end one
   browser repl <code>|--file path --close    run, then end the session it ran in
 
-  browser do "<task>" [--tab N] [--steps 30] [--model m]
-                                             read the selected tab with the local model; prints its session
-  browser session list | show <id>           agent sessions, newest first; one's transcript
-  browser session resume <id> ["<prompt>"]   go on with a session
-  browser session steer <id> "<text>"        tell a running session now (cuts in)
-  browser session queue <id> "<text>"        give a running session its next task
-  browser session stop|delete <id>
-
   browser host [list] | use <ssh-host|local> | status [host]
                                              drive another Mac's browser through ssh
   browser owner [--end]                      with BROWSER_OWNER=<key> (or --owner <key> on
@@ -242,10 +230,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              they close after 30 min without a call, or
                                              at --end; prints the lease's pid
   browser mcp                                run the MCP stdio server (thin client)
-  browser routine add <name> --at HH:MM|--every MIN [--on YYYY-MM-DD] [--model m | --session id] "<task>"
+  browser routine add <name> --at HH:MM|--every MIN [--on YYYY-MM-DD] [--model m] "<task>"
   browser routine list | history <name> | run <name> [--dry] | pause|resume|remove <name>
-                                             new tasks run through omp; --session continues
-                                             saved browser work; --on runs once on that day
+                                             the task runs through omp; --on runs once on
+                                             that day
   browser routine add <name> --at HH:MM|--every MIN --watch <url>
                       --selector CSS | --text REGEX | --eval JS
                       [--kind price|availability]
@@ -631,76 +619,6 @@ async function readStdin(): Promise<string> {
   return Bun.stdin.text();
 }
 
-function showEvent(ev: AgentEvent) {
-  if (ev.type === "plan") console.error(`\x1b[2m▸ ${ev.text}\x1b[0m`);
-  else if (ev.type === "tool") {
-    const arg = JSON.stringify(ev.args).slice(0, 90);
-    console.error(ev.ok ? `\x1b[36m● ${ev.name} ${arg}\x1b[0m` : `\x1b[31m✗ ${ev.name} ${arg} — ${ev.error}\x1b[0m`);
-  } else if (ev.type === "user") console.error(`\x1b[33m${ev.kind === "steer" ? "↳ steer" : "+ queued"}: ${ev.text}\x1b[0m`);
-  else if (ev.type === "answer") console.error(`\x1b[2m■ answered\x1b[0m`);
-  else if (ev.type === "error") console.error(`\x1b[31m! ${ev.text}\x1b[0m`);
-}
-
-async function runAndReport(rec: SessionRecord, argv: string[], tab?: number) {
-  const { runSession } = await import("../daemon/sessions.ts");
-  const done = await runSession(rec, {
-    apiKey: process.env.BROWSER_MODEL_KEY, maxSteps: Number(flag("steps", argv) ?? 30),
-    tab,
-    onEvent: showEvent,
-  });
-  if (done.status !== "done") console.error(`session ${done.id} ${done.status}; go on with: browser session resume ${done.id} "<prompt>"`);
-  console.log(done.answer ?? "");
-  if (done.status !== "done") process.exit(1);
-}
-
-async function sessionCommand(argv: string[]) {
-  const { deleteSession, isRunning, listSessionRecords, loadSession, sendControl, statusOf, transcript } = await import("../daemon/sessions.ts");
-  const [sub, id, ...words] = argv.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, argv));
-  const text = words.join(" ");
-  switch (sub) {
-    case undefined:
-    case "list": {
-      const recs = await listSessionRecords();
-      if (json) return print(recs.map(({ messages, ...r }) => ({ ...r, status: statusOf({ ...r, messages }), steps: messages.filter((m) => m.role === "assistant").length })));
-      if (!recs.length) return console.log("no sessions yet; start one with: browser do \"<task>\"");
-      for (const r of recs) console.log(`${r.id}  ${statusOf(r).padEnd(12)} ${r.updated.slice(0, 16).replace("T", " ")}  ${r.task.replace(/\s+/g, " ").slice(0, 70)}`);
-      return;
-    }
-    case "show":
-      return console.log(json ? JSON.stringify(await loadSession(id ?? "")) : transcript(await loadSession(id ?? "")));
-    case "resume": {
-      const rec = await loadSession(id ?? "");
-      if (isRunning(rec)) fail(`session ${rec.id} is running; talk to it with: browser session steer ${rec.id} "<text>"`);
-      const last = rec.messages.at(-1);
-      if (text) rec.messages.push({ role: "user", content: text });
-      else if (last?.role === "assistant" && !last.tool_calls?.length) fail(`session ${rec.id} has answered; give it a prompt: browser session resume ${rec.id} "<prompt>"`, 2);
-      await connectHost(flag("host", argv) ?? (rec.host === "local" ? undefined : rec.host));
-      if (process.env.BROWSER_MODEL) rec.model = process.env.BROWSER_MODEL;
-      if (process.env.BROWSER_MODEL_BASE) rec.baseUrl = process.env.BROWSER_MODEL_BASE;
-      return runAndReport(rec, argv);
-    }
-    case "steer":
-    case "queue":
-      if (!text) fail(`usage: browser session ${sub} <id> "<text>"`, 2);
-      await sendControl(id ?? "", { kind: sub, text });
-      return console.log(sub === "steer" ? `sent; session ${id} takes it before its next step` : `queued; session ${id} starts on it once it answers`);
-    case "stop": {
-      await sendControl(id ?? "", { kind: "stop" });
-      for (let i = 0; i < 60; i++) {
-        await Bun.sleep(500);
-        const rec = await loadSession(id ?? "");
-        if (!isRunning(rec)) return console.log(`session ${id} ${statusOf(rec)}`);
-      }
-      return console.log(`asked session ${id} to stop; it stops after the step it is on`);
-    }
-    case "delete":
-      await deleteSession(id ?? "");
-      return console.log(`deleted session ${id}`);
-    default:
-      fail("usage: browser session list|show|resume|steer|queue|stop|delete", 2);
-  }
-}
-
 async function hostCommand(argv: string[]) {
   const [sub, name] = argv.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, argv));
   if (!sub || sub === "list") {
@@ -890,13 +808,12 @@ async function main() {
       const schedule = parseSchedule(flag("at", r), flag("every", r), flag("on", r));
       const url = flag("watch", r);
       const script = flag("script", r);
-      const session = flag("session", r);
-      if (session !== undefined && (script !== undefined || url !== undefined)) fail("--session continues model work; do not combine it with --script or --watch");
+      if (flag("session", r) !== undefined) fail("--session is gone with browser do: a routine runs a new omp task, a watch or a script");
       if (url === undefined && flag("kind", r) !== undefined) fail("--kind is for a watch: give --watch <url> too");
       if (script !== undefined) {
         if (url !== undefined || pos.length > 1) fail("a script routine takes a name, a schedule, and --script: no task, no --watch");
         console.log(await routineAddScript(pos[0], resolve(script), schedule));
-      } else if (url === undefined) console.log(await routineAdd(pos[0], pos.slice(1).join(" "), schedule, flag("model", r), session));
+      } else if (url === undefined) console.log(await routineAdd(pos[0], pos.slice(1).join(" "), schedule, flag("model", r)));
       else if (pos.length > 1) fail("a watch runs no model, so it takes no task");
       else console.log(await routineAddWatch(pos[0], url, { selector: flag("selector", r), text: flag("text", r), eval: flag("eval", r) }, flag("kind", r), schedule));
     } else if (sub === "list") {
@@ -923,7 +840,6 @@ async function main() {
 
   if (cmd === "host") return hostCommand(rest);
   if (cmd === "repl") return replCommand(rest);
-  if (cmd === "session") return sessionCommand(rest);
   if (cmd === "fill") return fillCommand(rest);
 
   if (cmd === "mcp") {
@@ -1053,22 +969,6 @@ async function main() {
     if (o.agents.length === 0) console.log(`no agent has used ${BROWSER_NAME} in the last hour`);
     console.log(`watch, pause, or stop them: ${daemonHttp()}/agents`);
     return;
-  }
-
-  if (cmd === "do") {
-    const task = rest.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, rest)).join(" ");
-    if (!task) fail("usage: browser do \"<task>\" [--tab N] [--steps N] [--model m]", 2);
-    const { newSession } = await import("../daemon/sessions.ts");
-    const selected = flag("tab", rest);
-    const tab = selected === undefined ? undefined : await resolveTab(selected, async () => rowsOf(await invoke("tabs", {})));
-    const rec = await newSession(task, {
-      tab,
-      host,
-      model: flag("model", rest) ?? process.env.BROWSER_MODEL ?? "gemma4:12b-mlx",
-      baseUrl: process.env.BROWSER_MODEL_BASE ?? "http://127.0.0.1:11434/v1",
-    });
-    console.error(`\x1b[2msession ${rec.id} · steer it: browser session steer ${rec.id} "<text>"\x1b[0m`);
-    return runAndReport(rec, rest, tab);
   }
 
   if (cmd === "imessage" || cmd === "contacts") {
