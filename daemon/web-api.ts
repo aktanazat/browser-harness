@@ -63,7 +63,7 @@ function keyMatches(given: string | undefined, key: string): boolean {
 }
 
 export type Hit = SearchResult & { site: string };
-export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number };
+export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number; signedIn?: true };
 export type Read = { url: string; title: string; text: string; via: "plain" | "browser"; ms: number; truncated?: true; addressedToAI?: number };
 export type ReadHit = Hit & { text?: string; error?: string; addressedToAI?: number };
 
@@ -80,7 +80,7 @@ const pixelsSerp = (text: string | undefined) => {
   return s ? { original_width: s.width, original_height: s.height } : {};
 };
 
-type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> };
+type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[]; signedIn?: true }> };
 let searcherPromise: Promise<Searcher> | undefined;
 
 // The daemon's own search: its tools called in process. Site modules load
@@ -114,7 +114,7 @@ export async function search(query: string, limit = 10, type: SearchType = "web"
   const q = query.trim();
   if (!q) throw new HarnessError("invalid_argument", "search needs a query");
   const found = await (await searcher()).search(q, { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type });
-  return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t };
+  return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t, ...(found.signedIn ? { signedIn: true } : {}) };
 }
 
 // ---- reading a page ----
