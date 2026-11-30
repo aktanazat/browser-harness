@@ -3,17 +3,23 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCode: number | null }) => void) {
+function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr: string; exitCode: number | null }) => void, background?: string) {
   const dir = mkdtempSync(join(tmpdir(), "webkit-state-"));
   try {
     const preload = join(dir, "fake-browser.mjs");
     writeFileSync(preload, `
+      const background = ${JSON.stringify(background ?? null)};
+      const file = Bun.file.bind(Bun);
+      if (background !== null) Bun.file = (path, ...args) =>
+        typeof path === "string" && path.endsWith("/extension/background.js")
+          ? { text: async () => background }
+          : file(path, ...args);
       Bun.plugin({ name: "fake browser", setup(build) {
         build.onLoad({ filter: /\\/webkit\\/host\\.ts$/ }, () => ({ loader: "js", contents: \`
           export class Host {
             static async launch() { return new Host(); }
             userAgent = "Fixture";
-            closed = Promise.resolve("fixture closed");
+            closed = ${background === undefined ? 'Promise.resolve("fixture closed")' : 'new Promise(() => {})'};
             on() {}
             async close() {}
             async call(method) {
@@ -35,7 +41,7 @@ function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCod
     const start = () => {
       const result = Bun.spawnSync([process.execPath, "--preload", preload, join(import.meta.dir, "bridge.ts"), "--state", dir, "--daemon-port", "47500"],
         { env: { ...process.env, HOME: dir }, stdout: "pipe", stderr: "pipe", timeout: 3000 });
-      return { stderr: result.stderr.toString(), exitCode: result.exitCode };
+      return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: result.exitCode };
     };
     run(dir, start);
   } finally {
@@ -83,3 +89,24 @@ test("open readers keep the old whole bridge state while new readers see the nex
     closeSync(oldStorage);
   }
 }));
+
+test("extension-only reload keeps a live tab's ownership proof without persisting it to disk", () => bridgeFixture((dir, start) => {
+  const result = start();
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain('proof after reload: {"kept:1":"fixture-proof","dialogs:1":{"accept":false},"driven":[1]}');
+  expect(JSON.parse(readFileSync(join(dir, "storage.json"), "utf8"))).toEqual({ daemonPort: 47500 });
+}, `
+  if (globalThis.reloadFixture) {
+    browser.storage.session.get().then((proof) => {
+      console.log("proof after reload: " + JSON.stringify(proof));
+      process.exit(0);
+    });
+  } else {
+    globalThis.reloadFixture = true;
+    browser.runtime.onStartup.addListener(async () => {
+      const [tab] = await browser.tabs.query({});
+      await browser.storage.session.set({ ["kept:" + tab.id]: "fixture-proof", ["dialogs:" + tab.id]: { accept: false }, driven: [tab.id] });
+      browser.runtime.reload();
+    });
+  }
+`));

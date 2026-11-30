@@ -240,6 +240,7 @@ final class Host: NSObject {
     if active[tab.clientWindow] == tab.id {
       active[tab.clientWindow] = order.last { tabs[$0]?.clientWindow == tab.clientWindow }
     }
+    retireWindowIfEmpty(tab.clientWindow)
     tab.web.navigationDelegate = nil
     tab.web.uiDelegate = nil
     tab.window.delegate = nil
@@ -247,6 +248,12 @@ final class Host: NSObject {
     tab.window.contentView = nil
     tab.window.close()
     Wire.event("browsingContext.contextDestroyed", ["context": tab.id])
+  }
+
+  func retireWindowIfEmpty(_ name: String) {
+    guard active[name] == nil else { return }
+    sizes[name] = nil
+    if lastWindow == name { lastWindow = order.last.flatMap { tabs[$0]?.clientWindow } }
   }
 
   func windowRect(_ clientWindow: String) -> JSON {

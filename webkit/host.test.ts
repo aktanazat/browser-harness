@@ -148,6 +148,18 @@ test("a committed document is available while a subresource is still loading", a
   }
 });
 
+test("closing the last tab in a resized window does not reuse its placement or size", async () => {
+  const { context } = await host.call<{ context: string }>("browsingContext.create", { type: "window" });
+  const { clientWindows } = await host.call<{ clientWindows: { clientWindow: string; active: boolean }[] }>("browser.getClientWindows");
+  const closed = clientWindows.find((window) => window.active)!.clientWindow;
+  await host.call("webkit:setWindowRect", { clientWindow: closed, width: 901, height: 701 });
+  await host.call("browsingContext.close", { context });
+  const replacement = await host.call<{ context: string }>("browsingContext.create", { type: "tab" });
+  expect(await host.call("webkit:webarea", { context: replacement.context })).not.toMatchObject({ width: 901, height: 701 });
+  const windows = await host.call<{ clientWindows: { clientWindow: string }[] }>("browser.getClientWindows");
+  expect(windows.clientWindows.map((window) => window.clientWindow)).not.toContain(closed);
+});
+
 // Marks counts the F20 press each input action ends with (Input.swift), so a
 // read after it sees everything the action sent.
 const MARKS = "<script>window.marks = 0; addEventListener('keydown', (e) => { if (e.key === 'F20') marks++; }, true)</script>";
