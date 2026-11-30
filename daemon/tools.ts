@@ -49,6 +49,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
+import { formatResults, read as webRead, search as webSearch, withText } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4194,6 +4195,27 @@ export const TOOLS: Record<string, Tool> = {
   input_state: inputStateTool(),
   pace: PACE_TOOL,
   pages: PAGES_TOOL,
+  // The search and read any client gets (web-api.ts): MCP clients such as
+  // Claude Code call these in place of their own web search and fetch.
+  web_search: {
+    desc: "Web search through the owner's browser (Google, Bing when busy): titles, real addresses, snippets. read: n also returns the top n pages' text.",
+    params: { query: { type: "string", description: "search words; Google operators work" }, count: { type: "number", description: "results, 1-10, default 10" }, read: { type: "number", description: "read the top n results too" } },
+    required: ["query"],
+    run: async (a) => {
+      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"));
+      const n = a.read === undefined ? 0 : num(a.read, "read");
+      return formatResults(found.engine, n > 0 ? await withText(found, n, 8000) : found.results, found.notes);
+    },
+  },
+  web_fetch: {
+    desc: "A page's readable text by address: a plain request when the page allows, else Harness Browser with the owner's logins.",
+    params: { url: { type: "string", description: "http or https address" }, maxBytes: { type: "number", description: "text limit, default 20000" } },
+    required: ["url"],
+    run: async (a) => {
+      const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"));
+      return { url: r.url, title: r.title, text: r.text, ...(r.truncated ? { truncated: true } : {}), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}) };
+    },
+  },
   search_page: {
     desc: "Load a results page of Google or Bing in the daemon's own tab for that engine and read its results (search-tabs.ts, sites/web-search.ts).",
     params: { url: { type: "string", description: "https://www.google.com/search?q=… or https://www.bing.com/search?q=…" }, maxWait: { type: "number", description: "ms the load may wait to start; past it, or behind a load Safari is not answering, the answer is {busy: {at, stalled?}}" } },

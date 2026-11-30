@@ -65,6 +65,30 @@ export const COLLECT = `(() => {
   return out;
 })()`;
 
+// Harness Browser's Google links each go through /goto?url=<sealed> (or
+// /url?…), which hides the page's address from the agent and costs it a
+// hop through Google. /url carries the address in q or url; /goto answers
+// one plain request with a redirect to it (130 ms on 11-30), so all of a
+// page's links resolve at once. A link that does not resolve in
+// RESOLVE_MS stays as Google gave it.
+const RESOLVE_MS = 1500;
+const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15";
+
+async function destination(href: string): Promise<string> {
+  const u = URL.parse(href);
+  if (!u || u.hostname !== "www.google.com" || !["/goto", "/url"].includes(u.pathname)) return href;
+  const plain = u.searchParams.get("q") ?? u.searchParams.get("url");
+  if (plain && /^https?:\/\//.test(plain)) return plain;
+  try {
+    const res = await fetch(href, { redirect: "manual", headers: { "user-agent": UA }, signal: AbortSignal.timeout(RESOLVE_MS) });
+    const to = res.status >= 300 && res.status < 400 ? URL.parse(res.headers.get("location") ?? "") : null;
+    // Google's own pages (its check, consent) are not the result's address.
+    return to && /^https?:$/.test(to.protocol) && !/(?:^|\.)google\.[a-z.]+$/.test(to.hostname) ? to.href : href;
+  } catch {
+    return href;
+  }
+}
+
 export function googleSearch(kit: SiteKit) {
   return {
     // One page of organic results for query; start is Google's page
@@ -88,7 +112,8 @@ export function googleSearch(kit: SiteKit) {
         throw new HumanCheck(got.url);
       }
       const nextStart = got.next ? Number(new URL(got.next).searchParams.get("start")) : NaN;
-      return { query: q, start, results: got.results.slice(0, limit), ...(Number.isFinite(nextStart) ? { nextStart } : {}) };
+      const results = await Promise.all(got.results.slice(0, limit).map(async (r) => ({ ...r, url: await destination(r.url) })));
+      return { query: q, start, results, ...(Number.isFinite(nextStart) ? { nextStart } : {}) };
     },
   };
 }

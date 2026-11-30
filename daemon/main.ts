@@ -41,6 +41,7 @@ import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./bro
 import { pruneSaved } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
+import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
@@ -235,6 +236,9 @@ const rpcServer = Bun.serve({
   async fetch(req, srv) {
     const peerPort = srv.requestIP(req)?.port ?? 0;
     const url = new URL(req.url);
+    // A page the reader followed here, by redirect or a rebound name, is
+    // never answered (web-api.ts).
+    if (req.headers.has(READER_HEADER)) return refuse(req, url);
     // The agent windows' pages call back from their own origin, which the
     // check below refuses: mission.ts checks its routes itself.
     const page = await missionRoute(req, url);
@@ -242,6 +246,15 @@ const rpcServer = Bun.serve({
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
     if (!allowed(req, url, "local")) return refuse(req, url);
+    if (isApiPath(url.pathname)) {
+      if (stopping) return Response.json({ error: `the browser daemon is restarting (${stopping}); try again in a moment` }, { status: 503, headers: { "retry-after": "5" } });
+      inFlight++;
+      try {
+        return await apiRoute(req, url);
+      } finally {
+        if (--inFlight === 0) for (const wake of idle) wake();
+      }
+    }
     if (url.pathname === "/health") {
       return Response.json({
         ok: true,
