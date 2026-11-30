@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { findCode } from "./imessage.ts";
 
 // imessage_wait_code types whatever findCode returns into a sign-in form, so
@@ -22,4 +26,62 @@ test("ignores numbers in texts that are not sign-in codes", () => {
   expect(findCode("Lunch at 1230?")).toBeNull();
   expect(findCode("Use code SAVE20 to get $15 off")).toBeNull();
   expect(findCode("A login attempt at 10:45 was blocked")).toBeNull();
+});
+
+test("separate address books keep duplicate names and resolve their own phone numbers and email addresses", () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-contacts-"));
+  const fixture = (parts: string[], setup: (db: Database) => void) => {
+    const path = join(home, "Library", ...parts);
+    mkdirSync(dirname(path), { recursive: true });
+    using db = new Database(path);
+    setup(db);
+  };
+  try {
+    const book = ["Application Support", "AddressBook"];
+    for (const [source, phones, email] of [
+      [[], ["+1 (202) 555-0101", "+1 (202) 555-0102"], "Alex.ONE@example.test"],
+      [["Sources", "fixture"], ["+1 (202) 555-0103"], "Alex.TWO@example.test"],
+    ] as const) {
+      fixture([...book, ...source, "AddressBook-v22.abcddb"], (db) => {
+        db.exec(`
+          CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME, ZMIDDLENAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION);
+          CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER);
+          CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZADDRESS);
+          INSERT INTO ZABCDRECORD VALUES (1, 'Alex', NULL, 'Fixture', NULL, NULL);
+        `);
+        for (const phone of phones) db.run("INSERT INTO ZABCDPHONENUMBER VALUES (1, ?)", [phone]);
+        db.run("INSERT INTO ZABCDEMAILADDRESS VALUES (1, ?)", [email]);
+      });
+    }
+    fixture(["Messages", "chat.db"], (db) => db.exec(`
+      CREATE TABLE chat (guid, chat_identifier, display_name, service_name, style);
+      CREATE TABLE handle (id);
+      CREATE TABLE chat_handle_join (chat_id, handle_id);
+      CREATE TABLE chat_message_join (chat_id, message_id, message_date);
+      CREATE TABLE message (date, text, attributedBody, is_from_me, is_read, item_type, error);
+      INSERT INTO chat VALUES ('phone', '+12025550103', NULL, 'iMessage', 45),
+        ('email', 'alex.one@EXAMPLE.test', NULL, 'iMessage', 45);
+      INSERT INTO handle VALUES ('+12025550103'), ('alex.one@EXAMPLE.test');
+      INSERT INTO chat_handle_join VALUES (1, 1), (2, 2);
+      INSERT INTO message VALUES (2, 'Phone fixture', NULL, 0, 1, 0, 0), (1, 'Email fixture', NULL, 0, 1, 0, 0);
+      INSERT INTO chat_message_join VALUES (1, 1, 2), (2, 2, 1);
+    `));
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "-e", `import { contacts, chats } from ${JSON.stringify(import.meta.resolve("./imessage.ts"))};
+        const results = contacts({ name: "alex fixture" });
+        const labels = chats().map(({ chat, participants }) => [chat, participants]);
+        console.log(JSON.stringify({ results, labels }));`],
+      env: { ...process.env, HOME: home },
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(JSON.parse(child.stdout.toString())).toEqual({
+      results: [
+        { name: "Alex Fixture", phones: ["+1 (202) 555-0101", "+1 (202) 555-0102"], emails: ["Alex.ONE@example.test"] },
+        { name: "Alex Fixture", phones: ["+1 (202) 555-0103"], emails: ["Alex.TWO@example.test"] },
+      ],
+      labels: [["phone", ["Alex Fixture"]], ["email", ["Alex Fixture"]]],
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
