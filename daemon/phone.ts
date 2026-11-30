@@ -6,11 +6,13 @@
 // went and from which process, and why one failed, never the line.
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { alertsOff, sendTelegram } from "./telegram.ts";
+import { replacePrivateText, withLockedDirectory } from "./flock.ts";
+import { AlertNotSent, alertsOff, sendTelegram } from "./telegram.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -38,9 +40,8 @@ export async function isAway(): Promise<boolean> {
   return s.locked === true || s.asleep === true || s.console !== true || (typeof s.idle === "number" && s.idle >= IDLE_S);
 }
 
-// failed marks an alert that never went: it gives back its place in the
-// hour. error is why, cut to ERROR_MAX.
-type Sent = { at: number; pid: number; failed?: true; error?: string };
+type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; error?: string };
+const reservation = (entry: Sent) => entry.id ?? `${entry.at} ${entry.pid}`;
 const ERROR_MAX = 200;
 
 function isSent(v: unknown): v is Sent {
@@ -102,16 +103,26 @@ function logLines(): Sent[] {
   });
 }
 
-// The alerts that went, oldest first.
-function went(lines: Sent[]): Sent[] {
-  const key = (s: Sent) => `${s.at} ${s.pid}`;
-  const failed = new Set(lines.filter((s) => s.failed).map(key));
-  return lines.filter((s) => !s.failed && !failed.has(key(s)));
+function counted(lines: Sent[]): Sent[] {
+  const released = new Map<string, number>();
+  for (const entry of lines) {
+    if (!entry.failed || entry.uncertain) continue;
+    const key = reservation(entry);
+    released.set(key, (released.get(key) ?? 0) + 1);
+  }
+  return lines.filter((entry) => {
+    if (entry.failed) return false;
+    const key = reservation(entry);
+    const removed = released.get(key) ?? 0;
+    if (!removed) return true;
+    released.set(key, removed - 1);
+    return false;
+  });
 }
 
 // Whether an alert can go now, and when the last one was tried and why it
 // failed if it did: for browser status and browser doctor.
-export type AlertHealth = { on: false; why: string } | { on: true; lastAt?: number; lastFailed?: string };
+export type AlertHealth = { on: false; why: string } | { on: true; lastAt?: number; lastFailed?: string; lastUnconfirmed?: true };
 
 export function alertHealth(): AlertHealth {
   const off = alertsOff();
@@ -119,38 +130,51 @@ export function alertHealth(): AlertHealth {
   const lines = logLines();
   const tried = lines.filter((s) => !s.failed).at(-1);
   if (tried === undefined) return { on: true };
-  const failed = lines.find((s) => s.failed && s.at === tried.at && s.pid === tried.pid);
-  return { on: true, lastAt: tried.at, ...(failed ? { lastFailed: failed.error ?? "no reason was kept" } : {}) };
+  const failed = lines.find((entry) => entry.failed && reservation(entry) === reservation(tried));
+  return { on: true, lastAt: tried.at, ...(failed ? { lastFailed: failed.error ?? "no reason was kept", ...(failed.uncertain ? { lastUnconfirmed: true as const } : {}) } : {}) };
+}
+
+export function alertFailure(error: unknown): { sent: false | null; why: string } {
+  return { sent: error instanceof AlertNotSent ? false : null, why: error instanceof Error ? error.message : String(error) };
+}
+
+export function alertFailureText(error: unknown): string {
+  const { sent, why } = alertFailure(error);
+  return `${sent === false ? "not sent" : "delivery unconfirmed"}: ${why}`;
 }
 
 // Sends line to his phone, with a picture's path when there is one, unless
 // LIMIT went in the last hour: then the error says so, and when the next
 // may go. beside starts with the send and never changes how it goes.
 export async function alert(line: string, picture?: string, beside?: () => Promise<void>): Promise<void> {
-  const now = Date.now();
-  const lines = logLines();
-  const hour = went(lines).filter((s) => now - s.at < HOUR_MS);
-  if (hour.length >= LIMIT) {
-    const next = Math.ceil((Math.min(...hour.map((s) => s.at)) + HOUR_MS - now) / 60_000);
-    throw new Error(`the harness has alerted the user's phone ${LIMIT} times in the last hour, the most it may; the next alert can go in ${next} min`);
-  }
   const log = dataFile("alerts.jsonl");
-  const recent = lines.filter((s) => now - s.at < HOUR_MS);
-  // Written over only once it holds many old alerts: one another process
-  // logs meanwhile would be lost.
-  if (lines.length - recent.length >= 100) {
-    writeFileSync(`${log}.${process.pid}`, recent.map((s) => `${JSON.stringify(s)}\n`).join(""));
-    renameSync(`${log}.${process.pid}`, log);
-  }
-  const sent: Sent = { at: now, pid: process.pid };
-  mkdirSync(dirname(log), { recursive: true });
-  // logged before it goes, so a process sending meanwhile counts it
-  appendFileSync(log, `${JSON.stringify(sent)}\n`);
+  const folder = dirname(log);
+  const sent = await withLockedDirectory(folder, () => {
+    const now = Date.now();
+    const lines = logLines();
+    const recent = lines.filter((entry) => now - entry.at < HOUR_MS);
+    const hour = counted(recent);
+    if (hour.length >= LIMIT) {
+      const next = Math.ceil((Math.min(...hour.map((entry) => entry.at)) + HOUR_MS - now) / 60_000);
+      throw new Error(`the harness has used all ${LIMIT} alert places in the last hour, the most it may; the next alert can go in ${next} min`);
+    }
+    const entry = { id: randomUUID(), at: now, pid: process.pid };
+    if (lines.length - recent.length >= 100) {
+      recent.push(entry);
+      replacePrivateText(log, recent.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    } else {
+      appendFileSync(log, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    }
+    return entry;
+  }).catch((error: unknown) => { throw new AlertNotSent(alertFailure(error).why, { cause: error }); });
   beside?.().catch(() => undefined);
   try {
     await sendTelegram(line, picture);
   } catch (e) {
-    appendFileSync(log, `${JSON.stringify({ ...sent, failed: true, error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) })}\n`);
+    const failed: Sent = { ...sent, failed: true, ...(e instanceof AlertNotSent ? {} : { uncertain: true }), error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) };
+    await withLockedDirectory(folder, () => appendFileSync(log, `${JSON.stringify(failed)}\n`, { mode: 0o600 })).catch((error: unknown) => {
+      console.error("[browser-harness] phone alert outcome not recorded:", alertFailure(error).why);
+    });
     throw e;
   }
 }

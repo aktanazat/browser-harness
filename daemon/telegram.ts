@@ -30,15 +30,19 @@ export function alertsOff(): string | undefined {
   }
 }
 
+export class AlertNotSent extends Error {}
+
 export async function sendTelegram(line: string, picture?: string): Promise<void> {
   const off = alertsOff();
-  if (off !== undefined) throw new Error(off);
+  if (off !== undefined) throw new AlertNotSent(off);
   const run = execFileAsync(TELL, picture === undefined ? [] : [picture], { timeout: SEND_MS });
   run.child.stdin?.end(`${line}\n`);
   try {
     await run;
   } catch (e) {
-    const stderr = typeof e === "object" && e !== null && "stderr" in e ? String(e.stderr).trim() : "";
-    throw new Error(`the phone alert failed: ${stderr || (e instanceof Error ? e.message : String(e))}`);
+    const details = e && typeof e === "object" ? e as { stderr?: unknown; code?: unknown } : undefined;
+    const message = `the phone alert failed: ${String(details?.stderr ?? "").trim() || (e instanceof Error ? e.message : String(e))}`;
+    if (details?.code === "ENOENT" || details?.code === "EACCES" || details?.code === "ENOEXEC") throw new AlertNotSent(message);
+    throw new Error(message);
   }
 }

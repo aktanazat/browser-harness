@@ -1,9 +1,10 @@
 
-import { statSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { lstatSync, readFileSync, statSync } from "node:fs";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { HarnessError } from "./failures.ts";
+import { replacePrivateText, withLockedDirectory } from "./flock.ts";
 import { withPageState } from "./page-state.ts";
 import { redactSecretText } from "./redact.ts";
 
@@ -166,14 +167,16 @@ export async function saveOutput(kind: SaveKind, result: unknown, target: Target
 export const MAP_INDEX = "index.manifest";
 type IndexEntry = { url: string; finalUrl?: string; title?: string; ok: boolean; status?: number; ms: number; saved?: string; error?: string };
 const INDEX_FIELDS: Record<keyof IndexEntry, true> = { url: true, finalUrl: true, title: true, ok: true, status: true, ms: true, saved: true, error: true };
-const indexing = new Map<string, Promise<string>>();
 export function writeIndex(dir: string, entries: IndexEntry[]): Promise<string> {
   const path = join(dir, MAP_INDEX);
-  const written = (indexing.get(path) ?? Promise.resolve(path)).catch(() => path).then(async () => {
-    const text = await readFile(path, "utf8").catch((e: unknown) => {
-      if (e instanceof Error && "code" in e && e.code === "ENOENT") return undefined;
-      throw e;
-    });
+  return withLockedDirectory(dir, () => {
+    let text: string | undefined;
+    try {
+      if (!lstatSync(path).isFile()) throw new Error(`${path} is not a map's index, so it was left as it is`);
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+    }
     const before = text === undefined ? [] : mapIndex(text);
     if (!before) throw new Error(`${path} is not a map's index, so it was left as it is`);
     const byUrl = new Map(before.map((entry) => [entry.url, entry]));
@@ -181,15 +184,9 @@ export function writeIndex(dir: string, entries: IndexEntry[]): Promise<string> 
       byUrl.delete(entry.url);
       byUrl.set(entry.url, entry);
     }
-    await mkdir(dir, { recursive: true });
-    await writeFile(path, JSON.stringify([...byUrl.values()], null, 1));
+    replacePrivateText(path, JSON.stringify([...byUrl.values()], null, 1));
     return path;
   });
-  indexing.set(path, written);
-  void written.finally(() => {
-    if (indexing.get(path) === written) indexing.delete(path);
-  }).catch(() => {});
-  return written;
 }
 
 // The entries of a manifest map wrote: never empty, and each with map's

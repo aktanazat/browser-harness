@@ -13,7 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { BROWSER_CHOICE, DAEMONS, readChoice, type Mode } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
-import { alert } from "../daemon/phone.ts";
+import { alert, alertFailureText } from "../daemon/phone.ts";
 import { ReplSession } from "../daemon/repl.ts";
 import { history, lastValue, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
 import { isRunning, loadSession, runSession, type SessionRecord } from "../daemon/sessions.ts";
@@ -542,7 +542,7 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
         await writeMeta(next);
         if (on.year !== now.getFullYear() || on.month !== now.getMonth() + 1 || on.day !== now.getDate()) {
           const note = `${n} did not run: it was set to run ${describe(meta.schedule)}, and the mac was asleep then`;
-          const told = await alert(note).then(() => "", (e: Error) => `; the phone was not told: ${e.message}`);
+          const told = await alert(note).then(() => "", (error: unknown) => `; phone alert ${alertFailureText(error)}`);
           return { result: { code: 1, log: "", note: note + told }, skipRecord: true };
         }
         // The one invocation that consumed the date may continue.
@@ -586,7 +586,7 @@ async function runScript(n: string, code: string, log: string, dry: boolean): Pr
   await writeFile(log, `${said}\n`);
   if (!dry) {
     const text = said.length > SAID_MAX ? `${said.slice(0, SAID_MAX - 1)}…` : said;
-    await alert(`${n}: ${text}`).catch((e: Error) => appendFile(log, `--- the phone was not told: ${e.message}\n`));
+    await alert(`${n}: ${text}`).catch((error: unknown) => appendFile(log, `--- phone alert ${alertFailureText(error)}\n`));
   }
   return { code: r.error === undefined ? 0 : 1, note: said };
 }

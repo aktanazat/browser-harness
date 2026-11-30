@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
+import { MAP_INDEX, writeIndex } from "./save.ts";
 
 // A page longer than the 20,000 characters extract answers with by default,
 // with characters UTF-8 writes in two bytes.
@@ -226,4 +227,47 @@ test("a saved read keeps the page's status, type, and state: an API's rate limit
   const reply = await callTool("fetch", { tab: 1, url: LIMITED, save: path });
   expect(reply).toMatchObject({ saved: path, status: 429, type: "application/json", pageState: { kind: "error" } });
   expect(readFileSync(path, "utf8")).toBe(LIMITED_BODY);
+});
+
+test("manifest merges serialize even when writers name the same folder differently", async () => {
+  const folder = join(dir, "shared-results");
+  const alias = join(dir, "shared-alias");
+  mkdirSync(folder);
+  symlinkSync(folder, alias);
+  const first = { url: "https://list.example/first", ok: true, ms: 10 };
+  const second = { url: "https://list.example/second", ok: true, ms: 11 };
+  await Promise.all([writeIndex(folder, [first]), writeIndex(alias, [second])]);
+  const path = join(folder, MAP_INDEX);
+  const captured = JSON.parse(readFileSync(path, "utf8")) as { url: string }[];
+  expect(captured.map(({ url }) => url).sort()).toEqual([first.url, second.url]);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(readdirSync(folder)).toEqual([MAP_INDEX]);
+});
+
+test("two process-level writers retain both rows in one manifest", async () => {
+  const folder = join(dir, "two-process-results");
+  const urls = ["https://list.example/safari", "https://list.example/ladybird"];
+  const module = JSON.stringify(new URL("./save.ts", import.meta.url).href);
+  const children = urls.map((url) => Bun.spawn([process.execPath, "-e", `
+    import { writeIndex } from ${module};
+    console.log("ready");
+    await new Response(Bun.stdin.stream()).text();
+    await writeIndex(${JSON.stringify(folder)}, ${JSON.stringify([{ url, ok: true, ms: 1 }])});
+  `], { stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
+  try {
+    const ready = await Promise.all(children.map(async (child) => {
+      const stream = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+      try { return (await stream.read()).value; }
+      finally { stream.releaseLock(); }
+    }));
+    expect(ready).toEqual(urls.map(() => "ready\n"));
+    for (const child of children) child.stdin.end();
+    const responses = await Promise.all(children.map(async (child) => ({ exit: await child.exited, error: await new Response(child.stderr).text() })));
+    expect(responses).toEqual(urls.map(() => ({ exit: 0, error: "" })));
+    const rows = JSON.parse(readFileSync(join(folder, MAP_INDEX), "utf8")) as { url: string }[];
+    expect(rows.map(({ url }) => url).sort()).toEqual([...urls].sort());
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+    await Promise.all(children.map((child) => child.exited));
+  }
 });

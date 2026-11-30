@@ -11,7 +11,7 @@
 
 import { statSync } from "node:fs";
 import type { Challenge } from "./challenge.ts";
-import { alert, dataFile, readJson, writeJson } from "./phone.ts";
+import { alert, alertFailure, dataFile, readJson, writeJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 
 // How the value is read: a CSS selector's text, a regex over the page's
@@ -226,8 +226,12 @@ function judge(name: string, w: Watch, before: Reading[], value: string): { note
   return { note: `changed: ${last.value} -> ${value}`, alert: `${name}: ${clip(last.value)} -> ${clip(value)} (${w.url})` };
 }
 
-// One run. An alert that fails leaves the series as it was, so the next
-// run sends it again, and the note says why he was not told.
+function watchAlertFailure(error: unknown): string {
+  const { sent, why } = alertFailure(error);
+  return `${sent === false ? "the user was not told" : "delivery unconfirmed"}: ${why}`;
+}
+
+// A send error leaves the series as it was, so the next run can report the change.
 export async function runWatch(name: string, w: Watch): Promise<Ran> {
   const file = stateFile(name);
   const state = loadState(file);
@@ -237,8 +241,8 @@ export async function runWatch(name: string, w: Watch): Promise<Ran> {
     const site = new URL(w.url).hostname.replace(/^www\./, "");
     const now = Date.now();
     if (state.checkAlertedAt !== undefined && now - state.checkAlertedAt < DAY_MS) return { code: 1, note: `${site} shows ${got.wall}; the user was alerted about it within the day` };
-    const failed = await alert(`${name} needs you: ${site} shows ${got.wall}`).then(() => undefined, (e: Error) => e.message);
-    if (failed !== undefined) return { code: 1, note: `${site} shows ${got.wall}; the user was not told: ${failed}` };
+    const failed = await alert(`${name} needs you: ${site} shows ${got.wall}`).then(() => undefined, watchAlertFailure);
+    if (failed !== undefined) return { code: 1, note: `${site} shows ${got.wall}; ${failed}` };
     writeJson(file, { ...state, checkAlertedAt: now }, OWNER_ONLY);
     return { code: 1, note: `${site} shows ${got.wall}; alerted the user` };
   }
@@ -246,8 +250,8 @@ export async function runWatch(name: string, w: Watch): Promise<Ran> {
   const verdict = judge(name, w, state.readings, value);
   let note = verdict.note;
   if (verdict.alert !== undefined) {
-    const failed = await alert(verdict.alert).then(() => undefined, (e: Error) => e.message);
-    if (failed !== undefined) return { code: 1, note: `${note}; the user was not told: ${failed}` };
+    const failed = await alert(verdict.alert).then(() => undefined, watchAlertFailure);
+    if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
     note += "; alerted the user";
   }
   writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);

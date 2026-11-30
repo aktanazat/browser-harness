@@ -243,8 +243,8 @@ test("status, doctor, and ask say the phone alerts are off while tell-aktan is m
     expect(await alertLine()).toBe("phone alerts on");
     expect(await alertCheck()).toBe("ok");
     writeFileSync(tell, "#!/bin/sh\necho 'no route to host' >&2\nexit 1\n");
-    expect(await asked()).toMatchObject({ sent: false, why: "the phone alert failed: no route to host" });
-    expect(await alertLine()).toMatch(/^phone alerts on, but the last one, at .+, failed: the phone alert failed: no route to host$/);
+    expect(await asked()).toMatchObject({ sent: null, why: "the phone alert failed: no route to host", hint: expect.stringContaining("may have gone through") });
+    expect(await alertLine()).toMatch(/^phone alerts on, but the last one, at .+, was unconfirmed: the phone alert failed: no route to host$/);
     expect(await alertCheck()).toBe("warn");
   } finally {
     rmSync(join(home, ".local"), { recursive: true, force: true });
