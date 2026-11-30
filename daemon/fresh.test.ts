@@ -1,8 +1,9 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, jest, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeHash } from "./codehash.ts";
+import { fresh } from "./fresh.ts";
 
 // An MCP server lives as long as its agent's session, across deploys
 // (fresh.ts). Here it runs as its client runs it, over stdio, against a
@@ -29,7 +30,7 @@ test("changing test material alone does not change the daemon's release identity
   const source = join(daemon, "main.ts");
   writeFileSync(source, "export const value = 1;");
   const baseline = codeHash(root);
-  for (const name of ["main.test.ts", "native.fixture.ts", "challenge-corpus.json", "fake-safari.ts"]) {
+  for (const name of ["main.test.ts", "browser.safari.ts", "native.fixture.ts", "challenge-corpus.json", "fake-safari.ts"]) {
     writeFileSync(join(daemon, name), "synthetic test content");
     expect(codeHash(root)).toBe(baseline);
   }
@@ -141,5 +142,33 @@ test("switching to a supported daemon release forwards task and verbatim marks",
   } finally {
     await mcp.end();
     fake.stop();
+  }
+});
+
+test("a session retries the same release after its tools become available", async () => {
+  const root = mkdtempSync(join(scratch, "retry-"));
+  const published = "fixture-transient-release";
+  const response = Object.assign(async () => Response.json({ code: published, root }), { preconnect: globalThis.fetch.preconnect });
+  const health = spyOn(globalThis, "fetch").mockImplementation(response);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const relisted: string[] = [];
+  const load = () => fresh(() => { relisted.push(published); });
+  jest.useFakeTimers();
+  try {
+    expect(await (await load()).listTools()).not.toEqual(NEW_TOOLS);
+    jest.advanceTimersByTime(5000);
+    expect(await (await load()).listTools()).not.toEqual(NEW_TOOLS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    mkdirSync(join(root, "daemon"));
+    writeFileSync(join(root, "daemon", "mcp-tools.ts"), `export const listTools = () => ${JSON.stringify(NEW_TOOLS)};
+      export function callTool() {}
+      export function closeSession() {}`);
+    jest.advanceTimersByTime(5000);
+    expect(await (await load()).listTools()).toEqual(NEW_TOOLS);
+    expect(relisted).toEqual([published]);
+  } finally {
+    jest.useRealTimers();
+    warn.mockRestore();
+    health.mockRestore();
   }
 });

@@ -220,6 +220,7 @@ export class Locator {
     await this.#page.act("hover", { ref: this.target });
   }
   async selectOption(choice: unknown, opts: { noWaitAfter?: boolean } = {}): Promise<void> {
+    if (Array.isArray(choice) && choice.length !== 1) throw new HarnessError("invalid_argument", "selectOption takes one choice; no options were selected", { effect: "none" });
     const one = Array.isArray(choice) ? choice[0] : choice;
     const option = one && typeof one === "object" ? (one as { label?: unknown; value?: unknown }).label ?? (one as { value?: unknown }).value : one;
     await this.#page.act("select", { ref: this.target, option: String(option), ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}) });

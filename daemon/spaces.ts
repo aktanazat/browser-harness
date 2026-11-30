@@ -167,10 +167,14 @@ export function heldSpace(group?: string): Space | undefined {
   return matchingSpaces(spaceKey(group)).next().value;
 }
 
+export function requireAgentBrowser(): void {
+  if (!WEBKIT) throw new HarnessError("blocked", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari and without BROWSER_HARNESS_MODE=safari; --browser safari --tab front still reads his own front tab" });
+}
+
 // A timed-out tab list does not prove a window closed. Only a known loss
 // permits replacement; only a caller's own open can start the browser.
 export async function spaceWindow(group?: string, lost?: Space, isolated = false, options: RequestOptions = {}): Promise<Space> {
-  if (!WEBKIT) throw new HarnessError("blocked", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari and without BROWSER_HARNESS_MODE=safari; --browser safari --tab front still reads his own front tab" });
+  requireAgentBrowser();
   const owner = currentOwner();
   const task = currentTask();
   const key = spaceKey(group, isolated);

@@ -155,6 +155,25 @@ test("a missing trusted document identity never authorizes a delta or unchanged 
   expect(next).toMatchObject({ snapshot: safari.page.snapshot, update: { kind: "full", baseRevision: null, reason: "identity-unavailable" } });
 });
 
+test("switching to every link address returns a full snapshot rather than a delta against a different view", async () => {
+  const lines = inventory(), safari = snapshotSafari(lines.join("\n"));
+  const compact = await read(7046, { updates: true });
+  lines[10] = "[11] link \"Next\" https://inventory.example/?page=2";
+  safari.page.snapshot = lines.join("\n");
+  const expanded = await read(7046, { everyAddress: true, since: revision(compact) });
+  expect(expanded).toMatchObject({ snapshot: safari.page.snapshot, update: { kind: "full", baseRevision: null, reason: "view-changed" } });
+  expect(await read(7046, { everyAddress: true, since: revision(expanded) })).toMatchObject({ snapshot: "", update: { kind: "unchanged" } });
+});
+
+test("legacy diff only reports no change for a known matching document", async () => {
+  const safari = snapshotSafari(inventory().join("\n"));
+  await read(7047);
+  expect(await read(7047, { diff: true })).toMatchObject({ snapshot: "(no change)" });
+  delete safari.page.documentId;
+  expect(await read(7047, { diff: true })).toMatchObject({ snapshot: safari.page.snapshot });
+  expect(await read(7047, { diff: true })).toMatchObject({ snapshot: safari.page.snapshot });
+});
+
 test("automatic model snapshots without document identity always return full text", async () => {
   const safari = snapshotSafari(inventory().join("\n"));
   delete safari.page.documentId;

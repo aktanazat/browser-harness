@@ -40,6 +40,15 @@ test.each([
   expect(await session().repl.run(code)).toEqual({ output: "42" });
 });
 
+test("a REPL locator refuses several options without selecting the first one", async () => {
+  const { repl, calls } = session();
+  const rejected = await repl.run("await openTab('https://example.com/'); await page.locator('select').selectOption(['red', 'blue']);");
+  expect(rejected).toMatchObject({ error: expect.stringContaining("no options were selected"), failure: { effect: "none" } });
+  expect(calls.filter(([tool]) => tool === "select")).toEqual([]);
+  expect(await repl.run("await page.locator('select').selectOption(['red']);")).not.toHaveProperty("error");
+  expect(calls.filter(([tool]) => tool === "select")).toMatchObject([["select", { option: "red" }]]);
+});
+
 test.each(["thrown", "returned"] as const)("page.evaluate on a page whose policy refuses eval answers from the extension's world (refusal %s)", async (refusal) => {
   const { repl } = session(refusal);
   expect(await repl.run("await openTab('https://example.com')\nawait page.evaluate(() => document.title)")).toEqual({ output: "extension" });

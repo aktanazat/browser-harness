@@ -12,7 +12,7 @@ import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
-import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
+import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, requireAgentBrowser, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
@@ -1494,13 +1494,18 @@ export async function snapshot(opts: SnapshotOptions = {}) {
     const classified = withPageState("snapshot", snap, { partial: opts.root !== undefined || opts.query !== undefined || opts.interactive === true }) as typeof snap;
     return recoverSnapshot(missed ? { ...classified, note: missed } : classified, observed, missed ? "root-missed" : undefined);
   }
-  if (opts.diff) return observed.previous === undefined ? snap : { ...snap, snapshot: lineDiff(observed.previous.split("\n"), snap.snapshot.split("\n")) || "(no change)" };
+  if (opts.diff) return observed.previous === undefined ? snap : { ...snap, snapshot: snapshotDiff(observed.previous, snap.snapshot) || "(no change)" };
   if (!changing) return snap;
   const last = lastReads.observe(snap, tab, reader, view);
   if (last.previous === undefined || Date.now() - (last.previousAt ?? 0) > CHANGES_MS || mustReadWhole(tab)) return snap;
-  const changes = lineDiff(last.previous.split("\n"), snap.snapshot.split("\n"));
+  const changes = snapshotDiff(last.previous, snap.snapshot);
   if (changes.length * 2 > snap.snapshot.length) return snap;
   return { ...withPageState("snapshot", snap) as typeof snap, snapshot: changes, changes: changes ? "delta" as const : "unchanged" as const };
+}
+
+function snapshotDiff(before: string, after: string): string {
+  if (before === after) return "";
+  return lineDiff(before.split("\n"), after.split("\n"));
 }
 
 // A root or selector that matches nothing in any frame reads the whole
@@ -3806,6 +3811,7 @@ export const TOOLS: Record<string, Tool> = {
     required: ["url"],
     run: async (a) => {
       const address = webAddress(a.url);
+      requireAgentBrowser();
       unwalled(address, a.fresh);
       const visit = await paced(address);
       const group = a.group === undefined ? undefined : str(a.group, "group");
