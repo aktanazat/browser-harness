@@ -16,6 +16,7 @@ import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "tldts";
+import { HarnessError } from "./failures.ts";
 import { tryLock } from "./flock.ts";
 import { memSecretStore, secretValues } from "./mem-secret.ts";
 
@@ -43,6 +44,7 @@ export type Vault = {
   // Keeps each login for its host, dropping www. only within the same site.
   // Replaces the password for the same username there; first keep makes the store.
   keep(logins: Login[]): Promise<void>;
+  setAuthenticator(host: string, username: string, uri: string, replace: boolean): Promise<void>;
   // Makes the store if need be and proves a write to it lands, or throws
   // why it cannot keep a login.
   ready(): Promise<void>;
@@ -131,12 +133,14 @@ export function totp(uri: string, now = Date.now()): string {
   const q = new URL(uri).searchParams;
   const digits = Number(q.get("digits") ?? 6);
   const period = Number(q.get("period") ?? 30);
+  if (!Number.isInteger(digits) || digits < 6 || digits > 8 || !Number.isSafeInteger(period) || period <= 0) throw new Error("the verification-code key has invalid digits or period");
   const bits = [...(q.get("secret") ?? "").toUpperCase().replace(/[=\s-]/g, "")].map((c) => {
     const v = BASE32.indexOf(c);
     if (v < 0) throw new Error("the vault's verification-code key is not base32");
     return v.toString(2).padStart(5, "0");
   }).join("");
   const secret = Buffer.from((bits.match(/.{8}/g) ?? []).map((b) => Number.parseInt(b, 2)));
+  if (!secret.length) throw new Error("the verification-code key is empty");
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(now / 1000 / period)));
   const mac = createHmac((q.get("algorithm") ?? "SHA1").toLowerCase(), secret).update(counter).digest();
@@ -214,30 +218,32 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
     return { dropped, changed, kept: users.length };
   }
 
+  async function readLogins(requested: string, all: string[]): Promise<Login[]> {
+    let host = credentialHost(requested);
+    const { domain } = credentialSite(host);
+    for (;;) {
+      const p = prefix(host);
+      const vars = all.filter((n) => n.startsWith(p));
+      if (vars.length > 0) {
+        const env = await values(vars);
+        const logins = vars.flatMap((n) => {
+          if (!n.endsWith("_USERNAME")) return [];
+          const key = n.slice(0, -"_USERNAME".length);
+          const username = env.get(n);
+          const password = env.get(`${key}_PASSWORD`);
+          const otpauth = env.get(`${key}_OTPAUTH`);
+          return username && password ? [{ username, password, host, ...(otpauth ? { otpauth } : {}) }] : [];
+        });
+        if (logins.length) return logins.sort((a, b) => a.username.localeCompare(b.username));
+      }
+      if (host === domain || !host.endsWith(`.${domain}`)) return [];
+      host = host.slice(host.indexOf(".") + 1);
+    }
+  }
+
   return {
     async logins(requested) {
-      let host = credentialHost(requested);
-      let p = prefix(host);
-      const { domain } = credentialSite(host);
-      const all = (await store.call(["list"])).split("\n");
-      for (;;) {
-        const vars = all.filter(n => n.startsWith(p));
-        if (vars.length > 0) {
-          const env = await values(vars);
-          const logins = vars.flatMap((n) => {
-            if (!n.endsWith("_USERNAME")) return [];
-            const key = n.slice(0, -"_USERNAME".length);
-            const username = env.get(n);
-            const password = env.get(`${key}_PASSWORD`);
-            const otpauth = env.get(`${key}_OTPAUTH`);
-            return username && password ? [{ username, password, host, ...(otpauth ? { otpauth } : {}) }] : [];
-          });
-          if (logins.length) return logins.sort((a, b) => a.username.localeCompare(b.username));
-        }
-        if (host === domain || !host.endsWith(`.${domain}`)) return [];
-        host = host.slice(host.indexOf(".") + 1);
-        p = prefix(host);
-      }
+      return readLogins(requested, (await store.call(["list"])).split("\n"));
     },
 
     async copies(username, password) {
@@ -250,6 +256,14 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
     },
 
     keep: (logins) => write(() => batch(entries(logins))),
+
+    setAuthenticator: (host, username, uri, replace) => write(async (kept) => {
+      const login = (await readLogins(host, kept)).find((item) => item.username === username);
+      if (!login) throw new HarnessError("not_content", "the QR names a different account than the logins kept for this site; no key was kept", { next: "open authenticator setup for the login you intend to use" });
+      if (login.otpauth !== undefined && !replace) throw new HarnessError("invalid_argument", `the vault already keeps a verification-code key for ${username} on ${login.host}, so the new one was not kept`, { next: "if the site has replaced its authenticator key, call setup-code again with replace: true" });
+      totp(uri);
+      await batch({ [names(login.host, username).otpauth]: uri });
+    }),
 
     stage: (id, account, previous, password) => write(async (kept) => {
       const why = refusal({ host: account.site, username: account.username, password });

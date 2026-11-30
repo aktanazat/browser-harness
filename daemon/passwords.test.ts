@@ -39,6 +39,12 @@ function memoryVault(logins: Record<string, Kept[]> = { [SITE]: [{ username: USE
         kept.set(host, [...was.filter((l) => l !== old), { ...old, ...login }]);
       }
     },
+    setAuthenticator: async (host, username, uri, replace) => {
+      const login = kept.get(host)?.find((item) => item.username === username);
+      if (!login) throw new Error("the QR names a different account than the logins kept for this site; no key was kept");
+      if (login.otpauth !== undefined && !replace) throw new Error(`the vault already keeps a verification-code key for ${username} on ${host}, so the new one was not kept`);
+      login.otpauth = uri;
+    },
     ready: async () => {},
     health: async () => ({ ok: true, detail: "kept in memory" }),
     copies: async (username, password) => [...kept].flatMap(([host, logins]) => (logins.some((l) => l.username === username && l.password === password) ? [host] : [])).sort(),
