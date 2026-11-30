@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { HarnessError } from "./failures.ts";
 import { replacePrivateText, withLockedDirectory } from "./flock.ts";
 import { withPageState } from "./page-state.ts";
-import { redactSecretText } from "./redact.ts";
+import { redactSecretText, redacted } from "./redact.ts";
 
 export const SAVED_DIR = join(homedir(), ".local/share/browser-harness/saved");
 const HEAD_CHARS = 500;
@@ -140,7 +140,8 @@ export async function saveOutput(kind: SaveKind, result: unknown, target: Target
   if (typeof r.error === "string") return r;
   const { pageState } = withPageState(kind, r, { partial }) as { pageState?: unknown };
   const { judgedText: _, ...kept } = r;
-  const file = fileOf(kind, kept);
+  const file = fileOf(kind, redacted(kept) as Record<string, unknown>);
+  if (typeof file.body === "string") file.body = redactSecretText(file.body);
   const url = typeof r.url === "string" ? r.url : await pageUrl();
   const saved = await write(target, url, file);
   const text = typeof file.body === "string" ? file.body : "";

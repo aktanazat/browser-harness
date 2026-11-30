@@ -986,6 +986,20 @@ test("with save to a folder, map keeps a manifest outside the page glob and an e
   expect([...new Bun.Glob("*.json").scanSync(dir)]).toEqual([basename(savedPath(read))]);
 });
 
+test("map saves the same masked read text as a direct saved read", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "map-save-private-"));
+  const url = "https://shop.example/private-read-fixture";
+  try {
+    const got = await mapPages({ urls: [url], save: folder }, (tool, args) => {
+      if (tool === "extract") return Promise.resolve({ url, title: "Fixture", text: "Password: Inert!Fixture581" });
+      return callTool(tool, args);
+    });
+    expect(readFileSync(savedPath(got.pages[0] as Page), "utf8")).toBe("Password: [REDACTED:password]");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 // A manifest map did not write is the user's: on review one holding
 // [{"name":"first"},{"name":"second"}] lost its first entry to a map that
 // saved beside it.
