@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const homes: string[] = [];
@@ -37,8 +37,9 @@ function fixture() {
   return { home, db, folder };
 }
 
-async function invoke(home: string, tool: string, args: Record<string, unknown>) {
-  const code = `import { IMESSAGE_TOOLS } from ${JSON.stringify(join(import.meta.dir, "imessage.ts"))};
+async function invoke(home: string, tool: string, args: Record<string, unknown>, modulePath = join(import.meta.dir, "imessage.ts"), setup = "") {
+  const code = `import { IMESSAGE_TOOLS } from ${JSON.stringify(modulePath)};
+    ${setup}
     const {tool,args} = JSON.parse(await Bun.stdin.text());
     try { console.log(JSON.stringify(await IMESSAGE_TOOLS[tool].run(args))); }
     catch (error) { console.error(error.message); process.exitCode = 1; }`;
@@ -130,6 +131,48 @@ test("an unknown attachment prevents saving the rest of a requested batch", asyn
   expect(result.status).toBe(1);
   expect(result.error).toContain("no visible Messages attachment: unknown");
   expect(existsSync(out)).toBe(false);
+});
+
+test("each offloaded attachment request authorizes only the exact message even when nearby messages share a minute and filename", async () => {
+  const { home, db, folder } = fixture();
+  db.exec(`
+    UPDATE attachment SET transfer_state=6 WHERE guid='cloud';
+    INSERT INTO message VALUES ('BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB',812678400000000010,0,'other photo',NULL,1,1,0,0,NULL,NULL,NULL);
+    INSERT INTO chat_message_join VALUES (1,2,812678400000000010);
+    INSERT INTO attachment VALUES ('other','cloud.jpg','image/jpeg',5,'~/Library/Messages/missing-other.jpg',0,0);
+    INSERT INTO message_attachment_join VALUES (2,4);
+  `);
+  db.close();
+  const runtime = join(home, "fixture-runtime");
+  mkdirSync(join(runtime, "daemon"), { recursive: true });
+  mkdirSync(join(runtime, "scripts"));
+  for (const file of ["imessage.ts", "failures.ts"]) copyFileSync(join(import.meta.dir, file), join(runtime, "daemon", file));
+  const recorded = join(home, "attachment-requests.jsonl");
+  writeFileSync(join(runtime, "scripts", "attachments"), `#!${process.execPath}
+import { appendFileSync, writeFileSync } from "node:fs";
+if (process.argv[2] !== "fetch") throw new Error("unexpected native request");
+const request = JSON.parse(await Bun.stdin.text());
+appendFileSync(${JSON.stringify(recorded)}, JSON.stringify(request) + "\\n");
+const first = request.guid === "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+if (!first) writeFileSync(${JSON.stringify(folder)} + "/missing-other.jpg", "photo");
+console.log(JSON.stringify({ pressed: [first ? "cloud" : "other"] }));
+`, { mode: 0o700 });
+  const result = await invoke(home, "imessage_files", { ids: ["cloud", "other"] }, join(runtime, "daemon", "imessage.ts"), `
+    const { Database } = await import("bun:sqlite");
+    Bun.sleep = async () => {
+      const db = new Database(${JSON.stringify(join(folder, "chat.db"))});
+      db.exec("UPDATE attachment SET transfer_state=0 WHERE guid='cloud'");
+      db.close();
+      await Bun.write(${JSON.stringify(join(folder, "missing.jpg"))}, "photo");
+    };
+  `);
+  expect(result.status).toBe(0);
+  expect(result.value.files.map((f: { id: string }) => f.id)).toEqual(["cloud", "other"]);
+  const requests = readFileSync(recorded, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(requests.map(r => [r.guid, r.file.id])).toEqual([
+    ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "cloud"],
+    ["BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB", "other"],
+  ]);
 });
 
 // On 10-07 and 10-12 agents searched one conversation's texts by naming

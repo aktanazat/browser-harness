@@ -1,5 +1,5 @@
 // Messages attachment download buttons and Finder-style file clipboard writes.
-// fetch reads {guid, at, conversation, files:[{id,name,wanted}]} from stdin.
+// fetch reads {guid, conversation, file:{id,name}} from stdin.
 // It requests downloads; daemon/imessage.ts confirms their files in chat.db.
 import AppKit
 import ApplicationServices
@@ -8,13 +8,11 @@ import Foundation
 struct Attachment: Decodable {
     let id: String
     let name: String
-    let wanted: Bool
 }
 struct Request: Decodable {
     let guid: String
-    let at: Double
     let conversation: [String]
-    let files: [Attachment]
+    let file: Attachment
 }
 struct Failure: Error { let message: String }
 
@@ -45,38 +43,63 @@ func sameConversation(_ title: String, _ names: [String]) -> Bool {
 func messages() -> NSRunningApplication? {
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first
 }
-func openMessage(_ guid: String) throws {
-    guard UUID(uuidString: guid) != nil else { throw Failure(message: "invalid message guid") }
+func openMessage(_ guid: UUID) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    process.arguments = ["-g", "messages://open?message-guid=\(guid)"]
+    process.arguments = ["-g", "messages://open?message-guid=\(guid.uuidString)"]
     try process.run()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw Failure(message: "Messages could not open the attachment's conversation") }
 }
-struct Balloon {
-    let element: AXUIElement
-    let description: String
-    let y: CGFloat
+func messageBoundary(_ role: String) -> Bool {
+    role == kAXRowRole || role == kAXCellRole || role == kAXGroupRole
 }
-func balloons(_ el: AXUIElement, _ time: String, depth: Int = 0, into result: inout [Balloon]) {
-    guard depth < 40 else { return }
-    if attribute(el, kAXRoleAttribute) as? String == kAXButtonRole,
-       attribute(el, kAXIdentifierAttribute) as? String == "Sticker" {
-        let description = attribute(el, kAXDescriptionAttribute) as? String ?? ""
-        if normalized(description).hasSuffix(", " + time),
-           let position = attribute(el, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID() {
-            var point = CGPoint.zero
-            AXValueGetValue(position as! AXValue, .cgPoint, &point)
-            if !result.contains(where: { CFEqual($0.element, el) }) {
-                result.append(Balloon(element: el, description: description, y: point.y))
-            }
+func messageIdentity(role: String, identifier: String?) -> UUID? {
+    guard messageBoundary(role), let identifier else { return nil }
+    return UUID(uuidString: identifier)
+}
+func matchesFilename(_ expected: String, title: String?, description: String?) -> Bool {
+    if title == expected { return true }
+    guard let description else { return false }
+    let parts = description.components(separatedBy: ", ")
+    return parts.count == 3 && parts[1] == expected
+}
+func ownsMessage(_ button: AXUIElement, guid: UUID) -> Bool {
+    var visited = Set<AXUIElement>()
+    var node = button
+    while visited.insert(node).inserted,
+          let parent = attribute(node, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() {
+        node = parent as! AXUIElement
+        let role = attribute(node, kAXRoleAttribute) as? String ?? ""
+        if messageBoundary(role) {
+            return messageIdentity(role: role, identifier: attribute(node, kAXIdentifierAttribute) as? String) == guid
         }
-        return
     }
-    for child in attribute(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-        balloons(child, time, depth: depth + 1, into: &result)
+    return false
+}
+func isDownload(_ element: AXUIElement, guid: UUID, name: String) -> Bool {
+    attribute(element, kAXRoleAttribute) as? String == kAXButtonRole &&
+        attribute(element, kAXIdentifierAttribute) as? String == "Sticker" &&
+        matchesFilename(name, title: attribute(element, kAXTitleAttribute) as? String,
+                        description: attribute(element, kAXDescriptionAttribute) as? String) &&
+        attribute(element, kAXEnabledAttribute) as? Bool == true &&
+        ownsMessage(element, guid: guid)
+}
+func downloadButton(_ app: AXUIElement, request: Request, guid: UUID) throws -> AXUIElement? {
+    var found: AXUIElement?
+    var visited = Set<AXUIElement>()
+    var nodes = (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
+        sameConversation(attribute($0, kAXTitleAttribute) as? String ?? "", request.conversation)
     }
+    while let node = nodes.popLast() {
+        guard visited.insert(node).inserted else { continue }
+        if isDownload(node, guid: guid, name: request.file.name) {
+            guard found == nil else { throw Failure(message: "Messages showed more than one matching attachment control; nothing was pressed") }
+            found = node
+        }
+        nodes.append(contentsOf: attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+    }
+    return found
 }
 func fetch(_ request: Request) {
     guard AXIsProcessTrusted() else {
@@ -89,68 +112,33 @@ func fetch(_ request: Request) {
         printJSON(result)
     }
     do {
-        try openMessage(request.guid)
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        let time = normalized(formatter.string(from: Date(timeIntervalSince1970: request.at)))
-        let nameCounts = request.files.reduce(into: [String: Int]()) { $0[$1.name, default: 0] += 1 }
+        guard let guid = UUID(uuidString: request.guid) else { throw Failure(message: "invalid message guid") }
+        try openMessage(guid)
         let start = Date()
         let deadline = start.addingTimeInterval(10)
         var reopened = false
-        var nextScroll = start.addingTimeInterval(1)
-        var pages = 0
         repeat {
             // Pump AppKit's running-application cache as Messages starts.
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             if let running = messages() {
                 let app = AXUIElementCreateApplication(running.processIdentifier)
                 AXUIElementSetMessagingTimeout(app, 1)
-                for window in attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
-                    let title = attribute(window, kAXTitleAttribute) as? String ?? ""
-                    guard sameConversation(title, request.conversation) else { continue }
-                    var rows: [Balloon] = []
-                    balloons(window, time, into: &rows)
-                    rows.sort { $0.y < $1.y }
-                    var selected: [(Attachment, AXUIElement)] = []
-                    for (index, file) in request.files.enumerated() where file.wanted {
-                        if selected.contains(where: { $0.0.id == file.id }) { continue }
-                        let named = rows.filter { $0.description.contains(", " + file.name + ", ") }
-                        if named.count == 1, nameCounts[file.name] == 1 {
-                            selected.append((file, named[0].element))
-                        } else if rows.count == request.files.count {
-                            // Cached thumbnails omit names. Only use their order
-                            // when the entire minute's attachment set is visible.
-                            selected.append((file, rows[index].element))
-                        }
+                if let button = try downloadButton(app, request: request, guid: guid),
+                   isDownload(button, guid: guid, name: request.file.name) {
+                    guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+                        throw Failure(message: "Messages could not request \(request.file.name); check its download before retrying")
                     }
-                    if !selected.isEmpty {
-                        var pressed: [String] = []
-                        for (file, element) in selected {
-                            guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
-                                throw Failure(message: "Messages could not request \(file.name); check its download before retrying")
-                            }
-                            pressed.append(file.id)
-                        }
-                        result["pressed"] = pressed
-                        return
-                    }
-                    if Date() >= nextScroll, pages < 8, let last = rows.last {
-                        guard AXUIElementPerformAction(last.element, "AXScrollDownByPage" as CFString) == .success else {
-                            throw Failure(message: "Messages could not scroll to the remaining attachments")
-                        }
-                        pages += 1
-                        nextScroll = Date().addingTimeInterval(0.3)
-                    }
+                    result["pressed"] = [request.file.id]
+                    return
                 }
             }
             // A cold launch sometimes creates a window without following the URL.
             if !reopened, Date().timeIntervalSince(start) >= 2 {
-                try openMessage(request.guid)
+                try openMessage(guid)
                 reopened = true
             }
         } while Date() < deadline
-        throw Failure(message: "Messages did not expose an unambiguous download button for the requested files; no guessed button was pressed")
+        throw Failure(message: "Messages could not verify the download button on the exact message; download the file in Messages and try again")
     } catch {
         result["error"] = (error as? Failure)?.message ?? error.localizedDescription
     }
