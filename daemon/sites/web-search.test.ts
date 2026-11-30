@@ -155,3 +155,29 @@ test("a library search answers from pages already read, with how long ago each w
   expect(asked).toEqual([{ do: "find", query: "wal checkpoint", limit: 20 }]);
   expect(loaded).toEqual([]);
 }));
+
+// GitHub goes through the owner's gh login. On 11-30 a query starting with
+// --web was read by gh as its own flag and opened his browser, and a query
+// of several words reached gh as one quoted phrase.
+test("a github search hands gh each word after --, so a leading dash stays a word and qualifiers stay qualifiers", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\necho '[{"title":"Crash on start","url":"https://github.com/me/app/issues/7","body":"It crashes","updatedAt":"not a date","repository":{"nameWithOwner":"me/app"},"author":{"login":"aktan"}}]'\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    expect(await webSearch(kit).search("--web repo:me/app crash", { type: "github", limit: 5 })).toEqual({
+      engine: "github",
+      results: [{ title: "Crash on start", url: "https://github.com/me/app/issues/7", snippet: "It crashes", site: "me/app", by: "aktan" }],
+      notes: [],
+      read: [],
+    });
+    expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["search", "issues", "--include-prs", "--limit", "5", "--json", "title,url,body,updatedAt,repository,author", "--", "--web", "repo:me/app", "crash"]);
+  } finally {
+    process.env.PATH = path;
+  }
+});

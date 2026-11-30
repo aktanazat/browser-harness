@@ -93,13 +93,17 @@ function searcher(): Promise<Searcher> {
   return searcherPromise;
 }
 
+// The types other apps may search: never the owner's own accounts
+// (sites/web-search.ts SIGNED_IN); an agent's web_search tool may.
 const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos", library: "library" };
+const AGENT_TYPES: Record<string, SearchType> = { ...TYPES, gmail: "gmail", slack: "slack", github: "github" };
 
 // The search type a request names, web when none.
-export function searchType(value: unknown): SearchType {
+export function searchType(value: unknown, agent = false): SearchType {
   if (value === undefined || value === null || value === "") return "web";
-  const type = typeof value === "string" ? TYPES[value] : undefined;
-  if (!type) throw new HarnessError("invalid_argument", `type must be web, news, images, videos or library, not ${JSON.stringify(value)}`);
+  const types = agent ? AGENT_TYPES : TYPES;
+  const type = typeof value === "string" && Object.hasOwn(types, value) ? types[value] : undefined;
+  if (!type) throw new HarnessError("invalid_argument", `type must be ${Object.keys(types).join(", ")}, not ${JSON.stringify(value)}`);
   return type;
 }
 
@@ -276,12 +280,15 @@ function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
 // fastest; a page that is not text, answers thin, asks for script, or is
 // in a charset this process cannot read goes to Harness Browser (map),
 // which runs its scripts with the owner's cookies. Lines a page addresses
-// to an AI are marked either way (injection.ts).
-export async function read(url: string, max = READ_MAX): Promise<Read> {
+// to an AI are marked either way (injection.ts). browserOnly reads only in
+// the browser: a signed-in result (his mail, a Slack message) answers a
+// request without cookies with a sign-in page, which is not its text and
+// must not go into the library.
+export async function read(url: string, max = READ_MAX, browserOnly = false): Promise<Read> {
   const t = Date.now();
   const u = URL.parse(url);
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
-  try {
+  if (!browserOnly) try {
     const got = await plainFetch(u);
     // A sealed Google link (sites/google-search.ts) answers its address with
     // a redirect, or with "Verifying your request" when Google is checking
@@ -315,13 +322,13 @@ export async function read(url: string, max = READ_MAX): Promise<Read> {
 
 // The top count results with their text, read at once; a page still
 // unread at TEXT_MS keeps its snippet and says so.
-export async function withText(found: Searched, count: number, max: number): Promise<ReadHit[]> {
+export async function withText(found: Searched, count: number, max: number, browserOnly = false): Promise<ReadHit[]> {
   const { promise: deadline, resolve } = Promise.withResolvers<"late">();
   const timer = setTimeout(resolve, TEXT_MS, "late");
   try {
     return await Promise.all(found.results.map(async (r, i): Promise<ReadHit> => {
       if (i >= count) return r;
-      const done = read(r.url, max).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
+      const done = read(r.url, max, browserOnly).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
       const first = await Promise.race([done, deadline]);
       return first === "late" ? { ...r, error: `not read within ${TEXT_MS / 1000} s` } : first;
     }));

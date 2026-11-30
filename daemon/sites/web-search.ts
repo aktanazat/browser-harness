@@ -40,9 +40,43 @@ const MAX_WAIT_MS = 45_000;
 const REPEAT_MS = 10 * 60_000;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
-export type WebSearch = { engine: "google" | "bing" | "stored" | "library"; results: SearchResult[]; notes: string[]; read: PageHit[] };
-export type SearchType = "web" | Vertical | "library";
-export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos", "library"];
+export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[] };
+// The owner's own accounts: Gmail and Slack through his signed-in browser
+// (sites/google.ts, sites/slack.ts), GitHub through his gh login. Their
+// results are his private mail, messages and code: an agent's tool and his
+// own search watches (watch.ts, alerts to his phone) may search them, the
+// search API for other apps (web-api.ts) may not, and none goes into the
+// page store.
+export type SignedIn = "gmail" | "slack" | "github";
+export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github"];
+export type SearchType = "web" | Vertical | "library" | SignedIn;
+export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos", "library", ...SIGNED_IN];
+
+const isSignedIn = (type: SearchType): type is SignedIn => (SIGNED_IN as readonly string[]).includes(type);
+
+type GhItem = { title: string; url: string; body?: string; updatedAt?: string; repository?: { nameWithOwner?: string }; author?: { login?: string } };
+
+// One search of the owner's own account.
+async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: number): Promise<SearchResult[]> {
+  if (type === "gmail") {
+    const { gmail } = await import("./google.ts");
+    const found = await gmail(kit).search(0, q, { limit });
+    return found.results.map((t) => ({ title: t.subject || "(no subject)", url: `https://mail.google.com/mail/u/0/#all/${t.threadId}`, snippet: t.snippet, site: "Gmail", by: t.from, ...(t.date ? { age: t.date } : {}) }));
+  }
+  if (type === "slack") {
+    const { slack } = await import("./slack.ts");
+    const found = await (await slack(kit).getClient()).search(q, { count: limit });
+    return found.matches.flatMap((m) => (m.permalink ? [{ title: m.text.replace(/\s+/g, " ").slice(0, 120) || "(message)", url: m.permalink, snippet: m.text, site: m.channelName ? `#${m.channelName}` : "Slack", ...(m.username ? { by: m.username } : {}), age: ago(Number(m.ts) * 1000) }] : []));
+  }
+  const gh = Bun.which("gh", { PATH: process.env.PATH ?? "" }) ?? "/opt/homebrew/bin/gh";
+  // The words go after --, one argument each, as typed in gh: a word
+  // starting with - stays a word (gh took --web as its flag and opened the
+  // owner's browser), and repo:owner/name stays a qualifier, not a phrase.
+  const run = Bun.spawn([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], { stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
+  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
+}
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -144,6 +178,7 @@ export function webSearch(kit: SiteKit) {
         const pages = await readBefore(kit, q, limit);
         return { engine: "library", results: pages.map((p) => ({ title: p.title || p.url, url: p.url, snippet: p.excerpt, age: ago(p.readAt) })), notes: [], read: [] };
       }
+      if (isSignedIn(type)) return { engine: type, results: await signedInSearch(kit, type, q, limit), notes: [], read: [] };
       if (type !== "web") {
         const busy: SearchBusy[] = [];
         const deadline = Date.now() + MAX_WAIT_MS;

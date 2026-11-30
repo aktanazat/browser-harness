@@ -60,10 +60,13 @@ test("the local key is made once, private, and every route refuses a request wit
   expect((await call("/jina/r/x", { headers: { authorization: "Bearer nope" } })).status).toBe(401);
 });
 
-test("a search of a kind the harness does not have is refused before any page loads", async () => {
+test("a search of a kind the harness does not have, or of the owner's own accounts, is refused to other apps before any page loads", async () => {
   const res = await call("/v1/search?q=coffee&type=maps", { headers: { authorization: `Bearer ${key}` } });
   expect(res.status).toBe(400);
-  expect((await res.json()).error).toContain("type must be web, news, images, videos or library");
+  expect((await res.json()).error).toContain("type must be web, news, images, videos, library");
+  for (const type of ["gmail", "slack", "github"]) {
+    expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
+  }
 });
 
 test("a read follows a page's redirect and answers the address it landed on", async () => {
