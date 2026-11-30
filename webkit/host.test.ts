@@ -224,12 +224,24 @@ test("a preload's channel reaches the bridge from its own world, which the page 
     functionDeclaration: "(send) => { window.__probe = 'sandbox'; addEventListener('DOMContentLoaded', () => send(JSON.stringify({ title: document.title }))); }",
     arguments: [{ type: "channel", value: { channel: "probe" } }], sandbox: "probe-world",
   });
-  const context = await page("<title>Channel</title>");
-  const message = await next((e) => e.method === "script.message" && e.params.channel === "probe" && (e.params.source as { context?: string }).context === context);
-  expect(JSON.parse(String((message.params.data as { value: unknown }).value))).toEqual({ title: "Channel" });
+  const context = await page(`<title>Channel</title><iframe srcdoc="<title>Inline frame</title>"></iframe>`);
+  const channel = async (context: string): Promise<unknown> => {
+    const { params: { data } } = await next((e) => {
+      if (e.method !== "script.message" || e.params.channel !== "probe") return false;
+      const { source } = e.params;
+      return source !== null && typeof source === "object" && "context" in source && source.context === context;
+    });
+    if (!data || typeof data !== "object" || !("value" in data) || typeof data.value !== "string") throw new Error("expected a script message containing JSON");
+    return JSON.parse(data.value);
+  };
+  expect(await channel(context)).toEqual({ title: "Channel" });
   const inWorld = await host.call<Remote>("script.callFunction", { functionDeclaration: "() => window.__probe", target: { context, sandbox: "probe-world" }, awaitPromise: true, arguments: [] });
   expect(inWorld.result?.value).toBe("sandbox");
   expect(await evaluate(context, "typeof window.__probe")).toBe("undefined");
+  const { contexts: [{ children: [frame] }] } = await host.call<{ contexts: { children: { context: string }[] }[] }>("browsingContext.getTree", { root: context });
+  expect(await channel(frame.context)).toEqual({ title: "Inline frame" });
+  expect(await evaluate(frame.context, "location.href")).toBe("about:srcdoc");
+  expect(await evaluate(frame.context, "typeof window.__probe")).toBe("undefined");
 });
 
 test("a click and typing reach the page as a person's, with no app coming in front and the page focused", async () => {

@@ -2,7 +2,7 @@
 // page scripts in a web view no window shows. A row names a contract, the
 // page in bench/fixtures it shows on, and the requests background.js would
 // send, each with the answer it must get. Each row gets a fresh web view.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -91,31 +91,70 @@ const page = (name: string) => {
   return pathToFileURL(join(import.meta.dir, "fixtures", at < 0 ? name : name.slice(0, at))).href + (at < 0 ? "" : name.slice(at));
 };
 
+const LOAD_MS = 10_000;
+const timeoutOf = (step: Step) => step.timeout ?? ("load" in step ? LOAD_MS : "pageEval" in step ? 15_000 : 5000);
+
+class Worker {
+  #proc = Bun.spawn([runner, join(ROOT, "extension"), "--rows"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  #errors = new Response(this.#proc.stderr).text();
+  #stdout = this.#proc.stdout.getReader();
+  #decoder = new TextDecoder();
+  #buffer = "";
+  #previous: Promise<unknown> = Promise.resolve();
+
+  ask(requests: unknown[]): Promise<string[]> {
+    const read = this.#previous.then(async () => {
+      this.#proc.stdin.write(JSON.stringify(requests.map((request) => JSON.stringify(request))) + "\n");
+      this.#proc.stdin.flush();
+      const lines: string[] = [];
+      for (let i = 0; i < requests.length; i++) {
+        let end = this.#buffer.indexOf("\n");
+        while (end === -1) {
+          const chunk = await this.#stdout.read();
+          if (chunk.done) throw new Error(`the bench ended before answering the row: ${(await this.#errors).trim()}`);
+          this.#buffer += this.#decoder.decode(chunk.value, { stream: true });
+          end = this.#buffer.indexOf("\n");
+        }
+        lines.push(this.#buffer.slice(0, end));
+        this.#buffer = this.#buffer.slice(end + 1);
+      }
+      return lines;
+    });
+    this.#previous = read;
+    return read;
+  }
+
+  async close(): Promise<void> {
+    this.#proc.stdin.end();
+    const code = await this.#proc.exited;
+    if (code !== 0) throw new Error(`the bench exited ${code}: ${(await this.#errors).trim()}`);
+  }
+}
+
 // The answers in order: the load's, then one per step. Frame tokens, from
 // the load and from an adopt, are random, so each prints as its frame's page
 // in angle brackets.
-async function answers(row: Row): Promise<unknown[]> {
+async function answers(worker: Worker, row: Row): Promise<unknown[]> {
   const requests = [
-    { load: page(row.page), frames: row.frames ?? 0, untouched: row.untouched },
-    ...row.steps.map((s) => ("op" in s ? { op: s.op, args: s.args, frame: s.frame && page(s.frame), kept: s.kept, timeout: s.timeout }
-      : "load" in s ? { load: page(s.load), timeout: s.timeout }
-      : { ...s, answer: undefined })),
+    { load: page(row.page), frames: row.frames ?? 0, untouched: row.untouched, timeout: LOAD_MS },
+    ...row.steps.map((s) => {
+      const timeout = timeoutOf(s);
+      if ("op" in s) return { op: s.op, args: s.args, frame: s.frame && page(s.frame), kept: s.kept, timeout };
+      if ("load" in s) return { load: page(s.load), timeout };
+      return { ...s, timeout, answer: undefined };
+    }),
   ];
-  const proc = Bun.spawn([runner, join(ROOT, "extension")], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  proc.stdin.write(requests.map((r) => JSON.stringify(r) + "\n").join(""));
-  proc.stdin.end();
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`the bench exited ${code}: ${err.trim()}`);
+  const lines = await worker.ask(requests);
   type Frames = { frames?: { url: string; token?: string }[] };
-  const lines = out.trim().split("\n");
-  const frames = lines.flatMap((l, i) => {
-    const parsed = JSON.parse(l) as Frames & { value?: Frames };
-    return (i === 0 ? parsed.frames : row.steps[i - 1] && "adopt" in row.steps[i - 1] ? parsed.value?.frames : undefined) ?? [];
+  const replies = lines.map((line) => JSON.parse(line) as Frames & { value?: Frames });
+  const frames = replies.flatMap((reply, i) => {
+    return (i === 0 ? reply.frames : row.steps[i - 1] && "adopt" in row.steps[i - 1] ? reply.value?.frames : undefined) ?? [];
   });
-  return lines.map((l) => {
+  if (!frames.some((frame) => frame.token)) return replies;
+  return lines.map((l, i) => {
     let named = l;
     for (const f of frames) if (f.token) named = named.replaceAll(f.token, `<${basename(f.url)}>`);
-    return JSON.parse(named) as unknown;
+    return named === l ? replies[i] : JSON.parse(named) as unknown;
   });
 }
 
@@ -123,11 +162,13 @@ async function answers(row: Row): Promise<unknown[]> {
 // runner.
 export function benchRows(title: string, rows: Row[]): void {
   describe.skipIf(skip !== null)(title, () => {
-    test.each(rows.map((r) => [r.name, r] as const))("%s", async (_name, row) => {
-      expect(await answers(row)).toMatchObject([
+    let worker: Worker | undefined;
+    afterAll(() => worker?.close());
+    for (const row of rows) test(row.name, async () => {
+      expect(await answers(worker ??= new Worker(), row)).toMatchObject([
         { url: page(row.page) },
         ...row.steps.map((s) => s.answer ?? ("load" in s ? { url: page(s.load) } : { value: expect.anything() })),
       ]);
-    }, 20_000);
+    }, row.steps.reduce((ms, step) => ms + timeoutOf(step), 2 * LOAD_MS));
   });
 }
