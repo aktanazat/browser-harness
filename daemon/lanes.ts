@@ -88,27 +88,15 @@ type Lane = { holder: Holder; waiting: Turn[] };
 const lanes = new Map<number, Lane>();
 const heldLanes = new AsyncLocalStorage<{ tab: number; lane: Lane; active: boolean; owner: number | undefined }[]>();
 
-// Each tab's acting calls, by owner, in order of arrival: those still out,
-// and while a read of the tab is out, those that ended since. A read sees
-// the actions its own agent sent before or alongside it. On 11-08 a type
-// of "20" and a snapshot sent together on a billing page ran snapshot
-// first; it showed the old 25 and the agent concluded the typing was
-// ignored.
-type Action = { tool: string; owner: number | undefined; seq: number; ended: boolean; done: Promise<void> };
-const actions = new Map<number, Action[]>();
-const readers = new Map<number, number>();
+type Action = { tool: string; owner: number | undefined; seq: number; done: Promise<void> };
+type Reader = { owner: number; tools: Set<string> };
+const actions = new Map<number, Set<Action>>();
+const readers = new Map<number, Set<Reader>>();
 let arrivals = 0;
 
 // The reads that wait for their agent's actions on the tab, and are asked
 // again when one arrives while they run.
 const ORDERED_READS: Record<string, true> = { snapshot: true, extract: true, eval: true, element: true, info: true };
-
-function forgetEnded(tab: number) {
-  if (readers.has(tab)) return;
-  const out = (actions.get(tab) ?? []).filter((a) => !a.ended);
-  if (out.length) actions.set(tab, out);
-  else actions.delete(tab);
-}
 
 // What a call waited on for its turn: a lane here, its agent's last turn
 // ending (tools.ts callTool), the daemon restarting (rpc.ts). order names
@@ -156,8 +144,12 @@ export async function inLane<T>(tool: string, args: Record<string, unknown>, res
   if (held) return run();
   const owner = currentOwner();
   const { promise: done, resolve: finish } = Promise.withResolvers<void>();
-  const action: Action = { tool, owner, seq: ++arrivals, ended: false, done };
-  actions.set(tab, [...(actions.get(tab) ?? []), action]);
+  const action: Action = { tool, owner, seq: ++arrivals, done };
+  let running = actions.get(tab);
+  if (!running) actions.set(tab, running = new Set());
+  running.add(action);
+  const watching = readers.get(tab);
+  if (watching) for (const reader of watching) if (reader.owner === owner) reader.tools.add(tool);
   try {
     const asked = Date.now();
     const before = lanes.get(tab)?.holder;
@@ -176,9 +168,9 @@ export async function inLane<T>(tool: string, args: Record<string, unknown>, res
       leave(tab, lane);
     }
   } finally {
-    action.ended = true;
+    running.delete(action);
+    if (!running.size) actions.delete(tab);
     finish();
-    forgetEnded(tab);
   }
 }
 
@@ -209,30 +201,38 @@ export async function ordered<T>(tool: string, args: Record<string, unknown>, re
   if (!Object.hasOwn(ORDERED_READS, tool) || owner === undefined || !/^\d+$/.test(String(args.tab))) return run();
   const tab = await resolve(args.tab).catch(() => undefined);
   if (tab === undefined || (heldLanes.getStore() ?? []).some((held) => held.active && held.tab === tab)) return run();
-  const mine = () => (actions.get(tab) ?? []).filter((a) => a.owner === owner);
-  const names = (list: Action[]) => [...new Set(list.map((a) => a.tool))].join(" and ");
-  const ahead = mine().filter((a) => !a.ended);
+  const pending = (after: number) => {
+    const matches: Action[] = [];
+    const running = actions.get(tab);
+    if (running) for (const a of running) if (a.owner === owner && a.seq > after) matches.push(a);
+    return matches;
+  };
+  const ahead = pending(0);
   const asked = arrivals;
   const notes: string[] = [];
-  readers.set(tab, (readers.get(tab) ?? 0) + 1);
+  const watching = readers.get(tab) ?? new Set<Reader>();
+  const reader: Reader = { owner, tools: new Set() };
+  watching.add(reader);
+  readers.set(tab, watching);
   let answer: T;
   try {
-    if (ahead.length && !(await ended(ahead))) notes.push(`this agent's ${names(ahead)} on tab ${tab} was still running when this ${tool} answered`);
+    if (ahead.length && !(await ended(ahead))) notes.push(`this agent's ${[...new Set(ahead.map((a) => a.tool))].join(" and ")} on tab ${tab} was still running when this ${tool} answered`);
     answer = await run();
-    const alongside = mine().filter((a) => a.seq > asked);
-    const comparing = args.diff === true || args.updates === true || args.since !== undefined;
-    if (alongside.length && comparing) notes.push(`this agent's ${names(alongside)} on tab ${tab} arrived while this ${tool} ran; read again to see the page after it`);
-    else if (alongside.length) {
-      if (await ended(alongside)) {
-        answer = await run();
-        notes.push(`read again after this agent's ${names(alongside)} on tab ${tab}, which arrived while it ran`);
-      } else notes.push(`this agent's ${names(alongside)} on tab ${tab} arrived while this ${tool} ran and was still running when it answered`);
+    if (reader.tools.size) {
+      const names = [...reader.tools].join(" and ");
+      const comparing = args.diff === true || args.updates === true || args.since !== undefined;
+      if (comparing) notes.push(`this agent's ${names} on tab ${tab} arrived while this ${tool} ran; read again to see the page after it`);
+      else {
+        const alongside = pending(asked);
+        if (!alongside.length || await ended(alongside)) {
+          answer = await run();
+          notes.push(`read again after this agent's ${names} on tab ${tab}, which arrived while it ran`);
+        } else notes.push(`this agent's ${names} on tab ${tab} arrived while this ${tool} ran and was still running when it answered`);
+      }
     }
   } finally {
-    const left = (readers.get(tab) ?? 1) - 1;
-    if (left > 0) readers.set(tab, left);
-    else readers.delete(tab);
-    forgetEnded(tab);
+    watching.delete(reader);
+    if (!watching.size) readers.delete(tab);
   }
   return notes.length ? (withQueued(answer, 0, "", Date.now(), notes.join("; ")) as T) : answer;
 }

@@ -447,6 +447,62 @@ test("a late answer ends its kind's run of timeouts", async () => {
   expect(bridge.health()).toMatchObject({ stuck: false, timeouts: { "windows.open": 1 } });
 });
 
+test("only an owned open with no terminal answer stays eligible for late cleanup", async () => {
+  jest.useFakeTimers();
+  const bridge = new Bridge(), ext = holding(bridge);
+  bridge.attach(ext.sock);
+  const cleaned: number[] = [];
+  bridge.onLateOpen = (_op, _args, value) => cleaned.push((value as { id: number }).id);
+  const args = ["https://fixture.invalid/", true, 10, true];
+  try {
+    const refused = bridge.request("tabs.open", args, 1000).catch((error: unknown) => error);
+    await settled();
+    const first = ext.asked.at(-1)!.id;
+    bridge.handleMessage(JSON.stringify({ id: first, error: "the browser failed to open", phase: "tabs.get" }), ext.sock);
+    expect(await refused).toBeInstanceOf(Error);
+    ext.answer(first, { id: 101 });
+
+    const user = bridge.request("tabs.open", [...args.slice(0, 3), false], 1000).catch((error: unknown) => error);
+    await settled();
+    const second = ext.asked.at(-1)!.id;
+    jest.advanceTimersByTime(1000);
+    expect(failureOf(await user)).toMatchObject({ code: "timeout" });
+    ext.answer(second, { id: 102 });
+    expect(cleaned).toEqual([]);
+
+    const waiting = bridge.request("tabs.open", args, 1000).catch((error: unknown) => error);
+    await settled();
+    const third = ext.asked.at(-1)!.id;
+    jest.advanceTimersByTime(1000);
+    expect(failureOf(await waiting)).toMatchObject({ code: "timeout" });
+    jest.setSystemTime(Date.now() + 120_000);
+    ext.answer(third, { id: 103 });
+    ext.answer(third, { id: 103 });
+    expect(cleaned).toEqual([103]);
+  } finally {
+    bridge.detach(ext.sock);
+  }
+});
+
+test("an open does not become abandoned while its detached socket is still being classified", async () => {
+  jest.useFakeTimers();
+  const running = Promise.withResolvers<boolean>();
+  const probe = spyOn(front, "browserRunning").mockReturnValue(running.promise);
+  const bridge = new Bridge(), ext = holding(bridge);
+  bridge.attach(ext.sock);
+  try {
+    const pending = bridge.request("windows.open", ["/fixture"], 1000).catch((error: unknown) => error);
+    await settled();
+    bridge.detach(ext.sock, 1006);
+    jest.advanceTimersByTime(1000);
+    expect(failureOf(await pending, { effectful: true })).toMatchObject({ code: "unavailable", effect: "possibly_effected" });
+  } finally {
+    running.resolve(true);
+    await settled();
+    probe.mockRestore();
+  }
+});
+
 test("an extension that connects again is not stuck", async () => {
   jest.useFakeTimers();
   const bridge = new Bridge();
