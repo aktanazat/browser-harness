@@ -1141,9 +1141,9 @@
         if (d) walk(d.body, node, [], false, false);
         else if (childToken.has(el)) linked = true;
         else if (!greeted.has(el)) {
+          unlinked++;
           greeted.add(el);
           el.contentWindow?.postMessage({ __shHello: 1 }, "*");
-          unlinked++;
         }
       }
       if (node.el !== el) return;
@@ -4055,36 +4055,59 @@
   // off-screen), and text addressed to AI agents; innerText keeps them
   // because they do render.
   function visibleText(root) {
-    const text = root.innerText || "";
-    const cuts = []; // [node, its words], each cut at its next occurrence
-    let skip = null;
-    for (const el of root.querySelectorAll("*")) {
-      if (skip?.contains(el)) continue;
-      const rects = el.getClientRects();
-      if (!rects.length) continue; // not rendered, so not in innerText either
-      const r = el.getBoundingClientRect();
+    const hidden = new Set();
+    const rebuild = new Set();
+    const faint = new Set();
+    const mark = (el) => {
+      for (let at = el; at && !rebuild.has(at); at = at === root ? null : at.parentElement) rebuild.add(at);
+    };
+    for (const el of [root, ...root.querySelectorAll("*")]) {
       const style = getComputedStyle(el);
-      if ((r.width <= 1 && r.height <= 1) || transparent(el, style) || unseenBox(el, style)) {
-        if (el.textContent.trim()) {
-          skip = el;
-          cuts.push([el, el.innerText]);
-        }
-        continue;
+      const r = el.getBoundingClientRect();
+      const box = el.getClientRects().length > 0 && r.width <= 1 && r.height <= 1;
+      if (style.display === "none" || box || transparent(el, style) || unseenBox(el, style)) {
+        hidden.add(el);
+        if (el === root || (style.display !== "none" && el.textContent.trim())) mark(el);
+      } else if (faintText(el, style) && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue))) {
+        faint.add(el);
+        mark(el);
       }
-      const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue));
-      if (own.length && faintText(el, style)) for (const n of own) cuts.push([n, norm(n.nodeValue)]);
     }
-    // An element's own words and its children's interleave: cut in page order.
-    cuts.sort(([a], [b]) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-    let out = "";
-    let at = 0;
-    for (const [, t] of cuts) {
-      const i = t ? text.indexOf(t, at) : -1;
-      if (i < 0) continue;
-      out += text.slice(at, i);
-      at = i + t.length;
-    }
-    return out + text.slice(at);
+    if (!rebuild.size) return root.innerText || "";
+    let text = "";
+    let breaks = 0;
+    const append = (words, explicit = false) => {
+      if (!words || (breaks && !explicit && !/\S/.test(words))) return;
+      if (breaks) {
+        if (text) text += "\n".repeat(breaks);
+        breaks = 0;
+      }
+      text += words;
+    };
+    const read = (el) => {
+      if (hidden.has(el)) return;
+      const style = getComputedStyle(el);
+      const display = style.display;
+      const inline = display.startsWith("inline") || display === "contents";
+      if (el.tagName === "BR") { append("\n", true); return; }
+      const edge = inline || display === "table-cell" ? 0 : el.tagName === "P" ? 2 : 1;
+      breaks = Math.max(breaks, edge);
+      if (!rebuild.has(el) && !inline && display !== "table-cell" && display !== "table-row" && style.visibility === "visible") append(el.innerText || "");
+      else for (const child of el.childNodes) {
+        if (child.nodeType === Node.ELEMENT_NODE) read(child);
+        else if (child.nodeType === Node.TEXT_NODE && style.visibility === "visible" && !faint.has(el)) {
+          const whiteSpace = style.whiteSpace;
+          const words = whiteSpace === "pre" || whiteSpace === "pre-wrap" || whiteSpace === "break-spaces"
+            ? child.nodeValue : child.nodeValue.replace(whiteSpace === "pre-line" ? /[ \t\f]+/g : /[ \t\r\n\f]+/g, " ");
+          append(style.textTransform === "uppercase" ? words.toUpperCase() : style.textTransform === "lowercase" ? words.toLowerCase()
+            : style.textTransform === "capitalize" ? words.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) : words);
+        }
+      }
+      if (display === "table-cell") append("\t");
+      breaks = Math.max(breaks, edge);
+    };
+    read(root);
+    return text;
   }
 
   // innerText stops at a shadow root and reads a filled <slot> as empty. The
@@ -4371,7 +4394,7 @@
   // their own (another site's, which this copy cannot read): background.js
   // reads each and adds its text after this frame's (extractFrames).
   function framesIn(root) {
-    return deepQueryAll("iframe, frame").filter((f) => childToken.has(f) && root.contains(f) && shown(f)).map((f) => ({ token: childToken.get(f), name: named(f) }));
+    return deepQueryAll("iframe, frame", root).filter((f) => childToken.has(f) && !inlineDoc(f) && shown(f)).map((f) => ({ token: childToken.get(f), name: named(f) }));
   }
 
   const HEADINGS = "h1, h2, h3, h4, h5, h6, [role=heading]";
@@ -6423,6 +6446,7 @@
   function answer(msg) {
     // the extension asks this first, to know a copy that answers is here
     if (msg.op === "ping") return Promise.resolve({ id: msg.id, value: true });
+    if (msg.frameToken && msg.frameToken !== frameToken) return Promise.resolve({ id: msg.id, error: "the embedded document changed" });
     const fn = handlers[msg.op];
     if (!fn) return Promise.resolve({ id: msg.id, error: `unknown op ${msg.op}` });
     const draftVerb = msg.op === "draftClick" ? "click" : msg.op === "draftEnter" ? "press" : null;
@@ -6436,7 +6460,7 @@
     // Neither carries a secret the harness typed on this page (unsecret).
     const settle = (value) => value && typeof value === "object" && typeof value.error === "string"
       ? { id: msg.id, error: unsecret(value.error), ...(value.failure ? { failure: value.failure } : {}) }
-      : { id: msg.id, value: msg.op === "capturePrivacy" ? safeClone(value) : unsecret(safeClone(withHeal(value, healed))) };
+      : { id: msg.id, value: msg.op === "capturePrivacy" ? safeClone(value) : unsecret(safeClone(withHeal(value, healed))), ...(msg.frameToken && { frameToken }) };
     let out;
     healedNow = null;
     changedNow = null;

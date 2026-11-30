@@ -124,7 +124,15 @@ function droppedMessage(why: DropCause, code: number | undefined, reason: string
 // be one to fetch once, so neither goes again, nor does any action. From
 // 10-28 to 10-29 each drop failed 4.6 requests on average (StormRootCause).
 const REPEATABLE: Record<string, true> = { "tabs.list": true, "tabs.url": true, probe: true, cookies: true, "cookies.count": true, "windows.resolve": true };
-const PAGE_READS: Record<string, true> = { snapshot: true, extract: true, tabInfo: true, locate: true, element: true, painted: true, lookalikes: true, netBody: true };
+const PAGE_READS: Record<string, true> = { snapshot: true, tabInfo: true, element: true, painted: true, lookalikes: true, netBody: true };
+
+function repeatable(op: string, args: unknown[]): boolean {
+  if (op !== "relay") return Object.hasOwn(REPEATABLE, op);
+  const [, pageOp, pageArgs] = args;
+  if (pageOp !== "extract") return typeof pageOp === "string" && Object.hasOwn(PAGE_READS, pageOp);
+  const options = Array.isArray(pageArgs) ? pageArgs[0] : undefined;
+  return options?.expand !== true && options?.scroll !== true;
+}
 
 // How many requests of each kind a drop failed (a relay by its page op).
 function byOp(lost: Pending[]): Record<string, number> {
@@ -609,7 +617,7 @@ export class Bridge {
 
   async request(op: string, args: unknown[] = [], timeoutMs = op === "tabs.list" ? LIST_MS : 30000, { start = true }: RequestOptions = {}): Promise<unknown> {
     const sock = await this.socket(start, needsWindowPlacement(op, args));
-    const reads = op === "relay" ? Object.hasOwn(PAGE_READS, String(args[1])) : Object.hasOwn(REPEATABLE, op);
+    const reads = repeatable(op, args);
     const answer = this.ask(sock, op, args, timeoutMs).catch((e: unknown) => {
       if (!reads || !(e instanceof Dropped) || e.why === "quit") throw e;
       return this.again(e, op, args, timeoutMs);

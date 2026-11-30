@@ -11,8 +11,8 @@ import { pairNonce, pairingProof } from "../daemon/bridge-pairing.ts";
 const SOURCE = `${await Bun.file(new URL("./upgrades.js", import.meta.url)).text()}\n${await Bun.file(new URL("./background.js", import.meta.url)).text()}`;
 const START = await Bun.file(new URL("./start.js", import.meta.url)).text();
 
-type Msg = { __safariHarness?: number; id: string; op: string; args?: unknown[]; kept?: unknown };
-type Reply = { id: string; value?: unknown; error?: string; failure?: unknown };
+type Msg = { __safariHarness?: number; id: string; op: string; args?: unknown[]; kept?: unknown; frameToken?: string };
+type Reply = { id: string; value?: unknown; error?: string; failure?: unknown; frameToken?: string };
 type Answer = { value?: unknown; error?: string; failure?: unknown };
 type Sender = { tab: { id: number; windowId: number }; frameId: number };
 type Inject = { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...args: unknown[]) => unknown; args?: unknown[]; files?: string[] };
@@ -240,6 +240,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     let unsaid = report && doc.live && doc.late;
     const answer = async (m: Msg): Promise<Reply> => {
       if (m.op === "ping") return { id: m.id, value: true };
+      if (m.frameToken && m.frameToken !== w.__safariHarnessFrame) return { id: m.id };
       doc.ran.push(m.op);
       if (unsaid) {
         unsaid = false;
@@ -248,7 +249,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       // content.js sends a failure it reports as { error } as an error,
       // with the failure a refusal before any event carries
       const value = await doc.does(m.op, m);
-      return value && typeof value === "object" && "error" in value && typeof value.error === "string" ? { id: m.id, error: value.error, ...("failure" in value ? { failure: value.failure } : {}) } : { id: m.id, value };
+      return value && typeof value === "object" && "error" in value && typeof value.error === "string" ? { id: m.id, error: value.error, ...("failure" in value ? { failure: value.failure } : {}) } : { id: m.id, value, ...(m.frameToken && { frameToken: m.frameToken }) };
     };
     w.__safariHarnessRun = (m: Msg) => (w.__safariHarnessInjected === claim ? answer(m) : null);
     if (!doc.live) return;
@@ -1532,6 +1533,32 @@ test.each(["snapshot", "extract"] as const)("%s reads healthy siblings before a 
     ? { snapshot: 'iframe "0"\niframe "1"\n  Second\niframe "2"\n  Third', truncated: false, hint: expect.stringContaining("embedded frames could not be read") }
     : { text: "Top\n\n1:\nSecond\n\n2:\nThird", truncated: false, incomplete: { reason: "some embedded frames could not be read" } } });
   expect([first, second, third].map(doc => doc.ran.filter(action => action === op).length)).toEqual([1, 1, 1]);
+});
+
+test.each(["snapshot", "extract"] as const)("%s keeps deeply nested documents and a healthy sibling, and marks a replaced child unread", async (op) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/top");
+  const levels = [tab.doc, ...Array.from({ length: 6 }, (_, i) => b.frame(tab, i + 1, `https://fixture.invalid/level/${i + 1}`))];
+  const gone = b.frame(tab, 50, "https://fixture.invalid/gone");
+  const sibling = b.frame(tab, 51, "https://fixture.invalid/sibling");
+  const answer = (label: string, children: Doc[] = []) => op === "snapshot"
+    ? { snapshot: [label, ...children.map((d) => `iframe "Embedded" @@frame:${d.world.__safariHarnessFrame}@@`)].join("\n") }
+    : { text: label, ...(children.length && { frames: children.map((d) => ({ name: "Embedded", token: d.world.__safariHarnessFrame })) }) };
+  for (const [i, doc] of levels.entries()) {
+    const child = levels[i + 1];
+    doc.does = () => answer(`Level ${i}`, i === 0 ? [gone, child, sibling] : child ? [child] : []);
+  }
+  sibling.does = () => answer("Healthy sibling");
+  b.removeFrame(tab, 50);
+  b.frame(tab, 50, "https://fixture.invalid/replacement").does = () => answer("Unrelated replacement");
+  const result = (await b.ask(tab, op, [{}])).value;
+  const text = (result as Record<string, string>)[op === "snapshot" ? "snapshot" : "text"];
+  expect(text).toContain("Level 6");
+  expect(text).toContain("Healthy sibling");
+  expect(text).not.toContain("Unrelated replacement");
+  expect(result).toMatchObject(op === "snapshot"
+    ? { hint: expect.stringContaining("embedded frames could not be read") }
+    : { incomplete: { reason: "some embedded frames could not be read" } });
 });
 
 test("a frame that fills the snapshot limit stops reads after one speculative sibling", async () => {
