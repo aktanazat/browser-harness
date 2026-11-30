@@ -757,19 +757,19 @@ Signing in, in this order:
    unseen, and says only where it came from (`browser guide reference
    type`). Never repeat a code in a reply.
    A code with a website address must match that hostname. For other codes,
-   automatic lookup allows the `www.` spelling of the same host. If the
-   site sends from somewhere else, supply the exact number, mail address,
-   or mail domain from a trusted guide or confirmed by the user. A mail
-   domain does not authorize senders on its subdomains.
+   the harness can recognize an organization's name in a text or mail from
+   another subdomain of the same site. Sites on shared hosting are kept
+   separate. If the site sends from somewhere else, supply the number,
+   address, or domain from a trusted guide or confirmed by the user.
 
 Pick a verification method by its label (a phone option may call him), and
 read the result before Next. Never sign him out.
 
 - The site comes from the address of the page or frame holding the form and
-  must be HTTPS. A saved login matches that hostname, treating a leading
-  `www.` the same on save and lookup. Other subdomains do not share logins.
-  If the form uses a different sign-in host, save that exact address in
-  the password source before importing it.
+  must be HTTPS. The vault prefers that hostname, then checks its parent
+  hostnames up to the registered site. Tenants on shared hosting never
+  borrow logins from the hosting provider or another tenant. `www.` is
+  treated as the same spelling only within one site.
   Never type a password from memory or chat.
 - On a site you sign into more than once, save the steps once with
   `learn {site, fact}` ("sign-in: email, Send code, the code comes by

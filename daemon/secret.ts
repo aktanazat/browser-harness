@@ -24,7 +24,7 @@ import { CODE_POLL_MS, codeTexts, handleKey, type CodeText, type CodeTexts } fro
 import { rpc } from "./rpc.ts";
 import { codeSenders } from "./site-guides.ts";
 import type { GmailThreadSummary } from "./sites/google.ts";
-import { credentialHost } from "./vault.ts";
+import { credentialSite } from "./vault.ts";
 
 const CODE = "{{code}}";
 
@@ -147,16 +147,36 @@ function senderOf(v: unknown): string | undefined {
 
 const byPhone = (sender: string) => !/[a-z@]/.test(sender);
 
-// Whether from, a text's handle or a mail's address, is sender's.
+function mailDomain(address: string): string {
+  const at = address.lastIndexOf("@");
+  return at === -1 ? "" : address.slice(at + 1).toLowerCase();
+}
+
 function fromSender(from: string, sender: string): boolean {
   const f = from.toLowerCase();
   if (byPhone(sender)) return handleKey(f) === handleKey(sender);
-  return sender.includes("@") ? f === sender : f.endsWith(`@${sender}`);
+  if (sender.includes("@")) return f === sender;
+  const domain = mailDomain(f);
+  return domain === sender || (domain.endsWith(`.${sender}`) && credentialSite(domain).domain === credentialSite(sender).domain);
 }
 
-function fromTexts(texts: CodeText[], host: string | undefined, sender: string | undefined, typed: Set<string>, skipped: Set<string>): Sent[] {
-  const listed = host === undefined ? [] : codeSenders(host);
-  const named = host === undefined ? undefined : new RegExp(`(?<![\\w.-])(?:www\\.)?${RegExp.escape(credentialHost(host))}(?![\\w-]|\\.\\w)`, "i");
+function textNaming(domain: string, brand: string | undefined): (text: string) => boolean {
+  const hostnames = /(?<![\w.-])[\w-]+(?:\.[\w-]+)+(?![\w-]|\.\w)/gi;
+  return (text) => {
+    for (const [raw] of text.matchAll(hostnames)) {
+      const host = raw.toLowerCase();
+      if (host === domain || (host.endsWith(`.${domain}`) && credentialSite(host).domain === domain)) return true;
+    }
+    if (brand === undefined) return false;
+    const words = text.replace(hostnames, " ").toLowerCase().match(/[a-z\d]+/g) ?? [];
+    return words.some((word, i) => {
+      const two = word + (words[i + 1] ?? "");
+      return word === brand || two === brand || two + (words[i + 2] ?? "") === brand;
+    });
+  };
+}
+
+function fromTexts(texts: CodeText[], host: string | undefined, named: ((text: string) => boolean) | undefined, listed: string[], sender: string | undefined, typed: Set<string>, skipped: Set<string>): Sent[] {
   return texts.flatMap((t) => {
     const key = `text:${t.rowid}`;
     const source = `text from ${t.from}`;
@@ -169,7 +189,7 @@ function fromTexts(texts: CodeText[], host: string | undefined, sender: string |
       skipped.add(`a code for ${t.bound} (${source})`);
       return [];
     }
-    if (t.bound === undefined && sender === undefined && !named?.test(t.text) && !listed.some((n) => fromSender(t.handle, n))) {
+    if (t.bound === undefined && sender === undefined && !named?.(t.text) && !listed.some((n) => fromSender(t.handle, n))) {
       skipped.add(`a code that does not name ${host ?? "the page's site"} (${source})`);
       return [];
     }
@@ -186,13 +206,12 @@ type MailWatch = { looked(): boolean; failed(): string | undefined; stop(): Prom
 // stop ends it, its Gmail tab closed. Gmail's kit loads only for a mailed
 // code: every CLI call and MCP server loads this file, and a static import
 // put sites/google.ts and sites/kit.ts in each (startup.test.ts).
-async function watchMail(host: string | undefined, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
+async function watchMail(mailHost: string | undefined, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
   const { gmail } = await import("./sites/google.ts");
   const { SiteKit } = await import("./sites/kit.ts");
   const kit = new SiteKit((tool, args) => rpc(tool, args));
   const mail = gmail(kit);
   const box = typeof account === "number" || typeof account === "string" ? account : 0;
-  const mailHost = host === undefined ? undefined : credentialHost(host);
   const query = `from:${sender ?? mailHost}`;
   let looks = 0;
   let stopped = false;
@@ -209,8 +228,8 @@ async function watchMail(host: string | undefined, sender: string | undefined, a
       skipped.add(`a code typed before (${source})`);
       return;
     }
-    const domain = m.from.email.split("@")[1]?.toLowerCase() ?? "";
-    if (sender === undefined ? credentialHost(domain) !== mailHost : !fromSender(m.from.email, sender)) {
+    const domain = mailDomain(m.from.email);
+    if (sender === undefined ? credentialSite(domain).domain !== mailHost : !fromSender(m.from.email, sender)) {
       skipped.add(`${source}, not from ${sender ?? mailHost}`);
       return;
     }
@@ -267,6 +286,9 @@ async function watchMail(host: string | undefined, sender: string | undefined, a
 async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | undefined): Promise<Sent> {
   const sender = senderOf(a.sender);
   const host = await codeHost(a.tab);
+  const site = host === undefined ? undefined : credentialSite(host);
+  const named = site === undefined ? undefined : textNaming(site.domain, site.brand);
+  const listed = host === undefined ? [] : codeSenders(host);
   const start = Date.now();
   const typed = typedKeys();
   const skipped = new Set<string>();
@@ -288,11 +310,11 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   let mail: MailWatch | undefined;
   try {
     for (;;) {
-      if (texts) found.push(...fromTexts(texts.read(), host, sender, typed, skipped));
+      if (texts) found.push(...fromTexts(texts.read(), host, named, listed, sender, typed, skipped));
       found.sort((x, y) => x.at - y.at);
       const best = found.at(-1);
       if (best) return best;
-      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(host, sender, a.account, start - BEFORE_MS, typed, skipped, found);
+      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(site?.domain, sender, a.account, start - BEFORE_MS, typed, skipped, found);
       const failed = mail?.failed();
       if (failed !== undefined && !texts) throw new Error(`Gmail could not be read: ${failed}${problems.length ? `; ${problems.join("; ")}` : ""}`);
       if (Date.now() >= start + WAIT_MS) throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems));

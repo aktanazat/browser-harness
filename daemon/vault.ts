@@ -16,17 +16,17 @@
 import { createHmac } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parse } from "tldts";
 import { memSecretStore } from "./mem-secret.ts";
 
 // otpauth: the login's verification-code key, an otpauth://totp/ URI.
 export type Login = { username: string; password: string; host: string; otpauth?: string };
 
 export type Vault = {
-  // Matches the saved hostname, with the same www. normalization as keep.
+  // Searches the hostname, then parents up to its own registrable site.
   logins(host: string): Promise<Login[]>;
-  // Keeps each login for its host, less a leading www., replacing the
-  // password kept for the same username there. The first keep makes the
-  // store.
+  // Keeps each login for its host, dropping www. only within the same site.
+  // Replaces the password for the same username there; first keep makes the store.
   keep(logins: Login[]): Promise<void>;
   // Makes the store if need be and proves a write to it lands, or throws
   // why it cannot keep a login.
@@ -85,7 +85,24 @@ export function refusal(login: Login): string | undefined {
   return undefined;
 }
 
-export const credentialHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
+// These hosts let unrelated users publish forms or scripts under the provider's domain.
+const PUBLISHED_CONTENT = /(?:^|\.)(?<host>(?:docs|sites|script)\.google\.com|forms\.(?:office|microsoft)\.com)$/;
+
+export function credentialSite(host: string): { domain: string; brand?: string } {
+  const publisher = PUBLISHED_CONTENT.exec(host)?.groups?.host;
+  if (publisher) return { domain: publisher };
+  const site = parse(host, { allowPrivateDomains: true, extractHostname: false });
+  const label = site.domainWithoutSuffix;
+  const brand = site.isIcann && !site.isPrivate && label && label.length >= 3 && /[a-z]/.test(label) ? label.replaceAll("-", "") : undefined;
+  return { domain: site.domain ?? host, brand };
+}
+
+export function credentialHost(host: string): string {
+  const lower = host.toLowerCase();
+  if (!lower.startsWith("www.")) return lower;
+  const without = lower.slice(4);
+  return credentialSite(lower).domain === credentialSite(without).domain ? without : lower;
+}
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -162,19 +179,28 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
 
   return {
     async logins(requested) {
-      const host = credentialHost(requested);
-      const p = prefix(host);
-      const vars = (await store.call(["list"])).split("\n").filter(n => n.startsWith(p));
-      if (!vars.length) return [];
-      const env = await values(vars);
-      return vars.flatMap((n) => {
-        if (!n.endsWith("_USERNAME")) return [];
-        const key = n.slice(0, -"_USERNAME".length);
-        const username = env.get(n);
-        const password = env.get(`${key}_PASSWORD`);
-        const otpauth = env.get(`${key}_OTPAUTH`);
-        return username && password ? [{ username, password, host, ...(otpauth ? { otpauth } : {}) }] : [];
-      }).sort((a, b) => a.username.localeCompare(b.username));
+      let host = credentialHost(requested);
+      let p = prefix(host);
+      const { domain } = credentialSite(host);
+      const all = (await store.call(["list"])).split("\n");
+      for (;;) {
+        const vars = all.filter(n => n.startsWith(p));
+        if (vars.length > 0) {
+          const env = await values(vars);
+          const logins = vars.flatMap((n) => {
+            if (!n.endsWith("_USERNAME")) return [];
+            const key = n.slice(0, -"_USERNAME".length);
+            const username = env.get(n);
+            const password = env.get(`${key}_PASSWORD`);
+            const otpauth = env.get(`${key}_OTPAUTH`);
+            return username && password ? [{ username, password, host, ...(otpauth ? { otpauth } : {}) }] : [];
+          });
+          if (logins.length) return logins.sort((a, b) => a.username.localeCompare(b.username));
+        }
+        if (host === domain || !host.endsWith(`.${domain}`)) return [];
+        host = host.slice(host.indexOf(".") + 1);
+        p = prefix(host);
+      }
     },
 
     async copies(username, password) {

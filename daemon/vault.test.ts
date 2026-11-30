@@ -137,18 +137,28 @@ test.skipIf(!ready)("health of a store not made yet fails when mem-secret cannot
 
 // A login kept for one host must never be typed on another that only looks
 // like it: shop.goodwill.com is not shop-goodwill.com.
-test.skipIf(!ready)("saved logins match both www spellings but not other hostnames", async () => {
+test.skipIf(!ready)("saved logins match both www spellings and subdomains, but not neighboring sites", async () => {
   const vault = scratchVault();
   await vault.keep([{ host: "www.shop-goodwill.com", username: "me@example.com", password: "pass=word one" }]);
   expect(await vault.logins("shop-goodwill.com")).toEqual([{ username: "me@example.com", password: "pass=word one", host: "shop-goodwill.com" }]);
-  expect(await vault.logins("buyer.shop-goodwill.com")).toEqual([]);
+  expect(await vault.logins("buyer.shop-goodwill.com")).toEqual(await vault.logins("shop-goodwill.com"));
   expect(await vault.logins("shop.goodwill.com")).toEqual([]);
   expect(await vault.logins("goodwill.com")).toEqual([]);
 }, 30_000);
 
 test.each([
   ["www.abc.xy", "www.abc.xy", "abc.xy"],
-  ["abc.invalid", "blue.abc.invalid", null],
+  ["bankofamerica.com", "secure.bankofamerica.com", "bankofamerica.com"],
+  ["github.io", "north.github.io", null],
+  ["north.github.io", "south.github.io", null],
+  ["tenant.workers.dev", "login.tenant.workers.dev", "tenant.workers.dev"],
+  ["workers.dev", "login.tenant.workers.dev", null],
+  ["www.github.io", "www.github.io", "www.github.io"],
+  ["www.github.io", "elsewhere.github.io", null],
+  ["google.com", "docs.google.com", null],
+  ["google.com", "accounts.google.com", "google.com"],
+  ["microsoft.com", "forms.microsoft.com", null],
+  ["office.com", "forms.office.com", null],
 ])("a login saved for %s is scoped correctly when %s asks", async (saved, requested, expected) => {
   const records: Record<string, string> = {};
   const store = spyOn(transport, "memSecretStore").mockReturnValue({

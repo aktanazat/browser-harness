@@ -225,27 +225,51 @@ test("a texted code bound to another site is passed over for the page's own", as
 });
 
 test("code mail from a neighboring host is not selected for this login", async () => {
-  page = "https://north.hosted.example/verify";
+  page = "https://north.github.io/verify";
   mailbox = [
-    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@north.hosted.example", subject: "Verification code", body: `Your code is ${CODE}.` },
-    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.hosted.example", subject: "Verification code", body: `Your code is ${OTHER}.` },
+    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@north.github.io", subject: "Verification code", body: `Your code is ${CODE}.` },
+    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.github.io", subject: "Verification code", body: `Your code is ${OTHER}.` },
   ];
 
   expect(await waited(invoke("type", { ...CALL, secret: "mail" }, true))).toMatchObject({
-    ok: true, source: "mail from codes@north.hosted.example",
+    ok: true, source: "mail from codes@north.github.io",
   });
   expect(fields).toEqual(typedCode(CODE));
 });
 
-test("an explicit mail domain does not authorize its subdomains", async () => {
-  page = "https://north.hosted.example/verify";
+test("a sender domain does not authorize mail from a tenant of that hosting suffix", async () => {
+  page = "https://north.github.io/verify";
   mailbox = [
-    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@hosted.example", subject: "Verification code", body: `Your code is ${CODE}.` },
-    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.hosted.example", subject: "Verification code", body: `Your code is ${OTHER}.` },
+    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@github.io", subject: "Verification code", body: `Your code is ${CODE}.` },
+    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.github.io", subject: "Verification code", body: `Your code is ${OTHER}.` },
   ];
 
-  expect(await waited(invoke("type", { ...CALL, secret: "mail", sender: "hosted.example" }, true))).toMatchObject({
-    ok: true, source: "mail from codes@hosted.example",
+  expect(await waited(invoke("type", { ...CALL, secret: "mail", sender: "github.io" }, true))).toMatchObject({
+    ok: true, source: "mail from codes@github.io",
+  });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
+test("a hosted page does not receive an unbound text that names only the tenant label", async () => {
+  page = "https://north.pages.dev/verify";
+  text(`North: ${OTHER} is your verification code.`, Date.now() - 1_000, 2);
+  text(`north.pages.dev: ${CODE} is your verification code.`, Date.now() - 2_000);
+  expect(await waited(invoke("type", { ...CALL, secret: "sms" }, true))).toMatchObject({ ok: true, source: "text from 63641" });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
+test("a bank subdomain can use a text naming the bank, not its hostname", async () => {
+  page = "https://secure.bankofamerica.com/verify";
+  text(`Bank of America: your sign-in code is ${CODE}.`, Date.now() - 1_000, 2);
+  expect(await waited(invoke("type", { ...CALL, secret: "sms" }, true))).toMatchObject({ ok: true, source: "text from 22395" });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
+test.each([undefined, "bankofamerica.com"])("a bank subdomain can use mail from its sibling subdomain (sender %s)", async (sender) => {
+  page = "https://secure.bankofamerica.com/verify";
+  mailbox = [{ thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@ealerts.bankofamerica.com", subject: "Verification code", body: `Your code is ${CODE}.` }];
+  expect(await waited(invoke("type", { ...CALL, secret: "mail", sender }, true))).toMatchObject({
+    ok: true, source: "mail from codes@ealerts.bankofamerica.com",
   });
   expect(fields).toEqual(typedCode(CODE));
 });
