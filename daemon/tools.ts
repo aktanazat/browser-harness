@@ -3934,8 +3934,12 @@ export const TOOLS: Record<string, Tool> = {
       const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep);
       loading.add(t.id);
       try {
-        if (WEBKIT || !a.keep) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}), ...(learnable && !a.keep ? { learning: newLearningReceipt() } : {}) });
-        const kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
+        let kept;
+        try {
+          kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
+        } finally {
+          if (!kept && (WEBKIT || !a.keep)) own(followTab(t.id), currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}), ...(learnable && !a.keep ? { learning: newLearningReceipt() } : {}) });
+        }
         if (t.file) return await fileOpened(t, !a.keep);
         let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
         if (kept?.note) result = beside(result, "note", kept.note);
