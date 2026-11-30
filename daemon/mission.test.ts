@@ -1,7 +1,7 @@
 import { afterAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { bridge, type ExtSocket } from "./bridge.ts";
 import { recordReplaced } from "./continuity.ts";
@@ -9,9 +9,11 @@ import { connect } from "./fake-safari.ts";
 import { saveCapture, verifyEvidence } from "./evidence.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import * as front from "./front.ts";
+import { INPUT_TOOLS } from "./input.ts";
 import { admitNativeAction, finishNativeAction, missionCall, missionRoute, watched, type Overview } from "./mission.ts";
 import { runAs, watchOwner } from "./owner.ts";
 import { passwords } from "./passwords.ts";
+import * as daemonRpc from "./rpc.ts";
 import { callTool, endTurn } from "./tools.ts";
 import * as tools from "./tools.ts";
 import type * as Mission from "./mission.ts";
@@ -183,11 +185,13 @@ async function ask(url: string, init?: RequestInit, route: typeof missionRoute =
 
 // The page of the window a tab opened in, where the user watches and holds
 // that tab's agent.
-function pageOf(tab: number): URL {
+function pageOf(tab: number, marker = false): URL {
   const window = s.tabs.get(tab)?.windowId;
   const page = [...s.tabs.values()].find((t) => t.windowId === window && t.url.includes("/space?"));
   if (!page) throw new Error(`no page in the window of tab ${tab}`);
-  return new URL(page.url);
+  const url = new URL(page.url);
+  if (!marker) url.searchParams.delete("size");
+  return url;
 }
 
 type Shown = { agent: { status: string; calls: { tool: string; args: string; held?: boolean }[] } };
@@ -206,6 +210,25 @@ async function press(page: URL, action: string, change: { secret?: string; origi
     body: JSON.stringify({ id: page.searchParams.get("id"), secret: change.secret ?? /data-secret="([^"]+)"/.exec(html)?.[1], action }),
   });
 }
+
+test("the WebKit window marker cannot poll and links to its live status", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://marker.example/");
+  const marker = pageOf(tab, true);
+  const response = await ask(marker.href);
+  if (front.WEBKIT) {
+    expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+    const doc = await response.text();
+    expect(doc).not.toMatch(/<script|<iframe|http-equiv=["']refresh|data-secret/);
+    const link = /href="([^"]+)"/.exec(doc)?.[1];
+    expect(new URL(link!.replaceAll("&#38;", "&"), marker).href).toBe(pageOf(tab).href);
+    const status = await ask(pageOf(tab).href);
+    expect(await status.text()).toContain("/space/state?id=");
+    expect((await shown(marker)).agent.status).toBe("working");
+  } else {
+    expect(await response.text()).toContain("/space/state?id=");
+  }
+});
 
 test("a paused agent's next call waits until the user resumes it, while another agent's calls run", async () => {
   const [a, b] = [agent(), agent()];
@@ -862,6 +885,92 @@ test("native input permits pin the owner and remain uncertain until completion; 
   const next = await native(a.pid, { tab });
   await runAs(a.pid, () => finishNativeAction(tab, next.permit, false));
   await expect(runAs(a.pid, () => finishNativeAction(tab, next.permit, false))).rejects.toMatchObject({ code: "invalid_argument" });
+});
+
+test("ordinary native completions batch history writes while uncertain outcomes survive immediate restart", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://native-history.example/");
+  const directory = mkdtempSync("/private/var/tmp/safari-native-history-");
+  const path = `${directory}/history.json`;
+  const empty = JSON.stringify({ version: 1, missions: [] });
+  writeFileSync(path, empty);
+  const listener = spyOn(front, "onRaised").mockImplementation(() => {});
+  try {
+    const active = await import(`./mission.ts?native-history-active-${randomUUID()}`) as typeof Mission;
+    active.openMissionHistory(path);
+    const admit = () => active.watched(a.pid, "action_admit", { tab }, () => runAs(a.pid, () => active.admitNativeAction({ tab })));
+    jest.useFakeTimers();
+    const first = await admit();
+    await runAs(a.pid, () => active.finishNativeAction(tab, first.permit, false, false));
+    expect(readFileSync(path, "utf8")).toBe(empty);
+    jest.advanceTimersByTime(500);
+    expect(JSON.parse(readFileSync(path, "utf8")).missions[0].calls).toContainEqual(expect.objectContaining({ tool: "real_input", outcome: "done" }));
+    const second = await admit();
+    await runAs(a.pid, () => active.finishNativeAction(tab, second.permit, true, false));
+    const restarted = await import(`./mission.ts?native-history-restart-${randomUUID()}`) as typeof Mission;
+    restarted.openMissionHistory(path);
+    const result = await ask(`${pageOf(tab).origin}/agents/history.json`, undefined, restarted.missionRoute);
+    const saved = (await result.json()).missions[0];
+    expect(saved.interrupted).toBe(true);
+    expect(saved.calls.filter((entry: { tool: string }) => entry.tool === "real_input")).toEqual([
+      expect.objectContaining({ outcome: "done" }),
+      expect.objectContaining({ outcome: "failed", code: "effect_unknown" }),
+    ]);
+  } finally {
+    jest.useRealTimers();
+    listener.mockRestore();
+    a.kill();
+    await a.exited;
+    const ended = Promise.withResolvers<void>();
+    watchOwner(a.pid, ended.resolve);
+    await ended.promise;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Harness Browser never dispatches input into a replacement document or repeats an unanswered click", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://native-receipt.example/");
+  const send = () => INPUT_TOOLS.real_input.run({ tab, do: "click", x: 140, y: 60 });
+  const originalRelay = s.ops.relay;
+  const originalInput = s.ops["native.input"];
+  const effects: unknown[][] = [];
+  let replaced = true;
+  let loseReply = true;
+  s.ops.relay = (args) => {
+    if (args[0] === tab && args[1] === "tabInfo") return { viewport: { w: 1280, h: 800 } };
+    if (args[0] === tab && args[1] === "inputState") {
+      const [options] = args[2] as [{ binding?: { document?: string } }];
+      return { marks: effects.length, focus: true, document: replaced && options.binding?.document ? "replacement" : "original" };
+    }
+    return originalRelay(args);
+  };
+  s.ops["native.input"] = ([id, action, options]) => {
+    if (action === "webarea") return { x: 0, y: 0, width: 1280, height: 800 };
+    effects.push([id, action, options]);
+    if (loseReply) throw new Error("host disconnected after delivery");
+    return { ok: true };
+  };
+  const transport = spyOn(daemonRpc, "rpc").mockImplementation((tool, args = {}) => call(a.pid, tool, args));
+  try {
+    await expect(send()).rejects.toMatchObject({ code: "stale_view", effect: "none" });
+    expect(effects).toEqual([]);
+    replaced = false;
+    await expect(send()).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected" });
+    const click = [tab, "click", { x: 140, y: 60, count: 1, button: "left" }];
+    expect(effects).toEqual([click]);
+    loseReply = false;
+    await expect(send()).rejects.toMatchObject({ code: "effect_unknown" });
+    expect(effects).toEqual([click]);
+    await call(a.pid, "snapshot", { tab });
+    expect(await send()).toMatchObject({ ok: true, background: true });
+    expect(effects).toEqual([click, click]);
+  } finally {
+    transport.mockRestore();
+    s.ops.relay = originalRelay;
+    if (originalInput) s.ops["native.input"] = originalInput;
+    else delete s.ops["native.input"];
+  }
 });
 
 test("old pages and late stopped-call cleanup cannot control a later mission at the same owner number", async () => {

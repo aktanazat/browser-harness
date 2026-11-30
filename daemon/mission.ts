@@ -420,11 +420,21 @@ export async function finishNativeAction(tab: number, permit: string, uncertain:
     call.error = "native input result is unknown";
   }
   call.ms = Math.max(0, Date.now() - call.t);
-  if (uncertain) void failureContextAfter(agent, call, tab, Date.now());
   if (!view.stale && !view.all && !view.retries.size && !view.native.size) agent.views.delete(tab);
-  if (picture) await pictureAfter(agent, call, tab, uncertain);
-  else delete call.picture;
-  remember(agent);
+  if (!picture) delete call.picture;
+  if (uncertain) {
+    remember(agent);
+    void failureContextAfter(agent, call, tab, Date.now());
+  } else {
+    rememberSoon(agent);
+  }
+  if (picture) {
+    await pictureAfter(agent, call, tab, uncertain);
+    if (call.picture && "missing" in call.picture) {
+      if (uncertain) remember(agent);
+      else rememberSoon(agent);
+    }
+  }
 }
 
 async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = false): Promise<void> {
@@ -1815,8 +1825,7 @@ function page(title: string, attrs: string, body: string): Response {
   return new Response(doc, { headers: HEADERS });
 }
 
-// The page an agent window opens on, titled with its assignment's name,
-// which labels the window for the user (and adopt in background.js finds).
+// Agent windows open the sized address; the dashboard links to the live view.
 function spacePage(url: URL): Response {
   const id = url.searchParams.get("id") ?? "";
   const name = html(url.searchParams.get("name") ?? "agent");
@@ -1825,6 +1834,12 @@ function spacePage(url: URL): Response {
   if (agent && !spaceAgents.has(id)) {
     spaceAgents.set(id, agent.id);
     remember(agent);
+  }
+  if (WEBKIT && url.searchParams.has("size")) {
+    const view = `/space?${new URLSearchParams({ id, name: url.searchParams.get("name") ?? "agent" })}`;
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>${name}</title><main><a href="${html(view)}">Window status</a></main></html>`, {
+      headers: { ...HEADERS, "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
+    });
   }
   const secret = agent && spaceAgents.get(id) === agent.id ? secretOf(`space:${id}:${agent.id}`) : "";
   return page(name, `data-kind="space" data-id="${html(id)}" data-secret="${secret}"`, [
