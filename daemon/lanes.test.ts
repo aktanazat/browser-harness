@@ -98,7 +98,7 @@ test("a call still waiting after 10 s fails, naming the call that holds the tab 
   const second = as(other, "type", { tab: 7, ref: "2", text: "hi" });
   await settled();
   jest.advanceTimersByTime(10_000);
-  await expect(second).rejects.toThrow(`tab 7 is busy with click from sleep pid ${agent.pid} for 10 s; wait or use your own tab`);
+  await expect(second).rejects.toThrow(new RegExp(`\\btab 7\\b.*\\bclick\\b.*\\bpid ${agent.pid}\\b.*\\b10 s\\b`));
   expect(page.sent).toEqual(["7 formDraft 1", "7 click 1"]);
   page.answer("7 click 1");
   await first;

@@ -493,14 +493,18 @@ function readHistory(host: string): LearningHistory {
 }
 
 function historyText(history: LearningHistory): string {
-  while (history.edits.length > MAX_HISTORY) history.edits.shift();
-  let text = `${JSON.stringify(history, null, 2)}\n`;
-  while (Buffer.byteLength(text) > MAX_HISTORY_BYTES && history.edits.length > 1) {
-    history.edits.shift();
-    text = `${JSON.stringify(history, null, 2)}\n`;
+  const extra = history.edits.length - MAX_HISTORY;
+  if (extra > 0) history.edits.splice(0, extra);
+  const text = `${JSON.stringify(history)}\n`;
+  let bytes = Buffer.byteLength(text);
+  if (bytes <= MAX_HISTORY_BYTES) return text;
+  let first = 0;
+  while (bytes > MAX_HISTORY_BYTES && first < history.edits.length - 1) {
+    bytes -= Buffer.byteLength(JSON.stringify(history.edits[first++])) + 1;
   }
-  if (Buffer.byteLength(text) > MAX_HISTORY_BYTES) throw new Error("site learning is too large for a private reversible edit");
-  return text;
+  if (bytes > MAX_HISTORY_BYTES) throw new Error("site learning is too large for a private reversible edit");
+  history.edits.splice(0, first);
+  return `${JSON.stringify(history)}\n`;
 }
 
 function refuseSecret(text: string, why: string) {
@@ -579,7 +583,8 @@ function change(host: string, edit: LearningChange): string {
     else sources.real = edit.source;
   }
   const after = { content: edit.content, sources };
-  if (snapshotHash(before) === snapshotHash(after)) return edit.message;
+  const afterHash = snapshotHash(after);
+  if (before.content === after.content && snapshotHash(before) === afterHash) return edit.message;
   guardSnapshot(edit.kind, before.content);
   guardSnapshot(edit.kind, after.content);
   const entry: LearningEdit = {
@@ -591,7 +596,7 @@ function change(host: string, edit: LearningChange): string {
     kind: edit.kind,
     summary: edit.summary,
     before,
-    after: snapshotHash(after),
+    after: afterHash,
   };
   history.edits.push(entry);
   history.head = entry.id;

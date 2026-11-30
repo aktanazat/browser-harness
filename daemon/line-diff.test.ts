@@ -1,4 +1,3 @@
-import { memoryUsage } from "bun:jsc";
 import { expect, test } from "bun:test";
 import { lineDiff } from "./tools.ts";
 
@@ -6,14 +5,23 @@ const lines = (prefix: string, n: number) => Array.from({ length: n }, (_, i) =>
 // Enough shared lines that a table of every pair would pass 2 MiB.
 const page = lines("story", 1100);
 
-// A table of every pair of lines took 128 MB here (audit, 11-09).
-test("two 8,000-line snapshots with one line changed compare in a few megabytes", () => {
-  const before = lines("story", 8000);
-  const after = ['[1] link "changed" /changed', ...before.slice(1)];
-  Bun.gc(true);
-  const peak = memoryUsage().peak;
-  expect(lineDiff(before, after)).toBe(`- ${before[0]}\n+ ${after[0]}`);
-  expect(memoryUsage().peak - peak).toBeLessThan(64 * 1024 * 1024);
+test("two 8,000-line snapshots with one line changed do not allocate a dense comparison table", async () => {
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { memoryUsage } from "bun:jsc";
+    import { lineDiff } from ${JSON.stringify(import.meta.resolve("./tools.ts"))};
+    const lines = ${lines.toString()};
+    const before = lines("story", 8000);
+    const after = ['[1] link "changed" /changed', ...before.slice(1)];
+    Bun.gc(true);
+    const peak = memoryUsage().peak;
+    const diff = lineDiff(before, after);
+    console.log(JSON.stringify({ diff, bytes: memoryUsage().peak - peak }));
+  `], { stdout: "pipe", stderr: "pipe" });
+  const [status, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  if (status !== 0) throw new Error(`isolated line diff exited ${status}: ${error}`);
+  const { diff, bytes } = JSON.parse(output) as { diff: string; bytes: number };
+  expect(diff).toBe('- [1] link "story 0" /story/0\n+ [1] link "changed" /changed');
+  expect(bytes).toBeLessThan(64 * 1024 * 1024);
 });
 
 test("a long page pairs lines as the table did: a repeated line at its first place", () => {
