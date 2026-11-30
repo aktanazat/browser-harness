@@ -7,6 +7,9 @@ import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { saveCapture, verifyEvidence, type CaptureResult } from "./evidence.ts";
 import { captureSummaries, MissionHistory } from "./mission-history.ts";
 import { captureFixture } from "./fake-safari.ts";
+import { TOOLS } from "./tools.ts";
+
+const knownTool = (name: string) => Object.hasOwn(TOOLS, name);
 
 const directories: string[] = [];
 const folder = () => {
@@ -27,15 +30,16 @@ function picture(id: string, saved: CaptureResult) {
 
 test("a fresh process reads durable calls as read-only interrupted history, never as live controls", async () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
-  const entry = mission({ spaces: [randomUUID()], pictures: true, calls: [{ t: now, tool: "click", tab: 4, outcome: "running" }] });
+  const history = new MissionHistory(knownTool, path, () => now);
+  const tools = ["click", "harvest", "memory", "pages", "save_source", "search_page"];
+  const entry = mission({ spaces: [randomUUID()], pictures: true, calls: [...tools, "follow", "constructor"].map((tool) => ({ t: now, tool, tab: 4, outcome: "running" })) });
   history.save(entry);
-  const script = `import { MissionHistory } from ${JSON.stringify(new URL("./mission-history.ts", import.meta.url).href)}; console.log(JSON.stringify(new MissionHistory(${JSON.stringify(path)}, () => ${now}).list()));`;
+  const script = `import { MissionHistory } from ${JSON.stringify(new URL("./mission-history.ts", import.meta.url).href)}; import { TOOLS } from ${JSON.stringify(new URL("./tools.ts", import.meta.url).href)}; console.log(JSON.stringify(new MissionHistory((name) => Object.hasOwn(TOOLS, name), ${JSON.stringify(path)}, () => ${now}).list()));`;
   const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
   try {
     const [text, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect({ code, error }).toEqual({ code: 0, error: "" });
-    expect(JSON.parse(text)).toEqual([expect.objectContaining({ id: entry.id, controls: false, status: "ended", interrupted: true, calls: [expect.objectContaining({ tool: "click", outcome: "interrupted" })] })]);
+    expect(JSON.parse(text)).toEqual([expect.objectContaining({ id: entry.id, controls: false, status: "ended", interrupted: true, calls: [...tools, "unknown", "unknown"].map((tool) => expect.objectContaining({ tool, outcome: "interrupted" })) })]);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
   } finally {
@@ -52,7 +56,7 @@ test.each([false, true])("restart restores inspection-only restrictions only for
     import { MissionHistory } from ${JSON.stringify(historyUrl)};
     import { openMissionHistory, watched } from ${JSON.stringify(missionUrl)};
     const now = Date.now();
-    const history = new MissionHistory(${JSON.stringify(path)});
+    const history = new MissionHistory(() => false, ${JSON.stringify(path)});
     history.save({id:randomUUID(),owner:process.pid,process:"bun",since:now,active:now,raised:0,status:${JSON.stringify(ended ? "ended" : "working")},${ended ? "ended:now," : ""}inspectionOnly:true,calls:[]});
     openMissionHistory(${JSON.stringify(path)});
     let dispatched = 0;
@@ -79,7 +83,7 @@ test("a burst of calls leaves the history file alone until the process exits, wh
     import { openMissionHistory, watched } from ${JSON.stringify(missionUrl)};
     openMissionHistory(${JSON.stringify(path)});
     const before = statSync(${JSON.stringify(path)}, { throwIfNoEntry: false })?.ino ?? null;
-    for (let i = 0; i < 20; i++) await watched(undefined, "eval", {}, async () => ({ ok: true, result: i }));
+    for (const tool of [...Array(18).fill("eval"), "search_page", "real_input", "private-label"]) await watched(undefined, tool, {}, async () => ({ ok: true }));
     console.log(JSON.stringify({ before, after: statSync(${JSON.stringify(path)}, { throwIfNoEntry: false })?.ino ?? null }));
     process.exit(0);
   `;
@@ -89,9 +93,10 @@ test("a burst of calls leaves the history file alone until the process exits, wh
     expect({ code, error }).toEqual({ code: 0, error: "" });
     const { before, after } = JSON.parse(text);
     expect(after).toBe(before);
-    const calls = new MissionHistory(path).list().flatMap((m) => m.calls);
-    expect(calls).toHaveLength(20);
-    expect(calls.every((c) => c.tool === "eval" && c.outcome === "done")).toBe(true);
+    const stored: { missions: { calls: { tool: string; outcome: string }[] }[] } = JSON.parse(readFileSync(path, "utf8"));
+    const calls = stored.missions.flatMap((m) => m.calls);
+    expect(calls.map((c) => c.tool)).toEqual([...Array(18).fill("eval"), "search_page", "real_input", "unknown"]);
+    expect(calls.every((c) => c.outcome === "done")).toBe(true);
   } finally {
     if (child.exitCode === null) { child.kill(); await child.exited; }
   }
@@ -99,7 +104,7 @@ test("a burst of calls leaves the history file alone until the process exits, wh
 
 test("durable history defaults to structural fields and drops typed values, page text, query tokens, titles, paths, and capabilities", () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
+  const history = new MissionHistory(knownTool, path, () => now);
   const address = new URL("https://example.com/private/secret?token=query-secret#fragment");
   address.username = "fixture-user";
   address.password = "fixture-password";
@@ -118,7 +123,7 @@ test("durable history defaults to structural fields and drops typed values, page
 
 test("a failed call retains the HTTP failure and error class without private page details", () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
+  const history = new MissionHistory(knownTool, path, () => now);
   history.save(mission({ calls: [{
     t: now, ms: 100, tool: "click", tab: 7, outcome: "failed", code: "stale_view",
     failureContext: {
@@ -136,7 +141,7 @@ test("a failed call retains the HTTP failure and error class without private pag
   });
   const saved = readFileSync(path, "utf8");
   for (const secret of ["private", "profile", "hidden", "private-balance"]) expect(saved).not.toContain(secret);
-  expect(new MissionHistory(path, () => now + 200).list()[0].calls[0].failureContext).toEqual(context);
+  expect(new MissionHistory(knownTool, path, () => now + 200).list()[0].calls[0].failureContext).toEqual(context);
 });
 
 test("capture summaries come only from actual evidence results and never collect screenshot bytes or page text", () => {
@@ -149,7 +154,7 @@ test("capture summaries come only from actual evidence results and never collect
 test("history has fixed session, call, byte and age bounds", () => {
   let time = now;
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => time);
+  const history = new MissionHistory(knownTool, path, () => time);
   for (let i = 0; i < 105; i++) history.save(mission({ active: now + i, calls: Array.from({ length: 205 }, (_, j) => ({ t: now + j, tool: "click", tab: j + 1, outcome: "done" })) }));
   expect(history.list()).toHaveLength(100);
   expect(history.list().every((m) => m.calls.length === 200)).toBe(true);
@@ -162,12 +167,12 @@ test("history has fixed session, call, byte and age bounds", () => {
 
 test("retained action pictures survive a fresh store while arbitrary local paths and picture traversal are refused", async () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
+  const history = new MissionHistory(knownTool, path, () => now);
   const entry = mission();
   const id = randomUUID();
   const saved = await capture(history.pictureOutput(entry.id, id));
   history.save({ ...entry, calls: [{ t: now, tool: "click", outcome: "done", picture: picture(id, saved) }, { t: now + 1, tool: "click", outcome: "done", picture: { ...picture(randomUUID(), saved), receipt: "/etc/passwd" } }] });
-  const restored = new MissionHistory(path, () => now);
+  const restored = new MissionHistory(knownTool, path, () => now);
   const calls = restored.list()[0].calls;
   expect(calls[0].picture).toMatchObject({ id, capture: { ...summary, sha256: saved.evidence.sha256 } });
   expect(calls[1].picture).toBeUndefined();
@@ -181,7 +186,7 @@ test("retained action pictures survive a fresh store while arbitrary local paths
 
 test("picture count retention removes only expired generated capture bundles and leaves explicit gaps", async () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
+  const history = new MissionHistory(knownTool, path, () => now);
   const entry = mission();
   const calls = [];
   let expired: CaptureResult | undefined;
@@ -208,13 +213,13 @@ test("picture count retention removes only expired generated capture bundles and
 test("age retention deletes generated images and restart cleanup removes an orphaned generated picture", async () => {
   let time = now;
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => time);
+  const history = new MissionHistory(knownTool, path, () => time);
   const entry = mission();
   const id = randomUUID();
   const saved = await capture(history.pictureOutput(entry.id, id));
   const orphan = await capture(history.pictureOutput(entry.id, randomUUID()));
   history.save({ ...entry, calls: [{ t: now, tool: "click", outcome: "done", picture: picture(id, saved) }] });
-  const restarted = new MissionHistory(path, () => time);
+  const restarted = new MissionHistory(knownTool, path, () => time);
   await restarted.cleanup();
   expect(existsSync(orphan.evidence.path)).toBe(false);
   expect(existsSync(saved.evidence.path)).toBe(true);
@@ -226,7 +231,7 @@ test("age retention deletes generated images and restart cleanup removes an orph
 
 test("retained PNG storage stays within its byte budget after cleanup and restart", async () => {
   const path = join(folder(), "history.json");
-  const history = new MissionHistory(path, () => now);
+  const history = new MissionHistory(knownTool, path, () => now);
   const entry = mission();
   const fixture = captureFixture("https://example.com/public-image", 1536, 1536);
   const original = Buffer.from(fixture.data, "base64");
@@ -251,7 +256,7 @@ test("retained PNG storage stays within its byte budget after cleanup and restar
     calls.push({ t: now + i, tool: "click", outcome: "done", picture: { ...picture(id, saved), bytes: image.byteLength } });
   }
   history.save({ ...entry, calls });
-  const restarted = new MissionHistory(path, () => now);
+  const restarted = new MissionHistory(knownTool, path, () => now);
   await restarted.cleanup();
   const storedBytes = [...paths].reduce((sum, file) => sum + (existsSync(file) ? statSync(file).size : 0), 0);
   expect(storedBytes).toBeLessThanOrEqual(128 * 1024 * 1024);

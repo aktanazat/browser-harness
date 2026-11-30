@@ -1341,7 +1341,6 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       break;
     }
     case "learn": if (positional[0] !== undefined) args.site = positional[0]; if (positional.length > 1) args.fact = positional.slice(1).join(" "); break;
-    case "record": args.do = positional[0] ?? jargs?.do ?? "list"; if (positional[1] !== undefined) args.name = positional[1]; break;
     case "ask": if (positional.length) args.question = positional.join(" "); else if (jargs?.question === undefined) args.question = ""; break;
     case "run": {
       // Steps from a file, or stdin for --steps -, need no shell quoting:

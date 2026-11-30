@@ -736,8 +736,9 @@ the page shows it again: snapshots and their changes, `extract`,
 `element`, `wait`, `eval` (`page: true` too), `net`, `console`,
 `dialog`, and a `repl` on the tab. A secret of digits is cut only where it
 stands alone, so a total of `$1,234.56` stays whole beside a code of
-`234`. The list lives in the harness's memory until it closes the tab. A
-screenshot, and a new tab showing the same page, still show it.
+`234`. The list lives in the harness's memory until it closes the tab.
+A new tab does not inherit those remembered values. Pictures follow the
+separate [screenshot privacy rules](#shot).
 Every answer cuts the value of an address parameter named `code`, `state`,
 `token`, `access_token`, `id_token`, `refresh_token`, `sig`, `signature`,
 `session`, `auth`, `password`, or `otp`, in any case, to `...`: in tabs,
@@ -2107,8 +2108,6 @@ Wait for the page, not the clock.
   embedded frame while `url` and `quiet` are checked in the top page.
   `gone` requires confirmed absence in the top page and each embedded
   frame; an unreadable frame does not count as absent.
-  `ms` alone, with nothing named, waits for quiet up to `ms`; a wait with
-  neither fails.
 - `snapshot: true`, the words to keep, or `{query, root, diff, full}`
   (CLI `--snapshot`, `--snapshot="Sign in"`) answers with the page as the wait ends, as an
   action's does; a wait the page gave no answer comes without it.
@@ -2902,7 +2901,8 @@ Touch ID, no Face ID, no window, at the Mac or away from it (his order,
   fields stay in `unfilled`. Never ask for digits in chat to finish one.
 - The number and CVC are cut from the tab's later text answers too.
   This needs copies in the tab's secret scrubber until the tab closes;
-  no card is cached for another fill. Screenshots are not scrubbed.
+  no card is cached for another fill. Pictures follow the [screenshot
+  privacy rules](#shot).
   Any agent on the Mac can fill a saved card without asking him, so his
   yes before the final payment click is what guards a payment. The vault,
   like the logins' copy, opens to anything running as him on this Mac;
@@ -3135,7 +3135,7 @@ verified revisions can still run by name.
 The existing recordings directory is the only version store. A successful
 `learn from` appends an immutable revision; old names remain runnable.
 `playbooks {do: "cancel", tab}` discards unfinished learning, which also
-expires after 30 minutes. `recordings show/rm` still owns the stored files.
+expires after 30 minutes.
 
 A new version retains the public parameter names and the existing start,
 end, and result checks of both its selected source and the current

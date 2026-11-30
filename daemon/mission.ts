@@ -106,7 +106,8 @@ function fresh(owner?: number): Agent {
 
 const agents = new Map<number, Agent>();
 const nobody = fresh();
-let history = new MissionHistory();
+const isHistoryTool = (name: string): boolean => Object.hasOwn(TOOLS, name) || name === "real_input";
+let history = new MissionHistory(isHistoryTool);
 let historyError: string | undefined;
 const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; delegated: boolean; nested: boolean; tab?: number }>();
 const spaceAgents = new Map<string, string>();
@@ -130,7 +131,7 @@ export function callNamesTab(owner: number, tab: number): boolean {
 
 export function openMissionHistory(path: string): void {
   try {
-    history = new MissionHistory(path);
+    history = new MissionHistory(isHistoryTool, path);
     historyError = undefined;
     for (const record of history.list()) for (const id of record.spaces) spaceAgents.set(id, record.id);
     void history.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });

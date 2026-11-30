@@ -87,12 +87,12 @@ test("help window prints the window command alone, as window --help does, and sh
   expect(shot.out).not.toContain("--fullPage");
 });
 
-test("an unknown command exits 2 without contacting the daemon", async () => {
+test.each([{ args: ["windows", "--tab", "7"] }, { args: ["record", "list"] }])("an unknown command exits 2 without contacting the daemon: $args", async ({ args }) => {
   calls.length = 0;
-  const result = await safari(["windows", "--tab", "7"]);
+  const result = await safari([...args]);
   expect(result.code).toBe(2);
   expect(result.out).toBe("");
-  expect(result.err).not.toBe("");
+  expect(result.err).toContain(`unknown command: ${args[0]}`);
   expect(calls).toEqual([]);
 });
 

@@ -16,7 +16,7 @@ const originalOs = { ...os };
 const originalChildProcess = { ...childProcess };
 const CHAT = "iMessage;-;fixture@example.com";
 const TEXT = "fixture message";
-const SEND = { to: CHAT, text: TEXT, approved: true };
+const MESSAGE = { to: CHAT, text: TEXT };
 type Plan = { start?: boolean; error?: Error; delay?: number; apply?: (argv: string[]) => void };
 let plans: Plan[] = [];
 let attempts: string[][] = [];
@@ -106,21 +106,23 @@ async function waited<T>(run: Promise<T>): Promise<T> {
   return run;
 }
 
-// A send with approved: true is the user's yes to its draft: the draft the
-// user saw first, then the call that approves it by its draftId.
 async function result(args: Parameters<typeof send>[0]) {
-  const draft = args.approved === true ? await waited(send({ ...args, approved: undefined })) : undefined;
-  const call = draft && "draftId" in draft ? { ...args, approved: draft.draftId } : args;
   // This is the MCP server's real failure conversion, including its
   // non-page classification of imessage_send.
-  return waited(send(call).then(
+  return waited(send(args).then(
     (value) => ({ value, failure: null }),
-    (error: unknown) => ({ value: null, failure: failureOf(error, { effectful: affectsPage("imessage_send", call) }) }),
+    (error: unknown) => ({ value: null, failure: failureOf(error, { effectful: affectsPage("imessage_send", args) }) }),
   ));
 }
 
+async function approveDraft(args: Omit<Parameters<typeof send>[0], "approved">) {
+  const draft = await waited(send(args));
+  if (!("draftId" in draft)) throw new Error("no draft");
+  return result({ ...args, approved: draft.draftId });
+}
+
 test("a draft without approval sends nothing", async () => {
-  const reply = await result({ ...SEND, approved: false });
+  const reply = await result({ ...MESSAGE, approved: false });
   expect(reply.value).toMatchObject({ status: "draft", chat: CHAT, text: TEXT, draftId: expect.stringMatching(/^[0-9a-f]{12}$/) });
   expect(attempts).toEqual([]);
   expect(db.query("SELECT COUNT(*) n FROM message").get()).toEqual({ n: 1 });
@@ -150,7 +152,10 @@ test("a bare number drafts to its one-to-one chat or a new one, never a group it
 // go to another.
 test("approved: true sends nothing; a draft's id approves only that recipient and text, once", async () => {
   const refused = { code: "invalid_argument", effect: "none", retryable: false };
-  expect((await result({ ...SEND, approved: "true" })).failure).toMatchObject({ ...refused, message: expect.stringContaining("approved takes the draftId") });
+  for (const approved of [true, "true"]) {
+    expect((await result({ ...MESSAGE, approved })).failure).toMatchObject({ ...refused, message: expect.stringContaining("approved takes the draftId") });
+    expect(attempts).toEqual([]);
+  }
   const draft = await waited(send({ to: CHAT, text: TEXT }));
   if (!("draftId" in draft)) throw new Error("no draft");
   expect((await result({ to: "iMessage;-;other@example.com", text: TEXT, approved: draft.draftId })).failure).toMatchObject({ ...refused, message: expect.stringContaining(`is not draft ${draft.draftId}`) });
@@ -167,7 +172,7 @@ test.each([
   { name: "post-dispatch command error", delay: 0, error: Object.assign(new Error("command failed"), { stderr: "Apple event reply failed" }) },
 ])("a $name still confirms a late exact outgoing receipt without sending twice", async ({ delay, error }) => {
   plans.push({ error, delay, apply: () => { setTimeout(() => outgoing(TEXT), delay + 500); } });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.failure).toBeNull();
   expect(reply.value).toMatchObject({ status: "sent" });
   expect(attempts).toEqual([[TEXT, CHAT]]);
@@ -176,7 +181,7 @@ test.each([
 
 test("a timeout with no receipt stays uncertain and never authorizes an identical retry", async () => {
   plans.push({ error: timedOut(), delay: 20000 });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
   expect(reply.failure?.next).toContain(CHAT);
@@ -190,7 +195,7 @@ test.each([
   { name: "different text", chat: 1, me: 1, text: `${TEXT} extra` },
 ])("a receipt for $name cannot confirm the intended outgoing text", async ({ chat, me, text }) => {
   plans.push({ apply: () => { outgoing(text, chat, me); } });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
   expect(attempts).toEqual([[TEXT, CHAT]]);
@@ -198,28 +203,28 @@ test.each([
 
 test("a successful subprocess without a new outgoing receipt does not report success", async () => {
   plans.push({});
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
 });
 
 test("a command that could not start reports no send effect", async () => {
   plans.push({ start: false, error: Object.assign(new Error("spawn osascript ENOENT"), { code: "ENOENT" }) });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "command_failed", effect: "none", retryable: false });
 });
 
 test("an explicit Automation refusal reports no send effect", async () => {
   plans.push({ error: Object.assign(new Error("Apple event refused"), { stderr: "Not authorized to send Apple events to Messages. (-1743)" }) });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "blocked", effect: "none", retryable: false });
 });
 
 test("losing database access after dispatch does not erase the possible send", async () => {
   plans.push({ apply: () => { db.exec("DROP TABLE message"); } });
-  const reply = await result(SEND);
+  const reply = await approveDraft(MESSAGE);
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
 });
@@ -230,7 +235,7 @@ test("an explicit new recipient is confirmed only in its new direct conversation
     db.query("INSERT INTO chat VALUES (?, ?, NULL, 'iMessage', 45)").run(`iMessage;-;${to}`, to);
     outgoing(TEXT, 3);
   } });
-  const reply = await result({ ...SEND, to });
+  const reply = await approveDraft({ ...MESSAGE, to });
   expect(reply.failure).toBeNull();
   expect(reply.value).toMatchObject({ status: "sent", to });
   expect(attempts).toEqual([[TEXT, to]]);
@@ -243,7 +248,7 @@ test("a file timeout still reconciles its attachment before sending the approved
     { error: timedOut(), delay: 20000, apply: () => { setTimeout(() => attachment("photo.jpg"), 20500); } },
     { apply: () => { outgoing(TEXT); } },
   );
-  const reply = await result({ ...SEND, files: [file] });
+  const reply = await approveDraft({ ...MESSAGE, files: [file] });
   expect(reply.failure).toBeNull();
   expect(reply.value).toMatchObject({ status: "sent", files: [{ file: "photo.jpg", bytes: 5 }] });
   expect(attempts).toHaveLength(2);
@@ -254,7 +259,7 @@ test("a same-named attachment in another conversation cannot release the remaini
   const file = join(home, "photo.jpg");
   writeFileSync(file, "photo");
   plans.push({ apply: () => { attachment("photo.jpg", 2); } });
-  const reply = await result({ ...SEND, files: [file] });
+  const reply = await approveDraft({ ...MESSAGE, files: [file] });
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
   expect(attempts).toHaveLength(1);
@@ -270,7 +275,7 @@ test("a later pre-dispatch failure preserves the already-sent file effect", asyn
     { apply: () => { attachment("first.jpg"); } },
     { start: false, error: Object.assign(new Error("spawn osascript ENOENT"), { code: "ENOENT" }) },
   );
-  const reply = await result({ ...SEND, files: [first, second] });
+  const reply = await approveDraft({ ...MESSAGE, files: [first, second] });
   expect(reply.value).toBeNull();
   expect(reply.failure).toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
   expect(reply.failure?.message).toContain("Sent before this failure: first.jpg");

@@ -164,7 +164,6 @@ const PIPE_HINTS: Record<string, string> = {
   read: "keep a long output whole with --save and read that file",
   authenticated_read: "keep a long output whole with --save and read that file",
   open: "take the tab's id alone with `browser open --id URL`, or narrow its snapshot with --snapshot=<words>",
-  data: "narrow it with --pick or --max",
   tabs: "filter by site with --site",
   repl: "return only what you need from the script or redirect to a file and read that file",
   serve: "redirect to a log file instead of piping",
