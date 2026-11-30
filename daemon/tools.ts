@@ -3719,9 +3719,15 @@ async function applePasswords(a: Record<string, unknown>): Promise<unknown> {
       return passwords.finishChange(await resolveTab(a.tab), str(a.proposal, "proposal"), a.do === "confirm" ? "accepted" : "rejected");
     case "setup-code": {
       const tab = await resolveTab(a.tab);
-      const url = (await listTabs()).find((t) => t.id === tab)?.url;
-      if (!url) throw new Error("the tab has no address to set a code up for");
-      return passwords.setUpCode(url, Buffer.from((await captureTab(tab)).data, "base64"), a.replace === true);
+      const page = await tabInfo({ tab });
+      const origin = page && typeof page === "object" && "url" in page && typeof page.url === "string" ? URL.parse(page.url) : null;
+      if (origin?.protocol !== "https:" || origin.username || origin.password) throw new Error("open the HTTPS page for authenticator setup first");
+      const captured = await captureTab(tab);
+      const source = URL.parse(captured.source.url);
+      if (!captured.document || source?.origin !== origin.origin) {
+        throw new HarnessError("stale_view", "the captured page does not match the setup origin; no key was kept");
+      }
+      return passwords.setUpCode(source.href, Buffer.from(captured.data, "base64"), a.replace === true, a.username === undefined ? undefined : str(a.username, "username"));
     }
     default:
       throw new Error("do must be status, logins, fill, code, change, confirm, discard, or setup-code");

@@ -2861,11 +2861,11 @@ makes the store, sealed to that key alone.
   review it in a local terminal with `browser password-change confirm <id>`
   or `browser password-change discard <id>`, using `stagedChange` as the
   ID. Confirm only after verifying the site accepted it.
-- `passwords {do: "setup-code", tab}` turns on an authenticator-app
-  code on an https page: with the site's QR code in view, it reads the
-  code's key off a screenshot inside the daemon and keeps it in the vault
-  with the login kept for the site (the QR's account, else the only one);
-  with no such login it fails `not_content` and keeps nothing. A login
+- `passwords {do: "setup-code", tab}` saves the authenticator key from a
+  QR code in a protected screenshot. The screenshot must match the
+  original HTTPS origin. The QR label must match a login on that site.
+  If the QR has no account label, pass `username` to confirm the login.
+  A mismatched account saves nothing. A login
   that already has a key keeps it, and the call fails, unless `replace:
   true` (the site replaced its authenticator key). Then `code` types the
   first 6-digit code into the site's confirm field. The result names the

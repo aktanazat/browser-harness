@@ -180,26 +180,24 @@ export class Passwords {
     return { ...filledOf(res, ["code"], "code"), username: login, site };
   }
 
-  // Keeps the authenticator key in the QR code png shows with the login
-  // the vault keeps for the https page at url (the QR's account, else the
-  // only one), so code types its codes with no Touch ID. A login that has
-  // a key already keeps it unless replace: the vault is its only copy
-  // since 11-29, and a QR anywhere on the page would otherwise overwrite
-  // it unseen. The key never leaves the daemon; the result names only the
-  // issuer and account, which the code shows as text.
-  async setUpCode(url: string, png: Buffer, replace = false): Promise<{ kept: true; site: string; issuer: string; account: string }> {
+  async setUpCode(url: string, png: Buffer, replace = false, username?: string): Promise<{ kept: true; site: string; issuer: string; account: string }> {
     const site = httpsHost(url);
     const uri = (await qrCodes(png)).find((m) => m.toLowerCase().startsWith("otpauth://totp/"));
     if (!uri) throw new Error("no authenticator QR code in view on this page; open the site's authenticator-app step and scroll the code into view, then call again");
     const parsed = new URL(uri);
-    const [labelIssuer = "", account = ""] = decodeURIComponent(parsed.pathname.slice(1)).split(/:(.*)/);
+    const label = decodeURIComponent(parsed.pathname.slice(1));
+    const separator = label.indexOf(":");
+    const labelIssuer = separator === -1 ? "" : label.slice(0, separator);
+    const account = (separator === -1 ? label : label.slice(separator + 1)).trim();
+    if (account && username !== undefined && account !== username) throw new Error("the QR names a different account than the requested username; no key was kept");
+    if (!account && username === undefined) throw new Error("the QR has no account label; confirm the login by passing username");
+    const selected = username ?? account;
     const kept = await this.vault.logins(site);
-    const only = kept.length === 1 && (!account || kept[0].otpauth === undefined) ? kept[0] : undefined;
-    const login = kept.find((l) => l.username === account) ?? only;
-    if (!login) throw new HarnessError("not_content", `none of the ${kept.length} logins the vault keeps for ${site} is ${account || labelIssuer}, so the key was not kept`, { next: "set the code up for a login the vault keeps, or use the code the site emails or texts" });
+    const login = kept.find((l) => l.username === selected);
+    if (!login) throw new HarnessError("not_content", "the QR names a different account than the logins kept for this site; no key was kept", { next: "open authenticator setup for the login you intend to use" });
     if (login.otpauth !== undefined && !replace) throw new HarnessError("invalid_argument", `the vault already keeps a verification-code key for ${login.username} on ${login.host}, so the new one was not kept`, { next: "if the site has replaced its authenticator key, call setup-code again with replace: true" });
     await this.vault.keep([{ ...login, otpauth: uri }]);
-    return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: account || labelIssuer };
+    return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: login.username };
   }
 
   // The proposal is durable before typing. Fill still uses the saved password.

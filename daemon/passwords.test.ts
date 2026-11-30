@@ -2,11 +2,12 @@ import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
-import { connect } from "./fake-safari.ts";
+import { captureFixture, connect } from "./fake-safari.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import { runAs } from "./owner.ts";
-import { Passwords } from "./passwords.ts";
+import { Passwords, passwords } from "./passwords.ts";
 import { tabSecrets } from "./redact.ts";
+import { callTool } from "./tools.ts";
 import type { ChangeAccount, ChangeOutcome, Vault } from "./vault.ts";
 
 // Passwords stay in the vault and the document, not in tool replies.
@@ -496,4 +497,41 @@ test.skipIf(!pdfkit)("setup-code keeps a login's existing key unless replace, an
   expect(kept.get(SITE)?.[0].otpauth).toBe(OTPAUTH);
   expect(await p.setUpCode(`https://${SITE}/security/2fa`, qrOf(next), true)).toMatchObject({ kept: true });
   expect(kept.get(SITE)?.[0].otpauth).toBe(next);
+}, 10000);
+
+test.each(["different origin", "missing document", "same origin"] as const)("setup-code binds the capture and requested account: %s", async (scenario) => {
+  const initial = `https://${SITE}/security/2fa`;
+  const url = scenario === "different origin" ? "https://different.example.test/security/2fa" : initial;
+  const captured = { ...captureFixture(url), ...(scenario === "missing document" ? {} : { document: "protected document" }) };
+  connect({
+    send(data) {
+      const { id, op, args } = JSON.parse(String(data));
+      const value = op === "shot" ? captured
+        : op === "relay" && args[1] === "tabInfo" ? { url: initial }
+        : [{ id: 7, url: initial, title: "Setup", windowId: 1 }];
+      queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
+    },
+    close() {},
+  });
+  const kept = spyOn(passwords, "setUpCode").mockResolvedValue({ kept: true, site: SITE, issuer: "Example", account: USER });
+  const call = callTool("passwords", { do: "setup-code", tab: 7, username: USER });
+  if (scenario === "same origin") {
+    await expect(call).resolves.toMatchObject({ kept: true, account: USER });
+    expect(kept).toHaveBeenCalledWith(url, Buffer.from(captured.data, "base64"), false, USER);
+  } else {
+    await expect(call).rejects.toThrow("the captured page does not match the setup origin");
+    expect(kept).not.toHaveBeenCalled();
+  }
+});
+
+test.skipIf(!pdfkit)("setup-code will not assign a labeled QR to a different login, even if it is the only one", async () => {
+  const { kept, vault } = memoryVault({ [SITE]: [{ username: USER, password: SECRET }] });
+  const p = scratch(vault);
+  const url = `https://${SITE}/security/2fa`;
+  await expect(p.setUpCode(url, qrOf(OTPAUTH.replace(USER, "different@example.test")))).rejects.toThrow("the QR names a different account");
+  expect(kept.get(SITE)?.[0].otpauth).toBeUndefined();
+  const noAccount = qrOf(OTPAUTH.replace(`Example:${USER}`, "Example:"));
+  await expect(p.setUpCode(url, noAccount)).rejects.toThrow("the QR has no account label");
+  expect(kept.get(SITE)?.[0].otpauth).toBeUndefined();
+  expect(await p.setUpCode(url, noAccount, false, USER)).toMatchObject({ site: SITE, account: USER, kept: true });
 }, 10000);
