@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as Zlib from "node:zlib";
@@ -59,12 +59,12 @@ type Png = { width: number; height: number; depth: number; color: number; channe
 type PreparedCapture = {
   source: CaptureSource;
   bytes: Buffer;
-  image: Png;
+  image?: Png;
   screens?: number;
   cut?: boolean;
   tiles?: { bytes: Buffer; sha256: string; region: Region }[];
 };
-type CaptureBaseline = { tab: number; caller: number | string; variant: string; image: Png; result: CaptureResult; bytes: number };
+type CaptureBaseline = { tab: number; caller: number | string; image?: Png; result: CaptureResult; bytes: number };
 
 const MAX_BYTES = 256 * 1024 * 1024;
 const MAX_PIXELS = 64 * 1024 * 1024;
@@ -154,7 +154,7 @@ function paeth(a: number, b: number, c: number): number {
   const da = Math.abs(p - a), db = Math.abs(p - b), dc = Math.abs(p - c);
   return da <= db && da <= dc ? a : db <= dc ? b : c;
 }
-function png(bytes: Buffer, { crc32, inflateSync }: PngCodec): Png {
+function png(bytes: Buffer, { crc32, inflateSync }: PngCodec, pixels = true): Png {
   if (bytes.length > MAX_BYTES || bytes.length < 45 || !bytes.subarray(0, 8).equals(SIGNATURE)) throw new Error("capture is not a valid PNG");
   let width = 0, height = 0, depth = 0, color = -1, channels = 0;
   let palette: Buffer | undefined, transparency: Buffer | undefined;
@@ -199,14 +199,15 @@ function png(bytes: Buffer, { crc32, inflateSync }: PngCodec): Png {
   const expected = stride * height;
   if (expected > MAX_BYTES) throw new Error("PNG decoded data exceeds the byte limit");
   let rows: Buffer;
-  try { rows = inflateSync(Buffer.concat(parts), { maxOutputLength: expected }); }
+  try { rows = inflateSync(parts.length === 1 ? parts[0] : Buffer.concat(parts), { maxOutputLength: expected }); }
   catch { throw new Error("PNG image data cannot be decoded"); }
   if (rows.length !== expected) throw new Error("PNG decoded dimensions do not match its header");
+  const unfilter = pixels || color === 3;
   const bpp = Math.max(1, channels * depth / 8);
   for (let y = 0; y < height; y++) {
     const start = y * stride, filter = rows[start];
     if (filter > 4) throw new Error("PNG scanline filter is invalid");
-    if (filter === 0) continue;
+    if (filter === 0 || !unfilter) continue;
     for (let x = 1; x < stride; x++) {
       const left = x > bpp ? rows[start + x - bpp] : 0;
       const up = y > 0 ? rows[start + x - stride] : 0;
@@ -267,6 +268,10 @@ function pixelsMatch(image: Png, tile: Png, region: Region): boolean {
   }
   return true;
 }
+
+function samePixels(a: Png, b: Png): boolean {
+  return a.width === b.width && a.height === b.height && pixelsMatch(a, b, { x: 0, y: 0, width: a.width, height: a.height });
+}
 function tileMatches(image: Png, tile: Png, region: Region): void {
   if (tile.width !== region.width || tile.height !== region.height) throw new Error("tile PNG dimensions do not match its region");
   if (!pixelsMatch(image, tile, region)) throw new Error("tile pixels do not match the original raster coordinates");
@@ -307,20 +312,20 @@ async function privateDirectory(path: string): Promise<void> {
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("evidence directory must be a real directory");
   await chmod(path, 0o700);
 }
-async function writePrivate(path: string, bytes: Uint8Array | string, immutable = false): Promise<void> {
-  if (immutable) {
-    const file = await open(path, "wx", 0o600);
-    try { await file.writeFile(bytes); } finally { await file.close(); }
-    return;
-  }
+async function writeNew(path: string, bytes: Uint8Array | string): Promise<void> {
+  const file = await open(path, "wx", 0o600);
+  try { await file.writeFile(bytes); } finally { await file.close(); }
+}
+
+async function publish(path: string, data: string | { cloneFrom: string }): Promise<void> {
   try {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("capture output must be a regular file, not a link");
   } catch (error) { if (!missing(error)) throw error; }
   const temporary = join(dirname(path), `.capture-${randomUUID()}.tmp`);
   try {
-    const file = await open(temporary, "wx", 0o600);
-    try { await file.writeFile(bytes); } finally { await file.close(); }
+    if (typeof data === "string") await writeNew(temporary, data);
+    else await copyFile(data.cloneFrom, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
     await rename(temporary, path);
   } finally { await unlink(temporary).catch((error: unknown) => { if (!missing(error)) throw error; }); }
 }
@@ -363,18 +368,18 @@ async function latestReceipt(output: string): Promise<string | undefined> {
   } catch (error) { if (missing(error)) return undefined; throw error; }
 }
 
-async function prepareCapture(capture: Capture): Promise<PreparedCapture> {
+async function prepareCapture(capture: Capture, compare = false): Promise<PreparedCapture> {
   const raw = object(capture, "capture");
   if (raw.source === undefined) throw new Error("capture has no protected source metadata; reload the Safari Harness extension before taking another screenshot");
   let source: CaptureSource;
   try { source = sourceOf(raw.source); }
   catch (error) { throw new Error(`capture source metadata is invalid; reload the Safari Harness extension: ${error instanceof Error ? error.message : String(error)}`); }
   const z = await zlib();
-  const bytes = decode(raw.data), image = png(bytes, z);
+  const bytes = decode(raw.data), image = png(bytes, z, compare || raw.tiles !== undefined);
   if (image.width !== source.width || image.height !== source.height) throw new Error("PNG dimensions do not match the capture source");
   const screens = raw.screens === undefined ? undefined : integer(raw.screens, "screens", 1);
   if (raw.cut !== undefined && typeof raw.cut !== "boolean") throw new Error("cut must be a boolean");
-  const cut = raw.cut;
+  const cut = raw.cut === undefined ? undefined : raw.cut === true;
   const tiles: { bytes: Buffer; sha256: string; region: Region }[] = [];
   if (raw.tiles !== undefined) {
     if (!Array.isArray(raw.tiles)) throw new Error("tiles must be a list of image pieces");
@@ -386,7 +391,7 @@ async function prepareCapture(capture: Capture): Promise<PreparedCapture> {
       tiles.push({ bytes: tileBytes, sha256: digest(tileBytes), region: regions[i] });
     }
   }
-  return { source, bytes, image, ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }), ...(raw.tiles === undefined ? {} : { tiles }) };
+  return { source, bytes, ...(compare ? { image } : {}), ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }), ...(raw.tiles === undefined ? {} : { tiles }) };
 }
 
 async function savePreparedCapture(capture: PreparedCapture, out?: string): Promise<CaptureResult> {
@@ -407,11 +412,11 @@ async function savePreparedCapture(capture: PreparedCapture, out?: string): Prom
       if (tiles) for (let i = 0; i < tiles.length; i++) {
         const tile = tiles[i], tilePath = join(bundle, `tile-${i + 1}-${tile.sha256}.png`);
         generated.push(tilePath);
-        await writePrivate(tilePath, tile.bytes, true);
+        await writeNew(tilePath, tile.bytes);
         receipts.push({ path: tilePath, sha256: tile.sha256, region: tile.region });
       }
       generated.push(path);
-      await writePrivate(path, bytes, true);
+      await writeNew(path, bytes);
       const manifest: Manifest = {
         version: 1, output, image: { path, sha256 }, source,
         ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }),
@@ -420,10 +425,10 @@ async function savePreparedCapture(capture: PreparedCapture, out?: string): Prom
       const document = `${JSON.stringify(manifest, null, 2)}\n`;
       const receipt = join(bundle, `capture-${digest(document)}.json`);
       generated.push(receipt);
-      await writePrivate(receipt, document, true);
-      await writePrivate(output, bytes);
+      await writeNew(receipt, document);
+      await publish(output, { cloneFrom: path });
       published = true;
-      await writePrivate(join(sidecar, "latest.json"), `${JSON.stringify({ receipt })}\n`);
+      await publish(join(sidecar, "latest.json"), `${JSON.stringify({ receipt })}\n`);
       return { path: asked, ...(screens === undefined ? {} : { screens }), ...(cut ? { cut: CUT } : {}), evidence: resultEvidence(manifest, receipt) };
     } catch (error) {
       if (published && digest(await readRegular(output)) === sha256) await removeFile(output);
@@ -499,7 +504,7 @@ export class ConditionalCaptures {
     const tab = integer(scope.tab, "capture tab");
     const caller = typeof scope.caller === "number" ? integer(scope.caller, "capture caller", 1) : boundedText(scope.caller, "capture caller", 256);
     const settings = captureSettings(scope.settings);
-    const prepared = await prepareCapture(capture);
+    const prepared = await prepareCapture(capture, ifChanged);
     if (capture.document === undefined && !ifChanged) {
       const result = await savePreparedCapture(prepared, out);
       if (generation === this.generation) {
@@ -516,11 +521,11 @@ export class ConditionalCaptures {
     }));
     const key = baselineKey(tab, caller, variant);
     const previous = generation === this.generation ? this.entries.get(key) : undefined;
-    if (ifChanged && previous && previous.image.width === prepared.image.width && previous.image.height === prepared.image.height &&
-        pixelsMatch(previous.image, prepared.image, { x: 0, y: 0, width: prepared.image.width, height: prepared.image.height })) {
+    const image = prepared.image;
+    if (image && previous && (!previous.image || samePixels(previous.image, image))) {
       try {
-        const verified = await verifyEvidence(previous.result.evidence.path);
-        const matchesOutput = await withOutput(verified.output, async () => (await readRegular(verified.output)).equals(verified.image));
+        const { verified, equal } = await verifyCapture(previous.result.evidence.path, previous.image ? undefined : image);
+        const matchesOutput = equal && await withOutput(verified.output, async () => (await readRegular(verified.output)).equals(verified.image));
         if (matchesOutput && generation === this.generation && this.entries.get(key) === previous) {
           this.entries.delete(key);
           this.entries.set(key, previous);
@@ -533,23 +538,23 @@ export class ConditionalCaptures {
     const result = await savePreparedCapture(prepared, out);
     if (generation === this.generation) {
       this.drop(key);
-      if (prepared.image.rows.byteLength > this.maxBytes) return result;
-      const image: Png = {
-        ...prepared.image,
-        rows: retainedBytes(prepared.image.rows),
-        palette: prepared.image.palette === undefined ? undefined : retainedBytes(prepared.image.palette),
-        transparency: prepared.image.transparency === undefined ? undefined : retainedBytes(prepared.image.transparency),
-      };
+      const raster = image === undefined ? 0 : image.rows.byteLength + (image.palette?.byteLength ?? 0) + (image.transparency?.byteLength ?? 0);
+      if (raster > this.maxBytes) return result;
       const stored = structuredClone(result);
-      const bytes = image.rows.byteLength + (image.palette?.byteLength ?? 0) + (image.transparency?.byteLength ?? 0) +
-        JSON.stringify(stored).length * 2 + JSON.stringify([tab, caller, variant]).length * 2 + key.length * 2;
+      const bytes = raster + JSON.stringify(stored).length * 2 + JSON.stringify([tab, caller, variant]).length * 2 + key.length * 2;
       if (bytes <= this.maxBytes) {
         while (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
           const oldest = this.entries.keys().next().value;
           if (oldest === undefined) break;
           this.drop(oldest);
         }
-        this.entries.set(key, { tab, caller, variant, image, result: stored, bytes });
+        const retained = image && {
+          ...image,
+          rows: retainedBytes(image.rows),
+          palette: image.palette === undefined ? undefined : retainedBytes(image.palette),
+          transparency: image.transparency === undefined ? undefined : retainedBytes(image.transparency),
+        };
+        this.entries.set(key, { tab, caller, image: retained, result: stored, bytes });
         this.bytes += bytes;
       }
     }
@@ -580,6 +585,10 @@ export class ConditionalCaptures {
 }
 
 export async function verifyEvidence(receiptPath: string): Promise<VerifiedEvidence> {
+  return (await verifyCapture(receiptPath)).verified;
+}
+
+async function verifyCapture(receiptPath: string, compare?: Png): Promise<{ verified: VerifiedEvidence; equal: boolean }> {
   const asked = absolute(receiptPath, "evidence");
   const match = /^capture-([a-f0-9]{64})\.json$/.exec(basename(asked));
   if (!match) throw new Error("evidence must name a saved capture receipt");
@@ -602,7 +611,7 @@ export async function verifyEvidence(receiptPath: string): Promise<VerifiedEvide
   const imageBytes = await readRegular(path);
   if (digest(imageBytes) !== sha256) throw new Error("evidence image SHA256 does not match its receipt");
   const z = await zlib();
-  const image = png(imageBytes, z);
+  const image = png(imageBytes, z, compare !== undefined || raw.tiles !== undefined);
   if (image.width !== source.width || image.height !== source.height) throw new Error("evidence PNG dimensions do not match its receipt");
   const tiles: TileReceipt[] = [];
   if (raw.tiles !== undefined) {
@@ -624,7 +633,8 @@ export async function verifyEvidence(receiptPath: string): Promise<VerifiedEvide
     ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }),
     ...(raw.tiles === undefined ? {} : { tiles }),
   };
-  return { output, path, image: imageBytes, receipt: document.toString("utf8"), evidence: resultEvidence(manifest, receipt), ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }) };
+  const verified = { output, path, image: imageBytes, receipt: document.toString("utf8"), evidence: resultEvidence(manifest, receipt), ...(screens === undefined ? {} : { screens }), ...(cut === undefined ? {} : { cut }) };
+  return { verified, equal: compare === undefined || samePixels(compare, image) };
 }
 
 async function removeVerified(capture: VerifiedEvidence): Promise<void> {
