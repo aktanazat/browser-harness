@@ -40,7 +40,8 @@ const MAX_WAIT_MS = 45_000;
 const REPEAT_MS = 10 * 60_000;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
-export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[] };
+// signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
+export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[]; signedIn?: true };
 // The owner's own accounts: Gmail and Slack through his signed-in browser
 // (sites/google.ts, sites/slack.ts), GitHub through his gh login. Their
 // results are his private mail, messages and code: an agent's tool and his
@@ -178,7 +179,7 @@ export function webSearch(kit: SiteKit) {
         const pages = await readBefore(kit, q, limit);
         return { engine: "library", results: pages.map((p) => ({ title: p.title || p.url, url: p.url, snippet: p.excerpt, age: ago(p.readAt) })), notes: [], read: [] };
       }
-      if (isSignedIn(type)) return { engine: type, results: await signedInSearch(kit, type, q, limit), notes: [], read: [] };
+      if (isSignedIn(type)) return { engine: type, results: await signedInSearch(kit, type, q, limit), notes: [], read: [], signedIn: true };
       if (type !== "web") {
         const busy: SearchBusy[] = [];
         const deadline = Date.now() + MAX_WAIT_MS;

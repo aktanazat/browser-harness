@@ -175,6 +175,7 @@ test("a github search hands gh each word after --, so a leading dash stays a wor
       results: [{ title: "Crash on start", url: "https://github.com/me/app/issues/7", snippet: "It crashes", site: "me/app", by: "aktan" }],
       notes: [],
       read: [],
+      signedIn: true,
     });
     expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["search", "issues", "--include-prs", "--limit", "5", "--json", "title,url,body,updatedAt,repository,author", "--", "--web", "repo:me/app", "crash"]);
   } finally {
