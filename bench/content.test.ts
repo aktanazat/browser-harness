@@ -1710,6 +1710,30 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "two responses with the same displayed address and timestamp retain different request bodies",
+    page: "net-body.html",
+    steps: [
+      { op: "wait", args: [null, { text: "done" }] },
+      {
+        pageEval: `(() => {
+          const net = window[Symbol.for("browser-harness.page")].net;
+          const entries = net.log.filter(row => row.url.startsWith("data:text/plain,same-"));
+          const response = key => {
+            let answer;
+            document.addEventListener("__sh_net_body_answer", event => { answer = JSON.parse(event.detail); }, { once: true });
+            document.dispatchEvent(new CustomEvent("__sh_net_body_ask", { detail: JSON.stringify(key) }));
+            return answer;
+          };
+          const pieces = entries.map(({ request }) => response({ request }).text?.split("-").at(-1)).sort();
+          const ambiguous = response({ url: entries[0].url, t: entries[0].t }).error;
+          net.log.length = 0;
+          return { pieces, ambiguous, expired: response({ request: entries[0].request }).error };
+        })()`,
+        answer: { value: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous"), expired: expect.stringContaining("no longer kept") } },
+      },
+    ],
+  },
+  {
     name: "a response body past 90,000 characters comes back cut there, and says it was cut",
     page: "net-body.html",
     steps: [

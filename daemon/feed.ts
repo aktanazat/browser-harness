@@ -11,7 +11,7 @@ import { jsonWall } from "./page-state.ts";
 // scroll when only one was seen. Next pages go out from the page with its
 // cookies and sign-in header, and stop at the first unexpected answer.
 
-export type NetEntry = { url: string; method?: string; kind?: string; status?: number; t: number; ms?: number; frame?: number; body?: string; error?: string };
+export type NetEntry = { request?: string; url: string; method?: string; kind?: string; status?: number; t: number; ms?: number; frame?: number; body?: string; error?: string };
 export type Fetched = { status?: number; url?: string; type?: string | null; text?: string; truncated?: boolean; headers?: [string, string][]; note?: string };
 export type FeedDeps = {
   entries: (tab: number) => Promise<NetEntry[]>;
@@ -23,6 +23,22 @@ export type FeedDeps = {
   save: (text: string, url: string) => Promise<string>;
   sleep?: (ms: number) => Promise<void>;
 };
+
+export function selectNetEntry(entries: NetEntry[], which: unknown): { index: number; entry: NetEntry } {
+  if (typeof which !== "number" && typeof which !== "string") throw new Error("body takes the request ID, a current list index, or part of its url");
+  const isId = typeof which === "string" && which.startsWith("req:");
+  const byIndex = typeof which === "number" || /^-?\d+$/.test(which);
+  const index = isId ? entries.findIndex((entry) => entry.request === which)
+    : byIndex ? (Number(which) < 0 ? entries.length + Number(which) : Number(which))
+    : entries.findLastIndex((entry) => entry.url.includes(String(which)));
+  const entry = entries[index];
+  if (!entry) {
+    if (isId) throw new Error("that request is no longer in this tab's log; list its requests again");
+    if (byIndex) throw new Error(`no request at ${which}: the list has ${entries.length}`);
+    throw new Error(`no request in the list has ${which} in its url`);
+  }
+  return { index, entry };
+}
 
 type Row = Record<string, unknown>;
 type Reply = { url: string; body: unknown; entry?: NetEntry };
@@ -707,11 +723,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   };
   let picked: { index: number; entry: NetEntry }[];
   if (args.body !== undefined) {
-    const which = args.body;
-    const byIndex = typeof which === "number" || (typeof which === "string" && /^-?\d+$/.test(which));
-    const index = byIndex ? (Number(which) < 0 ? entries.length + Number(which) : Number(which)) : entries.findLastIndex((e) => e.url.includes(String(which)));
-    const entry = entries[index];
-    if (!entry) throw new Error(byIndex ? `no request at ${which}: the list has ${entries.length}` : `no request in the list has ${which} in its url`);
+    const { index, entry } = selectNetEntry(entries, args.body);
     if (!basic(entry)) throw new Error("that request is not a successful JSON GET the top page made with fetch or XHR");
     const why = feedRefusal(entry.url, pageUrl);
     if (why) throw new Error(`that request is not read again: ${why}`);

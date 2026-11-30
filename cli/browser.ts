@@ -158,9 +158,9 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser wait --changed [--ms 25000] --tab N new lines since the last look (added):
                                              a chat's reply; call again until found
   browser net read|start|stop --tab N        fetch/XHR since the page loaded
-  browser net read --body I|URL-PART --tab N one request's whole body: its index, or
-                                             part of its url (the latest with it)
-  browser net pages N --tab N [--body URL-PART] the page's JSON list, its next N pages as
+  browser net read --body ID --tab N        one request's whole body; copy its ID
+                                             from net read --urls
+  browser net pages N --tab N [--body ID]   the page's JSON list, its next N pages as
                                              rows (max 20); --continue H reads on
   browser console start|read --tab N         console capture
   browser cookies --tab N                    cookies for the page

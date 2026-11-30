@@ -60,6 +60,16 @@ test("conflicting same-page responses leave the selected feed readable without c
   expect(fetched).toEqual([]);
 });
 
+test("a request ID selects its feed even after another row takes its index", async () => {
+  const { deps } = shop("https://shop.example/api/items?page=1", "https://shop.example/api/items?page=2");
+  const entries = await deps.entries(1);
+  const request = "req:fixture-1";
+  entries[0].request = request;
+  entries.unshift({ ...entries[0], request: "req:fixture-2", status: 404 });
+  const result = await feedPages(1, { pages: 1, body: request }, deps);
+  expect(result).toHaveProperty("rows.0", rows(1)[0]);
+});
+
 test("a filter that changes by one is not evidence of a pager", async () => {
   const { deps, fetched } = shop("https://shop.example/api/items?category=3&page=1", "https://shop.example/api/items?category=4&page=1");
   const result = await feedPages(1, { pages: 1, body: 0 }, deps);
