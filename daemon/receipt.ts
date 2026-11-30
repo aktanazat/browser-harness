@@ -99,16 +99,9 @@ function recentLines(raw: RawReceipt): string[] {
 const REFUSED = /document is not focused|NotAllowedError|not allowed by the user agent or the platform in the current context/i;
 const NEEDS_FRONT = "the page refused because Safari was not in front or the click was not real: a passkey or Touch ID request is his, so call handoff and let him press its button himself (another press behind his windows fails it again, and the site counts each try); for anything else (the clipboard, playback), activate, then real_input";
 
-// A site that tells scripted clicks from real ones turns them away with
-// words like these, or a 429 from its own server, and each try may count
-// against its limit. On 10-01 and 10-02 TikTok's sign-up answered every
-// scripted Next with "Maximum number of attempts reached. Try again
-// later.", and two days went to the address, the network, and the cookies
-// before a real click went through at once; a job site's Submit answered
-// so on 09-30 (greenhouse.md). "Please try again" alone is left out: a
-// wrong code or password says it too.
-const SITE_REFUSED = /too many (attempts|requests|tries)|maximum (number of )?attempts|try again later|unusual (activity|traffic)|suspicious activity|automated (queries|requests|traffic)|are you a robot|temporarily (blocked|locked|restricted)|rate limit|something went wrong|error processing/i;
-const TRY_REAL = "the site answered this scripted action with an error, as sites that refuse scripted clicks do: if what you sent was right, do this step once with real_input on the same ref before you change the account, network, or cookies (each try may count against a limit); if it works, learn {site, real: true}";
+const SITE_REFUSAL = /too many (attempts|requests|tries)|maximum (number of )?attempts|try again later|unusual (activity|traffic)|suspicious activity|automated (queries|requests|traffic)|are you a robot|temporarily (blocked|locked|restricted)|rate limit|something went wrong|error processing/i;
+const CHECK_FIRST = "the error does not show whether the action took effect; check the current page or transaction state without repeating the action";
+const BACK_OFF = "the site limited this request (HTTP 429); honor its Retry-After or stated wait, and check what happened without repeating the action";
 // An effect quotes the lines an action brought up when they are this few
 // (a message); more are a new section, which added counts.
 const SAID_SHOWN = 3;
@@ -119,7 +112,7 @@ const SAID_SHOWN = 3;
 // so does real_input's press (input.ts).
 export function pageErrorsOf(errors: string[]): { pageErrors?: string[]; next?: string } {
   if (!errors.length) return {};
-  return { pageErrors: errors.map(redactUrl), ...(errors.some((e) => REFUSED.test(e)) ? { next: NEEDS_FRONT } : {}) };
+  return { pageErrors: errors.map(redactUrl), next: errors.some((e) => REFUSED.test(e)) ? NEEDS_FRONT : CHECK_FIRST };
 }
 
 // content.js carries site, keepRequest, and urlMatch with these bodies,
@@ -237,13 +230,22 @@ export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: str
   const errors = pageErrorsOf(raw.errors);
   // judged on the raw receipt: lines past what said quotes are a section
   // the action showed, and a tab with no request log cannot say none went
-  const slight = Object.keys(effect).length === 1 && raw.changed > 0 && raw.changed <= SLIGHT_MAX && !raw.said?.length && raw.requests !== null;
-  const recent = !Object.keys(effect).length || slight ? recentLines(raw) : [];
+  const changes = Object.keys(effect).length;
+  const slight = changes === 1 && raw.changed > 0 && raw.changed <= SLIGHT_MAX && !raw.said?.length && raw.requests !== null;
+  const recent = !changes || slight ? recentLines(raw) : [];
   const listed = recent.length ? { recent } : {};
-  if (!Object.keys(effect).length) return { effect: "none", next: NO_EFFECT, ...errors, ...listed };
-  const refused = said.some((l) => SITE_REFUSED.test(l)) || (raw.requests ?? []).some((e) => e.status === 429 && keepRequest(e, raw.page));
-  const next = errors.next ?? (refused ? TRY_REAL : pending.length ? STILL_LOADING : slight ? slightly(raw.changed, recent.length > 0, raw.earlier !== undefined) : undefined);
-  return { effect, ...errors, ...listed, ...(next === undefined ? {} : { next }) };
+  let limited = false, failed = false;
+  for (const request of raw.requests ?? []) {
+    if (!(request.error || (request.status ?? 0) >= 400) || !keepRequest(request, raw.page)) continue;
+    failed = true;
+    if (request.status === 429) {
+      limited = true;
+      break;
+    }
+  }
+  const next = limited ? BACK_OFF : errors.next ?? (failed || said.some((line) => SITE_REFUSAL.test(line)) ? CHECK_FIRST
+    : pending.length ? STILL_LOADING : !changes ? NO_EFFECT : slight ? slightly(raw.changed, recent.length > 0, raw.earlier !== undefined) : undefined);
+  return { effect: changes ? effect : "none", ...errors, ...listed, ...(next === undefined ? {} : { next }) };
 }
 
 // An action's answer with the page's raw receipt turned into its effect.
