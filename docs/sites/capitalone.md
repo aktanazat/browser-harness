@@ -8,7 +8,7 @@ The user's Capital One accounts and CreditWise, its free credit report (TransUni
 
 ## Signing in
 - `open https://myaccounts.capitalone.com/accountSummary` goes to `verified.capitalone.com/auth/signin?...` when signed out: "Sign In", fields "Username" and "Password", "Remember Me", `Sign in`, and "Sign in using a passkey".
-- `passwords {do: "fill"}` uses the saved `verified.capitalone.com` login without Touch ID. `Sign in` then lands on "Capital One | Account Summary". If a passkey is needed, use `handoff` before pressing its button.
+- `passwords {do: "fill"}` uses the saved `verified.capitalone.com` login without Touch ID. `Sign in` then lands on "Capital One | Account Summary". "Sign in using a passkey" is not needed: the password fill signs in.
 
 ## CreditWise
 - On the account summary, the CreditWise tile's `Check your FICO® Score` opens a new tab, `https://creditwise.capitalone.com/summary?platform=easeweb`. It fills in late: `wait` for "FICO" or "Score".

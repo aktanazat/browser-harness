@@ -117,7 +117,7 @@ function answer(h: Handed, first: Handed | undefined, background: boolean): Hand
 
 export const HANDOFF_TOOLS: Record<string, Tool> = {
   handoff: {
-    desc: "For a step only the user can do: a bot check (challenge in a result), a passkey he presses himself, Touch ID. Shows him the tab and why, alerts his phone when away; returns when done; done: false: call again.",
+    desc: "For a step only the user can do: a bot check (challenge in a result), Touch ID, a code off his card, consent. A passkey is not one: take the site's password way in. Shows him the tab and why, alerts his phone when away; returns when done; done: false: call again.",
     params: {
       tab: TAB,
       why: { type: "string", description: "what to do, for the notice" },
