@@ -19,6 +19,7 @@ const state = join(directory, "tabs.json");
 const browser = join(directory, "browser.json");
 type Tab = { id: number; url: string; title?: string; windowId: number; typed?: true; front?: true };
 const tabs = new Map<number, Tab>();
+const presentations = new Map<number, unknown>();
 let next = 100;
 let gate: { op: string; tab?: number; entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
 let refused = false;
@@ -36,6 +37,14 @@ const extension = {
       if (op === gate?.op && (gate.tab === undefined || Number(args[0]) === gate.tab)) { gate.entered.resolve(); await gate.release.promise; }
       let value: unknown = { ok: true };
       if (op === "tabs.list") value = [...tabs.values()];
+      else if (op === "native.show") {
+        const [raw, intent, token] = args;
+        const id = Number(raw);
+        const tab = tabs.get(id);
+        if (tab && intent === true) presentations.set(id, token);
+        if (intent === false && presentations.get(id) === token) presentations.delete(id);
+        value = { shown: tab !== undefined && presentations.get(id) === token, tab };
+      }
       else if (op === "probe") {
         // a page with no check on it; elsewhere a page that has not answered
         const page = mode === "signin-handoff" ? tabs.get(Number(args[0])) : undefined;
