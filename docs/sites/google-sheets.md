@@ -20,4 +20,8 @@ const rows = await googleSheets.readSheet(info.id, { sheet: info.sheets[0].name,
 console.table(rows.slice(0, 10));
 ```
 
-A spreadsheet the account cannot open comes back as an HTTP 404 error. Reading every sheet of a large spreadsheet is one request per sheet.
+A link with `/u/<n>/` or an explicit `account` selects the signed-in
+account. Pass an email address or a numeric account index. If Sheets cannot
+confirm that account on the loaded file, the harness stops before reading
+cells. Reading every sheet uses one data request per sheet.
+A spreadsheet the account cannot open may return HTTP 404.
