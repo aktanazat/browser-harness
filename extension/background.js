@@ -2161,14 +2161,16 @@ async function handle(msg) {
       return result.value;
     }
     case "tabs.list": {
-      const tabs = await bounded(api.tabs.query({}), "tabs.query", Date.now() + 2 * LIST_MS);
+      const listBy = Date.now() + 2 * LIST_MS;
+      const inventory = api.harness && await bounded(api.harness.tabInventory(), "tabs.query", listBy);
+      const tabs = inventory ? inventory.tabs : await bounded(api.tabs.query({}), "tabs.query", listBy);
       // Every window has an active tab; front is the one in the window the
       // user had in front last, the tab tab: "front" names. shown is the one
       // Safari shows in front, which may be in an agent window an agent raised.
       // Past LIST_MS the tabs go without either, each partial with the phase
       // Safari did not answer (see LIST_MS).
       const until = Date.now() + LIST_MS;
-      const fronts = await frontWindows(until).catch((e) => {
+      const fronts = await frontWindows(until, inventory).catch((e) => {
         if (!e.phase) throw e;
         return { partial: e.phase };
       });
@@ -2439,7 +2441,12 @@ async function handle(msg) {
       const was = await view();
       let sized;
       if (await resizeSameWindow(t, claim)) {
+        const before = await api.windows.get(t.windowId);
         if (!await resizeSameWindow(await resizeTarget(tabId, claim), claim)) throw new Error("the owned window changed before resizing");
+        if (before.state === "normal" && before.width === dims.width && before.height === dims.height &&
+            (blankTab(t) || (was && (!api.harness || (was.w === dims.width && was.h === dims.height))))) {
+          return { ok: true, windowId: t.windowId, size: dims, viewport: was };
+        }
         sized = await api.windows.update(t.windowId, { ...dims, state: "normal" });
         const stillOwned = await resizeTarget(tabId, claim).then((tab) => resizeSameWindow(tab, claim)).catch(() => false);
         if (!stillOwned) return { ok: false, windowId: t.windowId, size: { width: sized.width, height: sized.height }, missed: "the window changed tabs after resizing; no further resize was applied" };
@@ -2454,7 +2461,10 @@ async function handle(msg) {
         sized = await ownSize(w.id, dims);
       }
       let viewport = await view();
-      for (const end = Date.now() + VIEWPORT_MS; viewport && was && viewport.w === was.w && viewport.h === was.h && Date.now() < end;) {
+      const changing = () => viewport && (api.harness
+        ? viewport.w !== sized.width || viewport.h !== sized.height
+        : was && viewport.w === was.w && viewport.h === was.h);
+      for (const end = Date.now() + VIEWPORT_MS; changing() && Date.now() < end;) {
         const pause = Promise.withResolvers();
         setTimeout(pause.resolve, 100);
         await pause.promise;
@@ -2974,19 +2984,19 @@ api.windows.onRemoved.addListener((id) => {
   }).catch(() => {});
 });
 
-async function frontWindows(until) {
+async function frontWindows(until, inventory) {
   // Right after a reload, the lists hold the old ids until adopt maps them.
   if (adopted) await bounded(adopted.catch(() => {}), "adopt", until);
-  const [, open, last] = await Promise.all([
+  const [, windows, last] = await Promise.all([
     bounded(listsChanged, "window lists", until),
-    bounded(api.windows.getAll(), "windows.getAll", until),
-    bounded(api.windows.getLastFocused(), "windows.getLastFocused", until).then((w) => w.id, (e) => {
+    inventory ? inventory.windows : bounded(api.windows.getAll(), "windows.getAll", until).then((open) => open.map((w) => w.id)),
+    inventory ? inventory.last : bounded(api.windows.getLastFocused(), "windows.getLastFocused", until).then((w) => w.id, (e) => {
       if (e.phase) throw e;
       return undefined;
     }),
   ]);
   const { focusOrder, agentWindows } = windowLists;
-  const ids = new Set(open.map((w) => w.id));
+  const ids = new Set(windows);
   let shown;
   for (const id of [...focusOrder, last, ...ids]) {
     if (!ids.has(id)) continue;

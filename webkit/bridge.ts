@@ -336,21 +336,23 @@ class Browser {
     tab.windowId = windowId;
     if (this.active.get(from) === tab.id) this.active.delete(from);
     if (!this.active.has(windowId)) this.active.set(windowId, tab.id);
-    this.events.tabAttached.emit(tab.id, { newWindowId: windowId, newPosition: this.tabObject(tab).index });
+    this.events.tabAttached.emit(tab.id, { newWindowId: windowId });
   }
 
   // Once every tab is where it belongs: a window left with no tab is gone,
   // and one that lost its active tab shows another.
   #dropEmptyWindows() {
-    for (const id of [...this.windows.keys()]) {
-      const left = [...this.tabs.values()].filter((t) => t.windowId === id);
-      if (left.length === 0) {
+    const first = new Map<number, number>();
+    for (const tab of this.tabs.values()) if (!first.has(tab.windowId)) first.set(tab.windowId, tab.id);
+    for (const [name, id] of this.#winOf) if (!first.has(id)) this.#winOf.delete(name);
+    for (const id of this.windows.keys()) {
+      const tab = first.get(id);
+      if (tab === undefined) {
         this.windows.delete(id);
         this.active.delete(id);
-        for (const [name, w] of this.#winOf) if (w === id) this.#winOf.delete(name);
         this.events.winRemoved.emit(id);
       } else if (!this.active.has(id)) {
-        this.active.set(id, left[0].id);
+        this.active.set(id, tab);
       }
     }
   }
@@ -514,11 +516,9 @@ class Browser {
   }
 
   tabObject(t: Tab) {
-    const beside = [...this.tabs.values()].filter((o) => o.windowId === t.windowId);
     const active = this.active.get(t.windowId) === t.id;
     return {
-      id: t.id, windowId: t.windowId, index: beside.indexOf(t), url: t.url, title: t.title, status: t.status,
-      active, highlighted: active, selected: active, pinned: false, audible: false, discarded: false, incognito: false,
+      id: t.id, windowId: t.windowId, url: t.url, title: t.title, status: t.status, active, incognito: false,
       ...(t.openerTabId !== undefined ? { openerTabId: t.openerTabId } : {}),
     };
   }
@@ -609,7 +609,6 @@ type StorageArea = {
   get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string | string[]): Promise<void>;
-  clear(): Promise<void>;
 };
 
 function storageArea(path?: string): StorageArea {
@@ -632,7 +631,6 @@ function storageArea(path?: string): StorageArea {
       for (const k of typeof keys === "string" ? [keys] : keys) delete next[k];
       keep(next);
     },
-    async clear() { keep({}); },
   };
 }
 
@@ -819,7 +817,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
       onReplaced: ev.never, onAttached: ev.tabAttached,
     },
     windows: {
-      WINDOW_ID_NONE: -1, WINDOW_ID_CURRENT: -2,
+      WINDOW_ID_NONE: -1,
       async get(id: number, opts: { populate?: boolean } = {}) { await b.syncWindows(); return b.windowObject(id, opts.populate); },
       async getAll(opts: { populate?: boolean } = {}) { await b.syncWindows(); return [...b.windows.keys()].map((id) => b.windowObject(id, opts.populate)); },
       async getLastFocused(opts: { populate?: boolean } = {}) {
@@ -897,6 +895,15 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     },
     // What only Harness Browser has (bridge header).
     harness: {
+      async tabInventory() {
+        await b.syncWindows();
+        const windows = [...b.windows.keys()];
+        return {
+          tabs: Array.from(b.tabs.values(), (tab) => b.tabObject(tab)),
+          windows,
+          last: b.windows.has(b.lastFocused) ? b.lastFocused : windows[0],
+        };
+      },
       navigate(tabId: number, url: string) {
         return b.host.call("browsingContext.navigate", { context: b.tab(tabId).context, url, wait: "commit" });
       },
