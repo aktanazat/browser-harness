@@ -1,6 +1,7 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import * as files from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge, type TabEvent } from "./bridge.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
@@ -98,6 +99,30 @@ const open = async (background = true, keep = false) => {
   await as("open", { url: "https://a.example/", background, keep });
   return nextTab;
 };
+
+test("ordinary clicks and Enter do not inspect the Downloads folder", async () => {
+  const tab = await open();
+  const downloads = join(homedir(), "Downloads");
+  let reads = 0;
+  const original = files.readdir;
+  const readdir = spyOn(files, "readdir").mockImplementation(new Proxy(original, {
+    apply(target, receiver, args) {
+      if (args[0] === downloads) {
+        ++reads;
+        return Promise.resolve([]);
+      }
+      return Reflect.apply(target, receiver, args);
+    },
+  }));
+  try {
+    expect(await as("click", { tab, ref: "#button" })).toMatchObject({ ok: true });
+    expect(await as("press", { tab, key: "Enter" })).toMatchObject({ ok: true });
+    expect(reads).toBe(0);
+  } finally {
+    readdir.mockRestore();
+    await as("close", { tab });
+  }
+});
 
 test("a call with a replaced tab's old id reaches its newest tab and says so, and the newest id keeps the owner", async () => {
   const old = await open();
