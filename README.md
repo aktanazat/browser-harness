@@ -421,14 +421,18 @@ legacy fallback is allowed only if both checkpoints are unchanged since
 the snapshot; it restores those exact bytes and permissions before starting
 the old release. New files or changed metadata block fallback, retain the
 backup and current state, and leave the current release selected. No
-automatic downgrade or stale-state overwrite is attempted. Failed
-installations print the retained backup path; successful ones delete it.
+automatic downgrade or stale-state overwrite is attempted. The checkpoint
+helper comes from an installed or selected release, never the working
+copy. Recovery uses that same version to inspect and discard its backups.
 
-`~/.local/share/browser-harness/deploys.log` lists every deploy. A deploy
-of a commit not on origin/master warns and ends its line with `unmerged
-<branch>`; `browser status` then says how many commits ahead the live
-release is (the release's `.upstream`). The five latest releases stay,
-and any that was in use in the past week.
+`~/.local/share/browser-harness/deploys.log` records switches and verified
+installs. If an install stops after switching, `deploy-transition.json`
+beside the log names the actual previous release, the unfinished stage
+and its backups. Retry the selected release or run `--rollback` to the
+previous one. A verified install or rollback removes its recovery backups.
+A commit not on origin/master adds an `unmerged <branch>` warning;
+`browser status` reports how far ahead it is. The five latest releases
+stay, along with any used in the past week.
 
 ## Use
 

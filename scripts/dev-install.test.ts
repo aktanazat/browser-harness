@@ -34,6 +34,8 @@ function release(id: string, format = 2, renamed = true, split = renamed): strin
   writeFileSync(join(path, "daemon/mcp.ts"), 'import "./replay.ts";\n');
   writeFileSync(join(path, "daemon/replay.ts"), "export const result = true;\n");
   writeFileSync(join(path, "package.json"), JSON.stringify({ safariHarnessCheckpointFormat: format }));
+  mkdirSync(join(path, "scripts"), { recursive: true });
+  copyFileSync(join(import.meta.dir, "deploy-checkpoints.ts"), join(path, "scripts/deploy-checkpoints.ts"));
   if (renamed) {
     mkdirSync(join(path, "cli"), { recursive: true });
     writeFileSync(join(path, "cli/browser.ts"), 'import "../daemon/replay.ts";\n');
@@ -94,20 +96,12 @@ beforeEach(() => {
   // Run the real installer and checkpoint reader, but never acquire the real
   // install lock, contact its daemon, or continue into native app installation.
   writeFileSync(boundaries, `
-mkdir() {
-  if [ "$#" = 1 ] && [ "$1" = /private/var/tmp/browser-harness-install.lock ]; then
-    command mkdir "$HOME/install.lock"
-  else
-    command mkdir "$@"
-  fi
+lockf() {
+  [ "$4" = /private/var/tmp/browser-harness-install.flock ] || return 99
+  shift 4
+  command lockf -k -t 0 "$HOME/install.lock" "$@"
 }
-rmdir() {
-  if [ "$#" = 1 ] && [ "$1" = /private/var/tmp/browser-harness-install.lock ]; then
-    command rmdir "$HOME/install.lock"
-  else
-    command rmdir "$@"
-  fi
-}
+pgrep() { return 1; }
 curl() {
   case "$*" in */shutdown*) if [ -n "\${DEPLOY_THROUGH:-}" ]; then
     command cp "$HOME/.local/share/browser-harness/deploying" "$HOME/deploying-seen" 2>/dev/null
@@ -125,18 +119,18 @@ bun() {
   fi
   [ -n "\${DEPLOY_THROUGH:-}" ] || return 99
   case "$1" in
-    "$CHECKPOINTS") [ "$2" != snapshot ] || echo "$HOME/checkpoint" ;;
+    */scripts/deploy-checkpoints.ts) "$REAL_BUN" "$@" ;;
     */daemon/codehash.ts) echo new ;;
     *) return 99 ;;
   esac
 }
 xcodebuild() { return 99; }
 lsregister() { [ -n "\${DEPLOY_THROUGH:-}" ] || return 99; }
-pluginkit() { return 99; }
+pluginkit() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "\${DEPLOY_FAULT:-}" != registration ]; }
 launchctl() { return 99; }
-rsync() { return 99; }
-codesign() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "$*" = '--verify --deep /Applications/Safari Harness.app' ]; }
-ditto() { return 99; }
+rsync() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && printf '%s\\n' copied >>"$HOME/app-copies"; }
+codesign() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "\${DEPLOY_FAULT:-}" != sign ] && [ "$*" = '--verify --deep /Applications/Safari Harness.app' ]; }
+ditto() { [ "\${DEPLOY_THROUGH:-}" = 1 ]; }
 `);
   env = {
     ...process.env,
@@ -378,16 +372,22 @@ test("a rollback to a release from before each browser had a daemon is refused b
 
 // The whole deploy, past checkpoint admission: the daemon's code changed,
 // so it restarts; the app and extension stay as they are.
-function deployThrough(target: string, connected = true) {
+function deployThrough(target: string, connected = true, failure?: "sign" | "registration", command = target) {
   writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: connected ? "old" : "new", root: join(releases, short(installed)), extension: connected ? { connectedAt: 1 } : {} }));
   writeFileSync(join(releases, short(target), ".extension"), "app-key\n");
-  writeFileSync(join(data, "installed-extension"), "app-key\n");
+  if (command !== "--rollback") writeFileSync(join(data, "installed-extension"), "app-key\n");
+  if (failure || command === "--rollback") {
+    mkdirSync(join(data, "apps"), { recursive: true });
+    mkdirSync(join(home, ".Trash"), { recursive: true });
+    if (failure) writeFileSync(join(releases, short(target), ".extension"), "new-app-key\n");
+    writeFileSync(join(data, failure ? "apps/new-app-key.zip" : "apps/app-key.zip"), "");
+  }
   mkdirSync(join(home, ".bun/bin"), { recursive: true });
   mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
   writeFileSync(join(home, "Library/LaunchAgents/at.aktan.browser-harness.daemon.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>ProgramArguments</key><array><string>bun</string><string>${current}/daemon/main.ts</string></array><key>EnvironmentVariables</key><dict><key>BROWSER_HARNESS_MODE</key><string>safari</string></dict></dict></plist>
 `);
-  const result = Bun.spawnSync(["/bin/bash", join(checkout, "scripts/dev-install.sh"), target], { env: { ...env, DEPLOY_THROUGH: "1" }, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync(["/bin/bash", join(checkout, "scripts/dev-install.sh"), command], { env: { ...env, DEPLOY_THROUGH: "1", ...(failure ? { DEPLOY_FAULT: failure } : {}) }, stdout: "pipe", stderr: "pipe" });
   const log = existsSync(join(data, "deploys.log")) ? readFileSync(join(data, "deploys.log"), "utf8").trim().split("\n").at(-1) : undefined;
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), log };
 }
@@ -411,6 +411,43 @@ test("a release with loadable entry points replaces current and records the swit
   expect(deployed).toMatchObject({ code: 0, err: "" });
   expect(readlinkSync(current)).toBe(`releases/${short(descendant)}`);
   expect(deployed.log).toEndWith(`${short(descendant)} ${short(installed)} deploy`);
+});
+
+test("an extension signing failure keeps an accurate rollback target after the release switch", () => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  writeFileSync(join(data, "deploys.log"), `2000-01-01T00:00:00Z ${short(installed)} ${short(sibling)} deploy\n`);
+  const failure = deployThrough(descendant, true, "sign");
+  expect(failure.code).toBe(1);
+  expect(readlinkSync(current)).toBe(`releases/${short(descendant)}`);
+  expect(failure.err).toContain("deployment incomplete at Safari app install");
+  expect(failure.log).toEndWith(`${short(descendant)} ${short(installed)} switching deploy`);
+  const transition = join(data, "deploy-transition.json");
+  expect(JSON.parse(readFileSync(transition, "utf8"))).toMatchObject({ from: short(installed), to: short(descendant), phase: "Safari app install" });
+  expect(readdirSync(data).filter(name => name.startsWith(".checkpoint-rollback-"))).toHaveLength(1);
+  release(short(sibling), 1);
+  writeFileSync(join(home, "install.lock"), "2147483647\n");
+  const rollback = deployThrough(installed, true, undefined, "--rollback");
+  expect(rollback).toMatchObject({ code: 0, err: "" });
+  expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
+  expect(rollback.log).toEndWith(`${short(installed)} ${short(descendant)} rollback`);
+  expect(existsSync(transition)).toBe(false);
+  expect(readdirSync(data).filter(name => name.startsWith(".checkpoint-rollback-"))).toEqual([]);
+});
+
+test("a failed reinstall of current keeps the earlier release as the rollback target", () => {
+  writeFileSync(join(data, "deploys.log"), `2000-01-01T00:00:00Z ${short(installed)} ${short(sibling)} deploy\n`);
+  expect(deployThrough(installed, true, "registration").code).toBe(1);
+  expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
+  expect(existsSync(join(data, "installed-extension"))).toBe(false);
+  const rollback = deployThrough(sibling, true, undefined, "--rollback");
+  expect(rollback).toMatchObject({ code: 0, err: "" });
+  expect(readlinkSync(current)).toBe(`releases/${short(sibling)}`);
+  expect(readFileSync(join(home, "app-copies"), "utf8")).toBe("copied\ncopied\n");
+});
+
+test("a pinned deploy never uses the checkout's recovery helper", () => {
+  writeFileSync(join(checkout, "scripts/deploy-checkpoints.ts"), 'throw new Error("dirty recovery helper ran");\n');
+  expectAccepted(descendant);
 });
 
 test("a disconnected extension does not cause an unchanged signed app to be replaced", () => {
