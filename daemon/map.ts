@@ -93,6 +93,7 @@ export type MapAnswer = { pages: (Page | Listing)[]; urls?: string[]; next?: str
 type Warm = { tab?: number; at?: string; last?: Page };
 // A page as visit read it: dropped by a link that came back, or stalled.
 type Visit = { page: Page; disconnected?: boolean; stalled?: boolean };
+type Progress = { began: number; dispatched: boolean };
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -165,6 +166,14 @@ function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: J
   return { urls, job: { wait: waits, read, args, target, fresh: fresh === true, key, call }, atOnce };
 }
 
+function withinDeadline(job: Job, over: () => boolean, progress: Progress): Job {
+  return { ...job, call(tool, args) {
+    if (tool !== "close" && over()) return Promise.reject(new HarnessError("timeout", "map's deadline expired", { effect: progress.dispatched ? "possibly_effected" : "none" }));
+    if (tool === job.read && affectsPage(tool, args)) progress.dispatched = true;
+    return job.call(tool, args);
+  } };
+}
+
 // Each of urls read as job says, a few at a time, in their order, by
 // readers that each take a tab of tabs and give it back as they end. Past
 // end no page begins; one still being read goes on and closes its tab as
@@ -174,16 +183,17 @@ function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: J
 // may load again.
 async function readAll(urls: string[], job: Job, atOnce: number, end: number, tabs: Warm[]): Promise<{ pages: Page[]; left: string[] }> {
   const pages: Page[] = [];
-  const began: number[] = [];
+  const progress: Progress[] = [];
   const disconnected: boolean[] = [];
   const stalled: boolean[] = [];
   const effectful = affectsPage(job.read, job.args);
   // The pages' files being written, which the answer waits on.
   const writing: Promise<void>[] = [];
   const queue = urls.map((_, i) => i);
-  let over = Date.now() >= end;
+  let timedOut = false;
+  const over = () => timedOut || Date.now() >= end;
   const read = async (warm: Warm) => {
-    for (let i = queue.shift(); i !== undefined && !over; i = queue.shift()) {
+    for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) {
       let known = recalled(urls[i], job);
       const gap = known ? 0 : searchGap(urls[i]);
       if (gap) {
@@ -191,20 +201,21 @@ async function readAll(urls: string[], job: Job, atOnce: number, end: number, ta
         // the search before it may have met a check meanwhile
         known = recalled(urls[i], job);
       }
-      if (over) return;
-      began[i] = performance.now();
-      let result: Visit = known ? { page: known } : await visit(urls[i], job, warm);
-      for (let retry = 0; result.disconnected && !effectful && !over; retry++) {
+      if (over()) return;
+      const current = progress[i] = { began: performance.now(), dispatched: false };
+      const bounded = withinDeadline(job, over, current);
+      let result: Visit = known ? { page: known } : await visit(urls[i], bounded, warm);
+      for (let retry = 0; result.disconnected && !effectful && !over(); retry++) {
         const pause = Math.max(RETRY_MS[Math.min(retry, RETRY_MS.length - 1)], searchGap(urls[i]));
         if (Date.now() + pause >= end) break;
         await Bun.sleep(pause);
-        if (over || Date.now() >= end) return;
+        if (over()) return;
         known = recalled(urls[i], job);
-        result = known ? { page: known } : await visit(urls[i], job, warm, true);
+        result = known ? { page: known } : await visit(urls[i], bounded, warm, true);
       }
-      if (over) return;
+      if (over()) return;
       const { page } = result;
-      page.ms = Math.round(performance.now() - began[i]);
+      page.ms = Math.round(performance.now() - current.began);
       disconnected[i] = result.disconnected === true;
       const again = result.stalled === true && !stalled[i];
       stalled[i] = result.stalled === true;
@@ -228,25 +239,25 @@ async function readAll(urls: string[], job: Job, atOnce: number, end: number, ta
     const warm = tabs.pop() ?? {};
     await read(warm);
     // past end map has answered, so the tab closes now
-    if (over) void shut(warm, job.call);
+    if (over()) void shut(warm, job.call);
     else tabs.push(warm);
   };
   const { promise: late, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(() => {
-    over = true;
+    timedOut = true;
     resolve();
   }, Math.max(0, end - Date.now()));
   await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
   clearTimeout(timer);
   await Promise.all(writing);
-  const answered = urls.map((url, i) => pages[i] ?? unfinished(url, began[i], began[i] !== undefined && effectful));
+  const answered = urls.map((url, i) => pages[i] ?? unfinished(url, progress[i]?.began, progress[i]?.dispatched === true));
   // An extension that answers nothing fails each page alike, and a list of
   // failed pages read as a map that worked: on 10-13 two maps took 30 s
   // each and answered every page "extension request tabs.list timed out".
   const unanswered = answered.map((p) => (p.ok ? null : UNANSWERED.exec(p.error)));
   const [first] = unanswered;
   if (first && unanswered.every(Boolean)) throw new Error(`extension stuck: the ${BROWSER_NAME} extension answered none of map's ${urls.length} pages (its ${first[1] ?? first[2]} requests went unanswered); map again in a minute, and if it fails the same way, tell the user ${BROWSER_NAME} is not answering`);
-  return { pages: answered, left: urls.filter((_, i) => (pages[i] === undefined && began[i] === undefined) || (!effectful && (pages[i] === undefined || disconnected[i] || stalled[i]))) };
+  return { pages: answered, left: urls.filter((_, i) => pages[i] === undefined ? progress[i]?.dispatched !== true : !effectful && (disconnected[i] || stalled[i])) };
 }
 
 // How long url waits for its turn to load: a search engine's results page
@@ -419,38 +430,39 @@ export async function pagedPages(a: Record<string, unknown>, call: Call): Promis
   const tabs: Warm[] = [];
   const runs: Run[] = urls.map(() => ({ pages: [] }));
   const writing: Promise<void>[] = [];
-  let over = Date.now() >= end;
+  let timedOut = false;
+  const over = () => timedOut || Date.now() >= end;
   const queue = urls.map((_, i) => i);
   const worker = async () => {
     const warm = tabs.pop() ?? {};
-    for (let i = queue.shift(); i !== undefined && !over; i = queue.shift()) await walk(urls[i], runs[i], asked, job, warm, writing, () => over);
-    if (over) void shut(warm, call);
+    for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) await walk(urls[i], runs[i], asked, job, warm, writing, over);
+    if (over()) void shut(warm, call);
     else tabs.push(warm);
   };
   const { promise: late, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(() => {
-    over = true;
+    timedOut = true;
     resolve();
   }, Math.max(0, end - Date.now()));
   await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
   clearTimeout(timer);
   await Promise.all(writing);
   await closeAll(tabs, call, end);
-  const effectful = affectsPage(job.read, job.args);
   const left: string[] = [];
   const nexts: string[] = [];
   const told: string[] = [];
   const pages = urls.flatMap((url, i) => {
     const run = runs[i];
+    const pending = run.at;
     if (run.pages.length === 0) {
-      if (!effectful || run.at === undefined) left.push(url);
-      return [unfinished(url, run.began, run.at !== undefined && effectful)];
+      if (!pending?.progress.dispatched) left.push(url);
+      return [unfinished(url, pending?.progress.began, pending?.progress.dispatched === true)];
     }
-    const stop = run.stop ?? `map's ${BUDGET_MS / 1000} s ran out before page ${run.pages.length + 1}`;
-    const next = run.next ?? run.at;
+    const stop = run.stop ?? `map's ${BUDGET_MS / 1000} s ran out before page ${run.pages.length + 1} answered`;
+    const next = run.next ?? (pending && !pending.progress.dispatched ? pending.url : undefined);
     if (next !== undefined) nexts.push(next);
     told.push(`${url}: ${run.pages.length} page${run.pages.length === 1 ? "" : "s"} answered, then ${stop}`);
-    return run.pages;
+    return pending ? [...run.pages, { ...unfinished(pending.url, pending.progress.began, pending.progress.dispatched), paged: { n: run.pages.length + 1, of: url } }] : run.pages;
   });
   const { index, note } = await indexed(job.target, pages);
   const notes = [...told, ...(nexts.length ? [`to go on: map ${JSON.stringify({ urls: nexts, pages: asked })} with the same what and read options`] : []), ...(note ? [note] : [])];
@@ -460,7 +472,7 @@ export async function pagedPages(a: Record<string, unknown>, call: Call): Promis
 // A listing as pagedPages reads it: its pages so far; at, the address
 // being read, which the 50 s may leave unread; next, the one it left
 // unread; stop, why it ended.
-type Run = { pages: Page[]; at?: string; began?: number; next?: string; stop?: string };
+type Run = { pages: Page[]; at?: { url: string; progress: Progress }; next?: string; stop?: string };
 
 const BUTTON_NEXT = "its next is a button, not a link: read the rest with extract {scroll: true} or {expand: true} in a tab, or net {pages}";
 
@@ -469,15 +481,15 @@ async function walk(url: string, run: Run, most: number, job: Job, warm: Warm, w
   const seen = new Map<string, number>();
   const prints = new Map<string, number>();
   for (let n = 1, at: string = url; ; n++) {
-    run.at = at;
-    run.began ??= performance.now();
-    const began = performance.now();
+    const progress = { began: performance.now(), dispatched: false };
+    run.at = { url: at, progress };
+    const bounded = withinDeadline(job, over, progress);
     // a site that showed this task a check is not loaded again (recalled);
     // a kept read is, as its next page is read from the tab
     const known = recalled(at, { ...job, key: undefined });
-    const { page, stalled } = known ? { page: known, stalled: false } : await visit(at, job, warm);
+    const { page, stalled } = known ? { page: known, stalled: false } : await visit(at, bounded, warm);
     if (over()) return;
-    page.ms = Math.round(performance.now() - began);
+    page.ms = Math.round(performance.now() - progress.began);
     page.paged = { n, of: url };
     for (const u of [at, page.finalUrl]) if (u !== undefined) seen.set(address(u) ?? u, n);
     if (!page.ok) {
@@ -506,10 +518,11 @@ async function walk(url: string, run: Run, most: number, job: Job, warm: Warm, w
     await written;
     run.at = undefined;
     if (wall) return void (run.stop = `page ${n} read as a ${wall} page`);
+    if (over()) return;
     if (warm.tab === undefined) return void (run.stop = `page ${n} left no tab to find its next page in`);
     let pager: unknown;
     try {
-      pager = await job.call("eval", { tab: warm.tab, expression: pagerOf(job.args.selector), read: true });
+      pager = await bounded.call("eval", { tab: warm.tab, expression: pagerOf(job.args.selector), read: true });
     } catch (e) {
       return void (run.stop = `its next page could not be found: ${messageOf(e)}`);
     }
