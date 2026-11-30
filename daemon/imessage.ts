@@ -425,32 +425,33 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
     let rows = requestedAttachments(db, ids);
     const names = nameIndex(loadContacts());
     for (;;) {
-      const missing = rows.filter((row) => !localAttachment(row));
-      if (!missing.length) break;
-      const target = missing[0];
-      const minute = Math.floor(target.date / 60e9) * 60e9;
-      const minuteFiles = attachmentRows(db, "cj.chat_id = ? AND m.date >= ? AND m.date < ?", [target.chat, minute, minute + 60e9]);
+      const target = rows.find((row) => !localAttachment(row));
+      if (!target) break;
+      const name = basename(target.name || target.path || target.id);
+      const siblings = attachmentRows(db, "m.ROWID = ? AND cj.chat_id = ?", [target.message, target.chat]);
+      if (siblings.some(row => row.id !== target.id && basename(row.name || row.path || row.id) === name)) {
+        throw new Error(`Messages has multiple files called ${name} in the same message; download the file in Messages and try again`);
+      }
       const chat = db.query<ChatRow, [number]>(`SELECT ${CHAT_COLS} FROM chat c WHERE c.ROWID = ?`).get(target.chat);
       if (!chat) throw new Error("the attachment's conversation no longer exists");
-      const wanted = new Set(missing.filter((row) => row.chat === target.chat && row.date >= minute && row.date < minute + 60e9).map((row) => row.id));
       const request = {
-        guid: target.messageGuid, at: APPLE_EPOCH_MS / 1000 + target.date / 1e9,
+        guid: target.messageGuid,
         conversation: [describe(db, chat, names).name, chat.ident, ...(chat.dn ? [chat.dn] : [])],
-        files: minuteFiles.map((row) => ({ id: row.id, name: row.name || basename(row.path || row.id), wanted: wanted.has(row.id) && !localAttachment(row) })),
+        file: { id: target.id, name },
       };
       const result = await attachmentHelper(["fetch"], request);
       launched ??= result.launched;
       if (result.error) throw new Error(result.error);
-      const pressed = result.pressed;
-      if (!pressed?.length || pressed.some((id) => !wanted.has(id))) throw new Error("Messages did not request the selected attachment downloads");
+      if (result.pressed?.length !== 1 || result.pressed[0] !== target.id) throw new Error("Messages did not request the selected attachment download");
       const deadline = Date.now() + TRANSFER_MS;
+      let seenOtherState = target.state !== TRANSFER_FAILED;
       for (;;) {
         rows = requestedAttachments(db, ids);
-        const pending = rows.filter((row) => pressed.includes(row.id) && !localAttachment(row));
-        if (!pending.length) break;
-        const failed = pending.find((row) => row.state === TRANSFER_FAILED);
-        if (failed) throw new Error(`Messages failed to download ${failed.name || failed.id}; clipboard unchanged`);
-        if (Date.now() >= deadline) throw new Error(`Messages did not finish downloading ${pending.map((row) => row.name || row.id).join(", ")} within ${TRANSFER_MS / 1000} s; clipboard unchanged`);
+        const pending = rows.find((row) => row.id === target.id && !localAttachment(row));
+        if (!pending) break;
+        if (pending.state !== TRANSFER_FAILED) seenOtherState = true;
+        else if (seenOtherState) throw new Error(`Messages failed to download ${pending.name || pending.id}; clipboard unchanged`);
+        if (Date.now() >= deadline) throw new Error(`Messages did not finish downloading ${pending.name || pending.id} within ${TRANSFER_MS / 1000} s; clipboard unchanged`);
         await Bun.sleep(250);
       }
     }
