@@ -17,7 +17,8 @@ import { inFront } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
 import { onDaemon, ownCalls } from "../daemon/rpc.ts";
 
-const HTTP = "http://127.0.0.1:37334/rpc";
+// Safari's daemon, or the one BROWSER_HARNESS_HTTP names (Harness Browser's).
+const HTTP = `${process.env.BROWSER_HARNESS_HTTP ?? "http://127.0.0.1:37334"}/rpc`;
 const phase = process.argv[2];
 const installPhase = phase === "--before-install" || phase === "--after-install";
 if (!installPhase) ownCalls();
