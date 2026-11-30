@@ -1605,6 +1605,13 @@ the part you need.
   A `root`, or an `extract` `selector`, that matches nothing reads the whole
   page instead, with a `note` that says so. An `extract` with
   `strict_selector` (a secret's source) fails instead.
+- Form fields show `required empty` when they still need a value,
+  `required` when they have one or the page does not expose their value,
+  and `invalid "…"` when there is a visible error or the browser reports
+  one. Use `--query 'required empty|invalid'` to find fields that need
+  attention. An unnamed field can take its question's label or fieldset
+  legend. A split date can show names such as `California residency
+  start Month`; pass the displayed name or ref to `select`.
 - A dropdown shows its value and option count, not each option. `select`
   with no option lists them; `select` with one picks it.
   A dropdown the page draws itself, with no `<select>` behind it, opens on

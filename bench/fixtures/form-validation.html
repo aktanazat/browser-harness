@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Contact information</title>
+<form>
+  <fieldset>
+    <legend>Applicant email</legend>
+    <input type="email" name="address" required>
+  </fieldset>
+  <label>Confirm email <input aria-required="true" aria-invalid="true" aria-errormessage="hidden-error" aria-describedby="visible-error"></label>
+  <p id="hidden-error" style="opacity:0">Private validation details.</p>
+  <p id="visible-error">The email addresses must match.</p>
+  <label>Appointment time <input readonly aria-required="true"></label>
+  <fieldset disabled><label>Old address <input required></label></fieldset>
+  <button>Check contact details</button>
+</form>
