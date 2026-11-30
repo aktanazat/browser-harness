@@ -200,6 +200,7 @@
 				8854B88330666DB400E7A747 /* Frameworks */,
 				8854B88430666DB400E7A747 /* Resources */,
 				8854B8AE30666DB500E7A747 /* Embed Foundation Extensions */,
+				A11CE01930666DB500E7A747 /* Seal Embedded Bridge Pairing */,
 				8854B8CC30666DB500E7A747 /* Embed Helpers */,
 			);
 			buildRules = (
@@ -322,6 +323,16 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -eu\nif [ ! -f \"${SCRIPT_INPUT_FILE_0:-}\" ]; then\n  echo 'error: build with scripts/dev-install.sh, which provides the private bridge pairing file' >&2\n  exit 1\nfi\n/usr/bin/install -m 600 \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+		A11CE01930666DB500E7A747 /* Seal Embedded Bridge Pairing */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(PLUGINS_FOLDER_PATH)/Safari Harness Extension.appex/Contents/Resources/bridge-pairing",);
+			name = "Seal Embedded Bridge Pairing";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n# Embedding the signed extension can normalize resource modes to 0644.\n/bin/chmod 600 \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

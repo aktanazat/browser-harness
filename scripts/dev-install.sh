@@ -634,10 +634,11 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
    [ "$pair_needs_install" = true ] || [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
   app="$DATA/apps/$app_key.zip"
   if [ ! -f "$app" ]; then
+    mkdir -p -m 700 "$BUILD"
+    chmod 700 "$BUILD"
     # Products is made anew, so the app holds only this release's files,
     # none an earlier build left; Xcode reuses the rest.
     rm -rf "$BUILD/Build/Products"
-    mkdir -p "$BUILD"
     if [ -z "${DEVELOPER_DIR:-}" ] && [[ "$(xcode-select -p)" != *.app/* ]] && [ -d /Applications/Xcode.app ]; then
       export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
     fi
@@ -656,6 +657,7 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
       exit 1
     fi
     built="$BUILD/Build/Products/Debug/Safari Harness.app"
+    if [ -f "$pair_tool" ]; then bun "$pair_tool" verify "$pair_file" "$built/$pair_resource"; fi
     # kept as a zip (which Safari never finds) for a rollback to install
     mkdir -p "$DATA/apps"
     (umask 077; ditto -c -k --keepParent "$built" "$app.part")
