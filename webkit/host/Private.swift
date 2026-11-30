@@ -22,8 +22,11 @@ enum Private {
     unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, false)
   }
 
-  static func unthrottle(_ preferences: WKPreferences) {
-    for name in ["_setHiddenPageDOMTimerThrottlingEnabled:", "_setPageVisibilityBasedProcessSuppressionEnabled:"] {
+  // Pages run as in a window in front; and none opens a window of its own
+  // on the user's screens (a video's picture in picture, full screen).
+  static func offScreen(_ preferences: WKPreferences) {
+    for name in ["_setHiddenPageDOMTimerThrottlingEnabled:", "_setPageVisibilityBasedProcessSuppressionEnabled:",
+                 "_setAllowsPictureInPictureMediaPlayback:", "_setFullScreenEnabled:"] {
       let selector = require(preferences, name)
       typealias Call = @convention(c) (AnyObject, Selector, Bool) -> Void
       unsafeBitCast(preferences.method(for: selector), to: Call.self)(preferences, selector, false)

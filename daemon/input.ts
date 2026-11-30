@@ -89,9 +89,16 @@ async function native(tab: number, args: string[], timeout = 10000, stdin?: stri
       return send("type", { text: stdin ?? "", ...(gap === undefined ? {} : { gapMs: Number(gap) }) });
     }
     case "paste": {
-      await send("paste", JSON.parse(stdin ?? "{}") as Record<string, unknown>);
-      const complete = completion ? await completion().catch(() => false) : false;
-      const done = await send("pasteDone");
+      // The user's clipboard comes back however the paste went (the app
+      // gives it back by itself 7 s on as well).
+      let complete = false;
+      let done: unknown;
+      try {
+        await send("paste", JSON.parse(stdin ?? "{}") as Record<string, unknown>);
+        complete = completion ? await completion().catch(() => false) : false;
+      } finally {
+        done = await send("pasteDone").catch((e: unknown) => ({ pasted: true, clipboardRestored: false, note: e instanceof Error ? e.message : String(e) }));
+      }
       if (!complete) throw new Error("paste was sent but the page did not confirm processing its input; the outcome is unknown, so read the editor before repeating it");
       return done;
     }

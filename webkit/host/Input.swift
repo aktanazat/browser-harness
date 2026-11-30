@@ -106,6 +106,9 @@ extension Host {
       }
     case "paste":
       let text = try string(p, "text")
+      // The clipboard is the user's and one for the whole Mac: a paste
+      // still waiting gives it back before another takes it.
+      restorePaste()
       let board = NSPasteboard.general
       let saved = (board.pasteboardItems ?? []).map { item in
         item.types.reduce(into: [NSPasteboard.PasteboardType: Data]()) { $0[$1] = item.data(forType: $1) }
@@ -117,7 +120,9 @@ extension Host {
       if let tsv = p["tsv"] as? String { item.setString(tsv, forType: NSPasteboard.PasteboardType("public.utf8-tab-separated-values-text")) }
       board.writeObjects([item])
       let written = board.changeCount
-      pasteRestore[tab.id] = { () -> Bool in
+      pasteSerial += 1
+      let serial = pasteSerial
+      pendingPaste = (tab.id, serial, { () -> Bool in
         guard board.changeCount == written else { return false }
         board.clearContents()
         let items = saved.map { types -> NSPasteboardItem in
@@ -126,14 +131,17 @@ extension Host {
           return i
         }
         return items.isEmpty || board.writeObjects(items)
-      }
+      })
+      // As scripts/input's paste: the clipboard comes back within 7 s
+      // whether or not pasteDone ever arrives.
+      later(7000) { if self.pendingPaste?.serial == serial { self.restorePaste() } }
       try combo(tab, "cmd+v") {
         self.mark(tab)
         done(["awaitingCompletion": true])
       }
     case "pasteDone":
-      guard let restore = pasteRestore.removeValue(forKey: tab.id) else { throw CommandError("no paste is waiting in this tab") }
-      done(["pasted": true, "clipboardRestored": restore()])
+      guard pendingPaste?.tab == tab.id else { throw CommandError("no paste is waiting in this tab; the clipboard was given back already") }
+      done(["pasted": true, "clipboardRestored": restorePaste()])
     default:
       throw CommandError("unknown input action \(action)")
     }
@@ -210,7 +218,7 @@ extension Host {
       key(tab, .keyDown, code: code, flags: flags, chars: chars, plain: plain)
       return finish()
     }
-    keyResults[tab.id] = { prevented in
+    let wait = KeyWait { prevented in
       if !prevented {
         switch command {
         case "undo:": tab.web.undoManager?.undo()
@@ -219,6 +227,14 @@ extension Host {
         }
       }
       finish()
+    }
+    keyResults[tab.id] = wait
+    // A document this app's script never ran in (a tab's first blank page)
+    // reports nothing: its page had no handler to take the key either.
+    later(1000) {
+      guard self.keyResults[tab.id] === wait else { return }
+      self.keyResults[tab.id] = nil
+      wait.run(false)
     }
     key(tab, .keyDown, code: code, flags: flags, chars: chars, plain: plain)
   }

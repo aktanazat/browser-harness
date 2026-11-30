@@ -42,6 +42,13 @@ struct Preload {
   let world: WKContentWorld
 }
 
+// A Command shortcut waiting for the page's word on whether it took the key
+// (Input.swift press), by identity, so a late report finds no other's.
+final class KeyWait {
+  let run: (Bool) -> Void
+  init(_ run: @escaping (Bool) -> Void) { self.run = run }
+}
+
 final class Host: NSObject {
   // Far from every display: macOS lets a borderless window sit anywhere.
   static let away = NSPoint(x: -32000, y: -32000)
@@ -60,17 +67,20 @@ final class Host: NSObject {
   var lastWindow: String?
   var preloads: [Preload] = []
   var channels: Set<String> = []
-  var keyResults: [String: (Bool) -> Void] = [:]
+  var keyResults: [String: KeyWait] = [:]
   private var nextTab = 1
   private var nextWindow = 1
-  var pasteRestore: [String: () -> Bool] = [:]
+  // The paste whose text is on the user's clipboard, and how to give his
+  // own back (Input.swift).
+  var pendingPaste: (tab: String, serial: Int, restore: () -> Bool)?
+  var pasteSerial = 0
   private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
 
   override init() {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .default()
     configuration.applicationNameForUserAgent = Host.safariName()
-    Private.unthrottle(configuration.preferences)
+    Private.offScreen(configuration.preferences)
     self.configuration = configuration
     super.init()
     let controller = configuration.userContentController
@@ -217,6 +227,7 @@ final class Host: NSObject {
     byView[ObjectIdentifier(tab.web)] = nil
     observations[ObjectIdentifier(tab.web)] = nil
     keyResults[tab.id] = nil
+    if pendingPaste?.tab == tab.id { restorePaste() }
     if active[tab.clientWindow] == tab.id {
       active[tab.clientWindow] = order.last { tabs[$0]?.clientWindow == tab.clientWindow }
     }
@@ -248,10 +259,23 @@ final class Host: NSObject {
 
   // MARK: handoff
 
-  // Puts tab on the user's main display, in front, for him to act on.
+  // Gives the user his clipboard back from a paste, once; whether it was
+  // his still to give (he copied nothing since).
+  @discardableResult
+  func restorePaste() -> Bool {
+    guard let paste = pendingPaste else { return false }
+    pendingPaste = nil
+    return paste.restore()
+  }
+
+  // Puts tab on the user's main display, in front, for him to act on. With
+  // another tab shown already, this app is in front: the app to give back
+  // is the one that tab will give back.
   func show(_ tab: Tab) {
     guard tab.shownOver == nil else { return }
-    tab.shownOver = .some(NSWorkspace.shared.frontmostApplication)
+    let front = NSWorkspace.shared.frontmostApplication
+    let mine = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+    tab.shownOver = .some(mine ? tabs.values.lazy.compactMap { $0.shownOver }.first ?? nil : front)
     let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     let size = tab.window.contentRect(forFrameRect: tab.window.frame).size
     tab.window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -275,7 +299,7 @@ final class Host: NSObject {
     tab.window.orderFrontRegardless()
     if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
        !tabs.values.contains(where: { $0.shownOver != nil }) {
-      if let previous = over { previous.activate() } else { NSApp.deactivate() }
+      if let previous = over, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous.activate() } else { NSApp.deactivate() }
     }
   }
 }
@@ -304,7 +328,7 @@ extension Host: WKScriptMessageHandler {
       guard let text = message.body as? String, let data = text.data(using: .utf8),
             let report = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
             let waiting = keyResults.removeValue(forKey: tab.id) else { return }
-      waiting(report["prevented"] as? Bool ?? false)
+      waiting.run(report["prevented"] as? Bool ?? false)
     default:
       guard message.name.hasPrefix("bidi_") else { return }
       let text: String
