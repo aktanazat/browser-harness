@@ -51,7 +51,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
-import { formatResults, read as webRead, search as webSearch, searchType, withText } from "./web-api.ts";
+import { answered, formatResults, read as webRead, search as webSearch, searchType, type Hit } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4328,12 +4328,34 @@ export const TOOLS: Record<string, Tool> = {
   // Claude Code call these in place of their own web search and fetch.
   web_search: {
     desc: "Web search through the owner's browser (Bing; Google when busy or for site: searches): titles, addresses, snippets. type news, images or videos searches those (ages, thumbnails, durations); library searches the pages agents already read, with no browser; gmail, slack, github and x (his X bookmarks) search the owner's own accounts. read: n also returns the top n pages' text.",
-    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x"], description: "default web" }, count: { type: "number", description: "results, default 10; up to 10 for web, 30 for the others" }, read: { type: "number", description: "read the top n results too" } },
+    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x"], description: "default web" }, count: { type: "number", description: "results, default 10; up to 10 for web, 30 for the others" }, read: { type: "number", description: "read the top n results too" }, answer: { type: "boolean", description: "also a short cited answer from the top 5 pages, written by Claude Haiku (about $0.002, 2-4 s more)" } },
     required: ["query"],
     run: async (a) => {
       const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true));
-      const n = a.read === undefined ? 0 : num(a.read, "read");
-      return formatResults(found.engine, n > 0 ? await withText(found, n, 8000, found.signedIn === true) : found.results, found.notes);
+      const { results, said, unanswered } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true);
+      return formatResults(found.engine, results, unanswered ? [...found.notes, `no answer: ${unanswered}`] : found.notes, said);
+    },
+  },
+  // omp's web_search, which searches in its own process, asks this for the
+  // answer to the results it found.
+  web_answer: {
+    desc: "A short cited answer to a search, written by Claude Haiku from the top 5 results' pages.",
+    params: {
+      query: { type: "string", description: "the search words" },
+      results: { type: "array", description: "the search's results, best first: {title, url, snippet, site}" },
+      signedIn: { type: "boolean", description: "the results came from the owner's own accounts: read their pages in the browser only" },
+    },
+    required: ["query", "results"],
+    hidden: true,
+    run: async (a) => {
+      const results = (Array.isArray(a.results) ? a.results : []).flatMap((r): Hit[] => {
+        const hit = typeof r === "object" && r !== null ? (r as Record<string, unknown>) : {};
+        return typeof hit.url === "string" && typeof hit.title === "string" ? [{ title: hit.title, url: hit.url, snippet: typeof hit.snippet === "string" ? hit.snippet : "", site: typeof hit.site === "string" ? hit.site : "" }] : [];
+      });
+      if (results.length === 0) throw new HarnessError("invalid_argument", "web_answer needs results with a title and url");
+      const { said, unanswered } = await answered({ query: str(a.query, "query"), engine: "given", results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}) }, 0, true);
+      if (!said) throw new HarnessError("unavailable", unanswered ?? "no answer");
+      return said;
     },
   },
   web_fetch: {

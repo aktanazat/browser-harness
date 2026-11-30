@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiKey, apiRoute, htmlText, read } from "./web-api.ts";
+import { answer, apiKey, apiRoute, htmlText, read } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -66,6 +66,23 @@ test("a search of a kind the harness does not have, or of the owner's own accoun
   expect((await res.json()).error).toContain("type must be web, news, images, videos, library");
   for (const type of ["gmail", "slack", "github", "x"]) {
     expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
+  }
+});
+
+// The vault runs the call without a key it does not hold; the answer then
+// names the key to add instead of sending Anthropic an empty one.
+test("an answer without its key in the vault names the key to add", async () => {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "mem-secret"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n');
+  chmodSync(join(bin, "mem-secret"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  delete process.env.SEARCH_ANSWERS_ANTHROPIC_API_KEY;
+  try {
+    await expect(answer("what is WAL", [{ title: "WAL", url: `${base}/article`, snippet: "write-ahead logging", site: "127.0.0.1" }])).rejects.toThrow("answers need the key SEARCH_ANSWERS_ANTHROPIC_API_KEY in the vault: run mem-secret set SEARCH_ANSWERS_ANTHROPIC_API_KEY");
+  } finally {
+    process.env.PATH = path;
   }
 });
 
