@@ -7,6 +7,8 @@ import { isSpacePage, windowOwners } from "./spaces.ts";
 import type { TabInfo } from "./tools.ts";
 
 export type TabList = { tabs: TabInfo[]; note?: string };
+export type LearnableTab = { openedAt: number; token: string };
+export type LearningAdmission = { state: "owned"; tab: number; learning?: LearnableTab } | { state: "unanswered" } | { state: "unowned" };
 export type TabMetadata = { requested: number } & (
   { state: "open"; tab: TabInfo; full: boolean } | { state: "closed" } | { state: "unanswered" }
 );

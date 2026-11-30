@@ -31,6 +31,7 @@ function answer(op: string, args: unknown[]): unknown {
     return t;
   }
   if (op === "tabs.list") return [...tabs.values()];
+  if (op === "tabs.url") return tabs.get(Number(args[0])) ?? null;
   if (op === "probe") return [];
   // A page, and a site's cookies, that hold a key someone pasted.
   if (op === "evalPage") return `deploy notes: ${PASTED}`;
@@ -118,6 +119,35 @@ test("a verified terminal context retains the full inventory with secret values 
   expect(every.map((tab) => tab.id)).toEqual([...tabs.keys()]);
   expect(every.find((tab) => tab.id === 7002)?.url).toBe("https://mail.google.com/mail/u/0/?state=...#inbox");
   expect(every.find((tab) => tab.id === 7001)?.url).toBe("https://github.com/me/repo?tab=settings#readme");
+});
+
+test("only the verified owning task gets a learning receipt, including after a browser replacement", async () => {
+  const task = "learn-proof";
+  const local = (tool: string, args: Record<string, unknown>, model = false) =>
+    runAs(agent.pid, () => callTool(tool, args, model), task, false, { owner: agent.pid, terminal: false });
+  const opened = await local("open", { url: "https://learn.example/", background: true }, true) as Row;
+  const moved = 35_001;
+  try {
+    const result = await local("tab_metadata", { ids: [opened.id], learning: true });
+    expect(result).toMatchObject([{ state: "owned", tab: opened.id, learning: { token: expect.any(String), openedAt: expect.any(Number) } }]);
+    tabs.set(moved, { ...tabs.get(opened.id)!, id: moved });
+    tabs.delete(opened.id);
+    bridge.handleMessage(JSON.stringify({ op: "tab", kind: "replaced", from: opened.id, to: moved }));
+    const replaced = await local("tab_metadata", { ids: [opened.id, moved, 7002], learning: true }) as Record<string, unknown>[];
+    expect(replaced[0]).toMatchObject({ tab: moved, learning: { token: expect.any(String) } });
+    expect(replaced[1]!.learning).toEqual(replaced[0]!.learning);
+    expect(replaced[2]).toEqual({ state: "unowned" });
+    const ids = { ids: [moved], learning: true };
+    for (const caller of [{ owner: agent.pid, terminal: false }, { terminal: true }]) {
+      const other = await runAs(agent.pid, () => callTool("tab_metadata", ids), "other-task", false, caller) as Record<string, unknown>[];
+      expect(other[0]).not.toMatchObject({ state: "owned" });
+      expect(other[0]).not.toHaveProperty("learning");
+    }
+  } finally {
+    await local("close", { tab: opened.id });
+    tabs.delete(moved);
+    tabs.delete(opened.id);
+  }
 });
 
 // 01a0e50b: type echoed an emailed one-time code back into the transcript.

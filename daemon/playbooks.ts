@@ -1,6 +1,5 @@
 // Only opted-in agent calls on one named tab are learned. There is no
 // browser listener: the caller observes its own invoke calls, not the user.
-// The daemon and extension need no restart to try this caller-side tool.
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,6 +11,7 @@ import { appliedOf, assertAgentRecording, checkOf, gateOfStep, listPlaybooks, lo
 import type { AgentRecording, AgentStep, Check, PlaybookOutput } from "./recordings.ts";
 import { fingerprintRows, readPlaybookOutput, readPlaybookResult, replay, waitForAppliedInput } from "./replay.ts";
 import type { Tool } from "./tools.ts";
+import type { LearnableTab, LearningAdmission } from "./tabs-view.ts";
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 type Learning = { tab: number; url: string; goal: string; params: string[]; bindings?: Record<string, string>; from?: string; before: Check; baseline?: { output: PlaybookOutput; salt: string; digest: string }; startedAt: number; steps: AgentStep[]; failed?: string };
@@ -39,56 +39,68 @@ function remove(path: string): void {
 // The kernel drops the lock with its process, so a caller killed mid-call
 // leaves nothing behind. Never unlink a lock file another process may hold:
 // all contenders must lock the same inode. Its suffix is not the .lock the
-// O_EXCL lock of earlier releases took, which would read it as held. wait:
-// the hold is bookkeeping of a call that already ran, so a contender waits
-// instead of failing it.
-async function locked<T>(path: string, run: () => Promise<T>, wait = false): Promise<T> {
+// O_EXCL lock of earlier releases took, which would read it as held.
+async function locked<T>(path: string, run: () => Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const lock = openSync(`${path}.flock`, "a", 0o600);
   try {
-    for (let tries = 0; !await tryLock(lock); tries++) {
-      if (!wait || tries >= 1000) throw new Error("this tab is already being learned; finish its other call first");
-      await Bun.sleep(5);
-    }
+    if (!await tryLock(lock)) throw new Error("this tab is already being learned; finish its other call first");
     return await run();
   } finally { closeSync(lock); }
 }
-async function scope(tab: unknown): Promise<{ owner: number; path: string }> {
-  if (!Number.isInteger(tab) || Number(tab) <= 0 || process.env.BROWSER_HARNESS_REMOTE) throw new Error("learning needs one local numeric tab opened by this agent, never front");
+async function scope(tab: unknown): Promise<{ owner: number; tab: number }> {
+  if (typeof tab !== "number" || !Number.isSafeInteger(tab) || tab <= 0 || process.env.BROWSER_HARNESS_REMOTE) throw new Error("learning needs one local numeric tab opened by this agent, never front");
   const owner = await agentOf();
   if (owner === undefined) throw new Error("learning needs an identifiable calling agent");
-  return { owner, path: dataFile(`playbook-learning/${owner}-${tab}.json`) };
-}
-const tabsPath = (owner: number) => dataFile(`playbook-learning/${owner}-tabs.json`);
-
-// Numeric ownership receipts only. A separate CLI process can learn a tab
-// this agent opened; an arbitrary owner/peer tab cannot opt itself in.
-export async function notePlaybookTab(tool: string, args: Record<string, unknown>, result: unknown): Promise<void> {
-  if (process.env.BROWSER_HARNESS_REMOTE || !["open", "close", "keep"].includes(tool)) return;
-  const owner = await agentOf();
-  if (owner === undefined) return;
-  const path = tabsPath(owner);
-  await locked(path, async () => {
-    const held = read<Record<string, number>>(path) ?? {};
-    for (const [id, at] of Object.entries(held)) if (Date.now() - at > MAX_AGE) delete held[id];
-    if (tool === "open" && args.background === true && Number.isInteger(fields(result).id)) held[String(fields(result).id)] = Date.now();
-    else if ((tool === "close" || tool === "keep") && fields(result).ok !== false) delete held[String(args.tab)];
-    if (Object.keys(held).length > 0) write(path, held);
-    else remove(path);
-  }, true);
-  if ((tool === "close" || tool === "keep") && fields(result).ok !== false && Number.isInteger(args.tab)) remove(dataFile(`playbook-learning/${owner}-${args.tab}.json`));
+  return { owner, tab };
 }
 
-// At daemon start: the files of agents that have exited, their tab lists,
-// learn sessions and their locks, which only their own calls would remove
-// (10-21: 12 tab lists, one per agent since the first).
+const learningDir = () => dataFile("playbook-learning");
+const learningName = (owner: number, key: number | LearnableTab) =>
+  typeof key === "number" ? `${owner}-${key}.json` : `${owner}-${key.openedAt}-${key.token}.json`;
+
+async function learningTab(tab: number, call: Call): Promise<Extract<LearningAdmission, { state: "owned" }> | undefined> {
+  const rows = await call("tab_metadata", { ids: [tab], learning: true });
+  const row = Array.isArray(rows) ? (rows as LearningAdmission[])[0] : undefined;
+  if (row?.state === "unowned") return undefined;
+  if (row?.state !== "owned") throw new Error("the browser cannot verify this tab for playbook learning; retry when it reconnects");
+  return row;
+}
+
+async function recentLearningTab(tab: number, call: Call): Promise<LearnableTab | undefined> {
+  const receipt = (await learningTab(tab, call))?.learning;
+  return receipt && Date.now() - receipt.openedAt <= MAX_AGE ? receipt : undefined;
+}
+
+const learningFile = /^(\d+)-(\d+)(?:-([0-9a-f-]{36}))?\.json$/;
+function activeLearning() {
+  const recent = Date.now() - 2 * MAX_AGE;
+  try {
+    return readdirSync(learningDir()).filter((name) => {
+      const entry = learningFile.exec(name);
+      return entry !== null && (entry[3] === undefined || Number(entry[2]) >= recent);
+    });
+  }
+  catch (e) { if (missing(e)) return []; throw e; }
+}
+
+async function optedIn(owner: number, tab: number, call: Call, active = activeLearning()): Promise<string | undefined> {
+  if (!active.some((name) => name.startsWith(`${owner}-`))) return undefined;
+  const row = await learningTab(tab, call);
+  if (!row) return undefined;
+  const name = learningName(owner, row.learning ?? row.tab);
+  return active.includes(name) ? join(learningDir(), name) : undefined;
+}
+
+// At startup, remove departed agents' recordings-in-progress and old receipts.
 export function sweepPlaybookLearning(): void {
   const dir = dataFile("playbook-learning");
   let names: string[];
   try { names = readdirSync(dir); } catch (e) { if (missing(e)) return; throw e; }
   for (const name of names) {
-    const owner = /^(\d+)-(?:tabs|\d+)\.json(?:\.f?lock)?$/.exec(name)?.[1];
-    if (owner !== undefined && !alive(Number(owner))) remove(join(dir, name));
+    const owner = /^(\d+)-(?:tabs|\d+(?:-[0-9a-f-]{36})?)\.json(?:\.f?lock)?$/.exec(name)?.[1];
+    const session = learningFile.exec(name);
+    if ((owner !== undefined && !alive(Number(owner))) || (session?.[3] !== undefined && Date.now() - Number(session[2]) > 2 * MAX_AGE)) remove(join(dir, name));
   }
 }
 
@@ -173,16 +185,25 @@ async function captured(tool: string, a: Record<string, unknown>, session: Learn
 }
 
 export async function learnAgentAction(tool: string, a: Record<string, unknown>, run: () => Promise<unknown>, call: Call = rpc, real = false): Promise<unknown> {
-  if (!Number.isInteger(a.tab) || process.env.BROWSER_HARNESS_REMOTE) return run();
-  const { path } = await scope(a.tab);
-  const active = read<Learning>(path);
-  if (!active) return run();
+  const tab = a.tab;
+  if (typeof tab !== "number" || !Number.isSafeInteger(tab) || tab <= 0 || process.env.BROWSER_HARNESS_REMOTE) return run();
+  const active = activeLearning();
+  if (!active.length) return run();
+  const owner = await agentOf();
+  const path = owner === undefined ? undefined : await optedIn(owner, tab, call, active);
+  if (path === undefined) return run();
   // Read-only calls verify but do not become steps. Arbitrary JS, real
   // input, uploads, and composite helpers cannot produce a partial recipe.
   const readOnly = ["snapshot", "info", "wait", "extract", "element", "lookalikes"].includes(tool);
   return locked(path, async () => {
     const s = read<Learning>(path);
     if (!s) return run();
+    s.tab = tab;
+    if (tool === "close" || tool === "keep") {
+      const result = await run();
+      if (fields(result).ok === true) remove(path);
+      return result;
+    }
     let step: AgentStep | undefined;
     try {
       if (Date.now() - s.startedAt > MAX_AGE) throw new Error("learning expired");
@@ -219,9 +240,8 @@ const abstain = (reason: string) => ({ ok: false, abstained: true, reason, hint:
 export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc, judge: Judge = jev): Promise<unknown> {
   switch (a.do ?? "list") {
     case "preview": {
-      const { owner } = await scope(a.tab);
-      const held = read<Record<string, number>>(tabsPath(owner)) ?? {};
-      if (!held[String(a.tab)] || Date.now() - held[String(a.tab)] > MAX_AGE) throw new Error("preview needs a recent background tab this agent opened");
+      const { tab } = await scope(a.tab);
+      if (!await recentLearningTab(tab, call)) throw new Error("preview needs a recent background tab this agent opened");
       const before = fields(await call("info", { tab: a.tab })).url;
       const url = playbookUrl(before);
       const rows = await readPlaybookOutput(call, a.tab, outputOf(a.output), { origin: new URL(url).origin });
@@ -229,11 +249,13 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
       return { ok: true, tab: a.tab, url, rows };
     }
     case "learn": {
-      const { path, owner } = await scope(a.tab);
+      const { tab, owner } = await scope(a.tab);
+      const receipt = await recentLearningTab(tab, call);
+      if (!receipt) throw new Error("learn only a background tab this agent opened recently");
+      const path = join(learningDir(), learningName(owner, receipt));
       return locked(path, async () => {
-        if (read<Learning>(path)) throw new Error("this tab already has a learn session; save or cancel it first");
-        const held = read<Record<string, number>>(tabsPath(owner)) ?? {};
-        if (!held[String(a.tab)] || Date.now() - held[String(a.tab)] > MAX_AGE) throw new Error("learn only a background tab this agent opened recently");
+        const pending = read<Learning>(path);
+        if (pending && Date.now() - pending.startedAt <= MAX_AGE) throw new Error("this tab already has a learn session; save or cancel it first");
         const goal = publicLabel(a.goal);
         if (!Array.isArray(a.params) || !a.params.every((p) => typeof p === "string" && /^[a-zA-Z][\w-]{0,63}$/.test(p)) || new Set(a.params).size !== a.params.length) throw new Error("params must list unique public parameter names, never values");
         const params: string[] = a.params;
@@ -257,19 +279,25 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
         const output = a.output === undefined ? undefined : outputOf(a.output);
         const salt = output ? randomBytes(16).toString("hex") : undefined;
         const baseline = output && salt ? { output, salt, digest: fingerprintRows(await readPlaybookOutput(call, a.tab, output, { allowEmpty: true }), salt) } : undefined;
-        write(path, { tab: a.tab, url, goal, params, ...(bindings === undefined ? {} : { bindings }), ...(prior ? { from: prior.name } : {}), before, ...(baseline ? { baseline } : {}), startedAt: Date.now(), steps: [] });
+        if ((await learningTab(tab, call))?.learning?.token !== receipt.token) throw new Error("the tab changed during learning setup");
+        write(path, { tab, url, goal, params, ...(bindings === undefined ? {} : { bindings }), ...(prior ? { from: prior.name } : {}), before, ...(baseline ? { baseline } : {}), startedAt: Date.now(), steps: [] });
         return { ok: true, learning: true, tab: a.tab, params, ...(prior ? { from: prior.name, tool: prior.tool } : {}) };
       });
     }
     case "cancel": {
-      const { path } = await scope(a.tab);
+      const { tab, owner } = await scope(a.tab);
+      const path = await optedIn(owner, tab, call);
+      if (path === undefined) return { ok: true, cancelled: true };
       return locked(path, async () => { remove(path); return { ok: true, cancelled: true }; });
     }
     case "save": {
-      const { path } = await scope(a.tab);
+      const { tab, owner } = await scope(a.tab);
+      const path = await optedIn(owner, tab, call);
+      if (!path) throw new Error("this tab has no opted-in learn session");
       return locked(path, async () => {
         const session = read<Learning>(path);
         if (!session) throw new Error("this tab has no opted-in learn session");
+        session.tab = tab;
         if (session.failed || Date.now() - session.startedAt > MAX_AGE) throw new Error(session.failed ?? "learning expired");
         const verify = checkOf({ ...(a.text === undefined ? {} : { text: a.text }), ...(a.selector === undefined ? {} : { selector: a.selector }) });
         const rec: AgentRecording = { url: session.url, goal: session.goal, params: session.params, before: session.before, startedAt: session.startedAt, steps: session.steps, source: "agent", verified: true, verify,
@@ -296,6 +324,7 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
           if (!session.baseline || JSON.stringify(session.baseline.output) !== JSON.stringify(rec.output)) throw new Error("declare output during learn so the previous results can be checked before searching");
           if (fingerprintRows(rows, session.baseline.salt) === session.baseline.digest) throw new Error("the result rows did not change after the new search; no playbook was stored");
         }
+        if (await optedIn(owner, tab, call) !== path) throw new Error("the tab changed during verification; no playbook was stored");
         const name = saveRecording(rec, session.from, example);
         const saved = loadPlaybook(name);
         remove(path);
@@ -330,9 +359,8 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
       }
       const goal = publicLabel(a.goal);
       if (a.url === undefined) {
-        const { owner } = await scope(a.tab);
-        const held = read<Record<string, number>>(tabsPath(owner)) ?? {};
-        if (!held[String(a.tab)] || Date.now() - held[String(a.tab)] > MAX_AGE) return abstain("the page context is not a recent background tab of this agent");
+        const { tab } = await scope(a.tab);
+        if (!await recentLearningTab(tab, call)) return abstain("the page context is not a recent background tab of this agent");
       }
       const url = playbookUrl(a.url ?? fields(await call("info", { tab: a.tab })).url);
       const matching = listPlaybooks().playbooks.filter(({ recording: rec }) => rec.url === url
