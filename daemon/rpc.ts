@@ -187,17 +187,24 @@ export function verbatim<T>(fn: () => T): T {
 // from this Mac first hands it the cookies Safari changed since the last
 // call (safari-cookies.ts), which only a caller may read. A sync that fails
 // leaves the call to go on, and says so once.
-let cookieSync: Promise<unknown> | undefined;
+const cookieSync = new Map<string, Promise<void>>();
 let cookieSyncFailed = false;
-async function syncCookies(): Promise<void> {
-  cookieSync ??= import("./safari-cookies.ts")
-    .then((m) => (m.canSyncSafariCookies() ? m.syncSafariCookies() : undefined))
+function syncCookies(base: string): Promise<void> {
+  const pending = cookieSync.get(base);
+  if (pending) return pending;
+  const sync = import("./safari-cookies.ts")
+    .then(async (cookies) => {
+      if (!cookies.canSyncSafariCookies()) return;
+      const result = await cookies.syncSafariCookies(base);
+      if (result.unresolved) throw new Error(`${result.unresolved} Safari cookies could not be synchronized`);
+    })
     .catch((e: unknown) => {
       if (!cookieSyncFailed) console.error(`[browser-harness] Safari's cookies did not reach Harness Browser: ${e instanceof Error ? e.message : String(e)}`);
       cookieSyncFailed = true;
     })
-    .finally(() => { cookieSync = undefined; });
-  await cookieSync;
+    .finally(() => { cookieSync.delete(base); });
+  cookieSync.set(base, sync);
+  return sync;
 }
 
 export class InputRoutingUnsupported extends Error {}
@@ -205,14 +212,15 @@ export class InputRoutingUnsupported extends Error {}
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
 export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false): Promise<unknown> {
-  if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies();
   const base = daemonHttp();
+  if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
   const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();
-  const lease = asked === undefined && ownsCalls === undefined ? await leaseOf() : undefined;
-  const own = lease !== undefined || (ownsCalls !== undefined && asked === undefined);
-  const caller = lease ?? (process.env.BROWSER_HARNESS_REMOTE ? undefined : (asked ?? ownsCalls ?? process.pid));
+  const importing = tool === "cookies_import";
+  const lease = !importing && asked === undefined && ownsCalls === undefined ? await leaseOf() : undefined;
+  const own = !importing && (lease !== undefined || (ownsCalls !== undefined && asked === undefined));
+  const caller = importing ? process.pid : lease ?? (process.env.BROWSER_HARNESS_REMOTE ? undefined : (asked ?? ownsCalls ?? process.pid));
   const body = JSON.stringify({ tool, args, caller, ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
   const effectful = affectsPage(tool, args);
   const sent = Date.now();

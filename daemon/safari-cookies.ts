@@ -3,23 +3,24 @@
 // in its container, which only a process with Full Disk Access may read: the
 // caller (terminal, MCP server) reads them, never the launchd daemon, and
 // hands them to the daemon, which sets them in Harness Browser's own store.
-// Each sync takes only the cookies whose value or expiry in Safari changed
-// since the last one, so a cookie a site renewed in Harness Browser is left
-// alone until Safari's copy changes again. Safari keeps a cookie's creation
-// time when a site renews it, so what changed is told by a digest of each.
+// The receiving browser serializes and acknowledges changes before publishing
+// a checkpoint. Callers check its watermark without reading the digests.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { rpc } from "./rpc.ts";
+import { join } from "node:path";
+import { replacePrivateText, withAsyncFileLock } from "./flock.ts";
 import { WEBKIT } from "./front.ts";
 
 const SAFARI_COOKIES = join(homedir(), "Library", "Containers", "com.apple.Safari", "Data", "Library", "Cookies", "Cookies.binarycookies");
-// The last sync: Safari's file's modification time then, and a digest of
-// each cookie it read by domain, name and path. Private: the digests say
-// which sites he is signed in to.
-const SYNCED = join(homedir(), ".local", "share", "browser-harness", "webkit", "safari-cookies-synced.json");
+const STATE = join(homedir(), ".local", "share", "browser-harness", "webkit", "cookie-sync");
+const portFile = (port: string | number) => join(STATE, `port-${port}`);
+const storeFile = (identity: string) => join(STATE, `${identity}.json`);
+const identityPattern = /^[a-f0-9]{64}$/;
+const stampPattern = /^\d+:\d+:\d+:-?\d+:-?\d+$/;
+const stampOf = (s: BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+const timeOf = (stamp: string) => BigInt(stamp.slice(stamp.lastIndexOf(":") + 1));
 // binarycookies times are seconds since 2001-01-01 UTC.
 const APPLE_EPOCH_S = Date.UTC(2001, 0, 1) / 1000;
 
@@ -41,23 +42,31 @@ const SAME_SITE = { 0x18: "strict", 0x08: "lax", 0x00: "none" } as const;
 export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   if (file.length < 8 || file.toString("latin1", 0, 4) !== "cook") throw new Error("not a Safari cookie file");
   const pages = file.readUInt32BE(4);
-  const sizes = Array.from({ length: pages }, (_, i) => file.readUInt32BE(8 + i * 4));
+  if (pages > Math.floor((file.length - 8) / 4)) throw new Error("incomplete Safari cookie index");
   const out: SafariCookie[] = [];
   let at = 8 + pages * 4;
-  for (const size of sizes) {
+  for (let p = 0; p < pages; p++) {
+    const size = file.readUInt32BE(8 + p * 4);
+    if (size < 8 || size > file.length - at) throw new Error("incomplete Safari cookie page");
     const page = file.subarray(at, at + size);
     at += size;
     const count = page.readUInt32LE(4);
+    if (count > Math.floor((size - 8) / 4)) throw new Error("incomplete Safari cookie records");
     for (let i = 0; i < count; i++) {
       const start = page.readUInt32LE(8 + i * 4);
-      const record = page.subarray(start, start + page.readUInt32LE(start));
+      if (start < 8 + count * 4 || start + 4 > size) throw new Error("invalid Safari cookie record offset");
+      const length = page.readUInt32LE(start);
+      if (length < 48 || length > size - start) throw new Error("incomplete Safari cookie record");
+      const record = page.subarray(start, start + length);
       const text = (offset: number) => {
         const from = record.readUInt32LE(offset);
         const end = record.indexOf(0, from);
-        return record.toString("utf8", from, end < 0 ? record.length : end);
+        if (from < 48 || end < from) throw new Error("incomplete Safari cookie text");
+        return record.toString("utf8", from, end);
       };
       const flags = record.readUInt32LE(8);
       const expires = record.readDoubleLE(40) + APPLE_EPOCH_S;
+      if (!Number.isFinite(expires)) throw new Error("invalid Safari cookie expiry");
       out.push({
         domain: text(16), name: text(20), path: text(24), value: text(28),
         secure: (flags & 1) !== 0, httpOnly: (flags & 4) !== 0,
@@ -69,42 +78,155 @@ export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   return out;
 }
 
-type Synced = { mtimeMs: number; seen: Record<string, string> };
+type Entry = { domain: string; name: string; path: string; source: string; stored?: string };
+type Intent = Entry & { signature: string };
+type Checkpoint = { stamp: string; entries: Record<string, Entry>; pending?: Intent[] };
+type ImportResult = { imported: number; unresolved?: number; unchanged?: true };
+type Receipt = { set: { position: number; digest?: string }[]; removed: number[] };
+type Update = { cookie: SafariCookie; previous?: string; signature?: string };
+type Destination = {
+  identity: () => Promise<string>;
+  prepare: (set: Update[]) => Promise<{ position: number; signature: string }[]>;
+  recover: (pending: Intent[]) => Promise<{ position: number; digest: string }[]>;
+  apply: (set: Update[], remove: Entry[]) => Promise<Receipt>;
+};
 
-function readSynced(): Synced | undefined {
-  try {
-    const v = JSON.parse(readFileSync(SYNCED, "utf8")) as unknown;
-    if (v && typeof v === "object" && "mtimeMs" in v && typeof v.mtimeMs === "number" && "seen" in v && v.seen && typeof v.seen === "object") {
-      return { mtimeMs: v.mtimeMs, seen: v.seen as Record<string, string> };
-    }
-  } catch {}
-  return undefined;
+const keyOf = (c: Pick<SafariCookie, "domain" | "name" | "path">) => JSON.stringify([c.domain.toLowerCase(), c.name, c.path]);
+const digestOf = (c: SafariCookie) => createHash("sha256").update(JSON.stringify([c.value, c.expirationDate, c.secure, c.httpOnly, c.sameSite])).digest("hex");
+const missing = (e: unknown) => e instanceof Error && "code" in e && e.code === "ENOENT";
+
+function statusFile(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if (!missing(error)) throw error;
+  }
 }
 
-const keyOf = (c: SafariCookie) => `${c.domain}\t${c.name}\t${c.path}`;
-const digestOf = (c: SafariCookie) => createHash("sha256").update(`${c.value}\0${c.expirationDate ?? ""}\0${c.secure}\0${c.httpOnly}\0${c.sameSite ?? ""}`).digest("hex").slice(0, 16);
-
-// Hands Harness Browser the Safari cookies that changed since the last
-// sync, all of them the first time; nothing when Safari's file has not
-// changed since. A cookie that has expired is left out.
-export async function syncSafariCookies(): Promise<{ imported: number; unchanged?: true }> {
-  const { mtimeMs } = statSync(SAFARI_COOKIES);
-  const was = readSynced();
-  if (was && was.mtimeMs === mtimeMs) return { imported: 0, unchanged: true };
-  const fd = openSync(SAFARI_COOKIES, "r");
-  let cookies: SafariCookie[];
-  try {
-    cookies = parseBinaryCookies(readFileSync(fd));
-  } finally {
-    closeSync(fd);
+function watermark(path: string, stamp: string): boolean {
+  let fd: number;
+  try { fd = openSync(path, "r"); }
+  catch (error) {
+    if (missing(error)) return false;
+    throw error;
   }
-  const now = Date.now() / 1000;
-  const seen = Object.fromEntries(cookies.map((c) => [keyOf(c), digestOf(c)]));
-  const changed = cookies.filter((c) => was?.seen[keyOf(c)] !== seen[keyOf(c)] && (c.expirationDate === undefined || c.expirationDate > now));
-  if (changed.length > 0) await rpc("cookies_import", { cookies: changed });
-  mkdirSync(dirname(SYNCED), { recursive: true });
-  writeFileSync(SYNCED, JSON.stringify({ mtimeMs, seen }), { mode: 0o600 });
-  return { imported: changed.length };
+  try {
+    const expected = Buffer.from(`${stamp}\n`);
+    const head = Buffer.allocUnsafe(expected.length);
+    return readSync(fd, head, 0, head.length, 0) === head.length && head.equals(expected);
+  } finally { closeSync(fd); }
+}
+
+export function forgetCookieStore(port: number): void {
+  try { unlinkSync(portFile(port)); }
+  catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+export function cookieStoreAt(port: number, identity: string): void {
+  if (!identityPattern.test(identity)) throw new Error("Harness Browser did not identify its cookie store");
+  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  replacePrivateText(portFile(port), identity);
+}
+
+export async function syncSafariCookies(base?: string): Promise<ImportResult> {
+  const { daemonHttp, onDaemon, rpc } = await import("./rpc.ts");
+  base ??= daemonHttp();
+  const target = new URL(base);
+  if (target.protocol !== "http:" || !target.port || !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)) throw new Error("Safari cookies can only synchronize to the local browser daemon");
+  const stamp = stampOf(statSync(SAFARI_COOKIES, { bigint: true }));
+  const store = statusFile(portFile(target.port));
+  if (store && identityPattern.test(store) && watermark(storeFile(store), stamp)) return { imported: 0, unchanged: true };
+  const fd = openSync(SAFARI_COOKIES, "r");
+  let snapshot: Buffer;
+  try {
+    if (stampOf(fstatSync(fd, { bigint: true })) !== stamp) throw new Error("Safari's cookies changed before they could be read");
+    snapshot = readFileSync(fd);
+    if (stampOf(statSync(SAFARI_COOKIES, { bigint: true })) !== stamp) throw new Error("Safari's cookies changed during the read");
+  } finally { closeSync(fd); }
+  const cookies = parseBinaryCookies(snapshot);
+  const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }));
+  if (!result || typeof result !== "object" || !("imported" in result) || typeof result.imported !== "number") throw new Error("Harness Browser did not acknowledge the cookie import");
+  return { imported: result.imported, ...("unresolved" in result && typeof result.unresolved === "number" ? { unresolved: result.unresolved } : {}),
+    ...("unchanged" in result && result.unchanged === true ? { unchanged: true } : {}) };
+}
+
+export async function receiveSafariCookies(namespace: string, stamp: string, cookies: SafariCookie[], destination: Destination): Promise<ImportResult & { store: string }> {
+  if (!stampPattern.test(stamp)) throw new Error("Safari's cookie snapshot did not identify its source");
+  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  const lock = join(STATE, `${createHash("sha256").update(namespace).digest("hex")}.lock`);
+  return withAsyncFileLock(lock, async () => {
+    const store = await destination.identity();
+    if (!identityPattern.test(store)) throw new Error("Harness Browser did not identify its cookie store");
+    const path = storeFile(store);
+    if (watermark(path, stamp)) return { store, imported: 0, unchanged: true };
+    const raw = statusFile(path);
+    const checkpoint = raw === undefined ? undefined : JSON.parse(raw.slice(raw.indexOf("\n") + 1)) as Checkpoint;
+    if (checkpoint && stamp !== checkpoint.stamp && timeOf(stamp) <= timeOf(checkpoint.stamp)) throw new Error("an older Safari cookie snapshot was not applied");
+    const entries: Record<string, Entry> = checkpoint?.entries ?? {};
+    if (checkpoint?.pending?.length) {
+      for (const { position, digest } of await destination.recover(checkpoint.pending)) {
+        const intent = checkpoint.pending[position];
+        if (!intent || !identityPattern.test(digest)) continue;
+        const { domain, name, path, source } = intent;
+        entries[keyOf(intent)] = { domain, name, path, source, stored: digest };
+      }
+    }
+    const active = new Map<string, SafariCookie>();
+    const now = Date.now() / 1000;
+    for (const cookie of cookies) if (cookie.expirationDate === undefined || cookie.expirationDate > now) active.set(keyOf(cookie), cookie);
+    const set: Update[] = [];
+    const keys: string[] = [];
+    const digests: string[] = [];
+    for (const [key, cookie] of active) {
+      const source = digestOf(cookie);
+      if (entries[key]?.source === source) continue;
+      keys.push(key);
+      digests.push(source);
+      const previous = entries[key]?.stored;
+      set.push(previous === undefined ? { cookie } : { cookie, previous });
+    }
+    const remove: Entry[] = [];
+    const removedKeys: string[] = [];
+    for (const [key, entry] of Object.entries(entries)) {
+      if (active.has(key)) continue;
+      if (entry.stored === undefined) delete entries[key];
+      else { removedKeys.push(key); remove.push(entry); }
+    }
+    const pending: Intent[] = [];
+    if (set.length) {
+      for (const { position, signature } of await destination.prepare(set)) {
+        const item = set[position];
+        if (!item || !identityPattern.test(signature)) continue;
+        const { domain, name, path } = item.cookie;
+        item.signature = signature;
+        pending.push({ domain, name, path, source: digests[position]!, signature });
+      }
+    }
+    if (pending.length || remove.length) replacePrivateText(path, `\n${JSON.stringify({ stamp, entries, pending } satisfies Checkpoint)}`);
+    const receipt = set.length || remove.length ? await destination.apply(set, remove) : { set: [], removed: [] };
+    let imported = 0;
+    let unresolved = set.length + remove.length;
+    for (const { position, digest } of receipt.set) {
+      const key = keys[position];
+      const item = set[position];
+      if (key === undefined || item === undefined || entries[key]?.source === digests[position] ||
+          (digest !== undefined && (!item.signature || !identityPattern.test(digest)))) continue;
+      const { domain, name, path } = item.cookie;
+      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }) };
+      if (digest !== undefined) imported++;
+      unresolved--;
+    }
+    for (const position of receipt.removed) {
+      const key = removedKeys[position];
+      if (key === undefined || !Object.hasOwn(entries, key)) continue;
+      delete entries[key];
+      unresolved--;
+    }
+    const incomplete = pending.filter((item) => entries[keyOf(item)]?.source !== item.source);
+    replacePrivateText(path, `${unresolved === 0 ? stamp : ""}\n${JSON.stringify({ stamp, entries, ...(incomplete.length ? { pending: incomplete } : {}) } satisfies Checkpoint)}`);
+    return { store, imported, ...(unresolved ? { unresolved } : {}) };
+  });
 }
 
 // Whether this process drives Harness Browser and can read Safari's

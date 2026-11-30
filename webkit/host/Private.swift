@@ -33,6 +33,18 @@ enum Private {
     }
   }
 
+  static func flushCookies(_ store: WKHTTPCookieStore) async -> Bool {
+    let selector = NSSelectorFromString("_flushCookiesToDiskWithCompletionHandler:")
+    guard store.responds(to: selector) else { return false }
+    typealias Block = @convention(block) () -> Void
+    typealias Call = @convention(c) (AnyObject, Selector, Block) -> Void
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      let block: Block = { done.resume() }
+      unsafeBitCast(store.method(for: selector), to: Call.self)(store, selector, block)
+    }
+    return true
+  }
+
   // Every frame of the page, as _WKFrameTreeNode objects.
   static func frames(_ web: WKWebView, _ done: @escaping ([(info: WKFrameInfo, id: UInt64)], Bool) -> Void) {
     let selector = require(web, "_frames:")
