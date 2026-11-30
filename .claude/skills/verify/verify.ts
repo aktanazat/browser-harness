@@ -131,7 +131,11 @@ const scratch = mkdtempSync("/private/var/tmp/safari-verify-");
 const httpPort = freePort();
 const ownBase = `http://127.0.0.1:${httpPort}`;
 // HOME keeps its logs, tabs and state in the scratch folder, away from the live daemon's.
-const ownEnv = { HOME: scratch, SAFARI_HARNESS_WS: String(freePort()), SAFARI_HARNESS_HTTP_PORT: String(httpPort), SAFARI_HARNESS_HTTP: ownBase };
+const ownEnv = {
+  HOME: scratch, BROWSER_HARNESS_MODE: "safari", BROWSER_HARNESS_WS: String(freePort()),
+  BROWSER_HARNESS_HTTP_PORT: String(httpPort), BROWSER_HARNESS_HTTP: ownBase,
+  BROWSER_HARNESS_FIXTURE_TOKEN: crypto.randomUUID(),
+};
 const daemon = Bun.spawn(["bun", join(ROOT, "daemon/main.ts")], { cwd: ROOT, env: { ...process.env, ...ownEnv }, stdout: "ignore", stderr: "ignore" });
 let fake: Bun.Subprocess | undefined;
 try {

@@ -18,6 +18,7 @@
 //     /space         the live page an agent window opens on, with its state
 //                    and controls; /agents, every agent at work (mission.ts)
 
+import { realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
@@ -28,7 +29,7 @@ import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
 import { ownerOf, runAs } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
-import { DAEMONS, drivenExtension, httpPort, MODE, wsPort } from "./front.ts";
+import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
 import { displaysChanged, loadSpaces } from "./spaces.ts";
 import { watchDisplayChanges } from "./display-watch.ts";
 import { loadsFile, openLoads } from "./loads.ts";
@@ -44,6 +45,12 @@ import { sweepDrafts } from "./drafts.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
+const fixtureToken = process.env.BROWSER_HARNESS_FIXTURE_TOKEN;
+if (fixtureToken !== undefined &&
+    (!fixtureToken || !isFixturePort(WS_PORT) || !isFixturePort(HTTP_PORT) || WS_PORT === HTTP_PORT ||
+      !realpathSync(homedir()).startsWith("/private/var/tmp/"))) {
+  throw new Error("fixture daemon requires a scratch HOME under /private/var/tmp and two separate non-installed ports");
+}
 
 // Every line of the log (launchd's StandardOutPath) says when.
 for (const level of ["log", "warn", "error"] as const) {
@@ -131,6 +138,11 @@ const server = Bun.serve<SocketScope>({
   port: WS_PORT,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (url.pathname === "/fixture") {
+      if (fixtureToken === undefined || !allowed(req, url, "local") ||
+          req.headers.get("x-browser-harness-fixture") !== fixtureToken) return refuse(req, url);
+      return srv.upgrade(req, { data: { kind: "extension" } }) ? undefined : new Response("upgrade failed", { status: 400 });
+    }
     if (!allowed(req, url, callerOf(url.pathname))) return refuse(req, url);
     if (url.pathname.startsWith("/devtools/")) {
       const pageMatch = url.pathname.match(/^\/devtools\/page\/(\d+)/);
@@ -141,6 +153,7 @@ const server = Bun.serve<SocketScope>({
       return srv.upgrade(req, { data: scope }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     if (url.pathname === "/") {
+      if (fixtureToken !== undefined) return refuse(req, url);
       const refused = !drivenExtension(req.headers.get("origin") ?? "") ? "other browser" as const
         : await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
       return srv.upgrade(req, { data: { kind: "extension", refused } }) ? undefined : new Response("upgrade failed", { status: 400 });

@@ -759,10 +759,12 @@ unlisted, answer `-32000 not supported` — never a fake result.
 
 keep tests for observable behavior, data integrity, privacy, public contracts and measured resource limits. remove tests that only pin wording, code layout, private bookkeeping or an answer supplied by the test itself. a meaningful failing test stays.
 
-`bun scripts/fake-extension.ts` (with the daemon up) exercises CLI, CDP shim,
-MCP, and the agent loop without a browser; with `BROWSER_HARNESS_WS` set it joins
-a second daemon on other ports and leaves the real one alone. Run each
-`.test.ts` file in a fresh Bun process, for example
+`scripts/fake-extension.ts` exercises the CLI, CDP shim, MCP, and agent loop
+without a browser. Run a scratch daemon with a temporary `HOME` under
+`/private/var/tmp`, separate `BROWSER_HARNESS_WS` and `BROWSER_HARNESS_HTTP_PORT`
+values outside the installed ports, and a unique `BROWSER_HARNESS_FIXTURE_TOKEN`.
+Pass the same WebSocket port and fixture token to `bun scripts/fake-extension.ts`. The fixture cannot join
+an ordinary daemon. Run each `.test.ts` file in a fresh Bun process, for example
 `bun test daemon/lifecycle.test.ts`, to isolate process-global browser mocks
 and session state. The suites cover sign-in code detection, vault fills
 and changes against a synthetic vault, tab ownership and cleanup, and the actual MCP
