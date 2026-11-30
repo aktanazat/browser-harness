@@ -124,7 +124,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   waits for requests the action started (3 s at most); never sleep between an
   action and a read: use --snapshot, or browser wait --text "<words>" --tab N.
 
-  Reads (snapshot eval extract fetch read map) take --save to write the whole
+  Reads (snapshot eval extract fetch map) take --save to write the whole
   output to a new file in ~/.local/share/browser-harness/saved, or --save=<file>
   (or --save <file>, for a path starting with / ./ or ../, or --out <file>, as
   shot takes it), and print only its path, size, and first 500 characters. A
@@ -181,11 +181,6 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser dialog [read|accept|dismiss] [text] --tab N
                                              how the tab answers alerts and confirms
   browser fetch <url> --tab N                request a URL with the page's cookies
-  browser read <url> [--tab N] [--expect text]
-                                             readable text without navigating to the URL;
-                                             --expect checks content, not account identity;
-                                             --format raw keeps HTML or JSON unchanged;
-                                             --format json asks for JSON and refuses anything else
   browser map <url>... [--what extract|snapshot|eval|fetch] [--save[=dir|file]]
                                              read up to 20 pages at once, each in a
                                              background tab that closes after
@@ -524,7 +519,7 @@ const SNAPSHOT_HOW = "also print the page after it; --snapshot=<words> prints on
 
 // The tool a command runs, where its name differs, and a tool's name
 // however it is written (real-input for real_input).
-const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history", read: "authenticated_read" };
+const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history" };
 
 const toolName = (cmd: string): string | undefined => (Object.hasOwn(ALIAS, cmd) ? ALIAS[cmd] : nameIn([...Object.keys(TOOLS), ...Object.keys(CALLER_TOOLS)], cmd));
 
@@ -1324,7 +1319,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       if (positional[0]) args.do = positional[0];
       if (positional[1] !== undefined) args.text = positional.slice(1).join(" ");
       break;
-    case "fetch": case "read": if (positional[0] !== undefined) args.url = positional[0]; break;
+    case "fetch": if (positional[0] !== undefined) args.url = positional[0]; break;
     // No words leave the urls to --urls '[…]', as map --help offers: on
     // 11-16 that form failed "map needs urls".
     case "map": if (positional.length) args.urls = positional; break;

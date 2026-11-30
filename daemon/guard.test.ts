@@ -157,7 +157,6 @@ const aliasCases: [tool: string, alias: string, real: string, value?: unknown][]
   ["type", "query", "snapshot"],
   ["map", "eval", "expression"],
   ["map", "out", "save"],
-  ["authenticated_read", "mode", "format", "json"],
 ];
 test.each(aliasCases.map(([tool, alias, real, value = "x"]) => ({ tool, alias, real, value })))(
   "$tool takes $alias for $real, with a note saying so", ({ tool, alias, real, value }) => {

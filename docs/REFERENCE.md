@@ -499,7 +499,7 @@ its instructions said to leave may stay, and the reply says so.
 | --- | --- | --- |
 | `extract`, each `map` page | 20,000 characters, and the whole text, up to 2,000,000, in the file `saved` names | `maxBytes`, or read the file |
 | `snapshot` | 600 lines | `maxNodes`, or `save` (10,000 lines) |
-| `fetch`, `authenticated_read` | 50,000 characters | `maxBytes` (up to 2,000,000), or `save` |
+| `fetch` | 50,000 characters | `maxBytes` (up to 2,000,000), or `save` |
 | `pdf` read | 200,000 characters | `maxBytes` |
 | `save` | 2,000,000 characters; `snapshot` 10,000 lines | `maxBytes` or `maxNodes` |
 | An MCP reply | 30,000 characters, and the whole answer in a file it names | narrow the read (`query`, `root`, `selector`) |
@@ -2661,29 +2661,6 @@ without it.
   "fetch(…)"`: `browser fetch --tab T <url>`, with `--method POST --body
   '<json>'` for a POST. The tab is one of yours on that site, so the
   request carries its cookies and passes its CORS rules.
-
-## authenticated_read
-
-`browser read https://example.com/account --expect "known content"` makes
-one GET from an agent-owned tab on that origin and returns the readable
-text without navigating to the requested address. Omit `--tab` to reuse
-an owned tab on that site, or open its root in a background tab. Pass
-`--format raw` for unmodified HTML or JSON, or `--format json` to ask for
-JSON as many pages' own scripts do (`Accept: application/json`,
-`X-Requested-With: XMLHttpRequest`; GitHub's page data answers 406
-without the second). JSON mode requires valid, complete JSON. Increase
-`--max-bytes` if it was cut off, or use `--format raw` to see partial
-or malformed text. `--max-bytes` defaults to 50,000 and accepts at most
-2,000,000.
-
-The reply includes status, content type, final address, `source: "page"`,
-and `auth: "unverified"` unless `--expect` matched the response. A
-matching phrase yields `auth: "content_matched"`; it checks content, not
-which account supplied it. A sign-in page, challenge, loading shell,
-cross-origin redirect, failed status, or unreadable file is not a
-successful read. Unlike `fetch`, `read` never retries outside the
-page without its sign-in. Use `download` for files and a normal `open`
-when the page needs clicks.
 
 ## download
 

@@ -152,8 +152,6 @@ const PIPE_HINTS: Record<string, string> = {
   map: "narrow each page with --query, --selector, or --root, or keep full outputs with --save and read those files",
   eval: "take the value alone with --raw, or keep a long output whole with --save and read that file",
   fetch: "keep a long output whole with --save and read that file",
-  read: "keep a long output whole with --save and read that file",
-  authenticated_read: "keep a long output whole with --save and read that file",
   open: "take the tab's id alone with `browser open --id URL`, or narrow its snapshot with --snapshot=<words>",
   tabs: "filter by site with --site",
   repl: "return only what you need from the script or redirect to a file and read that file",

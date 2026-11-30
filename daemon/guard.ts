@@ -55,10 +55,9 @@ const ALIASES: [string, string, string[]?][] = [
   ["text", "ref", ["click", "hover"]], ["selector", "root"], ["root", "selector", ["extract"]], ["y", "dy"], ["x", "dx"], ["files", "paths"], ["query", "url", ["net"]],
   ["path", "out", ["shot", "shots", "download"]], ["outDir", "out", ["download"]], ["account", "username", ["passwords"]],
   // 11-17: contacts {query} and imessage_send {approve} each failed a call,
-  // and in the work Mac's sessions map {eval}, map {out} and
-  // authenticated_read {mode} did
+  // and map {eval} and {out} did too.
   ["query", "name", ["contacts"]], ["approve", "approved", ["imessage_send"]],
-  ["eval", "expression", ["map"]], ["out", "save", ["map"]], ["mode", "format", ["authenticated_read"]],
+  ["eval", "expression", ["map"]], ["out", "save", ["map"]],
 ];
 
 // Parameters that ask a tool for what it cannot do, with what to do

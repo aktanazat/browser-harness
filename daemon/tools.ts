@@ -2692,15 +2692,6 @@ async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: b
   }
 }
 
-function ownedReadTab(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new HarnessError("invalid_argument", "use the numeric id of a tab this agent opened");
-  const tab = followTab(value);
-  const owner = currentOwner();
-  const held = harnessTabs.get(tab);
-  if (!held || owner === undefined || !matchesTask(held, owner, currentTask())) throw new HarnessError("invalid_argument", "this read needs a tab opened by this agent for this task");
-  return tab;
-}
-
 function decodedHtml(text: string): string {
   const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
   return text.replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (original, hex: string | undefined, decimal: string | undefined) => {
@@ -2710,82 +2701,15 @@ function decodedHtml(text: string): string {
 }
 
 async function readableHtml(html: string) {
-  let title = "", content = "", ignored = 0, login = false;
+  let title = "", content = "", ignored = 0;
   await new HTMLRewriter()
     .on("script,style,noscript,svg,nav,footer,aside,[hidden],dialog:not([open])", { element(element) { ignored++; element.onEndTag(() => { ignored--; }); } })
     .on("title", { text(chunk) { title += chunk.text; } })
     .on("h1,h2,h3,h4,p,li,br,div,section,article,tr", { element() { if (!ignored) content += "\n"; } })
-    .on("form", { element(element) {
-      if (ignored) return;
-      const action = URL.parse(element.getAttribute("action") ?? "", "https://example.invalid");
-      if (action && /\/(?:login|log-in|signin|sign-in)(?:\/|$)/i.test(action.pathname)) login = true;
-    } })
-    .on("input[type=password]", { element() { if (!ignored) login = true; } })
     .on("body", { text(chunk) { if (!ignored) content += chunk.text; } })
     .transform(new Response(html)).text();
   const visible = decodedHtml(content).replace(/[^\S\n]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  return { title: decodedHtml(title).trim(), content: visible, login, shell: visible.length < 40 && /<script\b/i.test(html) && /(?:id=["'](?:root|app|__next)["']|loading)/i.test(html) };
-}
-
-export async function authenticatedRead(opts: { tab?: number; url: string; format?: "raw" | "text" | "json"; expect?: string; maxBytes?: number }) {
-  const requested = URL.parse(str(opts.url, "url"));
-  if (!requested || !["http:", "https:"].includes(requested.protocol) || requested.username || requested.password) throw new HarnessError("invalid_argument", "read needs a full http or https address without credentials");
-  const format = opts.format ?? "text";
-  if (format !== "raw" && format !== "text" && format !== "json") throw new HarnessError("invalid_argument", "format must be raw, text, or json");
-  const expect = opts.expect === undefined ? undefined : str(opts.expect, "expect");
-  if (expect !== undefined && !expect.trim()) throw new HarnessError("invalid_argument", "expect needs the content that confirms the requested page");
-  const limit = opts.maxBytes === undefined ? 50_000 : num(opts.maxBytes, "maxBytes");
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2_000_000) throw new HarnessError("invalid_argument", "maxBytes must be between 1 and 2000000");
-  const owner = currentOwner();
-  if (owner === undefined) throw new HarnessError("invalid_argument", "read needs an agent's own site tab");
-  let tab: number;
-  if (opts.tab !== undefined) tab = ownedReadTab(opts.tab);
-  else {
-    const tabs = await listTabs();
-    const task = currentTask();
-    const found = tabs.find((t) => {
-      const held = harnessTabs.get(t.id);
-      return held && matchesTask(held, owner, task) && URL.parse(t.url ?? "")?.origin === requested.origin;
-    });
-    if (found) tab = found.id;
-    else {
-      const opened = await openTab(`${requested.origin}/`, true);
-      tab = opened.id;
-      own(tab, owner, task, { url: opened.url });
-    }
-  }
-  const page = (await relay(tab, "tabInfo")) as { url?: string };
-  if (URL.parse(page.url ?? "")?.origin !== requested.origin) throw new HarnessError("unavailable", "the owned site tab moved to another site; open a signed-in page there first");
-  // Many pages' scripts mark their JSON requests so: on 11-11 GitHub
-  // answered a pull request's page_data/status_checks 406 without it.
-  const response = (await pageFetch({ tab, url: requested.href, maxBytes: limit, pageOnly: true, ...(format === "json" ? { headers: { accept: "application/json", "x-requested-with": "XMLHttpRequest" } } : {}) })) as { status?: number; url?: string; type?: string | null; text?: string; truncated?: boolean; note?: string };
-  const final = URL.parse(response.url ?? "");
-  if (!final || final.origin !== requested.origin || /\/(?:login|log-in|signin|sign-in|captcha|challenge)(?:\/|$)/i.test(final.pathname) || final.pathname === "/account/access") throw new HarnessError("unavailable", "the site redirected this read to sign-in or another site; open the page and complete its sign-in first");
-  if (response.status === undefined || response.status < 200 || response.status >= 300) throw new HarnessError("unavailable", `the signed-in page answered HTTP ${response.status ?? "unknown"}`);
-  const type = response.type ?? null;
-  if (!type || !/^(?:text\/|application\/(?:json|[^;]+\+json)\b)/i.test(type) || response.text === undefined) throw new HarnessError("not_content", /^application\/pdf\b/i.test(type ?? "") ? "this response is a PDF, not text: pdf {do: \"read\", url} (CLI browser pdf read URL) reads its text" : "this response is not readable text; use download for a file");
-  const html = /^text\/html\b/i.test(type) ? await readableHtml(response.text) : undefined;
-  if (html && (html.login || html.shell || /\b(?:sign in|log in|login|just a moment|verify you are human|captcha)\b/i.test(html.title))) throw new HarnessError("unavailable", "the site returned a sign-in, challenge, or loading page instead of the requested content");
-  const json = /^[\w-]+\/(?:json|[\w!#$&^_.+-]+\+json)\s*(?:;|$)/i.test(type);
-  if (format === "json") {
-    if (!json) throw new HarnessError("not_content", "this response is not JSON");
-    if (response.truncated) throw new HarnessError("not_content", "the JSON response was truncated", { next: "increase maxBytes or read in raw format to see the partial response" });
-  }
-  if (json) {
-    let body: unknown;
-    try {
-      body = JSON.parse(response.text);
-    } catch {
-      if (format === "json") throw new HarnessError("not_content", "the site returned malformed JSON", { next: "read in raw format to inspect the response" });
-    }
-    if (body && typeof body === "object" && !Array.isArray(body)) {
-      const error = (body as Record<string, unknown>).error ?? (body as Record<string, unknown>).message;
-      if (typeof error === "string" && /\b(?:unauthorized|unauthenticated|not authenticated|sign in|log in|login required)\b/i.test(error)) throw new HarnessError("unavailable", "the site returned a sign-in error instead of the requested content");
-    }
-  }
-  const content = format !== "text" || !html ? response.text : html.content;
-  if (expect !== undefined && !(html ? `${html.title}\n${html.content}` : content).includes(expect)) throw new HarnessError("unavailable", "the page did not contain the content expected for this signed-in read");
-  return { ok: true, requestedUrl: requested.href, url: final.href, tab, status: response.status, type, format, content, ...(html ? { title: html.title } : {}), truncated: response.truncated === true, source: "page" as const, auth: expect === undefined ? "unverified" as const : "content_matched" as const, ...(response.note ? { note: response.note } : {}) };
+  return { title: decodedHtml(title).trim(), content: visible };
 }
 
 async function scratchFile(prefix: string, name: string): Promise<string> {
@@ -4070,17 +3994,6 @@ export const TOOLS: Record<string, Tool> = {
     unlisted: { headers: { type: "object", description: "request headers" }, base64: { type: "boolean", description: "body as base64" }, read: READ },
     required: ["tab", "url"],
     run: saving("fetch", (a) => pageFetch(a as { tab?: number; url: string; method?: string; headers?: Record<string, string>; body?: string; maxBytes?: number; base64?: boolean })),
-  },
-  authenticated_read: {
-    desc: "Read text/raw through an owned same-origin tab, never anonymously; rejects sign-in pages. expect checks content, not account identity.",
-    params: { tab: { type: "number", description: "owned tab; omit to reuse or open site root" }, url: { type: "string", description: "full address" }, format: { type: "string", enum: ["text", "raw", "json"], description: "default text" }, expect: { type: "string", description: "required content phrase" }, maxBytes: { type: "number", description: "default 50000, max 2000000" }, save: SAVE },
-    required: ["url"],
-    run: async (a) => {
-      if (a.save === undefined || a.save === false) return authenticatedRead(a as { tab?: number; url: string; format?: "text" | "raw" | "json"; expect?: string; maxBytes?: number });
-      const target = targetOf(a.save, "file");
-      const result = await authenticatedRead(withLimit("authenticated_read", a) as { tab?: number; url: string; format?: "text" | "raw" | "json"; expect?: string; maxBytes?: number });
-      return saveOutput("authenticated_read", result, target, async () => result.url);
-    },
   },
   download: {
     desc: "Save the file a ref's link or button downloads, a url (tab optional), or the file tab shows, into ~/Downloads; returns its path.",
