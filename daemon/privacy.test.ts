@@ -98,11 +98,26 @@ test("host with all lists only the tabs on that site, the agent's own whole", as
   expect(github.map((t) => t.url)).toEqual(["https://github.com/me/repo", "https://gist.github.com/me/1"]);
 });
 
-test("a caller with no agent behind it gets every tab, secrets in addresses still cut", async () => {
-  const { tabs: every } = (await callTool("tabs", {})) as { tabs: Row[] };
-  expect(every.map((t) => t.id)).toEqual([...tabs.keys()]);
-  expect(every.find((t) => t.id === 7002)?.url).toBe("https://mail.google.com/mail/u/0/?state=...#inbox");
-  expect(every.find((t) => t.id === 7001)?.url).toBe("https://github.com/me/repo?tab=settings#readme");
+test("missing tab caller attribution never grants full tab addresses", async () => {
+  const { tabs: visible } = (await callTool("tabs", {})) as { tabs: Partial<Row>[] };
+  expect(visible).toEqual([{ id: 7001, windowId: 7000, active: true, front: true }]);
+  const { tabs: all } = (await callTool("tabs", { all: true })) as { tabs: Row[] };
+  expect(all.map((tab) => tab.url)).toEqual(expect.arrayContaining(["https://mail.google.com/mail/u/0/", "https://github.com/me/repo"]));
+  expect(all.find((tab) => tab.id === mine.id)?.url).toBe("https://example.com/done");
+  const { tabs: site } = (await callTool("tabs", { host: "github.com" })) as { tabs: Row[] };
+  expect(site.map((tab) => tab.url)).toEqual(["https://github.com/me/repo", "https://gist.github.com/me/1"]);
+});
+
+test("a claimed owner without socket attribution is not allowed to read an owned tab's full URL", async () => {
+  const { tabs: all } = (await runAs(agent.pid, () => callTool("tabs", { all: true }), undefined, false, { terminal: false })) as { tabs: Row[] };
+  expect(all.find((tab) => tab.id === mine.id)?.url).toBe("https://example.com/done");
+});
+
+test("a verified terminal context retains the full inventory with secret values masked", async () => {
+  const { tabs: every } = (await runAs(undefined, () => callTool("tabs", {}), undefined, false, { terminal: true })) as { tabs: Row[] };
+  expect(every.map((tab) => tab.id)).toEqual([...tabs.keys()]);
+  expect(every.find((tab) => tab.id === 7002)?.url).toBe("https://mail.google.com/mail/u/0/?state=...#inbox");
+  expect(every.find((tab) => tab.id === 7001)?.url).toBe("https://github.com/me/repo?tab=settings#readme");
 });
 
 // 01a0e50b: type echoed an emailed one-time code back into the transcript.
