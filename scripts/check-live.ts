@@ -1,8 +1,12 @@
-// Live checks against the real Safari extension through the running daemon.
+// Live checks against the real browser through its running daemon: the
+// default browser's, or Safari's with BROWSER_HARNESS_MODE=safari. The
+// input this process sends itself follows the same mode, so the two never
+// differ (on 11-30 Safari's daemon got Harness Browser's native.input).
 // Needs `browser status` to show the extension connected. Works only in tabs
 // it opens in the background, and closes them; the user's tabs stay as they are.
 //
-//   bun scripts/check-live.ts
+//   bun scripts/check-live.ts                    the default browser
+//   BROWSER_HARNESS_MODE=safari bun scripts/check-live.ts
 //   bun scripts/check-live.ts --restart          restarts the daemon (below)
 //   bun scripts/check-live.ts --before-install   then a deploy that changes
 //   bun scripts/check-live.ts --after-install    the extension, then this
@@ -13,12 +17,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
-import { inFront } from "../daemon/front.ts";
+import { httpPort, inFront } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
 import { onDaemon, ownCalls } from "../daemon/rpc.ts";
 
-// Safari's daemon, or the one BROWSER_HARNESS_HTTP names (Harness Browser's).
-const HTTP = `${process.env.BROWSER_HARNESS_HTTP ?? "http://127.0.0.1:37334"}/rpc`;
+// The mode's daemon, or the one BROWSER_HARNESS_HTTP names (a scratch one).
+const ORIGIN = process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${httpPort()}`;
+const HTTP = `${ORIGIN}/rpc`;
 const phase = process.argv[2];
 const installPhase = phase === "--before-install" || phase === "--after-install";
 if (!installPhase) ownCalls();
@@ -97,7 +102,7 @@ async function withPage(html: string, setup: string, body: (tab: number) => Prom
 //   from the page's old script likewise (content.js hands them over). To
 //   check what is installed, run `browser extension reload` in place of
 //   the deploy.
-const HEALTH = "http://127.0.0.1:37334/health";
+const HEALTH = `${ORIGIN}/health`;
 const INSTALL_STATE = "/private/var/tmp/check-live-install.json";
 const health = async () => (await (await fetch(HEALTH)).json()) as { pid: number; inFlight: number };
 if (phase === "--restart") {
