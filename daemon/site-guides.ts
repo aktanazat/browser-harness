@@ -15,8 +15,10 @@ const SITES = new URL("../docs/sites/", import.meta.url);
 
 export type Guide = { slug: string; name: string; hosts: string[]; real: boolean; errorTitles: string[]; codeSenders: string[]; text: string };
 
+let guides: Guide[] | undefined;
+
 export function bundled(): Guide[] {
-  return readdirSync(SITES).filter((f) => f.endsWith(".md")).sort().map((f) => {
+  return guides ??= readdirSync(SITES).filter((f) => f.endsWith(".md")).sort().map((f) => {
     const text = readFileSync(new URL(f, SITES), "utf8");
     const hosts = (/^hosts:(.*)$/m.exec(text)?.[1] ?? "").split(",").map((h) => h.trim()).filter(Boolean);
     const errorTitles = (/^error-titles:(.*)$/m.exec(text)?.[1] ?? "").split(",").map((t) => t.trim()).filter(Boolean);
@@ -52,22 +54,16 @@ export function guideFor(url: string): string | undefined {
   return covering(bundled(), hostname, pathname)?.slug;
 }
 
-// The guides as the daemon started, read once: open and goto ask of every
-// page they load (errorPage).
-let guides: Guide[] | undefined;
-
 // Whether the page at url, titled title, is its site's error page, as its
 // guide's error-titles name it: on 10-16 a hunt's eBay searches answered
 // "Error Page | eBay", which an agent read as no listings (HuntsUsage).
 export function errorPage(url: string, title: string): boolean {
   const parsed = URL.parse(url);
   if (!parsed || title.trim() === "") return false;
-  guides ??= bundled();
-  return covering(guides, parsed.hostname, parsed.pathname)?.errorTitles.includes(title.trim()) ?? false;
+  return covering(bundled(), parsed.hostname, parsed.pathname)?.errorTitles.includes(title.trim()) ?? false;
 }
 
 // The numbers the guide for host says its site texts codes from.
 export function codeSenders(host: string): string[] {
-  guides ??= bundled();
-  return covering(guides, host, "/")?.codeSenders ?? [];
+  return covering(bundled(), host, "/")?.codeSenders ?? [];
 }

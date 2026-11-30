@@ -19,174 +19,20 @@ prints and sets. The default on this Mac is Ladybird.
 
 ## Pieces
 
-```
-extension/          Safari MV3 web extension (background page + content script)
-  background.js     ws client to the daemon; tab/window/cookie ops; relays DOM
-                    ops to the content script (executeScript fallback included)
-  content.js        aria snapshot with [ref]s; click/type/press/select/hover/
-                    upload/history on a ref, CSS selector, or visible
-                    text; extract, eval, fetch/XHR/console capture, login fill;
-                    only in the tabs agents work in
-  start.js          the small script in every frame of every page: reports
-                    the frame in, so background.js puts content.js there in a
-                    tab agents work in, and says when a user's page opens a tab
-daemon/
-  main.ts           ws :37333 (extension + CDP shim), http :37334 (/rpc /health
-                    /calls)
-  bridge.ts         request/response plumbing to the extension socket
-  calls.ts          the call log: a line per call and per link drop, 7 days
-  dialogs.js        page-world script: answers alerts, confirms, and prompts
-                    so they never block, and catches downloads the page makes
-  tools.ts          the browser tools, each with its own input schema: run
-                    (several tools in one call) tabs open close keep goto
-                    activate snapshot click type press select hover upload
-                    history eval fetch download dialog extract map
-                    info wait handoff net console cookies shot pdf window
-                    passwords.
-                    Actions report `navigated`, `newTab`, and any `dialogs`;
-                    snapshots take in embedded frames
-  caller.ts         tools that run in the calling process, which holds the
-                    terminal's permissions (Messages, browsing history, the
-                    real mouse and keyboard); a `run` with one of them runs
-                    its steps from the caller too
-  spaces.ts         each task's own browser window, opened behind the user's;
-                    named and default opens of one task share it
-  place.ts          briefly moves a covered owned window for a screenshot,
-                    then restores its place; puts agent windows on the
-                    "Agents" display when the Mac has one
-  sheets.ts         cancels a print sheet a page left on an agent window once
-                    its tab closed, from the agent's terminal: call.ts after a
-                    close, the omp extension as a turn ends
-  handoff.ts        handoff's caller half: alerts the user's phone, with a
-                    picture of the page, when a step needs him and he is away
-                    from the Mac; the daemon raises the tab and notifies
-  ask.ts            ask: an agent's question put on the user's phone when he
-                    is away, for him to answer back at the Mac
-  phone.ts          every alert to the user's phone: at most 6 an hour
-  telegram.ts       sends an alert, and its picture, to his Telegram through
-                    ~/.local/bin/tell-aktan; says the alert is off when that
-                    is missing (browser doctor and status check it)
-  watch.ts          watch routines: one value read off a page on a schedule,
-                    alerted when it changes, with no model
-  recordings.ts     playbooks' verified agent runs, saved for the user alone
-                    (0600), each with its parameters but never their values
-  drafts.ts         what a form held before a click or Enter sent it on, kept
-                    for the user alone (0600) a day, no secret in it; refill
-                    puts it back when the page emptied the form
-  replay.ts         a playbook's run done again in a background tab, each
-                    step's target found by its fingerprint
-  playbooks.ts      opt-in agent runs stored as verified, parameterized
-                    recordings; Jev chooses, replay checks live targets and
-                    stops before any approval or sign-in boundary
-  save.ts           save on extract, snapshot, eval, fetch, and read: the whole
-                    output goes to a file, and the reply is its path, size,
-                    and first 500 characters; an extract past its limit keeps
-                    its whole text there too
-  map.ts            map: one read of each of up to 20 pages, a few at a time,
-                    each reader in a background tab of its own that loads its
-                    next page and closes as map answers
-  reads.ts          a task's map reads of the last 10 minutes, and the bot
-                    checks its sites showed it, so neither is loaded again;
-                    a check that stays bars its host for every agent
-  pace.ts           one pacer by host for every agent and REPL session:
-                    turns apart, and holds until a rate limit resets
-  search-tabs.ts    the tab each web search engine's results load in: one
-                    per engine for every agent, the daemon's own, closed
-                    once unused 20 minutes
-  mission.ts        live task controls and bounded private history; a fresh
-                    view is required after the user gives control back
-  mission-history.ts private restart-safe history and optional action pictures
-  evidence.ts       private image bundles, source receipts and SHA256 verification
-  failures.ts       structured failures that preserve uncertain action outcomes
-  page-state.ts     content, access walls, loading and unread-page classification
-  pdf.ts            save a page as PDF and read PDFs, through scripts/pdfkit
-  safari-history.ts browsing_history over Safari's History.db (read-only),
-                    without the visits agents made
-  loads.ts          the pages agents' tabs load, noted for browsing_history
-  challenge.ts      names a bot check (CAPTCHA or wall) from what each frame
-                    shows, for challenge in results and for handoff
-  input.ts          real_input: the real mouse and keyboard through
-                    scripts/input, for pages that ignore scripted events; a
-                    single click on a tab behind, and text typed at a field,
-                    go through the browser's accessibility tree, and nothing
-                    comes forward; one call types, sends, and waits for a
-                    chat's reply
-  passwords.ts      Lists logins, fills logins and verification codes, and
-                    changes passwords from the vault alone (vault.ts), never
-                    asking Apple Passwords
-  cdp.ts            Chrome DevTools Protocol shim (Target/Page/Runtime/Input/
-                    Network/Log; unsupported methods return explicit errors)
-  mcp.ts            MCP stdio server (thin client over /rpc; runs the Messages
-                    tools itself); lasts the agent's session across deploys
-  mcp-tools.ts      the tools one release offers over MCP, loaded at a
-                    session's first call (until then the server lists them by
-                    running this file); after a deploy the server loads the
-                    daemon's release's copy (fresh.ts)
-  imessage.ts       Messages: chats, history, search, sign-in codes, contacts,
-                    attachment retrieval, and draft-then-approve sending
-                    (chat.db read-only, AddressBook, osascript)
-  finder.ts         upload's find: Spotlight over iCloud Drive, Documents,
-                    Desktop, and Downloads, returning paths, never contents
-  downloads.ts      the files the browser saves to ~/Downloads while an agent's
-                    click, press, or download runs
-  agent.ts          tool-calling loop for `browser do` (OpenAI-compatible API;
-                    gets the Messages read tools, not send)
-  notes.ts          site facts and readers with optional sanitized sources,
-                    bounded edit history and safe undo; rejects secrets and
-                    instructions addressed to an agent
-  site-guides.ts    the bundled guides in docs/sites/ and the hosts each
-                    covers; an agent's first page on a covered host names
-                    its guide
-cli/browser.ts       the `browser` command
-cli/launchd.ts      always-on daemon and scheduled routines (launchd + headless
-                    omp, or a watch with no model)
-cli/doctor.ts       `browser doctor`: checks each part the harness needs on
-                    this Mac and prints the fix for each that fails
-docs/GUIDE.md       the short card of rules (`browser guide`)
-docs/skill-head.md  the browser skill's head: a deploy writes it and the card
-                    to ~/.agents/skills/browser/SKILL.md
-docs/REFERENCE.md   every tool in full, one section each (`browser guide <tool>`)
-docs/sites/         one note per site (`browser guide <site>`)
-bench/              the WebKit bench's rows for content.js, one page per
-                    behavior in fixtures/ (see Tests)
-omp/index.ts        omp extension: releases disposable pages only through
-                    the owning runtime's current task/job/input authority
-omp/walls.ts        pages the web tools could not load: the browser's copy beside
-                    a read, the map command beside a walled shell fetch, and
-                    one nudge at a run's end for a page no browser call tried
-scripts/
-  pdfkit.swift      helper: renders HTML to paginated PDF (WebKit), reads PDF
-                    text (PDFKit), and reads QR codes in an image (Core
-                    Image); `bun run helpers` builds it
-  input.swift       helper: posts real clicks and keys (CGEvent) into
-                    the browser's page area, and presses an element through
-                    the browser's accessibility tree; needs Accessibility
-                    permission. `input windows` lists the windows on screen
-                    for place.ts and needs none
-  spaces.swift      helper: cancels a print sheet a closed tab left, or a
-                    client certificate prompt, on an agent window; needs
-                    Accessibility permission
-  bench.swift       test bench: content.js, start.js, and dialogs.js in a
-                    WebKit view no window shows, sent what background.js sends
-  dev-install.sh    deploy a commit: make it a release, switch to it, and
-                    restart only what changed (see Deploys)
-  fake-extension.ts test double that speaks the extension protocol
-  check-live.ts     live checks against real Safari in its own background
-                    tabs (`bun run check`); includes a snapshot-size guard
-  check-research.ts live Safari proof for protected images, receipts, overlapping
-                    pieces, takeover safety and page states
-ladybird/           the extension run against Ladybird, which has no extension API
-  bridge.ts         gives background.js its browser.* calls over WebDriver BiDi
-                    and puts start.js, dialogs.js and runtime messaging in every
-                    frame as a preload script; connects to the daemon as the
-                    extension (`bun ladybird/bridge.ts --daemon-port 37335`)
-  bidi.ts           launches Ladybird's WebDriver and holds its one session
-  raster.ts         the PNG and canvas calls a screenshot makes in background.js
-  install-app.sh    installs the Ladybird fork (branch harness) as Ladybird
-                    Harness.app, which the bridge's --browser attach drives;
-                    with --bridge PORT the app starts the bridge as it starts
-Safari Harness/     Xcode project generated by safari-web-extension-converter
-```
+| Directory | What it contains |
+| --- | --- |
+| `extension/` | Safari extension. It connects to the daemon and reads or acts on pages. |
+| `daemon/` | Browser tools, local HTTP and CDP endpoints, the MCP server, and task state. |
+| `cli/`, `omp/` | The `browser` command and the agent integration. |
+| `ladybird/`, `Safari Harness/` | The Ladybird bridge and the Safari extension app. |
+| `scripts/`, `bench/`, `qa/` | Install and release scripts, native helpers, and checks. |
+
+Start with [`browser guide`](docs/GUIDE.md). The
+[reference](docs/REFERENCE.md) documents the tools, including
+[tab ownership](docs/REFERENCE.md#tab-lifecycle-work-in-your-own-tab),
+[handoff](docs/REFERENCE.md#handoff), and
+[native input](docs/REFERENCE.md#real_input). The [site guides](docs/sites/)
+describe individual sites.
 
 Handoff alerts can include a private screen-sharing link. Put the viewer's
 HTTPS URL, as a JSON string, in
@@ -508,6 +354,10 @@ Automatic recovery cannot reopen a closed page or reload an unresponsive page
 for an inspect-only task. Dropdown listing is refused too, because a custom
 dropdown may need a click to reveal its choices.
 A failed or uncertain action is not permission to retry it blindly.
+After the user gives control back, take a fresh read of each task tab before
+acting in it, including before a password change. If an input tool stops
+without confirming a click or edit, stop the agent and make sure it has
+stopped sending input before starting another task.
 
 Get attachment ids from history/search messages' `files` array, then use
 `imessage files`. Missing local files are fetched from iCloud through
@@ -529,7 +379,16 @@ Snapshots can return recoverable revisions with `--updates` and
 `--since <revision>`. Protected screenshots can use `--ifChanged`: unchanged
 pixels return the prior verified receipt, with its original time, not a new
 image. Replaced or removed output files are republished instead of returning
-an inconsistent image path. Clicks refuse covered, hidden, disabled or uncertain
+an inconsistent image path.
+
+Capture protection covers known passwords, card numbers, and sign-in codes
+in titles, addresses, and page text, including values you typed. It also
+hides codes in field labels. A capture stops if Safari shows another tab
+during it, and its storage limit counts both saved copies. It cannot find
+private text in every image; review pictures before sharing them.
+See the [screenshot reference](docs/REFERENCE.md#shot).
+
+Clicks refuse covered, hidden, disabled or uncertain
 replacement targets, including readable containing frames. Viewport-fixed
 controls remain clickable when body scrolling is locked; real containing-block
 clips still apply, including scaled containers.
@@ -805,21 +664,6 @@ conditional protected captures and native drag/paste. It restores the prior
 front tab, closes owned pages and removes its temporary capture bundles. CLI
 delivery does not prove editor acceptance; the native smoke reads the actual
 editor after delivery.
-
-passwords, card numbers and sign-in codes in capture titles and addresses are
-hidden, including values you typed yourself.
-
-the privacy fixes now cover disguised addresses and secret text drawn outside its field. saved picture limits now count both stored copies.
-
-captures stop if another tab appears mid-capture. field labels hide sign-in codes. changing how an action waits does not let an uncertain action run again.
-
-password changes need a fresh page read after you give control back.
-
-after you give control back, each task tab needs its own fresh read before another action.
-
-automatic hiding cannot catch private text inside every image or part of a page. check saved pictures before sharing them.
-
-if a tool dies before confirming a click or typing, do not repeat it. stop the agent and make sure its input has stopped before starting a new task.
 
 the bounded local attack scenarios use disposable homes and synthetic data:
 `bun qa/attacks/identity.ts` and `bun qa/attacks/limits.ts`.
