@@ -26,7 +26,7 @@ const REVISION_BYTES = 4 * 1024 * 1024;
 const readerKey = (reader: Reader, tab: number) => JSON.stringify([reader ?? null, tab]);
 
 function keyOf(reader: Reader, tab: number, view: ReadView): string {
-  return readerKey(reader, tab) + JSON.stringify([view.root ?? null, view.query ?? null, view.maxNodes || 600, view.showHidden === true, view.interactive === true, view.fallback === true]);
+  return readerKey(reader, tab) + JSON.stringify([view.root ?? null, view.query ?? null, view.maxNodes || 600, view.showHidden === true, view.interactive === true, view.everyAddress === true, view.fallback === true]);
 }
 
 export class SnapshotHistory {
@@ -56,7 +56,8 @@ export class SnapshotHistory {
     }
     const key = keyOf(reader, tab, view);
     const previous = this.revisions.get(this.latest.get(key) ?? "");
-    const previousAt = previous?.at;
+    const trustedPrevious = page.documentId ? previous : undefined;
+    const previousAt = trustedPrevious?.at;
     const known = since === undefined ? undefined : this.revisions.get(since);
     const base = known?.key === key ? known : undefined;
     const reason = !page.documentId ? "identity-unavailable" : documentChanged ? "document-changed" : since === undefined ? "initial" : base ? "" : known?.tab === tab ? "view-changed" : "base-unavailable";
@@ -81,7 +82,7 @@ export class SnapshotHistory {
         }
       }
     }
-    return { revision, previous: previous?.snapshot, previousAt, ...(base && page.documentId ? { base } : {}), reason };
+    return { revision, previous: trustedPrevious?.snapshot, previousAt, ...(base && page.documentId ? { base } : {}), reason };
   }
 
   private drop(revision: string, entry: Baseline): void {

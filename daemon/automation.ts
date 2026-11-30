@@ -13,10 +13,12 @@
 // that Safari's arguments say whether it was launched for automation. A
 // step that fails answers false, and the copy is judged by its ping alone.
 
-import { dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, ptr } from "bun:ffi";
 
 const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
   responsibility_get_pid_responsible_for_pid: { args: [FFIType.i32], returns: FFIType.i32 },
+  proc_pidinfo: { args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+  proc_pidfdinfo: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
 });
 
 // lsof answers in about 70 ms; under the 10-17 load a connect still must
@@ -28,15 +30,29 @@ async function run(argv: string[]): Promise<string> {
   return new Response(child.stdout).text();
 }
 
-export async function ownsLocalSocket(pid: number, peerPort: number, serverPort: number): Promise<boolean> {
-  if (peerPort <= 0 || serverPort <= 0) return false;
-  try {
-    const fields = await run(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), `-iTCP@127.0.0.1:${peerPort}`, "-sTCP:ESTABLISHED", "-Fn"]);
-    const connection = `n127.0.0.1:${peerPort}->127.0.0.1:${serverPort}`;
-    return fields.split("\n").includes(connection);
-  } catch {
-    return false;
+// Darwin's 64-bit proc_fdinfo and socket_fdinfo layouts (sys/proc_info.h).
+const FDS = { list: 1, size: 8, type: 4, socket: 2 };
+const TCP = { query: 3, size: 792, family: 184, kind: 256, remotePort: 264, localPort: 268, remoteIp: 308, localIp: 324, state: 344 };
+const LOOPBACK = 0x7f000001;
+
+export function ownsLocalSocket(pid: number, peerPort: number, serverPort: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || peerPort <= 0 || serverPort <= 0) return false;
+  const size = symbols.proc_pidinfo(pid, FDS.list, 0n, null, 0);
+  if (size <= 0 || size % FDS.size !== 0) return false;
+  const fds = Buffer.allocUnsafe(size);
+  const bytes = symbols.proc_pidinfo(pid, FDS.list, 0n, ptr(fds), fds.length);
+  if (bytes <= 0 || bytes > fds.length || bytes % FDS.size !== 0) return false;
+  let socket: Buffer | undefined;
+  for (let at = 0; at < bytes; at += FDS.size) {
+    if (fds.readUInt32LE(at + FDS.type) !== FDS.socket) continue;
+    socket ??= Buffer.allocUnsafe(TCP.size);
+    if (symbols.proc_pidfdinfo(pid, fds.readInt32LE(at), TCP.query, ptr(socket), TCP.size) !== TCP.size) continue;
+    // AF_INET, SOCKINFO_TCP, TSI_S_ESTABLISHED; addresses and ports are in network order.
+    if (socket.readInt32LE(TCP.family) === 2 && socket.readInt32LE(TCP.kind) === 2 && socket.readInt32LE(TCP.state) === 4 &&
+        socket.readUInt32BE(TCP.remoteIp) === LOOPBACK && socket.readUInt32BE(TCP.localIp) === LOOPBACK &&
+        socket.readUInt16BE(TCP.remotePort) === serverPort && socket.readUInt16BE(TCP.localPort) === peerPort) return true;
   }
+  return false;
 }
 
 // port: the client end of a socket on 127.0.0.1.

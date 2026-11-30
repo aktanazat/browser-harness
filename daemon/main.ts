@@ -79,9 +79,8 @@ note("start", {
 loadTabs(join(homedir(), ".local/share/browser-harness", `tabs-${HTTP_PORT}.json`));
 loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${HTTP_PORT}.json`), tracksOwner);
 openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${HTTP_PORT}.json`));
-// The extension reports every load in its owned tabs (bridge.ts), including
-// loads no tool caused, so browsing_history can leave those visits out.
-openLoads(loadsFile(HTTP_PORT));
+// Safari history excludes page loads made by old agent tabs.
+if (MODE === "safari") openLoads(loadsFile(HTTP_PORT));
 // Files of agents that have exited, and reads saved over a week ago
 void pruneSaved();
 sweepPlaybookLearning();
@@ -154,7 +153,7 @@ const server = Bun.serve<SocketState>({
       if (!allowed(req, url, "extension")) return refuse(req, url);
       if (fixtureToken !== undefined) return refuse(req, url);
       const refused = !drivenExtension(req.headers.get("origin") ?? "") ? "other browser" as const
-        : await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
+        : MODE === "safari" && await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
       const client = url.searchParams.get("pair");
       const eligible = !refused && isPairNonce(client);
       const key = eligible ? readBridgeKey() : undefined;
@@ -298,7 +297,7 @@ const rpcServer = Bun.serve({
         owner = pid === undefined ? undefined : own === true ? pid : await ownerOf(pid);
         const listing = typeof tool === "string" && nameIn(["tabs"], tool) === "tabs";
         const trustedOwner = listing && pid !== undefined && await isCurrentUser(pid) &&
-          await ownsLocalSocket(pid, peerPort, srv.port ?? 0) ? owner : undefined;
+          ownsLocalSocket(pid, peerPort, srv.port ?? 0) ? owner : undefined;
         const terminal = trustedOwner !== undefined && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
         const call = () => callTool(tool, args ?? {}, model === true, news !== false);
         const dispatch = async () => {

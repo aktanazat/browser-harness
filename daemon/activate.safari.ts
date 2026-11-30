@@ -1,7 +1,11 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
+import { loadSpaces } from "./spaces.ts";
 import { callTool } from "./tools.ts";
 
 // Bun's preload sees only the first file of a run (scripts/test-mode.ts).
@@ -55,4 +59,29 @@ test("an open in Safari is refused, saying where agents' tabs open, and nothing 
   const m = mac({ x: 0, y: 33, width: 1076, height: 790 });
   await expect(callTool("open", { url: "https://example.com/", background: true })).rejects.toMatchObject({ code: "blocked", effect: "none", message: expect.stringContaining("agents' tabs open in Harness Browser") });
   expect({ asked: m.asked, windows: m.windows.size }).toEqual({ asked: [], windows: 1 });
+});
+
+test("old Safari agent windows cannot be reused to open either a dashboard or a website", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "old-safari-space-"));
+  const checkpoint = join(directory, "spaces.json"), home = `http://127.0.0.1:${front.httpPort()}`;
+  const space = { key: "daemon:", id: "old-space", name: "Saved", window: 7, size: { width: 1280, height: 800 }, used: Date.now() };
+  writeFileSync(checkpoint, JSON.stringify({ spaces: [space] }));
+  loadSpaces(checkpoint, () => true);
+  const requests: string[] = [];
+  connect({
+    send(data) {
+      const { id, op, args } = JSON.parse(data);
+      requests.push(op);
+      const value = op === "tabs.open" ? { id: 12, url: args[0], windowId: space.window } : [];
+      queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
+    },
+    close() {},
+  });
+  try {
+    for (const url of [`${home}/agents`, "https://example.com/"]) {
+      await expect(callTool("open", { url, background: true })).rejects.toMatchObject({ code: "blocked", effect: "none" });
+    }
+    expect(requests).not.toContain("tabs.open");
+    expect(requests).not.toContain("windows.open");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

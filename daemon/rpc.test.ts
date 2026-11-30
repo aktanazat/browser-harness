@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
@@ -142,13 +143,14 @@ test("separate processes that name one owner key work for one lease that outlive
     return Response.json({ ok: true, value: { tabs: [] } });
   } });
   servers.push(server);
-  const home = mkdtempSync("/private/var/tmp/sho-");
+  const home = mkdtempSync(join(tmpdir(), "sho-"));
   const env = { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}` };
   delete env.BROWSER_HARNESS_REMOTE;
   delete env.BROWSER_OWNER;
   const call = async (owner?: string) => {
     const p = Bun.spawn([process.execPath, "-e", `await (await import(${JSON.stringify(join(import.meta.dir, "rpc.ts"))})).rpc("tabs")`], { env: owner === undefined ? env : { ...env, BROWSER_OWNER: owner }, stderr: "pipe" });
-    expect(await p.exited).toBe(0);
+    const [exit, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    if (exit !== 0) throw new Error(`lease RPC fixture exited ${exit}: ${stderr}`);
     return p.pid;
   };
   try {
