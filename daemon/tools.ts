@@ -3487,7 +3487,15 @@ export const TAB: Param = { description: 'open id or "front"' };
 // The variable secret "env" types (secret.ts): type's and real_input's.
 export const SECRET_ENV: Param = { type: "string", description: "the CLI caller's environment variable for secret env" };
 const CODE_SOURCE = { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" } satisfies Param;
-export const CLI_CODE_SOURCE: Param = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] };
+export const CLI_CODE_SOURCE = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] } satisfies Param;
+const TYPE_CODE_SOURCE: Param = {
+  ...CLI_CODE_SOURCE,
+  validate(value) {
+    if (value !== true && (typeof value !== "string" || !CLI_CODE_SOURCE.enum.includes(value))) {
+      throw new HarnessError("invalid_argument", `secret must be ${CLI_CODE_SOURCE.enum.join(", ")}`);
+    }
+  },
+};
 // Where a sent code may come from (secret.ts): type's and real_input's.
 export const CODE_SENDER: Param = { type: "string", description: "{{code}}: only codes from this number, address, or domain, one the site's guide or page names; its texts need not name the site" };
 export const CODE_ACCOUNT: Param = { description: "{{code}}: the Gmail account mailed codes come to: 0 (default), 1, or its address" };
@@ -3970,7 +3978,7 @@ export const TOOLS: Record<string, Tool> = {
     params: { tab: TAB, ref: REF, text: { type: "string", description: "text to enter" }, append: { type: "boolean", description: "keep the existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab for secret page" }, from_selector: { type: "string", description: "CSS selecting one email for secret page" }, snapshot: PAGE },
     // secret "env" reads only a CLI call's environment (secret.ts), so an
     // MCP client is never offered it: browser type --secret env --env VAR
-    unlisted: { secret: CLI_CODE_SOURCE, env: SECRET_ENV, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
+    unlisted: { secret: TYPE_CODE_SOURCE, env: SECRET_ENV, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
     required: ["tab", "ref", "text"],
     run: action(async (a) => {
       if (typeof a.text === "string") await slackSend(a.tab, { tool: "type", text: a.text }, a);
