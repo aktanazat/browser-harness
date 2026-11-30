@@ -15,16 +15,16 @@ const ORIGIN = "https://www.google.com";
 const PAGE_SIZE = 10;
 // How long every Google search, from any agent or session, rests after one
 // meets its human check: the check shows in the one Google tab they all
-// load in (search-tabs.ts), where the owner passes it.
+// load in (search-tabs.ts), where the owner or an agent passes it.
 export const GOOGLE_REST_MS = 10 * 60_000;
 
 export type SearchResult = { title: string; url: string; snippet: string };
 export type SearchPage = { query: string; start: number; results: SearchResult[]; nextStart?: number };
 
-// Google's "unusual traffic" page, which only the owner can pass, in Safari.
+// Google's "unusual traffic" page, solvable in the tab it shows in.
 export class HumanCheck extends Error {
   constructor(readonly url: string) {
-    super(`google search is asking for a human check (its "unusual traffic" page) at ${url}; the owner has to pass it in Safari, in the Google tab of the harness's web search window, and every Google search rests 10 minutes meanwhile`);
+    super(`google search is asking for a human check (its "unusual traffic" page) at ${url}; open that tab and solve it (browser guide reference bot checks), and every Google search rests 10 minutes meanwhile`);
   }
 }
 

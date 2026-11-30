@@ -8,8 +8,8 @@
 // - a check that let Safari through by itself is waited on as long as it
 //   took, up to PASS_MS, and handoff calls the user at once on one that
 //   waiting never cleared.
-// The harness never answers a check: these only choose when to load a page
-// and how long to wait on one.
+// The harness never solves a check itself: these only choose when to load a
+// page and how long to wait on one; solving is the agent's.
 
 import { PASS_MS, passesByItself, SETTLE_MS, settledChallenge, type Challenge } from "./challenge.ts";
 import { checkLearned, learnCheck, pageHost, type CheckLearned } from "./notes.ts";
@@ -106,7 +106,7 @@ export async function settledVisit(tab: number, url: string, gap: number | undef
   const s = await settledChallenge(tab, waited);
   const page = s.top?.url ?? url;
   learnt(page, pageHost(page) === host ? gap : undefined, s);
-  const note = vain && s.challenge && passesByItself(s.challenge) ? `waiting has not cleared this check on ${pageHost(page)} before (learned bot check); hand it to the user` : undefined;
+  const note = vain && s.challenge && passesByItself(s.challenge) ? `waiting has not cleared this check on ${pageHost(page)} before (learned bot check); it needs solving in the tab (browser guide reference bot checks)` : undefined;
   return { ...s, ...(note ? { note } : {}) };
 }
 

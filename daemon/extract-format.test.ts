@@ -40,7 +40,7 @@ test("an open keeps a state the agent acts on and an error page's warning", () =
     warning: "www.ebay.com answered with its error page",
     loading: true,
     challenge: { where: "page", kind: "cloudflare" },
-    pageState: { kind: "unjudged", next: "the page shows a bot check; wait for it to clear in Safari, then use another permitted source if it persists." },
+    pageState: { kind: "unjudged", next: "the page shows a bot check; wait for it to clear in Safari, solve it if it stands (browser guide reference bot checks), then read again." },
   };
   expect(JSON.parse(formatResult(opened))).toEqual(opened);
   const loading = { url: "https://a.example/", title: "", ready: "loading", pageState: { kind: "loading", next: "wait for expected page text, then read the page again." } };

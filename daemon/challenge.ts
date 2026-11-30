@@ -1,15 +1,16 @@
 // Bot checks: CAPTCHAs, press-and-hold buttons, and the walls Cloudflare,
-// Akamai, DataDome, and others put in front of a page. They are the user's
-// to pass; the harness never solves one. It notices one, so open, goto,
-// snapshot, and a missed wait can say so, and handoff can tell when the
-// user is done with it.
+// Akamai, DataDome, and others put in front of a page. The harness never
+// solves one itself; it notices one so open, goto, snapshot, and a missed
+// wait can say so, and handoff can tell when the user is done with one they
+// took. Solving is the agent's, in a tab (docs/REFERENCE.md, "Bot checks:
+// you solve them").
 
 import { bridge } from "./bridge.ts";
 
 // where is "page" when the check stands in for the whole page, "box" when
 // it is a box inside a page that otherwise reads normally (often on a form),
 // and "block" when the site turns the browser away with no check to pass:
-// the user cannot clear that either, so it is reported, never handed off.
+// no one can clear that, so it is reported, never handed off.
 export type Challenge = { kind: string; where: "page" | "box" | "block" };
 
 // What one frame of the tab shows (challengeFacts in content.js), top page

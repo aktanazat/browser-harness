@@ -67,7 +67,7 @@ const SHELL_WALLS: [RegExp, string, boolean][] = [
 // it again from the task's memory of the check (daemon/reads.ts).
 const ATTEMPTS: Record<string, true> = { open: true, goto: true, wait: true, handoff: true, repl: true, real_input: true };
 
-const NEXT_CHECK = "open it in a tab (browser open URL) and wait a few seconds, since many checks clear on their own in a real browser tab; hand it to the user with handoff only if it still stands and the page matters";
+const NEXT_CHECK = "open it in a tab (browser open URL) and wait a few seconds, since many checks clear on their own in a real browser tab; one that still stands is yours to solve there (browser guide reference bot checks), not a reason to stop";
 // A bare `browser wait` throws (it needs what to wait for): on 11-11 the
 // next this gave ran `browser open URL && browser wait && browser extract`.
 const NEXT_THIN = 'open it in a tab with browser open URL --snapshot, which prints its tab id N and the page; if its text has not drawn yet, browser wait --tab N --text "<words the page should show>" --snapshot';
@@ -77,8 +77,8 @@ const NEXT_MAP = "read it in the browser (browser map URL)";
 // and wait: ejcl.org's Cloudflare block, researchgate's DataDome check
 // that Safari met minutes before (reads.ts), an ecfr.gov XML file, and a
 // PDF address that downloaded.
-const NEXT_BLOCK = "use another permitted source, or report that the page is unavailable: the site turns this browser away, and the user cannot clear that either";
-const NEXT_REMEMBERED = "use another permitted source, or report that the page is unavailable: the browser met a check there minutes ago that does not clear by waiting (browser map URL --fresh loads it anyway)";
+const NEXT_BLOCK = "use another permitted source, or report that the page is unavailable: the site turns this browser away, and no one can clear that";
+const NEXT_REMEMBERED = "use another permitted source, or solve the check in a tab (browser guide reference bot checks; browser map URL --fresh loads it anyway)";
 const NEXT_DOWNLOAD = "save the file the address downloads (browser download URL)";
 const NEXT_SOURCE = "read its source (browser map URL --what fetch)";
 const REMEMBERED = /^\S+ showed this browser .*\bthat check does not clear by waiting\b/;
