@@ -891,8 +891,6 @@ tab, up to its timeout; then solve what is left.
 Before asking the user for a fact about himself (his address, an account, a
 preference, an earlier decision), look in his notes: `mem-find "<question>"`
 searches engram memory, and `browsing_history` finds pages he visited.
-`browser do` gets neither. With `--tab`, it reads only the page you
-choose. Use a direct browser command to open a page or approve an action.
 
 ## Messages
 
@@ -1710,7 +1708,7 @@ the part you need.
   tab or an action's effect was uncertain, with `save`, and when more than
   half of it changed. Only the calls omp's extension marks as the model's
   own read this way: the CLI, scripts, MCP calls an omp eval cell makes,
-  other MCP clients, and `browser do` always get the whole page.
+  and other MCP clients always get the whole page.
 - `diff: true` returns the changed lines however long ago your last
   snapshot of that tab was, and `(no change)` when none changed. Each line
   gives its link's address, never `=[15]`, and a line that read `=[15]`
@@ -3246,7 +3244,6 @@ browser routine list
 browser routine run morning-inbox      # run it now, in the foreground
 browser routine pause morning-inbox    # durable; also blocks queued invocations
 browser routine resume morning-inbox   # restores the schedule with a new identity
-browser routine add follow-prices --every 60 --session <id> "Compare with the prices already recorded."
 browser routine remove price-watch
 ```
 
@@ -3274,15 +3271,12 @@ browser routine remove price-watch
 - Routines need the daemon always on: `browser daemon install`.
 - Runs of the same routine cannot overlap, including separate CLI processes.
   A delayed schedule cannot revive paused, removed or replaced work.
-- `--session <id>` continues the selected saved browser conversation through
-  its existing runner, preserving its messages, host, model and endpoint.
-  It requires a task and cannot combine with `--model`, `--script` or
-  `--watch`. Missing, changed or busy saved work pauses the routine instead
-  of creating unrelated work. Manual continuation and scheduled continuation
-  share the same per-conversation execution lease.
-- Pause and removal prevent future runs. Saved continuations also observe
-  them between agent steps. They do not terminate a fresh omp process that
-  already started. `routine list` shows paused state and its reason.
+- A routine added with `--session <id>` before `browser do` was removed
+  does not run: its first run pauses it and says so, and `resume` refuses
+  it. Its files stay; remove it, or add it again as an omp task.
+- Pause and removal prevent future runs. They do not terminate an omp
+  process that already started. `routine list` shows paused state and its
+  reason.
 
 ### Watches: routines with no model
 
@@ -3380,29 +3374,6 @@ browser routine run sell-stock --dry
   characters; counts toward the 6 an hour).
 - Get his yes for the irreversible step when you set it up, and say in the
   script what it will do; the run does not ask again.
-
-## do
-
-`browser do "<task>"` runs a small agent loop against a model of your
-choosing (`BROWSER_MODEL_BASE`, `BROWSER_MODEL`, `BROWSER_MODEL_KEY`; by
-default the local Ollama). It prints a session id, and keeps the whole
-conversation on disk.
-
-```bash
-browser session list                         # newest first, with status
-browser session show <id>                    # the transcript
-browser session steer <id> "use the work account"   # cuts in before its next step
-browser session queue <id> "then check the calendar" # its next task, after it answers
-browser session stop <id>
-browser session resume <id> "and now compare prices"
-browser session delete <id>
-```
-
-Use `browser do "<task>" --tab N` to let the model read the page at the
-selected address. The loop cannot open other pages or change the tab.
-Resuming a session does not grant another page read. Older browser-agent
-sessions continue from the user's earlier requests. The agent's old
-replies and tool results remain in the local transcript.
 
 ## host
 

@@ -4522,7 +4522,7 @@ function tabLine(value: object): string {
   return JSON.stringify({ ...rest, ...(pageState === undefined || plainState(value) ? {} : { pageState }) });
 }
 
-// One text form for every consumer (CLI, MCP, agent loop): trees and page
+// One text form for every consumer (CLI, MCP): trees and page
 // text stay readable instead of arriving as escaped JSON strings. max: the
 // characters a reply keeps (REPLY_CHARS), which a map's answer is fitted
 // to page by page.
@@ -4637,7 +4637,7 @@ function renderResult(value: unknown, max: number, budget?: { hasMap: boolean })
   return JSON.stringify(value, null, 1);
 }
 
-// A reply (MCP, and the agent loop's tool results) keeps an answer's first
+// A reply (MCP) keeps an answer's first
 // 30 000 characters; a longer answer is saved whole, and the reply says
 // where. The cut was 100 000 characters and said nothing; on 10-01 and
 // 10-02, 82 answers past 10 000 made up half of the 3 M characters ten

@@ -8,17 +8,15 @@ import { join } from "node:path";
 // processes of their own, under one omp session's task, as an agent's do.
 
 const MCP = join(import.meta.dir, "mcp-tools.ts");
-const AGENT = join(import.meta.dir, "agent.ts");
 const CLI = join(import.meta.dir, "../cli/browser.ts");
 const TASK = JSON.stringify(["session", "agent"]);
 const tab = 7001;
 const url = "https://shop.example/";
 const page = Array.from({ length: 40 }, (_, i) => `[${i + 1}] button "Product ${i}"`);
-let navigated = false;
 
 function answer(op: string, args: unknown[]): unknown {
   if (op === "relay" && args[1] === "snapshot") {
-    return { url: navigated ? `https://shop.example/other` : url, documentId: "document", title: "Shop", nodes: page.length, truncated: false, snapshot: navigated ? "other page private fixture" : page.join("\n") };
+    return { url, documentId: "document", title: "Shop", nodes: page.length, truncated: false, snapshot: page.join("\n") };
   }
   if (op === "relay" && args[1] === "tabInfo") return { url, title: "Shop", ready: "complete" };
   if (op === "tabs.list") return [{ id: tab, url, title: "Shop", windowId: 1, active: true }];
@@ -130,83 +128,3 @@ test("an MCP call with a __safari argument this release does not read still runs
   const [read] = await mcp(1, { ...own, __safariLater: true });
   expect(read).toContain(whole);
 }, 30_000);
-
-test("browser do reads its selected tab in full but does not grant reads on resume", async () => {
-  const read = { role: "assistant", content: null, tool_calls: [{ id: "snapshot", type: "function", function: { name: "snapshot", arguments: JSON.stringify({ tab }) } }] };
-  const replies = [read, read, { role: "assistant", content: "Read complete" }, { role: "assistant", content: "Resume complete" }];
-  const requests: { messages: { role: string; content: string }[]; tools?: unknown; tool_choice?: unknown }[] = [];
-  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-    requests.push(await req.json() as (typeof requests)[number]);
-    return Response.json({ choices: [{ message: replies.shift() }] });
-  } });
-  const run = async (...args: string[]) => {
-    const child = Bun.spawn([process.execPath, CLI, ...args], {
-      env: { ...env, BROWSER_MODEL_BASE: model.url.href, BROWSER_MODEL: "fixture", BROWSER_MODEL_KEY: "" },
-      stdin: "ignore", stdout: "pipe", stderr: "pipe",
-    });
-    const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    expect({ stdout, stderr, exit }).toMatchObject({ exit: 0 });
-    return { stdout, stderr };
-  };
-  try {
-    const started = await run("do", "check the shop", "--tab", String(tab));
-    expect(started.stdout.trim()).toBe("Read complete");
-    const reads = requests[2].messages.filter((m) => m.role === "tool");
-    expect(reads).toHaveLength(2);
-    expect(reads[1].content).toContain(whole);
-    const id = /session ([a-z0-9]{8}) ·/.exec(started.stderr)?.[1];
-    if (!id) throw new Error("browser do did not report a session");
-    expect((await run("session", "resume", id, "summarize the result")).stdout.trim()).toBe("Resume complete");
-    expect(requests[3]).not.toHaveProperty("tools");
-    expect(requests[3]).not.toHaveProperty("tool_choice");
-  } finally {
-    model.stop(true);
-  }
-}, 30_000);
-
-test("browser do does not offer or dispatch unrelated private reads or unapproved changes", async () => {
-  const code = `import { runAgent } from ${JSON.stringify(AGENT)};
-const requests = [];
-const call = (name, args) => ({ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } });
-const replies = [{ role: "assistant", content: null, tool_calls: [
-  call("memory_read", { path: "/outside-task.txt" }), call("memory_search", { query: "unrelated record" }),
-  call("browser_memory_read", { id: "unrelated-observation" }), call("browsing_history", { do: "search" }),
-  call("type", { tab: ${tab}, ref: "1", text: "unapproved" }),
-  call("info", { tab: ${tab + 1} }), call("close", { tab: ${tab} }),
-  call("open", { url: "http://127.0.0.1:1/fixture" }), call("snapshot", { tab: ${tab} }),
-  call("extract", { tab: ${tab}, expand: true }),
-] }, { role: "assistant", content: "done" }];
-const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
-  requests.push(await req.json());
-  return Response.json({ choices: [{ message: replies.shift() }] });
-} });
-try {
-  const events = [];
-  await runAgent([{ role: "user", content: "read the page" }], { baseUrl: model.url.href, model: "test", maxSteps: 3, tab: ${tab}, onEvent: (ev) => events.push(ev) });
-  process.stdout.write(JSON.stringify({ requested: requests[0].tools.map((t) => t.function.name), next: JSON.stringify(requests[1]), events }));
-} finally { model.stop(true); }`;
-  navigated = true;
-  let out: { requested: string[]; next: string; events: { type: string }[] };
-  try {
-    out = JSON.parse(await output(Bun.spawn([process.execPath, "-e", code], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })));
-  } finally {
-    navigated = false;
-  }
-  const { requested, next, events } = out;
-  expect(requested).toContain("extract");
-  for (const name of ["memory_read", "memory_search", "browser_memory_read", "browsing_history", "type"]) expect(requested).not.toContain(name);
-  expect(requested).not.toContain("open");
-  expect(next).not.toContain("other page private fixture");
-  expect(events.filter((e: { type: string }) => e.type === "tool")).toMatchObject([
-    { name: "memory_read", ok: false, error: "unknown tool" },
-    { name: "memory_search", ok: false, error: "unknown tool" },
-    { name: "browser_memory_read", ok: false, error: "unknown tool" },
-    { name: "browsing_history", ok: false, error: "unknown tool" },
-    { name: "type", ok: false, error: "unknown tool" },
-    { name: "info", ok: false, error: expect.stringContaining("tab named by the user") },
-    { name: "close", ok: false, error: "unknown tool" },
-    { name: "open", ok: false, error: "unknown tool" },
-    { name: "snapshot", ok: false, error: expect.stringContaining("selected page changed") },
-    { name: "extract", ok: false, error: expect.stringContaining("expand") },
-  ]);
-});

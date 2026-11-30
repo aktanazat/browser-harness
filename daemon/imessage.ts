@@ -920,6 +920,3 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
     run: (a) => send(a as { to: string; text?: string; files?: string[]; approved?: string }),
   },
 };
-
-// Read-only subset for unattended callers such as the local agent loop.
-export const IMESSAGE_READ_TOOLS: Record<string, Tool> = Object.fromEntries(Object.entries(IMESSAGE_TOOLS).filter(([name]) => name !== "imessage_send" && name !== "imessage_files"));

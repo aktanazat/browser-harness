@@ -16,7 +16,6 @@ import { connectHost } from "../daemon/host.ts";
 import { alert, alertFailureText } from "../daemon/phone.ts";
 import { ReplSession } from "../daemon/repl.ts";
 import { history, lastValue, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
-import { isRunning, loadSession, runSession, type SessionRecord } from "../daemon/sessions.ts";
 
 const HOME = homedir();
 // The deployed release (scripts/dev-install.sh points it at the newest), so
@@ -216,7 +215,6 @@ function describe(s: Schedule): string {
   return s.on ? `once on ${s.on.year}-${two(s.on.month)}-${two(s.on.day)} at ${time}` : `daily at ${time}`;
 }
 
-type SavedTarget = Pick<SessionRecord, "id" | "created" | "host" | "model" | "baseUrl">;
 type RoutineMeta = {
   name: string;
   schedule: Schedule;
@@ -227,7 +225,9 @@ type RoutineMeta = {
   generation?: string;
   paused?: boolean;
   pauseReason?: string;
-  session?: SavedTarget;
+  // A routine from before browser do was removed: it continued this saved
+  // session, so it no longer runs.
+  session?: { id: string };
 };
 type RunResult = { code: number; log: string; note?: string };
 type PreparedRun = { result: RunResult; skipRecord?: true } | { log: string; run: Promise<{ code: number; note?: string }> };
@@ -309,15 +309,6 @@ async function saveRoutine(meta: RoutineMeta): Promise<void> {
   }
 }
 
-async function selectedSession(target: SavedTarget): Promise<SessionRecord> {
-  const rec = await loadSession(target.id);
-  if (rec.created !== target.created || rec.host !== target.host || rec.model !== target.model || rec.baseUrl !== target.baseUrl) {
-    throw new Error(`saved session ${target.id} changed identity or execution settings; add the routine again to select it`);
-  }
-  if (isRunning(rec)) throw new Error(`saved session ${rec.id} is already running`);
-  return rec;
-}
-
 async function replaceRoutine(n: string, action: () => Promise<string>): Promise<string> {
   return withState(n, async () => {
     const lock = await acquireLock(n, "run");
@@ -326,23 +317,15 @@ async function replaceRoutine(n: string, action: () => Promise<string>): Promise
   });
 }
 
-export async function routineAdd(name: string | undefined, prompt: string, schedule: Schedule, model?: string, session?: string): Promise<string> {
+export async function routineAdd(name: string | undefined, prompt: string, schedule: Schedule, model?: string): Promise<string> {
   const n = checkName(name);
   if (!prompt.trim()) throw new Error("routine needs a task prompt");
-  if (session && model) throw new Error("--session keeps the saved session's model; do not give --model too");
-  let target: SavedTarget | undefined;
-  if (session !== undefined) {
-    const rec = await loadSession(session);
-    if (isRunning(rec)) throw new Error(`saved session ${rec.id} is already running`);
-    const { id, created, host, model: savedModel, baseUrl } = rec;
-    target = { id, created, host, model: savedModel, baseUrl };
-  }
   return replaceRoutine(n, async () => {
     await mkdir(ROUTINES, { recursive: true, mode: 0o700 });
     await rm(join(ROUTINES, `${n}.js`), { force: true });
     await writeFile(join(ROUTINES, `${n}.md`), PREAMBLE + prompt.trim() + "\n", { mode: 0o600 });
-    await saveRoutine({ name: n, schedule, model, session: target, created: new Date().toISOString() });
-    return `routine ${n} scheduled ${describe(schedule)}${target ? `; continues saved session ${target.id}` : ""}; prompt: ${join(ROUTINES, `${n}.md`)}`;
+    await saveRoutine({ name: n, schedule, model, created: new Date().toISOString() });
+    return `routine ${n} scheduled ${describe(schedule)}; prompt: ${join(ROUTINES, `${n}.md`)}`;
   });
 }
 
@@ -418,7 +401,7 @@ export async function routineResume(name: string | undefined): Promise<string> {
   return replaceRoutine(n, async () => {
     const meta = await readMeta(n);
     if (!meta) throw new Error(`no routine named ${n}`);
-    if (meta.session) await selectedSession(meta.session);
+    if (meta.session) throw new Error(legacySession(meta));
     const s = meta.schedule;
     if ("at" in s && s.on && new Date(s.on.year, s.on.month - 1, s.on.day, s.at.hour, s.at.minute).getTime() <= Date.now()) {
       throw new Error(`routine ${n}'s one-off time has passed; add it again with a future time`);
@@ -449,48 +432,14 @@ async function recordRun(n: string, ran: RunResult, dry = false): Promise<RunRes
   return ran;
 }
 
+const legacySession = (meta: RoutineMeta) => `routine ${meta.name} continued browser do session ${meta.session?.id}, and browser do is gone; remove it, or add it again as an omp task`;
+
 async function runModel(meta: RoutineMeta, promptPath: string, log: string, lock: FileHandle, consumed: boolean): Promise<{ code: number; note?: string }> {
   const allowed = async () => {
     const current = await readMeta(meta.name);
     return current !== undefined && current.generation === meta.generation
       && (!current.paused || (consumed && current.pauseReason === "one-off schedule consumed"));
   };
-  if (meta.session) {
-    try {
-      const rec = await selectedSession(meta.session);
-      await connectHost(rec.host);
-      let events = Promise.resolve();
-      let continuationStarted = false;
-      const done = await runSession(rec, {
-        apiKey: process.env.BROWSER_MODEL_KEY, maxSteps: 30, prompt: await readFile(promptPath, "utf8"),
-        shouldStop: async () => {
-          if (!continuationStarted) {
-            continuationStarted = await allowed();
-            return !continuationStarted;
-          }
-          // Pause only prevents new work; removal still stops this run.
-          // The run lease prevents replacement until this continuation ends.
-          return (await readMeta(meta.name)) === undefined;
-        },
-        maxTimeMs: SCRIPT_MS,
-        onEvent: (ev) => {
-          if (ev.type === "tool") events = events.then(() => appendFile(log, `${new Date().toISOString()} ${ev.name} ${ev.ok ? "ok" : "error"}\n`));
-          else if (ev.type === "error") events = events.then(() => appendFile(log, `error: ${ev.text}\n`));
-        },
-      });
-      await events;
-      await appendFile(log, `${done.answer ?? ""}\n`);
-      return { code: done.status === "done" ? 0 : 1, note: `saved session ${done.id} ${done.status}` };
-    } catch (e) {
-      const note = e instanceof Error ? e.message : String(e);
-      await withState(meta.name, async () => {
-        const current = await readMeta(meta.name);
-        if (current && current.generation === meta.generation) await writeMeta({ ...current, paused: true, pauseReason: note, generation: crypto.randomUUID() });
-      });
-      await appendFile(log, note + "\n");
-      return { code: 1, note: `routine ${meta.name} paused: ${note}` };
-    }
-  }
   const args = ["-p", "--mode", "text", "--auto-approve", "--no-session", "--max-time", "30m"];
   if (meta.model) args.push("--model", meta.model);
   args.push(`@${promptPath}`);
@@ -528,6 +477,11 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
       const scriptPath = join(ROUTINES, `${n}.js`);
       const script = existsSync(scriptPath);
       if (!meta.watch && !script && !existsSync(promptPath)) throw new Error(`no routine named ${n}`);
+      if (meta.session) {
+        const note = legacySession(meta);
+        await writeMeta({ ...meta, paused: true, pauseReason: note, generation: crypto.randomUUID() });
+        return { result: { code: 1, log: "", note } };
+      }
       if (opts.dry && !script) throw new Error("--dry is for script routines");
       const once = "at" in meta.schedule ? meta.schedule : undefined;
       const now = new Date();

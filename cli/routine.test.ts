@@ -318,37 +318,21 @@ test.each([false, true])("scheduled invocations cannot overlap a task after wrap
   expect(await firstError).toBe("");
 }, 15_000);
 
-const sessions = join(home, ".local", "share", "browser-harness", "sessions");
-
-function savedSession(id: string, baseUrl: string): string {
-  mkdirSync(sessions, { recursive: true });
-  const path = join(sessions, `${id}.json`);
-  writeFileSync(path, JSON.stringify({
-    id, task: "the original saved task", created: "2026-10-01T00:00:00.000Z", updated: "2026-10-01T00:00:00.000Z",
-    status: "done", host: "local", model: "saved-model", baseUrl,
-    messages: [{ role: "system", content: "keep the saved instructions" }, { role: "user", content: "the original saved task" }, { role: "assistant", content: "earlier answer" }],
-  }));
-  return path;
-}
-
-test.each([false, true])("pause lets an active scheduled model finish (saved conversation=%s) and resume never interrupts it", async (saved) => {
-  const name = saved ? "draining-saved" : "draining-model";
+test("pause lets an active scheduled model finish and resume never interrupts it", async () => {
+  const name = "draining-model";
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<Response>();
-  const answer = () => Response.json({ choices: [{ message: { role: "assistant", content: "active continuation finished" } }] });
   let requests = 0;
   const endpoint = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch() {
       requests++;
       entered.resolve();
-      return requests === 1 ? release.promise : answer();
+      return requests === 1 ? release.promise : new Response("continue");
     },
   });
-  const target = saved ? ["--session", "abc56789"] : [];
-  if (saved) savedSession("abc56789", `http://127.0.0.1:${endpoint.port}/v1`);
-  expect((await command(["routine", "add", name, "--every", "60", ...target, "continue"])).code).toBe(0);
-  if (!saved) writeFileSync(join(routines, `${name}.md`), JSON.stringify({ gate: `http://127.0.0.1:${endpoint.port}` }));
+  expect((await command(["routine", "add", name, "--every", "60", "continue"])).code).toBe(0);
+  writeFileSync(join(routines, `${name}.md`), JSON.stringify({ gate: `http://127.0.0.1:${endpoint.port}` }));
   const generation = routineMeta(name).generation;
   const first = startCommand(["routine", "run", name, "--scheduled", "--generation", generation]);
   const stdout = new Response(first.stdout).text();
@@ -371,9 +355,9 @@ test.each([false, true])("pause lets an active scheduled model finish (saved con
     expect(overlap.code).toBe(1);
     expect(overlap.out).toContain("already running");
     expect(requests).toBe(1);
-    release.resolve(answer());
+    release.resolve(new Response("continue"));
     expect(await first.exited).toBe(0);
-    expect(outputLog(await stdout)).toContain(saved ? "active continuation finished" : "The scheduled task finished.");
+    expect(outputLog(await stdout)).toContain("The scheduled task finished.");
     expect(await stderr).toBe("");
     const paused = await command(["routine", "run", name, "--scheduled", "--generation", generation]);
     expect(paused.code).toBe(1);
@@ -391,185 +375,33 @@ test.each([false, true])("pause lets an active scheduled model finish (saved con
     expect(current.code).toBe(0);
     expect(requests).toBe(2);
   } finally {
-    release.resolve(answer());
+    release.resolve(new Response("continue"));
     await first.exited;
     await Promise.all([stdout, stderr]);
     endpoint.stop(true);
   }
 }, 15_000);
 
-test("a routine continues the selected conversation with its original messages, host and model", async () => {
-  const requests: { model: string; messages: { role: string; content: string }[] }[] = [];
-  const endpoint = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(req) {
-      requests.push(await req.json());
-      return Response.json({ choices: [{ message: { role: "assistant", content: "continued the saved task" } }] });
-    },
-  });
-  const path = savedSession("abc12345", `http://127.0.0.1:${endpoint.port}/v1`);
-  try {
-    expect((await command(["routine", "add", "continue-work", "--every", "60", "--session", "abc12345", "check for updates"])).code).toBe(0);
-    const run = await command(["routine", "run", "continue-work"]);
-    expect(run.code).toBe(0);
-    expect(outputLog(run.out)).toContain("continued the saved task");
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.model).toBe("saved-model");
-    expect(requests[0]?.messages.slice(0, 3)).toEqual([
-      { role: "system", content: "keep the saved instructions" },
-      { role: "user", content: "the original saved task" },
-      { role: "assistant", content: "earlier answer" },
-    ]);
-    expect(requests[0]?.messages.at(-1)?.content).toContain("check for updates");
-    const stored = JSON.parse(readFileSync(path, "utf8"));
-    expect(stored.id).toBe("abc12345");
-    expect(stored.answer).toBe("continued the saved task");
-    expect(stored.messages.at(-1)).toEqual({ role: "assistant", content: "continued the saved task" });
-  } finally { endpoint.stop(true); }
-});
-
-test("a disappeared saved conversation pauses its routine and never starts a fresh task", async () => {
-  const path = savedSession("abc23456", "http://127.0.0.1:1/v1");
-  expect((await command(["routine", "add", "missing-work", "--every", "60", "--session", "abc23456", "continue"])).code).toBe(0);
-  rmSync(path);
-  const run = await command(["routine", "run", "missing-work"]);
-  expect(run.code).toBe(1);
-  expect(run.out).toContain("paused");
-  expect(outputLog(run.out)).toContain("no session abc23456");
-  expect(routineMeta("missing-work").paused).toBe(true);
-  expect((await command(["routine", "resume", "missing-work"])).code).toBe(1);
-  expect((await command(["routine", "run", "missing-work"])).out).toContain("is paused");
-  expect(existsSync(path)).toBe(false);
-});
-
-test("a changed saved conversation identity is not silently accepted", async () => {
-  const path = savedSession("abc34567", "http://127.0.0.1:1/v1");
-  expect((await command(["routine", "add", "changed-work", "--every", "60", "--session", "abc34567", "continue"])).code).toBe(0);
-  const replacement = JSON.parse(readFileSync(path, "utf8"));
-  replacement.created = "2026-10-22T00:00:00.000Z";
-  writeFileSync(path, JSON.stringify(replacement));
-  const run = await command(["routine", "run", "changed-work"]);
-  expect(run.code).toBe(1);
-  expect(run.out).toContain("changed identity");
-  expect(routineMeta("changed-work").paused).toBe(true);
-  expect(JSON.parse(readFileSync(path, "utf8")).messages).toEqual(replacement.messages);
-});
-
-test("a saved conversation already running in another process cannot be resumed by a routine", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<Response>();
+// A routine added before browser do was removed continued a saved session;
+// its stored files stay, and it fails at once instead of starting omp.
+test("a routine that continued a browser do session pauses without running and keeps its files", async () => {
+  const name = "legacy-session";
   let requests = 0;
-  const endpoint = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch() {
-      requests++;
-      entered.resolve();
-      return release.promise;
-    },
-  });
-  savedSession("abc45678", `http://127.0.0.1:${endpoint.port}/v1`);
-  expect((await command(["routine", "add", "busy-work", "--every", "60", "--session", "abc45678", "continue"])).code).toBe(0);
-  const first = startCommand(["session", "resume", "abc45678", "manual continuation"]);
-  const stdout = new Response(first.stdout).text();
-  const stderr = new Response(first.stderr).text();
+  const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response("continue"); } });
   try {
-    await Promise.race([entered.promise, first.exited.then((code) => { throw new Error(`session exited before reaching the endpoint: ${code}`); })]);
-    const run = await command(["routine", "run", "busy-work"]);
+    expect((await command(["routine", "add", name, "--every", "60", "continue"])).code).toBe(0);
+    const prompt = join(routines, `${name}.md`);
+    writeFileSync(prompt, JSON.stringify({ gate: `http://127.0.0.1:${endpoint.port}` }));
+    const meta = routineMeta(name);
+    writeFileSync(join(routines, `${name}.json`), JSON.stringify({ ...meta, session: { id: "abc12345", created: "2026-10-01T00:00:00.000Z", host: "local", model: "saved-model", baseUrl: "http://127.0.0.1:1/v1" } }));
+    const run = await command(["routine", "run", name, "--scheduled", "--generation", meta.generation]);
     expect(run.code).toBe(1);
-    expect(run.out).toContain("already running");
-    expect(routineMeta("busy-work").paused).toBe(true);
-    expect(requests).toBe(1);
-  } finally {
-    release.resolve(Response.json({ choices: [{ message: { role: "assistant", content: "manual task finished" } }] }));
-    await first.exited;
-    await Promise.all([stdout, stderr]);
-    endpoint.stop(true);
-  }
-}, 15_000);
-
-test("removing a running saved continuation stops it and cannot restore its old schedule", async () => {
-  const id = "abc67890";
-  const name = "active-remove";
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<Response>();
-  let requests = 0;
-  const endpoint = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch() { requests++; entered.resolve(); return release.promise; },
-  });
-  const path = savedSession(id, `http://127.0.0.1:${endpoint.port}/v1`);
-  expect((await command(["routine", "add", name, "--every", "60", "--session", id, "continue"])).code).toBe(0);
-  const generation = routineMeta(name).generation;
-  const first = startCommand(["routine", "run", name, "--scheduled", "--generation", generation]);
-  const stdout = new Response(first.stdout).text();
-  const stderr = new Response(first.stderr).text();
-  try {
-    await Promise.race([entered.promise, first.exited.then((code) => { throw new Error(`continuation ended before reaching the endpoint: ${code}`); })]);
-    expect((await command(["routine", "remove", name])).code).toBe(0);
-    expect(await first.exited).toBe(1);
-    expect(JSON.parse(readFileSync(path, "utf8")).status).toBe("stopped");
-    expect(requests).toBe(1);
-    const queued = await command(["routine", "run", name, "--scheduled", "--generation", generation]);
-    expect(queued.code).toBe(1);
-    expect(queued.out).toContain("no routine named");
-    expect(existsSync(join(routines, `${name}.json`))).toBe(false);
-  } finally {
-    release.resolve(Response.json({ choices: [{ message: { role: "assistant", content: "must not be used after stopping" } }] }));
-    if (first.exitCode === null) first.kill();
-    await first.exited;
-    await Promise.all([stdout, stderr]);
-    endpoint.stop(true);
-  }
-}, 15_000);
-
-test("an interrupted CLI releases both execution leases so saved work can resume after a restart", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<Response>();
-  let requests = 0;
-  const endpoint = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch() {
-      requests++;
-      if (requests === 1) { entered.resolve(); return release.promise; }
-      return Response.json({ choices: [{ message: { role: "assistant", content: "recovered after restart" } }] });
-    },
-  });
-  const path = savedSession("abc78901", `http://127.0.0.1:${endpoint.port}/v1`);
-  expect((await command(["routine", "add", "restart-work", "--every", "60", "--session", "abc78901", "continue"])).code).toBe(0);
-  const first = startCommand(["routine", "run", "restart-work"]);
-  const stdout = new Response(first.stdout).text();
-  const stderr = new Response(first.stderr).text();
-  try {
-    await Promise.race([entered.promise, first.exited.then((code) => { throw new Error(`continuation ended before interruption: ${code}`); })]);
-    first.kill("SIGKILL");
-    expect(await first.exited).toBeGreaterThan(0);
-    const next = await command(["routine", "run", "restart-work"]);
-    expect(next.code).toBe(0);
-    expect(outputLog(next.out)).toContain("recovered after restart");
-    expect(requests).toBe(2);
-    expect(JSON.parse(readFileSync(path, "utf8")).id).toBe("abc78901");
-    expect(JSON.parse(readFileSync(path, "utf8")).status).toBe("done");
-  } finally {
-    release.resolve(new Response("interrupted"));
-    if (first.exitCode === null) first.kill("SIGKILL");
-    await first.exited;
-    await Promise.all([stdout, stderr]);
-    endpoint.stop(true);
-  }
-}, 15_000);
-
-test("a saved continuation failure exits nonzero and leaves its error and last-run outcome", async () => {
-  const endpoint = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch: () => new Response("not available", { status: 503 }),
-  });
-  savedSession("abc89012", `http://127.0.0.1:${endpoint.port}/v1`);
-  try {
-    expect((await command(["routine", "add", "failed-work", "--every", "60", "--session", "abc89012", "continue"])).code).toBe(0);
-    const run = await command(["routine", "run", "failed-work"]);
-    expect(run.code).toBe(1);
-    expect(outputLog(run.out)).toContain("model error 503");
-    expect(readFileSync(join(home, "Library", "Logs", "browser-harness", "routines", "failed-work.last"), "utf8")).toContain("exit 1");
-    expect((await command(["session", "show", "abc89012", "--json"])).out).toContain('"status":"failed"');
+    expect(run.out).toContain("browser do is gone");
+    expect(requests).toBe(0);
+    expect(routineMeta(name).paused).toBe(true);
+    expect(existsSync(prompt)).toBe(true);
+    const resume = await command(["routine", "resume", name]);
+    expect(resume.code).toBe(1);
+    expect(resume.err).toContain("browser do is gone");
   } finally { endpoint.stop(true); }
 });

@@ -319,8 +319,6 @@ browser history-search invoice          # the browser's own history
 browser call snapshot '{"tab":7,"diff":true}'  # any tool with its MCP arguments
 browser passwords --do logins --tab 7   # the same, with each argument as a flag
 browser click --help                    # a command's arguments and what they take
-browser do "find the price of X on example.com"
-browser session list                    # agent runs; resume, steer, queue, stop, delete
 browser repl "const p = await openTab('https://example.com'); console.log((await snapshot(p)).tree)"
 browser repl --session work "console.log((await gmail.search(0, 'from:bank', {limit: 5})).results)"
 browser fill login --tab 7             # the login the vault keeps, never printed
@@ -360,13 +358,6 @@ their original formats, and `--out` never overwrites an existing file.
 `--clipboard` waits until every file is verified, then writes and reads back
 their file URLs. Success does not mean every destination app accepts paste.
 
-`browser do` defaults to local Ollama (`http://127.0.0.1:11434/v1`,
-`gemma4:12b-mlx`); point it anywhere with `BROWSER_MODEL_BASE`,
-`BROWSER_MODEL`, `BROWSER_MODEL_KEY`. Each run is a session kept in
-`~/.local/share/browser-harness/sessions/`: `browser session steer <id>`
-talks to it while it runs, `resume` goes on after it answers. Its agent can
-search engram memory and read the site guides. From omp, use the MCP tools
-instead.
 ### Browser inspection and native editing
 
 Snapshots can return recoverable revisions with `--updates` and
