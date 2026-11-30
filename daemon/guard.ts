@@ -359,7 +359,7 @@ async function watch({ tool, args }: Checked, owner: number, run: () => Promise<
     if (repeat(seen.calls, key, `error ${error}`, now) >= REPEATS) throw new Error(`${called(tool, args)} and got the same error (${error}); trying again will not change it: try another way, or tell the user`);
     throw e;
   }
-  const times = repeat(seen.calls, key, acting ? "acted" : `value ${Bun.hash(stable(result))}`, now);
+  const times = repeat(seen.calls, key, acting ? "acted" : resultKey(result), now);
   if (acting || times < REPEATS) return result;
   throw new Error(PAGE_READS.has(tool)
     ? `${called(tool, args)} and got the same page; the page is not changing: act, wait on text, or tell the user`
@@ -438,6 +438,25 @@ function sweep(now: number) {
   for (const [owner, list] of sleeps) if (list.every((s) => now - s.at >= SLEEP_MS)) sleeps.delete(owner);
   for (const [owner, told] of toldSleep) if (now - told.at >= SLEEP_MS) toldSleep.delete(owner);
   for (const [owner, act] of lastActs) if (now - act.at > FOLD_MS) lastActs.delete(owner);
+}
+
+function resultKey(value: unknown): string {
+  if (typeof value === "string") return `text ${hashText(value)}`;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    if ("snapshot" in value && typeof value.snapshot === "string") {
+      const { snapshot, ...rest } = value;
+      return `snapshot ${hashText(snapshot)} ${Bun.hash(stable(rest))}`;
+    }
+    if ("text" in value && typeof value.text === "string") {
+      const { text, ...rest } = value;
+      return `body ${hashText(text)} ${Bun.hash(stable(rest))}`;
+    }
+  }
+  return `value ${Bun.hash(stable(value))}`;
+}
+
+function hashText(text: string): string {
+  return text.isWellFormed() ? Bun.hash(text).toString(16) : `malformed-${Bun.hash(JSON.stringify(text)).toString(16)}`;
 }
 
 // JSON with every object's keys in order, so equal values hash the same.
