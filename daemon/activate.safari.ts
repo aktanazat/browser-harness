@@ -48,3 +48,11 @@ test("a tab of the user's comes to the front with his window left where he put i
   expect(await callTool("activate", { tab: 3 })).toEqual({ ok: true });
   expect({ window: m.windows.get(1), focused: m.focused, app: m.app, asked: m.asked }).toEqual({ window: his, focused: 1, app: front.BROWSER, asked: [[3]] });
 });
+
+// 11-30: agents' tabs live in Harness Browser alone. An open in Safari is
+// refused before Safari is asked for anything, with the way back.
+test("an open in Safari is refused, saying where agents' tabs open, and nothing is asked of Safari", async () => {
+  const m = mac({ x: 0, y: 33, width: 1076, height: 790 });
+  await expect(callTool("open", { url: "https://example.com/", background: true })).rejects.toMatchObject({ code: "blocked", effect: "none", message: expect.stringContaining("agents' tabs open in Harness Browser") });
+  expect({ asked: m.asked, windows: m.windows.size }).toEqual({ asked: [], windows: 1 });
+});
