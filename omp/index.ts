@@ -176,9 +176,9 @@ const PIPE_HINTS: Record<string, string> = {
 };
 // A quoted word's text: the shell's words inside quotes are not commands.
 const QUOTED = "\u0000";
-const CARD_PIPE = "\"Read the whole output. Narrow with `query` or `root`. The shell guard removes simple display-only filters like `| head` so the full browser result and exit status reach you. It refuses filters the script uses if they could hide a failed call.\"";
+const CARD_PIPE = "\"Read the whole answer.\"";
 const CARD_QUIET = "\"A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.\"";
-const CARD_LOOP = "\"More than three pages of one kind: one `map` call (up to 20 addresses), ... never a loop of `goto` or a bash loop of `map` or `eval`.\" and \"Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.\"";
+const CARD_LOOP = "\"Read known addresses with one `browser map URL1 URL2` (1–20 pages). ... Never loop over `goto`, `map`, or `eval` in a shell.\" and \"Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.\"";
 
 type Command = string[];
 type Pipeline = { commands: Command[]; pipes: number[]; start: number; end: number; top: boolean };
