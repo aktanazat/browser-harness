@@ -42,14 +42,15 @@ const REPEAT_MS = 10 * 60_000;
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
 export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[]; signedIn?: true };
-// The owner's own accounts: Gmail and Slack through his signed-in browser
-// (sites/google.ts, sites/slack.ts), GitHub through his gh login. Their
+// The owner's own accounts: Gmail, Slack and his X bookmarks through his
+// signed-in browser (sites/google.ts, sites/slack.ts, sites/x.ts), GitHub
+// through his gh login. Their
 // results are his private mail, messages and code: an agent's tool and his
 // own search watches (watch.ts, alerts to his phone) may search them, the
 // search API for other apps (web-api.ts) may not, and none goes into the
 // page store.
-export type SignedIn = "gmail" | "slack" | "github";
-export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github"];
+export type SignedIn = "gmail" | "slack" | "github" | "x";
+export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github", "x"];
 export type SearchType = "web" | Vertical | "library" | SignedIn;
 export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos", "library", ...SIGNED_IN];
 
@@ -68,6 +69,15 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     const { slack } = await import("./slack.ts");
     const found = await (await slack(kit).getClient()).search(q, { count: limit });
     return found.matches.flatMap((m) => (m.permalink ? [{ title: m.text.replace(/\s+/g, " ").slice(0, 120) || "(message)", url: m.permalink, snippet: m.text, site: m.channelName ? `#${m.channelName}` : "Slack", ...(m.username ? { by: m.username } : {}), age: ago(Number(m.ts) * 1000) }] : []));
+  }
+  if (type === "x") {
+    const { x } = await import("./x.ts");
+    const found = await x(kit).searchBookmarks(q, { count: limit });
+    return found.tweets.map((t) => {
+      const text = t.text.replace(/\s+/g, " ").trim();
+      const at = Date.parse(t.createdAt);
+      return { title: text.slice(0, 120) || "(post)", url: t.url, snippet: text, site: `@${t.author.handle}`, by: t.author.name, ...(Number.isFinite(at) ? { age: ago(at) } : {}) };
+    });
   }
   const gh = Bun.which("gh", { PATH: process.env.PATH ?? "" }) ?? "/opt/homebrew/bin/gh";
   // The words go after --, one argument each, as typed in gh: a word

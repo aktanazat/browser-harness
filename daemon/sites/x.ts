@@ -384,6 +384,14 @@ export function x(kit: SiteKit) {
       return page("Bookmarks", "Bookmarks", { count, cursor: opts.cursor, includePromotedContent: false });
     },
 
+    // The owner's bookmarks matching query, as the bookmarks page's own
+    // search box asks X.
+    searchBookmarks(query: string, opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
+      const q = query.trim();
+      if (!q) throw new Error("searchBookmarks needs a query");
+      return page("BookmarkSearchTimeline", "Bookmarks", { rawQuery: q, count: opts.count ?? 20, cursor: opts.cursor });
+    },
+
     // The inbox as the messages page first loads it; reading it does not
     // mark anything seen (the app posts that separately).
     async getDmInbox(): Promise<{ conversations: Conversation[] }> {
