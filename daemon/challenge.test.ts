@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { classify, type Challenge, type Facts } from "./challenge.ts";
+import { classify, named, type Challenge, type Facts } from "./challenge.ts";
+import { recordedText } from "../scripts/record-challenges.ts";
 
 // Saved walls and live pages as challengeFacts reported them in Safari
 // (top frame; long tokens and the user's own details cut), and walls built
@@ -13,6 +14,19 @@ test.each(corpus.pages.map((p) => [p.name, p] as const))("%s is classified as re
   expect(classify(page.frames) ?? null).toEqual(page.expect);
 });
 
+test("the recorded corpus never retains a visitor address", () => {
+  for (const { frames } of corpus.pages) {
+    for (const { text } of frames) {
+      for (const match of text.matchAll(/\bYour IP(?: address)?:\s*(?:Click to reveal\s+)?([\da-f:.]+)/gi)) {
+        expect(["192.0.2.1", "2001:db8::1"].includes(match[1])).toBe(true);
+      }
+    }
+  }
+  expect(recordedText("Blocked. Your IP: Click to reveal 2001:db8:7::abc. Your IP address: 198.51.100.91"))
+    .toBe("Blocked. Your IP: Click to reveal 2001:db8::1. Your IP address: 192.0.2.1");
+  expect(recordedText("Your IP: 2001:db8:7::")).toBe("Your IP: 2001:db8::1");
+});
+
 // A tab's frames as challengeFacts in content.js reports them, top page
 // first, for checks the corpus has no saved page of. The addresses and
 // titles are the ones these checks showed.
@@ -23,6 +37,17 @@ const tab = (url: string, title: string, top: Partial<Facts> = {}, ...frames: Pa
 
 const ANCHOR = "https://www.google.com/recaptcha/api2/anchor?ar=1&k=demo-key&co=x&hl=en&size=normal&cb=x";
 const HCAPTCHA = "https://newassets.hcaptcha.com/captcha/v1/b1c589a/static/hcaptcha.html#frame=checkbox&id=0nmb6kw8d4g&host=accounts.hcaptcha.com";
+
+test("classifying the same document collects each child frame's data once", () => {
+  let markerReads = 0, frameReads = 0;
+  const pages = tab("https://shop.example.com/", "Shop", {}, { url: "https://example.test/widget" });
+  Object.defineProperties(pages[1], {
+    markers: { get() { ++markerReads; return []; } },
+    frames: { get() { ++frameReads; return [HCAPTCHA]; } },
+  });
+  expect(named(pages)).toEqual({ challenge: { kind: "hcaptcha", where: "box" }, signal: "frame newassets.hcaptcha.com" });
+  expect({ markerReads, frameReads }).toEqual({ markerReads: 1, frameReads: 1 });
+});
 
 test("a wall in front of the site is reported as the page", () => {
   // the title alone, or the address alone, before the rest of the wall has loaded
