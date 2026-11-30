@@ -151,6 +151,7 @@ const mainSite = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     return new Response("method not allowed", { status: 405 });
   }
   if (path === "/nope") return new Response(`<!doctype html><title>Not found</title><p>${"The requested local resource does not exist. ".repeat(9)}</p>`, { status: 404, headers: { "content-type": "text/html" } });
+  if (path === "/popup-frame") return new Response(`<a id="frameElsewhere" href="${ELSEWHERE}" target="_blank">Frame elsewhere</a>`, { headers: { "content-type": "text/html" } });
   return new Response(domainPage, { headers: { "content-type": "text/html" } });
 } });
 const otherSite = Bun.serve({ hostname: "localhost", port: 0, fetch: () =>
@@ -217,6 +218,36 @@ await withPage(FORM, FORM_JS, async (tab) => {
   const fwd = await call("history", { tab, do: "forward", snapshot: true });
   check("snapshot: true returns the page the action led to", fwd.page?.url === ELSEWHERE && /documentation examples/i.test(fwd.page.snapshot ?? ""), fwd);
 });
+
+const ownTabs = async () => (await native("tabs", {}, true) as { tabs: Tab[] }).tabs;
+const popupTab = (await native("open", { url: HOME, background: true, new: true }, true) as { id: number }).id;
+const closeFixturePopup = async (tab: number | undefined, url: string | undefined) => {
+  if (tab !== undefined && url === ELSEWHERE) await native("close", { tab, ...held });
+};
+try {
+  await native("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<a id=elsewhere href="${ELSEWHERE}" target=_blank>Elsewhere</a>`)}, 1)` }, true);
+  const userFront = (await ownTabs()).find((t) => t.front)?.id;
+  const ops = { tabs: ownTabs, activate: (tab: number) => native("activate", { tab }, true) };
+  const scripted = await native("click", { tab: popupTab, ref: "#elsewhere" }, true) as { newTab?: { id: number; url: string }; next?: string };
+  if (scripted.newTab) {
+    check("a click that opens a tab reports newTab", scripted.newTab.url === ELSEWHERE, { fixture: scripted.newTab.url === ELSEWHERE });
+    await closeFixturePopup(scripted.newTab.id, scripted.newTab.url);
+  } else {
+    check("a blocked scripted popup says how to open it", /real_input/.test(scripted.next ?? ""), scripted);
+    const opened = await inFront(popupTab, ops, () => native("real_input", { tab: popupTab, do: "click", ref: "#elsewhere" }, true)) as { popup?: { tab: number; url: string } };
+    check("a real click that opens a tab reports its popup", opened.popup?.url === ELSEWHERE, { fixture: opened.popup?.url === ELSEWHERE });
+    await closeFixturePopup(opened.popup?.tab, opened.popup?.url);
+  }
+  await native("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<iframe src="${HOME}popup-frame" style="width:500px;height:300px"></iframe>`)}, 1)` }, true);
+  await native("wait", { tab: popupTab, text: "Frame elsewhere", ms: 5000 }, true);
+  const framed = await inFront(popupTab, ops, () => native("real_input", { tab: popupTab, do: "click", ref: "#frameElsewhere" }, true)) as { popup?: { tab: number; url: string } };
+  check("a real click inside a frame reports its popup", framed.popup?.url === ELSEWHERE, { fixture: framed.popup?.url === ELSEWHERE });
+  await closeFixturePopup(framed.popup?.tab, framed.popup?.url);
+  const activeNow = (await ownTabs()).find((t) => t.front)?.id;
+  check("a new tab from a background tab leaves the user's tab in front", activeNow === userFront, { userFront, activeNow });
+} finally {
+  await native("close", { tab: popupTab, ...held });
+}
 
 // ---------- several steps in one call ----------
 

@@ -366,11 +366,15 @@ benchRows("content.js in WebKit", [
   // every page (11-11): a tab gets content.js once an agent comes to it,
   // its page long loaded.
   {
-    name: "a tab no agent works in drops its request log",
+    name: "a tab no agent works in drops its request log, and says when its page opens a tab",
     page: "popup.html",
     untouched: true,
     steps: [
       { pageEval: "window[Symbol.for('browser-harness.page')].net.on", answer: { value: false } },
+      // window.open, then a click on a link to a new tab
+      { pageEval: "document.querySelector('button').click(), true" },
+      { pageEval: "document.getElementById('newtab').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), true" },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
     ],
   },
   // Safari runs no script again in a page it puts back from its
@@ -1386,11 +1390,48 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "extract", args: [{ selector: "#empty-email", strict_selector: true }], answer: { value: { text: "" } } }],
   },
   {
-    name: "a click outside a scripted action records popup intent",
+    name: "after a takeover, a window the page opens is announced to the extension once, by the fresh copy",
+    page: "popup.html",
+    steps: [
+      { takeover: true },
+      { op: "click", args: ["Open"] },
+      {
+        sent: true,
+        answer: {
+          value: [
+            { load: 1, message: { __safariHarnessStart: 1 } },
+            { load: 1, message: { __safariHarnessReady: 1 } },
+            { load: 2, message: { __safariHarnessReady: 1 } },
+            { load: 2, message: { __safariHarnessPopup: 1 } },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    name: "a link the page clicks from script without putting it in the page announces the tab it opens",
+    page: "popup.html",
+    steps: [
+      { op: "click", args: ["Follow"], answer: { value: { expect: "tab" } } },
+      {
+        sent: true,
+        answer: {
+          value: [
+            { load: 1, message: { __safariHarnessStart: 1 } },
+            { load: 1, message: { __safariHarnessReady: 1 } },
+            { load: 1, message: { __safariHarnessPopup: 1 } },
+          ],
+        },
+      },
+    ],
+  },
+  // A click no action wraps stands in for a real input click.
+  {
+    name: "a click on a link that opens a tab, outside any action, announces the tab",
     page: "popup.html",
     steps: [
       { op: "eval", args: ["document.getElementById('newtab').click(), true"], answer: { value: { ok: true, result: true } } },
-      { op: "tabIntent", args: [1], answer: { value: true } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
     ],
   },
   // In the 11-16 work sessions 9 shots right after an eval that reloaded
@@ -1422,10 +1463,11 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "eval", frame: "click-safety-frame-child.html", args: ["(location.reload(), 5)"], answer: { value: expect.not.objectContaining({ expect: expect.anything() }) } }],
   },
   {
-    name: "a scripted click reports that it attempted to open a tab",
+    name: "the harness's click on a link that opens a tab announces it once",
     page: "popup.html",
     steps: [
       { op: "click", args: ["New tab"], answer: { value: { expect: "tab" } } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
     ],
   },
   {
