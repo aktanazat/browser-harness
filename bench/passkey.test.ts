@@ -5,7 +5,7 @@ import { benchRows, type Step } from "./bench.ts";
 // its error page: Safari refuses a passkey to a scripted click and to a press
 // behind his windows, and the site counts each refused try.
 const counted = (key: string, result: string): Step => ({ op: "eval", args: [`document.body.dataset.${key}`], answer: { value: { ok: true, result } } });
-const refused = { error: expect.stringContaining("passkey"), failure: { code: "stale_view", effect: "none", retryable: false, next: expect.stringContaining("handoff") } };
+const refused = { error: expect.stringContaining("passkey"), failure: { code: "stale_view", effect: "none", retryable: false, next: expect.stringContaining("password way in") } };
 
 benchRows("passkey controls in WebKit", [
   {
