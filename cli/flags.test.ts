@@ -1,6 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // A command's flags become its tool's parameters. The daemon here records
@@ -19,8 +18,12 @@ const server = Bun.serve({
     return Response.json({ ok: true, value: tool === "real_site" ? realSite : tool === "tabs" ? { tabs: [] } : "done" });
   },
 });
-afterAll(() => server.stop(true));
-const home = mkdtempSync(join(tmpdir(), "flags-cli-"));
+// macOS's per-user temporary directory can leave no room for a REPL Unix socket.
+const home = mkdtempSync("/private/var/tmp/flags-cli-");
+afterAll(() => {
+  server.stop(true);
+  rmSync(home, { recursive: true, force: true });
+});
 
 async function safariOut(argv: string[], stdin?: string) {
   const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...argv], {
@@ -364,15 +367,18 @@ test("map --save with a file's path writes what map prints to that file", async 
 // exist yet, and --json --out wrote nothing.
 test("repl --save alone writes a new file in the saved folder, and --json --out writes the JSON to its file", async () => {
   const saved = join(home, ".local/share/browser-harness/saved");
-  const bare = await safariOut(["repl", "--session", "flags-save", 'console.log("fixture output")', "--save"]);
-  expect(bare.code).toBe(0);
-  const [file] = readdirSync(saved);
-  expect(readFileSync(join(saved, file), "utf8")).toBe("fixture output\n");
-  const out = join(home, "result.json");
-  const asJson = await safariOut(["repl", "--session", "flags-save", 'console.log("x")', "--json", "--out", out]);
-  expect(asJson.code).toBe(0);
-  expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ output: "x" });
-  await safariOut(["repl", "--close", "flags-save"]);
+  try {
+    const bare = await safariOut(["repl", "--session", "flags-save", 'console.log("fixture output")', "--save"]);
+    expect(bare).toMatchObject({ code: 0 });
+    const [file] = readdirSync(saved);
+    expect(readFileSync(join(saved, file), "utf8")).toBe("fixture output\n");
+    const out = join(home, "result.json");
+    const asJson = await safariOut(["repl", "--session", "flags-save", 'console.log("x")', "--json", "--out", out]);
+    expect(asJson).toMatchObject({ code: 0 });
+    expect(JSON.parse(readFileSync(out, "utf8"))).toMatchObject({ output: "x" });
+  } finally {
+    await safariOut(["repl", "--close", "flags-save"]);
+  }
 });
 
 // Review, 11-29: an --out with no path saved nowhere or into the current
