@@ -133,3 +133,45 @@ test.each([
   await expect(feedPages(1, { pages: 1 }, deps)).rejects.toThrow(/none of the JSON the page fetched holds rows the page shows/);
   expect(fetched).toEqual([]);
 });
+
+test.each([false, true])("a failed feed save does not consume the next batch, final=%s", async (final) => {
+  const { deps, fetched } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  deps.fetch = async (_tab, url) => {
+    fetched.push(url);
+    const page = Number(new URL(url).searchParams.get("page"));
+    return { status: 200, url, text: final && page === 5 ? '{"items":[]}' : reply(3 * page - 2) };
+  };
+  deps.save = async () => { throw new Error("fixture could not save"); };
+  const first = await feedPages(1, { pages: 1 }, deps) as { continue: string };
+  const more = { pages: final ? 2 : 1, continue: first.continue };
+  await expect(feedPages(1, { ...more, maxBytes: 1 }, deps)).rejects.toThrow("fixture could not save");
+  const retried = await feedPages(1, more, deps);
+  expect(retried).toHaveProperty("rows", rows(10));
+  if (final) {
+    expect(retried).not.toHaveProperty("continue");
+    await expect(feedPages(1, more, deps)).rejects.toThrow(/continue handle/);
+  } else {
+    expect(retried).toHaveProperty("continue", first.continue);
+    expect(await feedPages(1, more, deps)).toHaveProperty("rows", rows(13));
+  }
+  expect(fetched.map((url) => Number(new URL(url).searchParams.get("page")))).toEqual(final ? [3, 4, 5, 4, 5] : [3, 4, 4, 5]);
+});
+
+test("another continuation cannot read past an undelivered feed batch", async () => {
+  const { deps, fetched } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  const entered = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<string>();
+  deps.save = async () => { entered.resolve(); return saved.promise; };
+  const first = await feedPages(1, { pages: 1 }, deps) as { continue: string };
+  const more = { pages: 1, continue: first.continue };
+  const delivering = feedPages(1, { ...more, maxBytes: 1 }, deps);
+  await entered.promise;
+  try {
+    await expect(feedPages(1, more, deps)).rejects.toThrow(/already reading/);
+    expect(fetched.map((url) => new URL(url).searchParams.get("page"))).toEqual(["3", "4"]);
+  } finally {
+    saved.resolve("/fixture/feed.jsonl");
+    await delivering;
+  }
+  expect(await feedPages(1, more, deps)).toHaveProperty("rows", rows(13));
+});

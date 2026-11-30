@@ -78,6 +78,32 @@ test("recent says hasMore when more pages were edited after since than limit", a
   expect(hasMore).toBe(true);
 });
 
+test("Markdown fetches visible descendants and table cells, not the contents of linked blocks", async () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const block = (n: number, type: string, title: string, children: number[] = [], extra: Rec = {}) => ({
+    id: id(n), type, properties: { title: [[title]], ...extra }, content: children.map(id),
+  });
+  const hidden = [100, 101, 102].map((n) => block(n, "text", "Not printed"));
+  const blocks = [
+    block(1, "page", "Root", [2, 3, 4, 5, 6]), block(2, "page", "Linked page", [100, 101]),
+    block(3, "collection_view", "", [102]), block(4, "alias", "", [101]),
+    block(5, "toggle", "Details", [7]), { ...block(6, "table", "", [8]), format: { table_block_column_order: [id(90)] } },
+    block(7, "text", "Visible details"), block(8, "table_row", "", [], { [id(90)]: [["Visible cell"]] }), ...hidden,
+  ];
+  const asked: string[] = [];
+  const n = await safari({ syncRecordValues: (body) => {
+    const batch = (body.requests as { pointer: { id: string } }[]).map(({ pointer }) => pointer.id);
+    asked.push(...batch);
+    return { recordMap: { block: Object.fromEntries(blocks.filter((b) => batch.includes(b.id)).map((b) => [b.id, rec(b)])) } };
+  } });
+  const markdown = await n.blockToMarkdown(id(1), { maxBlocks: 8 });
+  expect(markdown).toContain("[Linked page]");
+  expect(markdown).toContain("Visible details");
+  expect(markdown).toContain("| Visible cell |");
+  expect(markdown).not.toContain("stopped");
+  expect(asked).toEqual(Array.from({ length: 8 }, (_, index) => id(index + 1)));
+});
+
 // A database page read through getPage has no rows and no properties; its
 // rows key their columns by schema ids, and people by user id.
 test("queryDatabase gives each row's properties by column name, people by name", async () => {

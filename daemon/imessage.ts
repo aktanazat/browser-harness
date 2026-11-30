@@ -75,6 +75,16 @@ export function addressBooks(): string[] {
   return dbs.filter((p) => existsSync(p));
 }
 
+function byContact(rows: Iterable<{ owner: number; v: string }>): Map<number, string[]> {
+  const grouped = new Map<number, string[]>();
+  for (const { owner, v } of rows) {
+    const values = grouped.get(owner);
+    if (values) values.push(v);
+    else grouped.set(owner, [v]);
+  }
+  return grouped;
+}
+
 function loadContacts(): Contact[] {
   const out: Contact[] = [];
   for (const path of addressBooks()) {
@@ -83,12 +93,12 @@ function loadContacts(): Contact[] {
       const people = db.query(
         "SELECT Z_PK id, ZFIRSTNAME f, ZMIDDLENAME m, ZLASTNAME l, ZNICKNAME n, ZORGANIZATION o FROM ZABCDRECORD WHERE COALESCE(ZFIRSTNAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION) IS NOT NULL",
       ).all() as { id: number; f: string | null; m: string | null; l: string | null; n: string | null; o: string | null }[];
-      const phones = db.query("SELECT ZOWNER owner, ZFULLNUMBER v FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL").all() as { owner: number; v: string }[];
-      const emails = db.query("SELECT ZOWNER owner, ZADDRESS v FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL").all() as { owner: number; v: string }[];
+      const phones = byContact(db.query<{ owner: number; v: string }, []>("SELECT ZOWNER owner, ZFULLNUMBER v FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL").iterate());
+      const emails = byContact(db.query<{ owner: number; v: string }, []>("SELECT ZOWNER owner, ZADDRESS v FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL").iterate());
       for (const p of people) {
         const full = [p.f, p.m, p.l].filter(Boolean).join(" ");
         const name = [full || p.o || "", p.n && p.n !== full ? `(${p.n})` : ""].filter(Boolean).join(" ");
-        out.push({ name, phones: phones.filter((x) => x.owner === p.id).map((x) => x.v), emails: emails.filter((x) => x.owner === p.id).map((x) => x.v) });
+        out.push({ name, phones: phones.get(p.id) ?? [], emails: emails.get(p.id) ?? [] });
       }
     } finally {
       db.close();
@@ -99,7 +109,10 @@ function loadContacts(): Contact[] {
 
 function nameIndex(contacts: Contact[]): Map<string, string> {
   const index = new Map<string, string>();
-  for (const c of contacts) for (const h of [...c.phones, ...c.emails]) index.set(handleKey(h), c.name);
+  for (const { name, phones, emails } of contacts) {
+    for (const phone of phones) index.set(handleKey(phone), name);
+    for (const email of emails) index.set(handleKey(email), name);
+  }
   return index;
 }
 

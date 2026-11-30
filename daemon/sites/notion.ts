@@ -225,6 +225,9 @@ async function loadTree(kit: SiteKit, userId: string, rootId: string, max: numbe
       const b = record(map, "block", id);
       if (!b) continue;
       blocks.set(id, b);
+      const type = str(b.type);
+      if (type === "alias" || type === "collection_view" || type === "table_row") continue;
+      if (id !== rootId && (type === "page" || type === "collection_view_page")) continue;
       for (const child of ids(b.content)) if (!blocks.has(child)) wanted.push(child);
     }
   }
@@ -261,7 +264,6 @@ function blockLines(id: string, tree: Tree, depth: number, root: boolean, number
   const f = format(b);
   const title = richText(p.title, true);
   const indent = "  ".repeat(depth);
-  const children = ids(b.content);
   const list = type === "bulleted_list" || type === "numbered_list" || type === "to_do" || type === "toggle";
   let own: string[] = [];
   if (type === "page" || type === "collection_view_page") {
@@ -290,7 +292,7 @@ function blockLines(id: string, tree: Tree, depth: number, root: boolean, number
   else own = title ? [`${indent}${title}`] : [];
   if (type === "table") return own;
   let n = 0;
-  const nested = children.flatMap((child) => {
+  const nested = ids(b.content).flatMap((child) => {
     n = tree.blocks.get(child)?.type === "numbered_list" ? n + 1 : 0;
     return blockLines(child, tree, list ? depth + 1 : depth, false, n);
   });
