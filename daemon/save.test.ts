@@ -10,7 +10,9 @@ import { MAP_INDEX, writeIndex } from "./save.ts";
 // A page longer than the 20,000 characters extract answers with by default,
 // with characters UTF-8 writes in two bytes.
 const TEXT = Array.from({ length: 3000 }, (_, i) => `line ${i}: café`).join("\n");
-const VALUES: Record<string, unknown> = { html: "<p>hi</p>", rows: [{ a: 1 }] };
+const PRIVATE_TEXT = "Private fixture follows.\nPassword: Inert!Fixture456";
+const VALUES: Record<string, unknown> = { html: "<p>hi</p>", rows: [{ a: 1 }], privateText: PRIVATE_TEXT };
+const ARTIFACT = "https://shop.example/api/artifact";
 // An API that answers its rate limit.
 const LIMITED = "https://shop.example/api/limited";
 const LIMITED_BODY = '{"error":"rate limited"}';
@@ -35,12 +37,18 @@ function snapshotOf(opts: Record<string, unknown>) {
 const asked: string[] = [];
 function answer(op: string, args: unknown[]): unknown {
   if (op !== "relay") return [];
-  const [, dom, [opts]] = args as [number, string, [Record<string, unknown>]];
+  const [, dom, [opts]] = args as [number, string, [unknown]];
   asked.push(dom);
-  if (dom === "extract") return opts.selector === "#none" ? { error: "no content root" } : extractOf(opts);
-  if (dom === "snapshot") return snapshotOf(opts);
+  if (dom === "extract") {
+    const extract = opts as Record<string, unknown>;
+    return extract.selector === "#none" ? { error: "no content root" } : extractOf(extract);
+  }
+  if (dom === "snapshot") return snapshotOf(opts as Record<string, unknown>);
   if (dom === "eval") return { ok: true, result: VALUES[String(opts)] };
   if (opts === LIMITED) return { status: 429, url: LIMITED, type: "application/json", text: LIMITED_BODY, truncated: false };
+  if (opts === ARTIFACT) return {
+    status: 200, url: ARTIFACT, type: "application/octet-stream", data: Buffer.from(PRIVATE_TEXT).toString("base64"), truncated: false,
+  };
   return { status: 200, url: "https://shop.example/api", type: "application/json", text: "{}", truncated: false };
 }
 connect({
@@ -84,6 +92,26 @@ test("an expression's string value is saved as its text, any other value as JSON
   expect(readFileSync(html, "utf8")).toBe("<p>hi</p>");
   expect(JSON.parse(readFileSync(rows, "utf8"))).toEqual([{ a: 1 }]);
   expect(JSON.parse(readFileSync(none, "utf8"))).toBeNull();
+});
+
+test("an explicitly saved model read hides the same value as the inline read", async () => {
+  const path = join(dir, "redacted.txt");
+  const args = { tab: 1, expression: "privateText" };
+  const inline = await callTool("eval", args, true);
+  const expected = "Private fixture follows.\nPassword: [REDACTED:password]";
+  expect(inline).toMatchObject({ result: expected });
+  expect(await callTool("eval", { ...args, save: path }, true)).toMatchObject({
+    saved: path, head: expected, bytes: Buffer.byteLength(expected),
+  });
+  expect(readFileSync(path, "utf8")).toBe(expected);
+});
+
+test("an explicitly requested byte artifact is not changed by text redaction", async () => {
+  const path = join(dir, "artifact.bin");
+  expect(await callTool("fetch", { tab: 1, url: ARTIFACT, base64: true, save: path }, true)).toMatchObject({
+    saved: path, head: "", bytes: Buffer.byteLength(PRIVATE_TEXT),
+  });
+  expect(readFileSync(path)).toEqual(Buffer.from(PRIVATE_TEXT));
 });
 
 // A file is searched line by line: grep for an address finds every link

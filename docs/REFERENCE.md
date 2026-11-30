@@ -527,10 +527,10 @@ carrying the page in context.
   2,000,000 characters, and `snapshot` up to 10,000 lines, unless you set
   `maxBytes` or `maxNodes`. A read cut even there adds `truncated: true`, and a
   snapshot's bot-check note stays.
-- The file holds `extract`'s text (`.txt`), `snapshot`'s outline with each
-  link's address, never `=[15]` (`.txt`), `fetch`'s body as the server sent
-  it (`.json`, `.html`, or `.txt`, from its type), and `eval`'s value: a
-  string as it is (`.txt`), anything else as JSON (`.json`).
+- The file keeps the read's text or JSON format, but masks values that
+  match the same secret patterns as an inline reply. `fetch` with `base64:
+  true` explicitly requests bytes instead of text; saving it leaves those
+  bytes unchanged.
 - An error the page answers with (a `selector` that matches nothing) comes
   back as it is, and nothing is written.
 - CLI: `--save` for a new file in the saved folder, `--save=<file>` for a
