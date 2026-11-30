@@ -42,6 +42,7 @@ function answer(op: string, args: unknown[]): unknown {
     return { ok: true, result: history(tab.id, String((args[2] as unknown[])[0])) };
   }
   reached.push(tab.id);
+  if (args[1] === "eval") return { ok: true, result: "Fixture title" };
   if (args[1] === "snapshot") return { url: tab.url, title: "A", nodes: 1, truncated: false, snapshot: "- heading \"A\"" };
   if (args[1] === "click" && (args[2] as string[])[0] === "#popup") {
     const popup = { id: ++nextTab, url: "https://click.example/", windowId: tab.windowId };
@@ -209,14 +210,11 @@ test("a call that opts out of news leaves the agent's popup for its next call", 
   expect(await as("info", { tab: opener })).toMatchObject({ popup: { tab: 280, url: "https://login.example/" } });
 });
 
-// On 10-22 two agents each wrote their own Instagram post collector, about
-// 13 evals between them, and neither saved it as a reader.
-test("a model's third eval on one site in a task hints, once, to save the script as a reader", async () => {
+test("repeated evals still return their results without prompting to save a reader", async () => {
   const tab = await open();
-  const hints: unknown[] = [];
   for (let i = 0; i < 4; i++) {
     const answer = await runAs(agent.pid, () => callTool("eval", { tab, expression: "document.title" }, true));
-    hints.push(answer && typeof answer === "object" && "hint" in answer ? answer.hint : undefined);
+    expect(answer).toMatchObject({ ok: true, result: "Fixture title" });
+    expect(answer).not.toHaveProperty("hint");
   }
-  expect(hints).toEqual([undefined, undefined, expect.stringContaining("a third eval on a.example: save a script you run again as a reader"), undefined]);
 });

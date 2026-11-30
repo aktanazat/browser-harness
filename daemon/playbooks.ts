@@ -172,24 +172,6 @@ async function captured(tool: string, a: Record<string, unknown>, session: Learn
   return s;
 }
 
-// Autonomous authoring must inspect the exact next action, not treat the
-// model's claimed intent as authority. Ordinary learning remains opt-in to
-// an already authorized task; this stricter preflight is read-only.
-export async function inspectLearnedAction(tool: string, a: Record<string, unknown>, call: Call = rpc): Promise<AgentStep> {
-  const { path } = await scope(a.tab);
-  return locked(path, async () => {
-    const session = read<Learning>(path);
-    if (!session || session.tab !== a.tab) throw new Error("the action needs this tab's opted-in learn session");
-    if (session.failed || Date.now() - session.startedAt > MAX_AGE) throw new Error(session.failed ?? "learning expired");
-    if (!["click", "type", "select", "press", "goto"].includes(tool)) throw new Error("autonomous authoring cannot learn this action");
-    if (["click", "type"].includes(tool) && typeof await call("real_site", { tab: a.tab }) === "string") throw new Error("this site needs a manual real-input action");
-    const step = await captured(tool, a, session, call);
-    const gate = gateOfStep(step);
-    if (gate) throw new Error(`this action needs the owner's ${gate} handoff; no autonomous action was allowed`);
-    return step;
-  });
-}
-
 export async function learnAgentAction(tool: string, a: Record<string, unknown>, run: () => Promise<unknown>, call: Call = rpc, real = false): Promise<unknown> {
   if (!Number.isInteger(a.tab) || process.env.BROWSER_HARNESS_REMOTE) return run();
   const { path } = await scope(a.tab);

@@ -101,7 +101,7 @@ let arrivals = 0;
 
 // The reads that wait for their agent's actions on the tab, and are asked
 // again when one arrives while they run.
-const ORDERED_READS: Record<string, true> = { snapshot: true, extract: true, eval: true, data: true, element: true, info: true };
+const ORDERED_READS: Record<string, true> = { snapshot: true, extract: true, eval: true, element: true, info: true };
 
 function forgetEnded(tab: number) {
   if (readers.has(tab)) return;
