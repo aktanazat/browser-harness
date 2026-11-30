@@ -25,11 +25,14 @@
 //                                 with no Dock icon holds the front, "under":
 //                                 the one with a Dock icon whose window is topmost
 //   input activate BUNDLEID       brings that app to the front
-//   input window W H              Safari's window of that size, the screen
+//   input window N PID            Safari's window numbered N on screen, while
+//                                 Safari is still process PID, the screen
 //                                 holding most of it, and the main display's
 //                                 free part: {"window","screen","visible"}
 //   input windows                 every app's windows on screen, front to
-//                                 back, and every screen: {"windows","screens"}
+//                                 back, each with its number, every screen,
+//                                 and Safari's process id:
+//                                 {"windows","screens","safari"}
 // Points are global screen points with the origin at the top-left of the main
 // display, the space of both the Accessibility API and CGEvent. Each command
 // prints JSON lines. click, drag, type, paste, and key end with F20 (see
@@ -639,26 +642,26 @@ func topDown(_ r: NSRect) -> CGRect {
     CGRect(x: r.minX, y: NSScreen.screens[0].frame.maxY - r.maxY, width: r.width, height: r.height)
 }
 
-// Where Safari's window of W by H points is (an agent window's size is its
-// own, daemon/spaces.ts): its frame; the screen holding most of it, from
-// whose top-left Safari's windows.update counts a window's left and top;
-// and the part of the main display the menu bar and Dock leave free.
-// Safari keeps small windows at the same level, a link's status bar among
-// them, so the size picks the window; of two that share it, the one in
-// front. Window bounds and screens need no permission.
+// Where Safari's window numbered N is (daemon/spaces.ts learns an agent
+// window's number as it opens): its frame; the screen holding most of it,
+// from whose top-left Safari's windows.update counts a window's left and
+// top; and the part of the main display the menu bar and Dock leave free.
+// A number names a window only in the Safari process it was learned in, PID:
+// a Safari started again numbers its windows anew. A window a print sheet
+// holds is drawn above every app's, at any level. Window bounds and screens
+// need no permission.
 func window(_ args: [String]) {
-    guard args.count == 2, let w = Double(args[0]), let h = Double(args[1]) else { fail("usage: input window W H", 2) }
+    guard args.count == 2, let n = UInt32(args[0]), let pid = Int32(args[1]) else { fail("usage: input window N PID", 2) }
     guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: BROWSER).first else { fail("\(BROWSER) is not running") }
+    guard safari.processIdentifier == pid else { fail("\(BROWSER) started again since its window \(n) was seen") }
     let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
     let found = list.lazy.compactMap { info -> CGRect? in
         guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == safari.processIdentifier,
-              (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let r = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-              abs(r.width - w) < 1, abs(r.height - h) < 1 else { return nil }
-        return r
+              (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == n,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }.first
-    guard let frame = found else { fail("no Safari window of \(args[0]) by \(args[1]) is on screen") }
+    guard let frame = found else { fail("Safari's window \(n) is not on screen") }
     let share = { (s: CGRect) -> CGFloat in s.intersection(frame).width * s.intersection(frame).height }
     let screen = NSScreen.screens.map { topDown($0.frame) }.max { share($0) < share($1) }!
     printJSON(["window": rectJSON(frame), "screen": rectJSON(screen), "visible": rectJSON(topDown(NSScreen.screens[0].visibleFrame))])
@@ -679,13 +682,14 @@ func windows() {
               let r = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
         var w = rectJSON(r)
         w["safari"] = safari != nil && (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == safari
+        w["number"] = (info[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
         return w
     }
     let screens = NSScreen.screens.map { s -> [String: Any] in
         ["id": (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, "name": s.localizedName, "frame": rectJSON(topDown(s.frame)), "visible": rectJSON(topDown(s.visibleFrame))]
     }
     guard let reference = NSScreen.main else { fail("no display has keyboard focus") }
-    printJSON(["windows": shown, "screens": screens, "reference": rectJSON(topDown(reference.frame))])
+    printJSON(["windows": shown, "screens": screens, "reference": rectJSON(topDown(reference.frame)), "safari": Int(safari ?? 0)])
 }
 
 // ---------- webarea ----------

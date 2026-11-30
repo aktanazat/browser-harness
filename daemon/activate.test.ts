@@ -2,6 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
+import * as place from "./place.ts";
 import * as spaces from "./spaces.ts";
 import { callTool } from "./tools.ts";
 
@@ -46,10 +47,13 @@ function mac(agent: Rect, his: Rect = FREE) {
   spyOn(front, "input").mockImplementation(async (args) => {
     if (args[0] === "activate") m.app = args[1];
     if (args[0] !== "window") return {};
-    const w = [...windows.values()].find((r) => r.width === Number(args[1]) && r.height === Number(args[2]))!;
+    const w = windows.get(Number(args[1]))!;
     return { window: { ...w }, screen: screenOf(w), visible: FREE };
   });
   spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, 7]]));
+  // its window on screen, numbered here as the extension's id for it
+  spyOn(spaces, "agentScreenWindow").mockImplementation((window) => ({ window, pid: 4242 }));
+  spyOn(place, "windowOfSize").mockImplementation(async (_size, known) => known);
   return m;
 }
 

@@ -12,8 +12,9 @@ type Rect = { x: number; y: number; width: number; height: number };
 // A display, its id and name, and the part of it the menu bar and Dock
 // leave free.
 type Screen = { id?: number; name?: string; frame: Rect; visible: Rect };
-// A window on screen, as scripts/input lists them, front to back.
-type Win = Rect & { safari: boolean };
+// A window on screen, as scripts/input lists them, front to back, with
+// its window number.
+type Win = Rect & { safari: boolean; number: number };
 type Here = { at: Rect; front: Win[]; behind: Win[]; screen: Rect; screens: Screen[] };
 
 const FRAME_MS = 5000;
@@ -98,7 +99,7 @@ async function onScreen(tab: number): Promise<Here | "hidden" | undefined> {
   if (frame.state === "minimized") return "hidden";
   if (frame.state !== "normal") return undefined;
   const { width, height, left, top } = frame;
-  const { windows, screens } = (await input(["windows"], FRAME_MS)) as { windows: (Rect & { safari: boolean })[]; screens: Screen[] };
+  const { windows, screens } = (await input(["windows"], FRAME_MS)) as { windows: Win[]; screens: Screen[] };
   const sized = windows.flatMap((w, i) => (w.safari && Math.abs(w.width - width) < 1 && Math.abs(w.height - height) < 1 ? [i] : []));
   const placed = typeof left === "number" && typeof top === "number" && sized.length > 1
     ? sized.filter((i) => {
@@ -245,4 +246,20 @@ export async function agentWindows(sizes: { width: number; height: number }[], k
   });
   const strays = windows.filter((w) => w.safari && holding(w, screens) === agents && !known.some((size) => sized(w, size))).length;
   return { agents: agents.id, at, strays };
+}
+
+// A Safari window as the window server numbers it, in the Safari process
+// pid: a Safari started again numbers its windows anew.
+export type ScreenWindow = { window: number; pid: number };
+
+// The Safari window known names, while Safari is still the process it was
+// learned in; else the one Safari window on screen of size, or undefined
+// when none or two have it. An agent window opens at a size no other
+// window has (background.js ownSize), so it is found so as it opens
+// (spaces.ts), and its number names it after any resize.
+export async function windowOfSize(size: { width: number; height: number }, known?: ScreenWindow): Promise<ScreenWindow | undefined> {
+  const { windows, safari } = (await input(["windows"], FRAME_MS)) as { windows: Win[]; safari: number };
+  if (known && known.pid === safari) return known;
+  const mine = windows.filter((w) => w.safari && Math.abs(w.width - size.width) < 1 && Math.abs(w.height - size.height) < 1);
+  return mine.length === 1 && safari ? { window: mine[0].number, pid: safari } : undefined;
 }

@@ -2,11 +2,10 @@
 // harness has closed that tab (lookForSheet in spaces.ts). The daemon has
 // no Accessibility permission to cancel it; the terminal an agent runs in
 // does, so the agent's caller cancels it, after a close (call.ts) and as
-// its turn ends (omp/index.ts). Only a print sheet on the one Safari
-// window of the agent window's size goes (scripts/spaces cancelPrint): any
-// other sheet stays, and so does a window whose size another shares. A
-// look the helper could not make (no permission, Safari not running) is
-// left for the next caller.
+// its turn ends (omp/index.ts). Only a print sheet on an agent window, by
+// the window number the daemon learned as it opened, goes (scripts/spaces
+// cancelPrint): any other sheet stays. A look the helper could not make
+// (no permission, Safari not running) is left for the next caller.
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { quietly, rpc } from "./rpc.ts";
@@ -14,7 +13,7 @@ import { quietly, rpc } from "./rpc.ts";
 export type Answer = Record<string, unknown> & { ok: boolean; error?: string };
 export type Helper = (op: string, args?: Record<string, unknown>) => Promise<Answer>;
 type Daemon = (op: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Look = { id: string; width: number; height: number; look: number };
+type Look = { id: string; window: number; pid: number; look: number };
 
 const HELPER = join(import.meta.dir, "..", "scripts", "spaces");
 
@@ -55,7 +54,7 @@ export async function cancelSheets(daemon: Daemon, start: () => { helper: Helper
   const { helper, stop } = start();
   try {
     for (const w of windows) {
-      const a = await helper("cancelPrint", { width: w.width, height: w.height });
+      const a = await helper("cancelPrint", { window: w.window, pid: w.pid });
       if (a.ok) await daemon("looked", { id: w.id, look: w.look, cancelled: a.cancelled === true });
     }
   } finally {
@@ -80,7 +79,7 @@ export function cancelLeftSheets(): Promise<void> {
 // (call.ts); one on a window of his stays his to answer.
 export async function cancelCertificatePrompts(): Promise<string[]> {
   if (process.env.BROWSER_HARNESS_REMOTE) return [];
-  const { windows } = (await quietly(() => rpc("space", { op: "windows" }))) as { windows: { width: number; height: number }[] };
+  const { windows } = (await quietly(() => rpc("space", { op: "windows" }))) as { windows: { window: number; pid: number }[] };
   if (windows.length === 0) return [];
   const { helper, stop } = startHelper();
   try {

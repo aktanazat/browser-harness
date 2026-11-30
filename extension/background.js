@@ -273,9 +273,9 @@ function bounded(step, phase, until) {
     if (ms >= SLOW_MS) send({ op: "note", kind: "slow-phase", phase, ms });
   });
 }
-// dims, a point taller at a time while another window has its size: a
-// caller cancelling a print sheet finds an agent's window by its size
-// (spaces.swift cancelPrint). On 11-11 a window left from the morning had
+// dims, a point taller at a time while another window has its size: the
+// daemon learns a new agent window's number by its size (place.ts
+// windowNumberOf). On 11-11 a window left from the morning had
 // the size a new one was given. A window list Safari does not give within
 // LIST_MS leaves the size as asked.
 async function untakenSize(dims, own) {
@@ -2044,9 +2044,9 @@ async function handle(msg) {
     // whole: the tab is in its agent's window (daemon/spaces.ts), which
     // takes the size with the agent's other tabs and its name: on 10-07
     // each size an agent asked for split its tab into a window of its own,
-    // which named no agent. That window keeps a size no other window has,
-    // by which a caller cancelling its sheets finds it. A tab in a window
-    // of the user's goes to one of its own, and his keeps its size.
+    // which named no agent. That window keeps a size no other window has.
+    // A tab in a window of the user's goes to one of its own, and his keeps
+    // its size.
     case "window": {
       const [tabId, size, whole, bounds] = args;
       const t = await api.tabs.get(tabId);
@@ -2075,9 +2075,8 @@ async function handle(msg) {
       return { ok: true, windowId: sized.id, size: { width: sized.width, height: sized.height }, viewport };
     }
     // A window of an agent's own (daemon/spaces.ts), made behind the user's
-    // without focus, of a size no other window has (ownSize): a caller
-    // cancelling its sheets, which sees windows only through Accessibility,
-    // finds it by size.
+    // without focus, of a size no other window has (ownSize), by which the
+    // daemon learns its window number.
     case "windows.open": {
       const [url, size, bounds] = args;
       const dims = size ? await untakenSize({ width: Math.round(size.width), height: Math.round(size.height) }) : {};
