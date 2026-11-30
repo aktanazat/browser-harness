@@ -1332,10 +1332,13 @@ is done with it. `close` on a tab already closed does not fail: it answers
   is done with it. Until your turn ends you can go on in it in your window;
   then, or when you exit, it moves to the end of the browser window he had
   in front last, without taking focus (to a new window when he has no
-  normal one as private as the tab), under the same tab id. Its popups are his as well, and still come in your
-  next result (`browser guide reference lifecycle`). Tabs on another Mac (`--host`) close only once
-  nobody has used them for 20 minutes. `keep` on a tab the browser no longer
-  has fails as `activate` does, with nothing kept.
+  normal one as private as the tab), under the same tab id. If the move
+  briefly fails, the harness tries again. If the browser cannot identify
+  the original tab, it leaves it open without moving it.
+  Its popups are his as well, and still come in your next result
+  (`browser guide reference lifecycle`). Tabs on another Mac (`--host`)
+  close only once nobody has used them for 20 minutes. `keep` on a tab
+  the browser no longer has fails as `activate` does, with nothing kept.
 
 ## activate
 

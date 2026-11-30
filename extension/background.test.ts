@@ -146,7 +146,7 @@ type Tab = { id: number; doc: Doc; window?: number; frames?: Map<number, Doc>; i
 // local: the extension's local storage, which a new background page reads;
 // unread: a key of it whose first reads (times, 1 unless said) Safari
 // leaves unanswered, or refuses.
-async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }) {
+async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }, kept = new Map<string, unknown>()) {
   const clock = new Clock();
   const trips: string[] = [];
   const tabs = new Map<number, Tab>();
@@ -206,7 +206,6 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     },
     remove: async (keys: string | string[]) => { for (const k of [keys].flat()) kept.delete(k); },
   });
-  const kept = new Map<string, unknown>();
   const session = area(kept);
   const storage = area(local, true);
   // Safari's cookie store as its extension API reaches it (WebKit's
@@ -1657,6 +1656,29 @@ test("a tab Safari puts in another window than the agent's is closed, and the op
   await b.clock.advance(15_000);
   expect((await open).error).toMatch(/^Safari put the new tab in window 1, not in agent window/);
   expect(await windowsOf(b)).toEqual([1, window]);
+});
+
+test("a kept-tab move needs browser proof and verifies the destination", async () => {
+  const local = new Map<string, unknown>();
+  const session = new Map<string, unknown>();
+  const b = await start(local, undefined, session);
+  b.open("https://example.test/home");
+  const window = await b.agentWindow();
+  const kept = b.open("https://example.test/kept", true, window);
+  const other = b.open("https://example.test/other", true, window);
+  await b.request("dialogs", [kept.id, { accept: false, text: null }]);
+  const proof = (await b.request("tabs.keepProof", [kept.id])).value;
+  expect(proof).toBeString();
+  expect((await b.request("tabs.toHis", [other.id, proof])).value).toEqual({ unverified: true });
+  expect(other.window).toBe(window);
+  b.navigate(kept, new Doc("https://example.test/kept/next"));
+  const resumed = await start(local, undefined, session);
+  resumed.open("https://example.test/home");
+  const resumedWindow = await resumed.agentWindow();
+  const sameTab = resumed.open(kept.doc.url, true, resumedWindow);
+  expect(sameTab.id).toBe(kept.id);
+  expect((await resumed.request("tabs.toHis", [sameTab.id, proof])).value).toEqual({ windowId: 1 });
+  expect(sameTab.window).toBe(1);
 });
 
 // 11-18: nothing recorded where the six Slack tabs were put, so the next

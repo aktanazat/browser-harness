@@ -40,7 +40,8 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
     return { value: row };
   }
   if (op === "probe") return { value: [] };
-  if (op === "tabs.toHis") handedOver.add(Number(args[0]));
+  if (op === "tabs.keepProof") return { value: "6".repeat(32) };
+  if (op === "tabs.toHis") { handedOver.add(Number(args[0])); return { value: { windowId: 1 } }; }
   const id = tabs.has(Number(args[0])) ? Number(args[0]) : tabNow.get(Number(args[0]));
   const row = id === undefined ? undefined : tabs.get(id);
   if (!row) return { error: `Tab '${String(args[0])}' was not found` };

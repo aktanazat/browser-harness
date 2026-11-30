@@ -2249,8 +2249,11 @@ async function handle(msg) {
       const id = await resolveWindow(args[0]);
       return (await api.windows.get(id).then(() => true, () => false)) ? id : null;
     }
+    case "tabs.keepProof":
+      return markKeptTab(args[0]);
     case "tabs.toHis":
-      return toHis(args[0]);
+      if (typeof args[1] !== "string" || !args[1]) return { unverified: true };
+      return toHis(args[0], args[1]);
     case "ping":
       return "pong";
     default:
@@ -2292,6 +2295,7 @@ api.tabs.onRemoved.addListener((id) => {
   awake.delete(id);
   if (drivenTabs.delete(id)) store.set({ driven: [...drivenTabs] }).catch(() => {});
   harnessTabs.delete(id);
+  api.storage.session?.remove(keptTabKey(id)).catch(() => {});
   store.remove(`dialogs:${id}`).catch(() => {});
   api.storage.local.get("tabAliases").then(({ tabAliases }) => {
     if (!tabAliases) return;
@@ -2522,7 +2526,8 @@ async function adopt() {
     delete tabs[t.id];
     delete windows[t.windowId];
   }
-  await Promise.all([api.storage.local.set({ tabAliases: tabs, windowAliases: windows }).catch(() => {}), lists]);
+  const transfers = Promise.all(Object.entries(tabs).map(([was, now]) => moveKeptProof(Number(was), now)));
+  await Promise.all([api.storage.local.set({ tabAliases: tabs, windowAliases: windows }).catch(() => {}), lists, transfers]);
   if (Object.keys(tabs).length || Object.keys(windows).length) log("ids after the reload", JSON.stringify({ tabs, windows }));
   const ids = { tabs, windows };
   sendIds(ids);
@@ -2532,6 +2537,7 @@ async function adopt() {
 // A page's old tab id that adopt read after it stopped waiting.
 async function lateMark(was, now, open) {
   if (typeof was !== "number" || was === now || open.some((t) => t.id === was)) return;
+  await moveKeptProof(was, now);
   adopted?.then((a) => alias(a.tabs, was, now), () => {});
   send({ op: "tab", kind: "renumbered", tabs: { [was]: now } });
   const { tabAliases = {} } = await api.storage.local.get("tabAliases").catch(() => ({}));
@@ -2710,6 +2716,34 @@ async function frontWindow(agents, until = Date.now() + LIST_MS) {
   return [...focusOrder, last, ...ids].find((id) => ids.has(id) && (agents || !agentWindows.includes(id)));
 }
 
+const keptTabKey = (tab) => `kept:${tab}`;
+
+async function keptProof(tab) {
+  const key = keptTabKey(tab);
+  return (await api.storage.session?.get(key))?.[key];
+}
+
+async function markKeptTab(tab) {
+  if (!api.storage.session || !await ownsTab(tab)) return null;
+  const previous = await keptProof(tab);
+  if (typeof previous === "string") return previous;
+  const proof = crypto.randomUUID().replaceAll("-", "");
+  await api.storage.session.set({ [keptTabKey(tab)]: proof });
+  return proof;
+}
+
+async function moveKeptProof(from, to) {
+  if (from === to || !api.storage.session) return;
+  try {
+    const proof = await keptProof(from);
+    if (typeof proof !== "string") return;
+    await api.storage.session.set({ [keptTabKey(to)]: proof });
+    await api.storage.session.remove(keptTabKey(from));
+  } catch (e) {
+    log("could not carry kept tab proof", String(e));
+  }
+}
+
 // A tab of the user's leaves an agent window, which sits on the Agents
 // display he does not look at (daemon/place.ts), for the end of the window
 // he had in front last, taking no focus: a tab kept for him, or one Safari
@@ -2717,15 +2751,19 @@ async function frontWindow(agents, until = Date.now() + LIST_MS) {
 // the tab takes it: Safari refuses to move a tab into a popup or across
 // private browsing. With no such window, it goes to a new one. Answers
 // where it went.
-async function toHis(tabId) {
+async function toHis(tabId, proof) {
   const until = Date.now() + LIST_MS;
   if (adopted) await bounded(adopted.catch(() => {}), "adopt", until);
-  const [tab, open] = await Promise.all([api.tabs.get(tabId), bounded(api.windows.getAll({ windowTypes: ["normal"] }), "windows.getAll", until), bounded(listsChanged, "window lists", until)]);
+  const [open] = await Promise.all([bounded(api.windows.getAll({ windowTypes: ["normal"] }), "windows.getAll", until), bounded(listsChanged, "window lists", until)]);
+  if (proof !== undefined && await keptProof(tabId) !== proof) return { unverified: true };
+  const tab = await api.tabs.get(tabId);
+  if (proof !== undefined && !windowLists.agentWindows.includes(tab.windowId)) return { windowId: tab.windowId };
   const fits = new Set(open.filter((w) => !windowLists.agentWindows.includes(w.id) && w.state !== "minimized" && !!w.incognito === !!tab.incognito).map((w) => w.id));
   const his = [...windowLists.focusOrder, ...fits].find((id) => fits.has(id));
-  if (his === undefined) return { windowId: (await api.windows.create({ tabId, focused: false })).id };
-  await api.tabs.move(tabId, { windowId: his, index: -1 });
-  return { windowId: his };
+  const windowId = his === undefined ? (await api.windows.create({ tabId, focused: false })).id : his;
+  if (his !== undefined) await api.tabs.move(tabId, { windowId, index: -1 });
+  if (proof !== undefined && (await api.tabs.get(tabId)).windowId !== windowId) throw new Error("the browser did not confirm the kept tab's move");
+  return { windowId };
 }
 
 // ---------- tabs agents work in ----------
@@ -2803,7 +2841,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 if (api.tabs.onReplaced) {
   api.tabs.onReplaced.addListener(async (added, removed) => {
     pageLoads.delete(removed);
-    send({ op: "tab", kind: "replaced", from: removed, to: added });
+    const kept = moveKeptProof(removed, added);
     for (const map of [awake, frameWaits, snapshotRefs]) {
       if (!map.has(removed)) continue;
       map.set(added, map.get(removed));
@@ -2819,6 +2857,8 @@ if (api.tabs.onReplaced) {
       for (const w of waiters) readyWaiters.get(added).add(w);
       api.tabs.get(added).then((t) => { if (ready.get(added) === true || t.status === "complete") markReady(added); }, () => {});
     }
+    await kept;
+    send({ op: "tab", kind: "replaced", from: removed, to: added });
     const policy = await policyOf(removed);
     if (policy) {
       await store.set({ [`dialogs:${added}`]: policy });

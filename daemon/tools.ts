@@ -143,10 +143,10 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
     const owner = currentOwner();
     const task = currentTask();
     const named = owner === undefined ? undefined : lastNamed.get(taskKey(owner, task));
-    if (named !== undefined && !harnessTabs.get(followTab(named))?.handoff) id = named;
+    if (named !== undefined && availableTab(harnessTabs.get(followTab(named)))) id = named;
     else {
       let latest: [number, HarnessTab] | undefined;
-      for (const held of harnessTabs) if (owner !== undefined && !held[1].closing && !held[1].handoff && matchesTask(held[1], owner, task) && (latest === undefined || held[1].used > latest[1].used)) latest = held;
+      for (const held of harnessTabs) if (owner !== undefined && availableTab(held[1]) && matchesTask(held[1], owner, task) && (latest === undefined || held[1].used > latest[1].used)) latest = held;
       if (latest === undefined) throw new HarnessError("invalid_argument", 'tab "latest" names your tab opened or named last, and you have none open: open one first');
       id = latest[0];
     }
@@ -298,21 +298,34 @@ async function alsoOn(tab: number, url: string): Promise<string | undefined> {
 // which may take a tab named in again.
 const loading = new Set<number>();
 
+function availableTab(tab: HarnessTab | undefined): boolean {
+  return !tab?.handoff && !tab?.closing && !tab?.done;
+}
+
 async function reuseTab(address: string, space: Space, among?: Set<number>): Promise<{ tab: TabInfo; was: string } | undefined> {
   const owner = currentOwner();
   const host = pageHost(address);
-  const free = (id: number) => {
+  const caller = calling.getStore()?.pending;
+  const free = (id: number, reserved = false) => {
     const t = harnessTabs.get(id);
-    return t !== undefined && matchesTask(t, owner, currentTask()) && !t.site && !t.acted && !t.closing && !loading.has(id) && (among === undefined || among.has(id));
+    if (!t || !matchesTask(t, owner, currentTask()) || !availableTab(t) || t.site || t.acted) return false;
+    if (t.calls?.size && (t.calls.size > 1 || caller === undefined || !t.calls.has(caller))) return false;
+    return (reserved || !loading.has(id)) && (among === undefined || among.has(id));
   };
-  if (owner === undefined || host === undefined || ![...harnessTabs.keys()].some(free)) return undefined;
+  if (owner === undefined || host === undefined || ![...harnessTabs.keys()].some((id) => free(id))) return undefined;
   const fits = (await listTabs().catch((): TabInfo[] => [])).filter((t): t is TabInfo & { url: string } => free(t.id) && t.windowId === space.window && !t.front && pageHost(t.url) === host);
   const used = (t: TabInfo) => harnessTabs.get(t.id)?.used ?? 0;
   const pick = fits.sort((x, y) => used(x) - used(y))[0];
   if (pick === undefined) return undefined;
   loading.add(pick.id);
   try {
-    const t = await inLane("goto", { tab: pick.id }, resolveTab, () => navigate(pick.id, address));
+    const selected = harnessTabs.get(pick.id);
+    const t = await inLane("goto", { tab: pick.id }, resolveTab, () =>
+      harnessTabs.get(pick.id) === selected && free(pick.id, true) ? navigate(pick.id, address) : Promise.resolve(undefined));
+    if (!t) {
+      loading.delete(pick.id);
+      return undefined;
+    }
     // a load the tab was still finishing can land over this one
     const page = (u: string) => u.split("#")[0];
     if (page(t.url) === page(pick.url) && page(address) !== page(pick.url)) {
@@ -506,7 +519,7 @@ function recordClosed(tab: number, why: string, url?: string, agent?: number, fo
   // what was typed there as a secret goes with it (redact.ts)
   tabSecrets.delete(tab);
   keepers.delete(tab);
-  handOver.delete(tab);
+  if (handOver.delete(tab)) timeTabs();
   closedTabs.delete(tab);
   closedTabs.set(tab, { why, at: Date.now(), ...(url === undefined ? {} : { url }), ...(safe.title === undefined ? {} : { title: safe.title }), ...(agent === undefined ? {} : { agent }), ...(found ? { found } : {}) });
   // a Map keeps its keys in the order they went in, the oldest first
@@ -600,7 +613,7 @@ export function loadTabs(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   // A file written before 10-07 holds each tab's owner alone.
   type SavedTab = Omit<HarnessTab, "owner" | "calls" | "closing" | "failed" | "retry"> & { owner?: number | null };
-  type Saved = { version: 2; tabs: Record<string, SavedTab>; closed?: Record<string, Closed>; keepers?: Record<string, number> };
+  type Saved = { version: 2; tabs: Record<string, SavedTab>; closed?: Record<string, Closed>; keepers?: Record<string, number>; handOver?: Record<string, KeptMove> };
   let saved: Saved | Record<string, { owner: number | null; used: number } | number | null> = {};
   try {
     saved = JSON.parse(readFileSync(path, "utf8")) as typeof saved;
@@ -619,6 +632,10 @@ export function loadTabs(path: string): void {
     closedOnDisk.add(Number(tab));
   }
   for (const [tab, keeper] of Object.entries(state?.keepers ?? {})) keptBy(Number(tab), keeper);
+  for (const [tab, move] of Object.entries(state?.handOver ?? {})) {
+    if (typeof move?.proof === "string" && /^[a-f0-9]{32}$/.test(move.proof) && Number.isSafeInteger(Number(tab))) handOver.set(Number(tab), move);
+  }
+  timeTabs();
   save();
 }
 
@@ -661,6 +678,15 @@ const capClosing = new Map<number, Promise<void>>();
 function remember(tab: number, owner: number | undefined, used = Date.now(), task?: string) {
   harnessTabs.set(tab, { owner, task, used, seen: bridge.extensionInfo?.connectedAt });
   if (owner !== undefined && !watches.has(owner)) watches.set(owner, watchOwner(owner, () => exited(owner)));
+  timeTabs();
+}
+
+function timeTabs() {
+  if (!harnessTabs.size && !handOver.size) {
+    clearInterval(sweeper);
+    sweeper = undefined;
+    return;
+  }
   sweeper ??= setInterval(() => void sweep().catch(() => {}), 60_000);
   sweeper.unref();
 }
@@ -793,10 +819,10 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
       if (!t.done && !t.retry?.stuck) delete t.retry;
       t.done = true;
     }
+    markKeptMoves(owner, task);
     save();
     if (sweepingTabs) await sweepingTabs;
     await sweep();
-    await handOverKept(owner, task);
     unshow(owner, task);
     await turnEnded(owner, task ?? undefined);
     const retained = turnTabs(owner, task);
@@ -830,15 +856,20 @@ export function endUntrackedTurns(tracked: (owner: number) => boolean | undefine
 // exit, as one opened with keep does. The extension still answers its
 // dialogs, so the agent can go on in it once he has answered, and the
 // agent hears of the popups it opens (keepers).
-export function keepTab(tab: number): { ok: true } {
+async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: string }> {
   const id = followTab(tab);
-  forget(id);
-  unname(id);
+  const proof = move && !handOver.has(id)
+    ? await bridge.request("tabs.keepProof", [id], undefined, { start: false }).catch(() => null)
+    : null;
+  const target = followTab(id);
+  forget(target);
+  unname(target);
   const keeper = currentOwner();
-  if (keeper !== undefined) keptBy(id, keeper);
-  handOver.set(id, { owner: keeper, task: currentTask() });
+  if (keeper !== undefined) keptBy(target, keeper);
+  if (typeof proof === "string" && /^[a-f0-9]{32}$/.test(proof)) handOver.set(target, { owner: keeper, task: currentTask(), proof, ...(keeper === undefined ? { due: true } : {}) });
+  timeTabs();
   save();
-  return { ok: true };
+  return move && !handOver.has(target) ? { ok: true, note: "The tab stays open, but the browser could not verify it for a move to the user's window." } : { ok: true };
 }
 
 // A kept page is for the user to see, and an agent window sits on the
@@ -846,18 +877,35 @@ export function keepTab(tab: number): { ok: true } {
 // turn, or its exit, a kept tab still in an agent window goes to his own
 // (background.js tabs.toHis). Until then the agent may go on in it behind
 // his windows, as in any tab of its own.
-const handOver = new Map<number, { owner?: number; task?: string }>();
+type KeptMove = { owner?: number; task?: string; proof: string; due?: true };
+const handOver = new Map<number, KeptMove>();
 
-async function handOverKept(owner: number, task: string | null | undefined): Promise<void> {
-  if (!bridge.connected) return;
-  const due = [...handOver].filter(([, k]) => inTurn(k, owner, task)).map(([tab]) => tab);
-  if (due.length === 0) return;
-  for (const tab of due) handOver.delete(tab);
-  const tabs = await listTabs({ start: false }).catch((): TabInfo[] => []);
-  for (const tab of due) {
-    const windowId = tabs.find((t) => t.id === tab)?.windowId;
-    if (windowId === undefined || !windowOwners().has(windowId)) continue;
-    await bridge.request("tabs.toHis", [tab], undefined, { start: false }).catch((e: unknown) => note("kept tab not moved to the user's window", { tab, error: e instanceof Error ? e.message : String(e) }));
+function markKeptMoves(owner: number, task: string | null | undefined): void {
+  for (const move of handOver.values()) if (inTurn(move, owner, task)) move.due = true;
+}
+
+async function moveKeptTabs(shown: Map<number, TabInfo>, partial: boolean): Promise<void> {
+  let changed = false;
+  for (const [tab, move] of [...handOver]) {
+    if (!move.due && move.owner !== undefined && alive(move.owner)) continue;
+    const page = shown.get(tab);
+    if (!page && partial) continue;
+    const reply = page && await bridge.request("tabs.toHis", [tab, move.proof], undefined, { start: false }).catch((e: unknown) => {
+      note("kept tab not moved to the user's window", { tab, error: e instanceof Error ? e.message : String(e) });
+      return undefined;
+    });
+    const reported = reply && typeof reply === "object" ? reply : undefined;
+    const unverified = reported && "unverified" in reported && reported.unverified === true;
+    const moved = reported && "windowId" in reported && typeof reported.windowId === "number";
+    if ((!page || moved || unverified) && handOver.get(tab) === move) {
+      if (unverified) note("kept tab left open without moving", { tab, reason: "the browser no longer has proof of the original tab" });
+      handOver.delete(tab);
+      changed = true;
+    }
+  }
+  if (changed) {
+    timeTabs();
+    save();
   }
 }
 
@@ -872,7 +920,8 @@ function keptBy(tab: number, keeper: number) {
   if (keeperWatches.has(keeper)) return;
   keeperWatches.set(keeper, watchOwner(keeper, () => {
     keeperWatches.delete(keeper);
-    void handOverKept(keeper, undefined).catch(() => {});
+    markKeptMoves(keeper, undefined);
+    void sweep().catch(() => {});
     for (const [kept, k] of keepers) if (k === keeper) keepers.delete(kept);
     save();
   }));
@@ -913,11 +962,13 @@ async function sweepOnce() {
   // sweep lists the tabs, which notes what they show and finds those a
   // Safari that started again restored (sighted).
   if (!bridge.connected) return;
+  if (!harnessTabs.size && ![...handOver.values()].some((move) => move.due || move.owner === undefined || !alive(move.owner))) return;
   const known = [...harnessTabs];
   const listed = await listTabs({ start: false }).catch(() => undefined);
   if (listed === undefined) return;
   const now = Date.now();
-  const shown = new Map(listed.map((t) => [t.id, t]));
+  const shown = new Map<number, TabInfo>(listed.map((t) => [t.id, t]));
+  if (handOver.size) await moveKeptTabs(shown, listed.some((t) => typeof t.partial === "string"));
   const due = known.filter(([tab, t]) => {
     if (t.owner !== undefined && activeCalls.get(taskKey(t.owner, t.task ?? null))?.pending.size) return false;
     const exited = t.orphan && t.owner !== undefined && !alive(t.owner);
@@ -1028,10 +1079,7 @@ function forget(tab: number) {
     watches.delete(t.owner);
     if (!activeCalls.get(t.owner)?.pending.size) activeCalls.delete(t.owner);
   }
-  if (harnessTabs.size === 0) {
-    clearInterval(sweeper);
-    sweeper = undefined;
-  }
+  timeTabs();
   save();
 }
 
@@ -1055,7 +1103,7 @@ function writeTabs(file: string) {
   const durable = [...closedTabs].filter(([, t]) => Date.now() - t.at < RECOVERY_MS);
   const closed = Object.fromEntries(durable.map(([tab, t]) => [tab, { ...t, url: resumeAddress(t.url) }]));
   const pending = `${file}.tmp`;
-  writeFileSync(pending, JSON.stringify({ version: 2, tabs, closed, keepers: Object.fromEntries(keepers) }), { mode: 0o600 });
+  writeFileSync(pending, JSON.stringify({ version: 2, tabs, closed, keepers: Object.fromEntries(keepers), handOver: Object.fromEntries(handOver) }), { mode: 0o600 });
   renameSync(pending, file);
   closedOnDisk.clear();
   for (const [tab] of durable) closedOnDisk.add(tab);
@@ -1096,7 +1144,7 @@ bridge.onTab = (e) => {
 // A Safari that started again restored its tabs under new ids (sighted).
 // Durable ownership records, not an owner's exit, identify those resources.
 bridge.onConnect = () => {
-  if (harnessTabs.size > 0) void sweep().catch(() => {});
+  if (harnessTabs.size || handOver.size) void sweep().catch(() => {});
   void sweepSpaces().catch(() => {});
 };
 
@@ -3804,14 +3852,15 @@ export const TOOLS: Record<string, Tool> = {
       const t = await openIn(group, space, address, !!a.background, !!a.background || !a.keep);
       loading.add(t.id);
       try {
-        if (a.keep) keepTab(t.id);
-        else own(t.id, currentOwner());
+        const kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
+        if (!kept) own(t.id, currentOwner());
         const held = harnessTabs.get(t.id);
         if (held) held.url = t.url;
         if (a.site === true && held) held.site = true;
         save();
         if (t.file) return await fileOpened(t, !a.keep);
-        const result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
+        let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
+        if (kept?.note) result = beside(result, "note", kept.note);
         const had = a.site === true || fromModel() ? undefined : await alsoOn(t.id, address);
         return had === undefined ? result : beside(result, "hint", had);
       } finally {
@@ -3862,6 +3911,10 @@ export const TOOLS: Record<string, Tool> = {
       const tabs = await listTabs();
       const tab = followTab(asked);
       if (!tabs.some((t) => t.id === tab || typeof t.partial === "string")) throw new HarnessError("stale_view", `that tab is gone: ${goneCause(tab, asked)}; nothing was kept: open it again, then keep it`, { effect: "none", retryable: false, next: "find the tab with tabs, or open it again, then keep it" });
+      const owner = currentOwner();
+      if (owner !== undefined && keepers.get(tab) === owner) return keepTab(tab);
+      const held = harnessTabs.get(tab);
+      if (!held || !matchesTask(held, owner, currentTask())) throw new HarnessError("blocked", "only the task that opened this tab can mark it to keep", { effect: "none" });
       return keepTab(tab);
     },
   },
