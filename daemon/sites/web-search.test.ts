@@ -138,3 +138,20 @@ test("a search takes whichever engine starts it first", () => later(async () => 
   wait["www.bing.com"] = 30_000;
   expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
 }));
+
+// The library answers from the pages agents already read, with no browser.
+test("a library search answers from pages already read, with how long ago each was read, and loads no results page", () => later(async () => {
+  const asked: unknown[] = [];
+  const { loaded, kit } = safari((args) => {
+    asked.push(args);
+    return { pages: [{ url: "https://sqlite.org/wal.html", title: "Write-Ahead Logging", readAt: Date.now() - 3 * 86_400_000, excerpt: "checkpoint starvation …" }] };
+  });
+  expect(await webSearch(kit).search("wal checkpoint", { type: "library", limit: 20 })).toEqual({
+    engine: "library",
+    results: [{ title: "Write-Ahead Logging", url: "https://sqlite.org/wal.html", snippet: "checkpoint starvation …", age: "3 days ago" }],
+    notes: [],
+    read: [],
+  });
+  expect(asked).toEqual([{ do: "find", query: "wal checkpoint", limit: 20 }]);
+  expect(loaded).toEqual([]);
+}));

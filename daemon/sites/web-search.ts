@@ -40,9 +40,9 @@ const MAX_WAIT_MS = 45_000;
 const REPEAT_MS = 10 * 60_000;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
-export type WebSearch = { engine: "google" | "bing" | "stored"; results: SearchResult[]; notes: string[]; read: PageHit[] };
-export type SearchType = "web" | Vertical;
-export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos"];
+export type WebSearch = { engine: "google" | "bing" | "stored" | "library"; results: SearchResult[]; notes: string[]; read: PageHit[] };
+export type SearchType = "web" | Vertical | "library";
+export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos", "library"];
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
@@ -70,10 +70,18 @@ async function searched(kit: SiteKit, query: string, maxAge: number): Promise<St
   return r && typeof r === "object" && "results" in r && Array.isArray(r.results) && "at" in r && typeof r.at === "number" && "engine" in r && typeof r.engine === "string" ? { engine: r.engine, results: r.results, at: r.at } : undefined;
 }
 
-// Pages agents already read that have every word of query.
-async function readBefore(kit: SiteKit, query: string): Promise<PageHit[]> {
-  const r = await kit.invoke("pages", { do: "find", query, limit: 3 }).catch(() => undefined);
+// Pages agents already read that have every word of query, best first.
+async function readBefore(kit: SiteKit, query: string, limit = 3): Promise<PageHit[]> {
+  const r = await kit.invoke("pages", { do: "find", query, limit }).catch(() => undefined);
   return r && typeof r === "object" && "pages" in r && Array.isArray(r.pages) ? r.pages : [];
+}
+
+// How long ago, as engines print it ("3 days ago").
+function ago(at: number): string {
+  const s = Math.max(0, (Date.now() - at) / 1000);
+  const steps: [number, string][] = [[31_536_000, "year"], [2_592_000, "month"], [604_800, "week"], [86_400, "day"], [3600, "hour"], [60, "minute"]];
+  for (const [size, unit] of steps) if (s >= size) return `${Math.floor(s / size)} ${unit}${Math.floor(s / size) === 1 ? "" : "s"} ago`;
+  return "just now";
 }
 
 export function webSearch(kit: SiteKit) {
@@ -123,14 +131,19 @@ export function webSearch(kit: SiteKit) {
   }
 
   return {
-    // type: news, images or videos read Bing's page for that kind, never
-    // the store (it keeps web results) and never Google (its pages for
-    // these are not read yet).
+    // type: library answers from the pages agents already read, no browser;
+    // news, images or videos read Bing's page for that kind, never the store
+    // (it keeps web results) and never Google (its pages for these are not
+    // read yet).
     async search(query: string, opts: { limit?: number; type?: SearchType } = {}): Promise<WebSearch> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");
       const limit = opts.limit ?? 10;
       const type = opts.type ?? "web";
+      if (type === "library") {
+        const pages = await readBefore(kit, q, limit);
+        return { engine: "library", results: pages.map((p) => ({ title: p.title || p.url, url: p.url, snippet: p.excerpt, age: ago(p.readAt) })), notes: [], read: [] };
+      }
       if (type !== "web") {
         const busy: SearchBusy[] = [];
         const deadline = Date.now() + MAX_WAIT_MS;

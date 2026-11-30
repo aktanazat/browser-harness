@@ -63,7 +63,7 @@ test("the local key is made once, private, and every route refuses a request wit
 test("a search of a kind the harness does not have is refused before any page loads", async () => {
   const res = await call("/v1/search?q=coffee&type=maps", { headers: { authorization: `Bearer ${key}` } });
   expect(res.status).toBe(400);
-  expect((await res.json()).error).toContain("type must be web, news, images or videos");
+  expect((await res.json()).error).toContain("type must be web, news, images, videos or library");
 });
 
 test("a read follows a page's redirect and answers the address it landed on", async () => {

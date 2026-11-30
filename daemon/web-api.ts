@@ -93,18 +93,18 @@ function searcher(): Promise<Searcher> {
   return searcherPromise;
 }
 
-const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos" };
+const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos", library: "library" };
 
 // The search type a request names, web when none.
 export function searchType(value: unknown): SearchType {
   if (value === undefined || value === null || value === "") return "web";
   const type = typeof value === "string" ? TYPES[value] : undefined;
-  if (!type) throw new HarnessError("invalid_argument", `type must be web, news, images or videos, not ${JSON.stringify(value)}`);
+  if (!type) throw new HarnessError("invalid_argument", `type must be web, news, images, videos or library, not ${JSON.stringify(value)}`);
   return type;
 }
 
 // A web search answers up to 10 results, as one results page holds; a news,
-// image or video page holds about 30.
+// image or video page holds about 30, and the library answers as many.
 export async function search(query: string, limit = 10, type: SearchType = "web"): Promise<Searched> {
   const t = Date.now();
   const q = query.trim();
@@ -293,6 +293,10 @@ export async function read(url: string, max = READ_MAX): Promise<Read> {
       const page = await htmlText(plain);
       if (page.text.length >= THIN && !SCRIPT_WALL.test(page.text.slice(0, 2000))) {
         const shown = shieldExtract({ title: page.title, ...cut(page.text, max) });
+        // A plain read sends no cookies, so its text is public: the library
+        // (page-store.ts) keeps it for later searches. A browser read may
+        // hold the owner's signed-in pages and is never kept.
+        void callTool("pages", { do: "put", url: got.url.href, title: page.title, text: page.text, source: "web_fetch" }, false, false).catch(() => {});
         return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
       }
     } else if (plain !== undefined && /^text\/(plain|markdown)|application\/json/.test(type)) {
