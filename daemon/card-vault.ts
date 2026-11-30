@@ -14,7 +14,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { memSecretStore } from "./mem-secret.ts";
+import { memSecretStore, secretValues } from "./mem-secret.ts";
 
 // What names a saved card: all an agent sees of one.
 export type Listed = { id: string; label: string; brand: string; last4: string; exp: string; name: string };
@@ -101,13 +101,7 @@ export function memSecretCards(dir = CARDS_DIR): CardVault {
   const store = memSecretStore(dir, "card vault");
 
   async function values(vars: string[]): Promise<(name: string) => string> {
-    const out = await store.call(["run", ...vars, "--", "/usr/bin/env"]);
-    const wanted = new Set(vars);
-    const env = new Map<string, string>();
-    for (const line of out.split("\n")) {
-      const name = line.slice(0, line.indexOf("="));
-      if (wanted.has(name)) env.set(name, line.slice(name.length + 1));
-    }
+    const env = await secretValues(store, vars);
     return (name) => env.get(name) ?? "";
   }
 
