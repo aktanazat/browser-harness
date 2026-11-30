@@ -34,10 +34,13 @@ const SENT_AND_REFILLED = `(async () => {
   await run("click", "Submit application");
   const emptied = values();
   const draft = { ...second, at: Date.now(), fields: [...first.fields, ...second.fields] };
-  const look = window.__safariHarnessProbe.draft(draft.fields.map((f) => f.key));
+  const look = window.__safariHarnessProbe.draft({ form: draft.form, keys: draft.fields.map((f) => f.key) });
   const elsewhere = (await window.__safariHarnessRun({ id: "elsewhere", op: "refill", args: [[draft], "/jobs/another"] })).error;
   const back = await run("refill", [draft], second.page);
-  return { emptied, look, elsewhere, back, said: Object.keys(back), values: values() };
+  const firstVisible = values();
+  await run("click", "Next");
+  const next = await run("refill", [draft], second.page);
+  return { emptied, look, elsewhere, back, firstVisible, next, values: values() };
 })()`;
 
 // A form that empties itself once it went through and says so in a status
@@ -49,7 +52,7 @@ const SENT_AND_SAID = `(async () => {
   status.setAttribute("role", "status");
   status.textContent = "Thank you for your message. It has been sent.";
   document.body.append(status);
-  return window.__safariHarnessProbe.draft(draft.fields.map((f) => f.key));
+  return window.__safariHarnessProbe.draft({ form: draft.form, keys: draft.fields.map((f) => f.key) });
 })()`;
 
 benchRows("form drafts", [
@@ -110,7 +113,7 @@ benchRows("form drafts", [
     ],
   },
   {
-    name: "after the page's check emptied the two-step form, the look sees its fields emptied, and one refill puts back each one the agent filled, naming none of their values",
+    name: "after a wizard clears its fields, refill restores each step only when that step is shown",
     page: "form-steps.html",
     steps: [
       ...firstStep,
@@ -125,8 +128,9 @@ benchRows("form drafts", [
               emptied: ["", "", "", "", "", "", false, false, false, "", "", "", ""],
               look: { present: 6, empty: 5, signIn: false, alerts: "Something went wrong. Please try again." },
               elsewhere: "the page moved since refill looked at it; nothing was refilled",
-              back: { filled: 7 },
-              said: ["filled"],
+              back: { filled: 6, missing: ["Cover letter"] },
+              firstVisible: ["Ada", "Lovelace", "ada@example.com", "", "", "CA", false, true, true, "", "", "", ""],
+              next: { filled: 1 },
               values: ["Ada", "Lovelace", "ada@example.com", "", "", "CA", false, true, true, "I build engines.", "", "", ""],
             },
           },
@@ -134,6 +138,53 @@ benchRows("form drafts", [
       },
     ],
   },
+  {
+    name: "an unnamed form can restore its own shadow fields when its field structure identifies it",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        document.body.innerHTML = '<form><div id="component"></div><button>Save application</button></form><form><input name="nickname"><button>Save profile</button></form>';
+        const fields = document.querySelector("#component").attachShadow({ mode: "open" });
+        fields.innerHTML = '<input name="first" value="Ada"><input name="last" value="Sample">';
+        const values = [...fields.querySelectorAll("input")];
+        const run = (op, args) => window.__safariHarnessRun({ id: op, op, args });
+        const { value: draft } = await run("formDraft", ["Save application"]);
+        for (const input of values) input.value = "";
+        const { value: refill } = await run("refill", [[draft], draft.page]);
+        return { filled: refill?.filled, values: values.map((input) => input.value), other: document.querySelector("[name=nickname]").value };
+      })()`],
+      answer: { value: { result: { filled: 2, values: ["Ada", "Sample"], other: "" } } },
+    }],
+  },
+  ...(["reorder", "replace", "hide"] as const).map((change) => ({
+    name: `refill does not move draft values to another or hidden form field after ${change}`,
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        document.body.innerHTML = '<form id="application"><input name="first" value="Ada"><input name="last" value="Sample"><button type="submit">Save application</button></form><form id="profile"><input name="first"><input name="last"><button type="submit">Save profile</button></form>';
+        const application = document.querySelector("#application");
+        const profile = document.querySelector("#profile");
+        const first = application.elements.first;
+        const last = application.elements.last;
+        const run = (op, args) => window.__safariHarnessRun({ id: op, op, args });
+        const { value: draft } = await run("formDraft", ["Save application"]);
+        first.value = last.value = "";
+        const change = ${JSON.stringify(change)};
+        if (change === "reorder") application.before(profile);
+        else if (change === "replace") application.remove();
+        else first.style.display = "none";
+        const reply = await run("refill", [[draft], draft.page]);
+        return { filled: reply.value?.filled ?? 0, original: [first.value, last.value], other: [profile.elements.first.value, profile.elements.last.value] };
+      })()`],
+      answer: { value: { result: {
+        filled: change === "reorder" ? 2 : change === "hide" ? 1 : 0,
+        original: change === "reorder" ? ["Ada", "Sample"] : change === "hide" ? ["", "Sample"] : ["", ""],
+        other: ["", ""],
+      } } },
+    }],
+  })),
   {
     name: "the look after a click hears a status line saying the emptied form went through",
     page: "form-steps.html",
