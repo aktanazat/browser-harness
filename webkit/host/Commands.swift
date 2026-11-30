@@ -68,8 +68,10 @@ extension Host {
         Wire.success(id, ["x": 0, "y": 0, "width": size.width, "height": size.height])
       case "webkit:show":
         let tab = try tab(string(p, "context"))
-        if p["show"] as? Bool == true { show(tab) } else { hide(tab) }
-        Wire.success(id, ["shown": tab.shownOver != nil])
+        let presentation = try string(p, "presentation")
+        if p["show"] as? Bool == true { show(tab, presentation: presentation, takeOver: p["takeOver"] as? Bool == true) }
+        else if p["show"] as? Bool == false, tab.presentation == presentation { hide(tab) }
+        Wire.success(id, ["shown": tab.presentation == presentation])
       case "webkit:input": try input(id, tab(string(p, "context")), p)
       default: throw CommandError("unknown command \(method)")
       }

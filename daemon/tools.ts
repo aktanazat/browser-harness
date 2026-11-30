@@ -1357,16 +1357,6 @@ async function showTab(tab: number): Promise<unknown> {
   return { ok: true };
 }
 
-// A handoff's tab in Harness Browser comes onto the user's main display in
-// front, for him to act on; what it returns takes it off his screen again
-// and gives him back the app he had in front (webkit/host show and hide).
-async function showOwn(tab: number): Promise<() => Promise<void>> {
-  await bridge.request("native.show", [tab, true]);
-  return async () => {
-    await bridge.request("native.show", [followTab(tab), false]).catch(() => {});
-  };
-}
-
 // snapshot says when the tab shows a bot check (challenge.ts), as open,
 // goto, and a missed wait do: the agent hands it to the user with handoff.
 // A result still coming has its probe sent beside it. A block it shows is
@@ -2363,6 +2353,11 @@ const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page 
 
 async function watchHandoff(tab: number, why: string, h: Handoff, until?: string) {
   const gone = () => new Error(`that tab is gone: ${goneCause(tab, tab)}; open it again`);
+  const dismissed = () => presentation?.ended.reason === "closed" ? gone() : new Error(
+    presentation?.ended.reason === "takenOver"
+      ? "the user took over the tab from the agent dashboard; the handoff ended"
+      : "the user closed the handoff window; the tab is still open");
+  let presentation: Awaited<ReturnType<typeof bridge.present>> | undefined;
   try {
     // A look for until's text takes up to a second; a page that cannot
     // answer (it is loading) does not show it yet.
@@ -2395,17 +2390,29 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
     h.now = { url: first.url, title: first.title, ...(initial ? { challenge: initial } : {}) };
     // He must see the tab: in Harness Browser it comes onto his main
     // display; in Safari, his own tab comes in front.
-    const giveBack = WEBKIT ? await showOwn(tab) : await show(tab, { tabs: listTabs, activate: async (t) => (await activateTab(t)) as { windowId: number } });
+    if (WEBKIT) presentation = await bridge.present(tab);
+    const giveBack = WEBKIT ? undefined : await show(tab, { tabs: listTabs, activate: async (t) => (await activateTab(t)) as { windowId: number } });
+    if (presentation?.ended.aborted) throw dismissed();
     notify(why);
     h.begun.resolve();
     // the first check the page answered with; null until it answers
     let seen = initial;
     while (h.waiting > 0 || Date.now() - h.calledAt < h.idleMs) {
-      const [, shows] = await Promise.all([Bun.sleep(1000), until !== undefined && wait({ tab, text: until, ms: 1000 }).then((r) => r.found === true, () => false)]);
-      const [tabs, challenge] = await Promise.all([listTabs(), challengeOf(tab)]);
-      // Safari may have swapped the tab for another (continuity.ts)
+      const pass = async () => {
+        const [, shows] = await Promise.all([Bun.sleep(1000), until !== undefined && wait({ tab, text: until, ms: 1000 }).then((r) => r.found === true, () => false)]);
+        if (presentation?.ended.aborted) throw dismissed();
+        const [now, challenge] = await Promise.all([
+          presentation ? presentation.inspect() : listTabs().then((tabs) => tabs.find((t) => t.id === followTab(tab))),
+          challengeOf(tab),
+        ]);
+        return { now, challenge, shows };
+      };
+      const ended = Promise.withResolvers<never>();
+      const cancel = () => ended.reject(dismissed());
+      presentation?.ended.addEventListener("abort", cancel, { once: true });
+      const { now, challenge, shows } = await (presentation ? Promise.race([pass(), ended.promise]) : pass())
+        .finally(() => presentation?.ended.removeEventListener("abort", cancel));
       tab = followTab(tab);
-      const now = tabs.find((t) => t.id === tab);
       if (!now) throw gone();
       if (challenge?.where === "block") throw new Error(blocked(challenge));
       if (seen === null) seen = challenge;
@@ -2417,7 +2424,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         if (challenge === undefined && seen && (prewait || !passesByItself(initial))) handedOff(now.url ?? "", "person", Date.now() - h.start);
         // gone elsewhere, they have taken back what they wanted themselves;
         // Harness Browser's tab goes back off his screen
-        if (now.shown || WEBKIT) await giveBack();
+        if (now.shown) await giveBack?.();
         return;
       }
     }
@@ -2425,10 +2432,8 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
   } catch (e) {
     h.error = e instanceof Error ? e.message : String(e);
   } finally {
-    // Harness Browser's tab goes back off his screen however the handoff
-    // ended. Best effort, as giving back is.
+    await presentation?.close().catch(() => { h.error ??= "the browser did not confirm the handoff window was hidden"; });
     tab = followTab(tab);
-    if (WEBKIT) await bridge.request("native.show", [tab, false]).catch(() => {});
     if (handoffs.get(tab) === h) {
       const mine = harnessTabs.get(tab);
       if (mine) delete mine.handoff;

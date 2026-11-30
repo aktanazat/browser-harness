@@ -35,6 +35,7 @@ final class Tab {
   var navigationReply: NavigationReply?
   // While shown for a handoff: the app the user had in front.
   var shownOver: NSRunningApplication??
+  var presentation: String?
 
   init(id: String, web: WKWebView, window: TabWindow, clientWindow: String, opener: String?) {
     self.id = id
@@ -244,7 +245,7 @@ final class Host: NSObject {
     tab.web.navigationDelegate = nil
     tab.web.uiDelegate = nil
     tab.window.delegate = nil
-    if tab.shownOver != nil { hide(tab) }
+    hide(tab, ended: "closed")
     tab.window.contentView = nil
     tab.window.close()
     Wire.event("browsingContext.contextDestroyed", ["context": tab.id])
@@ -278,8 +279,16 @@ final class Host: NSObject {
   // Puts tab on the user's main display, in front, for him to act on. With
   // another tab shown already, this app is in front: the app to give back
   // is the one that tab will give back.
-  func show(_ tab: Tab) {
-    guard tab.shownOver == nil else { return }
+  func show(_ tab: Tab, presentation: String, takeOver: Bool) {
+    if let previous = tab.presentation {
+      guard takeOver else { return }
+      tab.presentation = presentation
+      NSApp.activate(ignoringOtherApps: true)
+      tab.window.makeKeyAndOrderFront(nil)
+      Wire.event("webkit.presentationEnded", ["context": tab.id, "presentation": previous, "kind": "takenOver"])
+      return
+    }
+    tab.presentation = presentation
     let front = NSWorkspace.shared.frontmostApplication
     let mine = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
     tab.shownOver = .some(mine ? tabs.values.lazy.compactMap { $0.shownOver }.first ?? nil : front)
@@ -296,9 +305,11 @@ final class Host: NSObject {
 
   // Takes tab off his screen again, and gives him back the app he had in
   // front, unless he went to another meanwhile.
-  func hide(_ tab: Tab) {
+  func hide(_ tab: Tab, ended: String? = nil) {
     guard let over = tab.shownOver else { return }
+    let presentation = tab.presentation
     tab.shownOver = nil
+    tab.presentation = nil
     tab.window.shown = false
     tab.window.styleMask = [.borderless]
     tab.window.setContentSize(sizes[tab.clientWindow] ?? Host.defaultSize)
@@ -308,13 +319,16 @@ final class Host: NSObject {
        !tabs.values.contains(where: { $0.shownOver != nil }) {
       if let previous = over, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous.activate() } else { NSApp.deactivate() }
     }
+    if let ended, let presentation {
+      Wire.event("webkit.presentationEnded", ["context": tab.id, "presentation": presentation, "kind": ended])
+    }
   }
 }
 
 extension Host: NSWindowDelegate {
   // His close button on a shown tab puts it away; the tab stays the agent's.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
-    if let tab = tabs.values.first(where: { $0.window === sender }) { hide(tab) }
+    if let tab = tabs.values.first(where: { $0.window === sender }) { hide(tab, ended: "dismissed") }
     return false
   }
 }
