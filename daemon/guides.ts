@@ -121,10 +121,7 @@ function sections(md: string): Section[] {
   return out;
 }
 
-const toolName = (name: string) => {
-  const tool = name.toLowerCase().replace(/-/g, "_");
-  return tool === "read" ? "authenticated_read" : tool;
-};
+const toolName = (name: string) => name.toLowerCase().replace(/-/g, "_");
 
 // A tool by its name, else the idea whose heading starts with the words,
 // else the first whose heading holds them.

@@ -309,7 +309,6 @@ browser shot --full --tiles --tab 7     # readable overlapping pieces; original 
 browser download "Export CSV" --tab 7   # the file that button makes, into ~/Downloads
 browser pdf --out page.pdf --tab 7      # the page as PDF; browser pdf read file.pdf (or a url, no tab)
 browser fetch /api/me --tab 7           # a request with the page's cookies
-browser read https://example.com/ --tab 7 --expect "Example Domain"  # readable page text; no target navigation
 browser dialog accept --tab 7           # answer confirms with OK from now on
 browser window 390 844 --tab 7          # a phone-width window for your tab
 browser close 7                         # else it closes when omp's turn ends, or the program that opened it exits

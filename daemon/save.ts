@@ -14,7 +14,7 @@ const HEAD_CHARS = 500;
 // a week of them.
 const KEPT_MS = 7 * 24 * 60 * 60_000;
 
-export type SaveKind = "extract" | "snapshot" | "eval" | "fetch" | "authenticated_read";
+export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
 
 // A file at this path, or a new file in this folder, named for the page's
 // host and the time.
@@ -30,7 +30,6 @@ export const SAVED_CHARS = 2_000_000;
 const LIMITS: Record<SaveKind, Record<string, number | boolean>> = {
   extract: { maxBytes: SAVED_CHARS },
   fetch: { maxBytes: SAVED_CHARS },
-  authenticated_read: { maxBytes: SAVED_CHARS },
   snapshot: { maxNodes: 10_000, everyAddress: true },
   eval: {},
 };
@@ -59,7 +58,6 @@ export function targetOf(save: unknown, as: "file" | "folder"): Target {
 type File = { body: string | Uint8Array; ext: string };
 
 function fileOf(kind: SaveKind, r: Record<string, unknown>): File {
-  if (kind === "authenticated_read" && typeof r.content === "string") return { body: r.content, ext: r.format === "text" ? "txt" : extOf(r.type) };
   if (kind === "snapshot" && r.update !== undefined) return { body: JSON.stringify(r, null, 1), ext: "json" };
   if (kind === "snapshot" && typeof r.snapshot === "string") return { body: r.snapshot, ext: "txt" };
   if (kind === "extract" && typeof r.text === "string") return { body: r.text, ext: "txt" };
@@ -152,7 +150,6 @@ export async function saveOutput(kind: SaveKind, result: unknown, target: Target
     ...(typeof r.type === "string" ? { type: r.type } : {}),
     bytes: typeof file.body === "string" ? Buffer.byteLength(file.body) : file.body.byteLength,
     head: text.slice(0, HEAD_CHARS),
-    ...(kind === "authenticated_read" ? { source: r.source, auth: r.auth, format: r.format, requestedUrl: r.requestedUrl, tab: r.tab } : {}),
     ...(r.truncated === true ? { truncated: true } : {}),
     ...(r.challenge ? { challenge: r.challenge } : {}),
     ...(pageState ? { pageState } : {}),
