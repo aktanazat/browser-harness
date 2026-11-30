@@ -17,12 +17,12 @@
 //     /space         the live page an agent window opens on, with its state
 //                    and controls; /agents, every agent at work (mission.ts)
 
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
-import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TurnPreparation } from "./tools.ts";
+import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
@@ -64,6 +64,18 @@ for (const level of ["log", "warn", "error"] as const) {
 // The release it runs (scripts/dev-install.sh keeps that one while it runs)
 const ROOT = join(import.meta.dir, "..");
 const CODE = codeHash(ROOT);
+const BRIDGE_DEPLOY = join(homedir(), ".local", "share", "browser-harness", "webkit-deploying");
+function browserDeploying(): boolean {
+  try {
+    const pid = Number(readFileSync(BRIDGE_DEPLOY, "utf8"));
+    if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+let bridgeDeploy = MODE === "webkit" && browserDeploying();
 const LOGS = join(homedir(), "Library", "Logs", "browser-harness");
 // launchd's log of the daemon (cli/launchd.ts), about 600 lines a day on
 // 10-21: a week or so of it stays.
@@ -239,6 +251,11 @@ const rpcServer = Bun.serve({
     // A page the reader followed here, by redirect or a rebound name, is
     // never answered (web-api.ts).
     if (req.headers.has(READER_HEADER)) return refuse(req, url);
+    if (bridgeDeploy && !browserDeploying()) bridgeDeploy = false;
+    if (bridgeDeploy && req.method === "POST" && url.pathname !== "/shutdown") {
+      const error = "Harness Browser is being updated; try again once the deployment finishes";
+      return Response.json({ ok: false, restarting: true, error, failure: failureOf(new HarnessError("unavailable", error, { effect: "none" })) }, { status: 503 });
+    }
     // The agent windows' pages call back from their own origin, which the
     // check below refuses: mission.ts checks its routes itself.
     const page = await missionRoute(req, url);
@@ -247,7 +264,7 @@ const rpcServer = Bun.serve({
     if (memory) return memory;
     if (!allowed(req, url, "local")) return refuse(req, url);
     if (isApiPath(url.pathname)) {
-      if (stopping) return Response.json({ error: `the browser daemon is restarting (${stopping}); try again in a moment` }, { status: 503, headers: { "retry-after": "5" } });
+      if (bridgeDeploy || stopping) return Response.json({ error: bridgeDeploy ? "Harness Browser is being updated; try again once the deployment finishes" : `the browser daemon is restarting (${stopping}); try again in a moment` }, { status: 503, headers: { "retry-after": "5" } });
       inFlight++;
       try {
         return await apiRoute(req, url);
@@ -256,6 +273,12 @@ const rpcServer = Bun.serve({
       }
     }
     if (url.pathname === "/health") {
+      if (url.searchParams.has("bridge-tabs")) {
+        if (!bridgeDeploy || !bridge.connected) return Response.json({ ok: false }, { status: 503 });
+        const tabs = await bridge.request("tabs.list", [], undefined, { start: false }).catch(() => null) as TabInfo[] | null;
+        if (!Array.isArray(tabs) || tabs.some((tab) => typeof tab?.id !== "number" || tab.partial)) return Response.json({ ok: false }, { status: 503 });
+        return Response.json({ ok: true, browserTabs: tabs.length });
+      }
       return Response.json({
         ok: true,
         pid: process.pid,

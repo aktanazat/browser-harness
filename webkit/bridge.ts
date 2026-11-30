@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readBridgeKey } from "../daemon/bridge-pairing.ts";
+import { bridgeHash } from "../daemon/codehash.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
@@ -619,7 +620,7 @@ function storageArea(path?: string) {
   };
 }
 
-function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; preloads: Preloads; reload: () => void }): Extension {
+function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; preloads: Preloads; code: string; reload: () => void }): Extension {
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
@@ -881,6 +882,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
       navigate(tabId: number, url: string) {
         return b.host.call("browsingContext.navigate", { context: b.tab(tabId).context, url, wait: "commit" });
       },
+      code: ctx.code,
       // Real input into the tab (webkit/host/Input.swift): action click,
       // move, key or type with its params, or webarea for the page's area
       // in the points input takes.
@@ -979,6 +981,7 @@ async function main() {
     },
   });
   mkdirSync(values.state!, { recursive: true });
+  const code = bridgeHash();
   const idsFile = join(values.state!, "ids.json");
   const ids = browserIds(idsFile);
   const storage = storageArea(join(values.state!, "storage.json"));
@@ -997,7 +1000,7 @@ async function main() {
   const load = async (startup: boolean) => {
     unload?.();
     current?.dispose();
-    current = makeApi(b, { local: storage, preloads, reload: () => void load(false) });
+    current = makeApi(b, { local: storage, preloads, code, reload: () => void load(false) });
     await current.api.storage.local.set({ daemonPort: Number(values["daemon-port"]) });
     unload = await runBackground(current.api, host.userAgent);
     if (startup) (current.api.runtime.onStartup as Ev).emit();

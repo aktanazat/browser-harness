@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DAEMONS, isFixturePort } from "./front.ts";
@@ -277,5 +277,39 @@ test.each(["safari", "webkit"] as const)("%s requires its installed bridge proof
     own.kill();
     await own.exited;
     await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a replacement WebKit daemon reports open tabs before accepting browser work", async () => {
+  const scratch = await mkdtemp(join(home, "deploy-"));
+  const state = join(scratch, ".local/share/browser-harness");
+  await mkdir(state, { recursive: true });
+  const barrier = join(state, "webkit-deploying");
+  await writeFile(barrier, `${process.pid}\n`);
+  const reservations = [0, 0].map(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }));
+  const [ws, rpc] = reservations.map((server) => server.port);
+  await Promise.all(reservations.map((server) => server.stop(true)));
+  const base = `http://127.0.0.1:${rpc}`;
+  const env = {
+    PATH: process.env.PATH, HOME: scratch, TMPDIR: scratch, BROWSER_HARNESS_MODE: "webkit",
+    BROWSER_HARNESS_WS: String(ws), BROWSER_HARNESS_HTTP_PORT: String(rpc), BROWSER_HARNESS_FIXTURE_TOKEN: "offline-deploy",
+  };
+  const options = { cwd: REPO, env, stdout: "pipe", stderr: "pipe" } as const;
+  const daemon = Bun.spawn([process.execPath, join(REPO, "daemon/main.ts")], options);
+  let extension: typeof daemon | undefined;
+  try {
+    await waitForLine(daemon.stdout, "extension ws");
+    extension = Bun.spawn([process.execPath, join(REPO, "scripts/fake-extension.ts")], options);
+    await waitForLine(extension.stdout, "fake extension connected");
+    const snapshot = () => fetch(`${base}/rpc`, { method: "POST", body: JSON.stringify({ tool: "snapshot", args: { tab: 101 } }) });
+    expect((await snapshot()).status).toBe(503);
+    expect((await fetch(`${base}/v1/search?q=fixture`)).status).toBe(503);
+    expect(await (await fetch(`${base}/health?bridge-tabs`)).json()).toEqual({ ok: true, browserTabs: 1 });
+    await rm(barrier);
+    expect(await (await snapshot()).json()).toMatchObject({ ok: true, value: { snapshot: expect.stringContaining("Example Domain") } });
+  } finally {
+    extension?.kill();
+    daemon.kill();
+    await Promise.all([extension?.exited, daemon.exited]);
   }
 });
