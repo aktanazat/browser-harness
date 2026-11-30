@@ -19,6 +19,6 @@ Public listings. Notes from hunts on 10-16 and 10-23.
 - Full-size images: a photo address without its `?w=` query is the original (1800x2400 on 10-23).
 
 ## Readers
-Shipped with the harness; run with `eval {tab, reader}` or `map {urls, what: "eval", reader}`.
+Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `search` on a /shop page: `heading` and `rows` (url, title, designer, size, price, age, full-size image).
 - `listing` on a /listings/ page: title, designers, price, sold (with when and for how much), size, condition, description, seller, location, shipping, price drops, listed date, and full-size images.

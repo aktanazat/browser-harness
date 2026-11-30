@@ -1,3 +1,4 @@
+// page: ^/search(?:/|$)
 const grid = window.__INITIAL_STATE__.$_search.gridData;
 ({
   total: grid.total_listing_count,

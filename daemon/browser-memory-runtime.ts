@@ -72,14 +72,19 @@ async function synchronize(captureCurrent = true): Promise<void> {
   }
 }
 
-export async function researchRead<T extends object>(tab: number, read: () => Promise<T>, partial = false): Promise<Omit<T, "memorySource"> & { memoryReceipt?: ResearchReceipt; memoryWarning?: string }> {
+// Each kind of read in T without its memorySource: Omit over a union keeps
+// only the keys every kind has, so a caller lost an extract's url and text.
+type Stripped<T> = T extends unknown ? Omit<T, "memorySource"> : never;
+
+export async function researchRead<T extends object>(tab: number, read: () => Promise<T>, partial = false): Promise<Stripped<T> & { memoryReceipt?: ResearchReceipt; memoryWarning?: string }> {
   let generation: number | undefined;
   try { generation = browserMemory.researchGeneration(); }
   catch { captureError = "research memory is unavailable; check browser memory status."; }
   const owner = currentOwner();
   const readAt = Date.now();
   const value = await read();
-  const { memorySource, ...result } = value as T & { memorySource?: unknown };
+  const { memorySource, ...rest } = value as T & { memorySource?: unknown };
+  const result = rest as Stripped<T>;
   if (generation === undefined) {
     const memoryWarning = captureError ?? (memorySource === undefined ? undefined : "research memory is unavailable; check browser memory status.");
     return memoryWarning === undefined ? result : { ...result, memoryWarning };

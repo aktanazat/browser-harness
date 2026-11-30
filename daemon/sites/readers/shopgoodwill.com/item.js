@@ -1,3 +1,4 @@
+// page: ^/item/
 const t = document.body.innerText;
 const field = (label) => new RegExp(`${label}:\\s*([^\\n]+)`).exec(t)?.[1].trim();
 const desc = t.indexOf("Item Description\n");

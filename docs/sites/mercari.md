@@ -16,5 +16,5 @@ Public listings. Notes from hunts on 10-16 and 10-23.
 - Full-size images: an image address without its query is the original (1204x1600 on 10-23); `?width=` only scales it.
 
 ## Readers
-Shipped with the harness; run with `eval {tab, reader}` or `map {urls, what: "eval", reader}`.
+Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `item` on an /item/ page: title, brand, price, availability, condition, category, posted, shipping, ships from, seller and reviews, description, and full-size images.

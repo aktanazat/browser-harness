@@ -1,3 +1,4 @@
+// page: ^/sch/
 const text = (el) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 const heading = text(document.querySelector(".srp-controls__count-heading"));
 const exact = !document.querySelector(".srp-save-null-search") && !heading.startsWith("0 results");

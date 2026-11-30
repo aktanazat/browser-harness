@@ -1364,9 +1364,10 @@ first line counts the pages read, those that loaded but hold no content
 (a sign-in, loading or other wall, by kind), and those that failed:
 `3 pages: 1 read, 2 not content (sign-in 1, loading 1), 0 failed`.
 
-- To read structured data with a named site reader, use `browser map URL1
-  URL2 --what eval --reader NAME`. Site guides list shipped readers; use
-  readers on pages of the kind they describe.
+- A page a site reader reads (see Readers under `learn`) answers with the
+  reader's data, `{url, title, reader, data, note}`, in place of its text;
+  `as: "text"` reads its words. A reader that fails or finds nothing
+  leaves the text. `--what eval --reader NAME` runs a reader by name.
 - `maxBytes` sets how much of each page's text comes back (20,000
   characters unless set); a longer page's whole text goes to a file,
   which its `value.saved` names. With `save`, each page's file holds its
@@ -2901,13 +2902,20 @@ so the next agent runs it by name instead of working it out again:
 carfax.com --reader listings --expression "<js>"`), with `page: true` when
 it reads the page's own script variables.
 
+- A model's plain `extract` (no `selector`, `query`, `as`, `fields`,
+  `expand`, `scroll` or `save`), and each page of its `map`, of a page a
+  reader reads answers with the reader's data, `{url, title, reader, data,
+  note}`; `as: "text"` reads the page's words. The page's reader is the one
+  shipped reader whose page pattern its path matches, or the one saved
+  reader whose `source` is a page of its kind (one origin and path, ids
+  aside), at the nearest site with one; two that fit leave the text. A
+  reader that fails or finds nothing leaves the text too.
 - `eval {tab, reader: "listings"}` (CLI `browser eval --tab N --reader
   listings`) runs the reader saved for the tab's site, or for a site above
   it, in the world it was saved for. `map {urls, what: "eval", reader}`
   runs it on each page.
 - Your first `open`, `goto`, or `snapshot` on the site names its readers
-  in `notes`: `readers saved for carfax.com: listings; run one with eval
-  {tab, reader: "<name>"}`.
+  in `notes`.
 - A name is a letter, then up to 39 letters, digits, `-`, or `_`; a script
   is at most 10,000 characters. Saving under a name already saved replaces
   it.
@@ -2916,11 +2924,12 @@ it reads the page's own script variables.
 - Never a secret: a script that looks like it holds a password, code,
   card number, or token is refused, as a fact is.
 - Some readers ship with the harness (`daemon/sites/readers/<host>/`, a
-  `.page.js` one runs in the page's world): eBay, Depop, Grailed,
-  Poshmark, Mercari, ShopGoodwill, and Instagram; each site's guide says
-  what they return. `learn {site}` lists them as shipping with the
-  harness. One saved by the same name takes its place; forgetting that
-  brings the shipped one back, which itself cannot be forgotten.
+  `.page.js` one runs in the page's world, a first line `// page: <regex>`
+  names the paths it reads): eBay, Depop, Grailed, Poshmark, Mercari,
+  ShopGoodwill, and Instagram; each site's guide says what they return.
+  `learn {site}` lists them as shipping with the harness. One saved by the
+  same name takes its place; forgetting that brings the shipped one back,
+  which itself cannot be forgotten.
 - A model that keeps reading one kind of page in a task (one origin and
   path, ids aside) by `snapshot`, `extract` or `map` gets a `hint` on its
   third read, once, naming the readers saved for the site, or how to save
