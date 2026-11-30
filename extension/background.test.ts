@@ -148,10 +148,11 @@ type Tab = { id: number; doc: Doc; window?: number; frames?: Map<number, Doc>; i
 // local: the extension's local storage, which a new background page reads;
 // unread: a key of it whose first reads (times, 1 unless said) Safari
 // leaves unanswered, or refuses.
-async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }, kept = new Map<string, unknown>()) {
+async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }, kept = new Map<string, unknown>(), webkit = false) {
   const clock = new Clock();
   const trips: string[] = [];
   const windowReads = { all: 0, last: 0 };
+  let inventoryReads = 0;
   const tabs = new Map<number, Tab>();
   // The tab in front of each window, and the window focused last.
   const actives = new Map<number, number>();
@@ -290,6 +291,11 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   // When background.js asked Safari to reload the extension, by the clock.
   const reloadsAsked: number[] = [];
   const browser = {
+    harness: webkit ? { async tabInventory() {
+      inventoryReads++;
+      const rows = [...tabs.values()].map((tab) => ({ id: tab.id, windowId: tab.window ?? 1, url: tab.doc.url, title: "", active: actives.get(tab.window ?? 1) === tab.id }));
+      return { tabs: rows, windows: [...new Set(rows.map((tab) => tab.windowId))], last: focused };
+    } } : undefined,
     runtime: { onMessage, onInstalled: hook(), onStartup: hook(), onConnect: hook(), reload: () => { reloadsAsked.push(clock.now); } },
     alarms: { onAlarm: hook(), create: () => {}, clear: async () => true },
     tabs: {
@@ -557,6 +563,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     clock,
     trips,
     windowReads,
+    inventoryReads: () => inventoryReads,
     nextResize(callback: (windowId: number) => void) { afterResize = callback; },
     told,
     localReads,
@@ -2572,6 +2579,38 @@ test("sizing a tab in its agent's window sizes that window, and the tab stays in
   expect(tab.window).toBe(windowId);
   expect(sized.value).toMatchObject({ windowId, size: { width: 390, height: 844 } });
   expect([b.sizeOf(windowId), b.sizeOf(his.window ?? 1)]).toEqual([{ width: 390, height: 844 }, { width: 390, height: 844 }]);
+});
+
+test.each([false, true])("requesting an owned window's current size in WebKit=%s returns after one viewport sample", async (webkit) => {
+  const b = await start(undefined, undefined, undefined, webkit);
+  const windowId = await b.agentWindow();
+  const marker = ((await b.request("tabs.list", [])).value as { id: number; windowId: number }[]).find((page) => page.windowId === windowId)!.id;
+  const tab = b.open("https://fixture.example/", true, windowId);
+  await b.own(tab);
+  b.size(windowId, 390, 844);
+  let samples = 0;
+  const viewport = { w: 390, h: webkit ? 844 : 824 };
+  tab.doc.does = () => (samples++, { url: tab.doc.url, viewport });
+  const sized = b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, { windowId, tabs: [marker, tab.id] }]);
+  await b.clock.advance(1000);
+  expect((await sized).value).toMatchObject({ ok: true, size: { width: 390, height: 844 }, viewport });
+  expect(samples).toBe(1);
+});
+
+test("WebKit tab listing uses one inventory without asking the browser for windows again", async () => {
+  const b = await start(undefined, undefined, undefined, true);
+  const his = b.open("https://his.example/");
+  b.focus(his);
+  const agentWindow = await b.agentWindow();
+  const working = b.open("https://fixture.example/", true, agentWindow);
+  b.focus(working);
+  const windows = { ...b.windowReads };
+  const inventories = b.inventoryReads();
+  const rows = (await b.request("tabs.list", [])).value as { id: number }[];
+  expect(rows.find((tab) => tab.id === his.id)).toMatchObject({ url: his.doc.url, front: true });
+  expect(rows.find((tab) => tab.id === working.id)).toMatchObject({ url: working.doc.url, shown: true });
+  expect(b.inventoryReads() - inventories).toBe(1);
+  expect(b.windowReads).toEqual(windows);
 });
 
 test("resizing a verified window refuses when an unrelated tab joined it", async () => {
