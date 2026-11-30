@@ -18,12 +18,21 @@ final class TabWindow: NSWindow {
   override var isKeyWindow: Bool { true }
 }
 
+struct NavigationReply {
+  let id: Int
+  let navigation: WKNavigation?
+  let url: URL
+  let sameDocument: Bool
+}
+
 final class Tab {
   let id: String
   let web: WKWebView
   let window: TabWindow
   var clientWindow: String
   let opener: String?
+  var navigation: WKNavigation?
+  var navigationReply: NavigationReply?
   // While shown for a handoff: the app the user had in front.
   var shownOver: NSRunningApplication??
 
@@ -203,6 +212,10 @@ final class Host: NSObject {
     observations[ObjectIdentifier(web)] = web.observe(\.url, options: [.new]) { [weak self] web, _ in
       guard let self, let id = self.byView[ObjectIdentifier(web)], let url = web.url?.absoluteString else { return }
       Wire.event("browsingContext.historyUpdated", ["context": id, "url": url])
+      if let tab = self.tabs[id], let reply = tab.navigationReply,
+         reply.sameDocument, self.navigationURL(web.url) == self.navigationURL(reply.url) {
+        self.answerNavigation(tab, reply, url: url)
+      }
     }
     var created: JSON = ["context": id, "url": "about:blank", "parent": NSNull(), "children": NSNull(), "clientWindow": clientWindow]
     if let opener { created["originalOpener"] = opener }
@@ -217,6 +230,7 @@ final class Host: NSObject {
   }
 
   func close(_ tab: Tab) {
+    cancelNavigation(tab, "the tab closed")
     dropFrames(of: tab)
     tabs[tab.id] = nil
     order.removeAll { $0 == tab.id }
@@ -329,32 +343,102 @@ extension Host: WKScriptMessageHandler {
 }
 
 extension Host: WKNavigationDelegate {
-  private func id(_ web: WKWebView) -> String? { byView[ObjectIdentifier(web)] }
+  private func navigatingTab(_ web: WKWebView) -> Tab? {
+    byView[ObjectIdentifier(web)].flatMap { tabs[$0] }
+  }
+
+  func cancelNavigation(_ tab: Tab, _ reason: String) {
+    guard let reply = tab.navigationReply else { return }
+    tab.navigationReply = nil
+    Wire.failure(reply.id, "could not open \(reply.url.absoluteString): \(reason)")
+  }
+
+  private func navigationURL(_ url: URL?) -> URLComponents? {
+    guard var parts = url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: true) }) else { return nil }
+    parts.scheme = parts.scheme?.lowercased()
+    parts.host = parts.host?.lowercased()
+    if parts.scheme == "http" || parts.scheme == "https" {
+      if parts.path.isEmpty { parts.path = "/" }
+      if parts.port == (parts.scheme == "https" ? 443 : 80) { parts.port = nil }
+    }
+    return parts
+  }
+
+  func navigate(_ id: Int, tab: Tab, url: URL, wait: Bool) {
+    cancelNavigation(tab, "the navigation was replaced")
+    var before = wait ? navigationURL(tab.web.url) : nil
+    var after = wait ? navigationURL(url) : nil
+    let changedFragment = before?.fragment != after?.fragment
+    before?.fragment = nil
+    after?.fragment = nil
+    let sameDocument = changedFragment && before != nil && before == after
+    let navigation = url.isFileURL
+      ? tab.web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+      : tab.web.load(URLRequest(url: url))
+    guard wait else {
+      Wire.success(id, ["url": url.absoluteString])
+      return
+    }
+    if sameDocument, navigationURL(tab.web.url) == navigationURL(url), let actual = tab.web.url {
+      Wire.success(id, ["url": actual.absoluteString, "sameDocument": true])
+    } else if navigation != nil || sameDocument {
+      tab.navigationReply = NavigationReply(id: id, navigation: navigation, url: url, sameDocument: sameDocument)
+    } else {
+      Wire.failure(id, "could not open \(url.absoluteString): WebKit did not start the navigation")
+    }
+  }
 
   func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-    guard let id = id(web) else { return }
-    Wire.event("browsingContext.navigationStarted", ["context": id, "url": web.url?.absoluteString ?? ""])
+    guard let tab = navigatingTab(web) else { return }
+    tab.navigation = navigation
+    Wire.event("browsingContext.navigationStarted", ["context": tab.id, "url": web.url?.absoluteString ?? ""])
   }
 
   func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) {
-    guard let id = id(web), let tab = tabs[id] else { return }
+    guard let tab = navigatingTab(web), tab.navigation === navigation else { return }
     dropFrames(of: tab)
-    Wire.event("browsingContext.navigationCommitted", ["context": id, "url": web.url?.absoluteString ?? ""])
+    let url = web.url?.absoluteString ?? ""
+    Wire.event("browsingContext.navigationCommitted", ["context": tab.id, "url": url])
+    if let reply = tab.navigationReply, reply.navigation === navigation {
+      answerNavigation(tab, reply, url: url)
+    }
   }
 
   func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
-    guard let id = id(web) else { return }
-    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+    guard let tab = navigatingTab(web), tab.navigation === navigation else { return }
+    tab.navigation = nil
+    Wire.event("browsingContext.load", ["context": tab.id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  private func answerNavigation(_ tab: Tab, _ reply: NavigationReply, url: String) {
+    tab.navigationReply = nil
+    Wire.success(reply.id, ["url": url, "sameDocument": reply.sameDocument])
+  }
+
+  private func navigationFailed(_ web: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
+    guard let tab = navigatingTab(web) else { return }
+    let nsError = error as NSError
+    let interrupted = nsError.domain == "WebKitErrorDomain" && nsError.code == 102
+    if tab.navigation === navigation {
+      tab.navigation = nil
+      Wire.event("browsingContext.navigationFailed", ["context": tab.id, "url": web.url?.absoluteString ?? ""])
+    }
+    guard let reply = tab.navigationReply, let expected = reply.navigation, expected === navigation else { return }
+    if interrupted {
+      // WebKit interrupts the provisional load when policy turns it into a download.
+      tab.navigationReply = nil
+      Wire.success(reply.id, ["interrupted": true])
+    } else {
+      cancelNavigation(tab, error.localizedDescription)
+    }
   }
 
   func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    guard let id = id(web) else { return }
-    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+    navigationFailed(web, navigation, error)
   }
 
   func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    guard let id = id(web) else { return }
-    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+    navigationFailed(web, navigation, error)
   }
 
   func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -370,6 +454,7 @@ extension Host: WKNavigationDelegate {
   }
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
+    if let tab = navigatingTab(web) { cancelNavigation(tab, "the page process closed") }
     web.reload()
   }
 }

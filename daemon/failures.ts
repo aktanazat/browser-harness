@@ -75,6 +75,10 @@ export function failedValue(value: unknown): boolean {
   return !!f && (f.ok === false || f.isError === true || typeof f.error === "string");
 }
 
+export function textNotKept(value: unknown): boolean {
+  return fields(value)?.kept === false;
+}
+
 // An error the extension answered, typed when the page said what kind it
 // was: content.js marks a click it refused before sending any event.
 export function answeredError(message: string, failure: unknown): Error {

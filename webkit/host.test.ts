@@ -17,7 +17,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await host.close();
+  await host?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -43,6 +43,110 @@ async function page(html: string): Promise<string> {
   await loaded;
   return context;
 }
+
+test("a provisional navigation failure rejects the requested navigation, not the old document", async () => {
+  const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("plain HTTP") });
+  try {
+    const context = await page("<title>Previous document</title>");
+    const url = `https://127.0.0.1:${fixture.port}/`;
+    await expect(host.call("browsingContext.navigate", { context, url, wait: "commit" })).rejects.toThrow("could not open");
+    expect(await evaluate(context, "document.title")).toBe("Previous document");
+  } finally {
+    await fixture.stop(true);
+  }
+});
+
+test("a redirect completes the requested navigation at its destination", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      return new URL(req.url).pathname === "/redirect"
+        ? Response.redirect(new URL("/destination", req.url))
+        : new Response("<title>Redirect destination</title>", { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  try {
+    const context = await page("<title>Previous document</title>");
+    const url = `http://127.0.0.1:${fixture.port}`;
+    const destination = next((e) => e.method === "browsingContext.load" && e.params.context === context && e.params.url === `${url}/destination`);
+    expect(await host.call("browsingContext.navigate", { context, url: `${url}/redirect`, wait: "commit" })).toMatchObject({ url: `${url}/destination` });
+    await destination;
+    expect(await evaluate(context, "document.title")).toBe("Redirect destination");
+  } finally {
+    await fixture.stop(true);
+  }
+});
+
+test("a cancelled navigation cannot complete or fail the replacement navigation", async () => {
+  const requested = Promise.withResolvers<void>();
+  const respond = Promise.withResolvers<Response>();
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      requested.resolve();
+      return respond.promise;
+    },
+  });
+  try {
+    const context = await page("<title>Previous document</title>");
+    const older = host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/`, wait: "commit" });
+    const cancelled = older.catch((error: unknown) => error);
+    await requested.promise;
+    const url = "data:text/html,%3Ctitle%3EReplacement%3C%2Ftitle%3E";
+    const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context && e.params.url === url);
+    expect(await host.call("browsingContext.navigate", { context, url, wait: "commit" })).toMatchObject({ url });
+    expect(await cancelled).toEqual(expect.objectContaining({ message: expect.stringContaining("replaced") }));
+    await loaded;
+    expect(await evaluate(context, "document.title")).toBe("Replacement");
+  } finally {
+    respond.resolve(new Response("Cancelled fixture"));
+    await fixture.stop(true);
+  }
+});
+
+test("a fragment change completes without replacing the existing document", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response("<p id='part'>Fragment</p>", { headers: { "Content-Type": "text/html" } }),
+  });
+  try {
+    const context = await page("<title>Previous document</title>");
+    const url = `http://127.0.0.1:${fixture.port}`;
+    const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context && e.params.url === `${url}/`);
+    await host.call("browsingContext.navigate", { context, url: `${url}/`, wait: "commit" });
+    await loaded;
+    await evaluate(context, "window.originalDocument = document");
+    expect(await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" })).toMatchObject({ url: `${url}/#part`, sameDocument: true });
+    expect(await evaluate(context, "window.originalDocument === document")).toBe(true);
+  } finally {
+    await fixture.stop(true);
+  }
+});
+
+test("a committed document is available while a subresource is still loading", async () => {
+  const requested = Promise.withResolvers<void>();
+  const respond = Promise.withResolvers<Response>();
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === "/slow") {
+        requested.resolve();
+        return respond.promise;
+      }
+      return new Response("<title>New document</title><img src='/slow'>", { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  try {
+    const context = await page("<title>Previous document</title>");
+    const url = `http://127.0.0.1:${fixture.port}/`;
+    expect(await host.call("browsingContext.navigate", { context, url, wait: "commit" })).toMatchObject({ url });
+    await requested.promise;
+    expect(await evaluate(context, "document.title")).toBe("New document");
+  } finally {
+    respond.resolve(new Response(""));
+    await fixture.stop(true);
+  }
+});
 
 // Marks counts the F20 press each input action ends with (Input.swift), so a
 // read after it sees everything the action sent.

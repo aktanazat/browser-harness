@@ -16,9 +16,7 @@ extension Host {
       case "browsingContext.navigate":
         let tab = try tab(string(p, "context"))
         guard let url = URL(string: try string(p, "url")) else { throw CommandError("invalid url") }
-        // A local page may read the files of its own folder, as Safari lets one.
-        if url.isFileURL { tab.web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) } else { tab.web.load(URLRequest(url: url)) }
-        Wire.success(id, ["navigation": NSNull(), "url": url.absoluteString])
+        navigate(id, tab: tab, url: url, wait: p["wait"] as? String == "commit")
       case "browsingContext.activate":
         let tab = try tab(string(p, "context"))
         active[tab.clientWindow] = tab.id

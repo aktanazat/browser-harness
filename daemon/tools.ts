@@ -32,7 +32,7 @@ import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { refill, withDraft, type DraftResume } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
 import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
-import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, type Failure } from "./failures.ts";
+import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, textNotKept, type Failure } from "./failures.ts";
 import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
 import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
 import { admitNativeAction, callNamesTab, finishNativeAction, missionCall, mustReadWhole, withGather } from "./mission.ts";
@@ -4969,16 +4969,19 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
         } else if ("file" in reply) fileStep = i + 1;
       }
       const missedWait = tool === "wait" && reply?.found === false;
+      const rejectedText = textNotKept(value);
       const observation = readFailure(reply?.pageFailure);
-      if (missedWait || failedValue(value) || observation) {
+      if (missedWait || rejectedText || failedValue(value) || observation) {
         const stated = readFailure(reply?.failure) ?? readFailure(value) ??
           (observation && { ...observation, retryable: false, effect: affectsPage(tool, args) || tool === "open" ? "possibly_effected" as const : "none" as const });
         const meanwhile = missedWait && Array.isArray(reply?.meanwhile) ? reply.meanwhile.join("; ") : "";
         const error = stated?.message ?? (missedWait
           ? `${args.after === undefined ? "the page did not meet the wait condition" : "no new matching text appeared after the preceding action"}${meanwhile ? `; ${meanwhile}` : ""}`
+          : rejectedText ? "the field did not keep the typed text"
           : [reply?.error, reply?.message, reply?.missed, reply?.warning].find((v): v is string => typeof v === "string") ?? `${tool} did not succeed`);
         const failure = stated ?? failureOf(
           missedWait ? new HarnessError("timeout", error, { effect: "none" })
+            : rejectedText ? new HarnessError("command_failed", error, { next: "read the field and check what the page accepted before continuing" })
             : tool === "window" ? new HarnessError("command_failed", error, { next: "check the measured viewport before continuing the run" })
             : answeredError(error, reply?.failure),
           { effectful: affectsPage(tool, args) },

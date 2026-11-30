@@ -397,8 +397,9 @@ class Browser {
       tab.status = "loading";
       if (url) tab.url = frame.url = url;
       this.events.tabUpdated.emit(tab.id, { status: "loading", ...(url ? { url } : {}) }, this.tabObject(tab));
-    } else if (method === "browsingContext.load") {
+    } else if (method === "browsingContext.load" || method === "browsingContext.navigationFailed") {
       tab.status = "complete";
+      if (url) tab.url = frame.url = url;
       this.events.tabUpdated.emit(tab.id, { status: "complete" }, this.tabObject(tab));
     } else if (url && url !== tab.url) {
       tab.url = frame.url = url;
@@ -877,6 +878,9 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
     },
     // What only Harness Browser has (bridge header).
     harness: {
+      navigate(tabId: number, url: string) {
+        return b.host.call("browsingContext.navigate", { context: b.tab(tabId).context, url, wait: "commit" });
+      },
       // Real input into the tab (webkit/host/Input.swift): action click,
       // move, key or type with its params, or webarea for the page's area
       // in the points input takes.
