@@ -154,7 +154,7 @@ test.each([false, true])("an offline extension needs the scratch daemon to autho
   let fake: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
   try {
     try {
-      await waitForLine(own.stdout, "extension+cdp");
+      await waitForLine(own.stdout, "extension ws");
     } catch (error) {
       throw new Error(await new Response(own.stderr).text(), { cause: error });
     }
@@ -215,7 +215,7 @@ test.each(["safari", "webkit"] as const)("%s requires its installed bridge proof
   const own = Bun.spawn([process.execPath, join(REPO, "daemon/main.ts")], { cwd: REPO, env, stdout: "pipe", stderr: "pipe" });
   let browser: WebSocket | undefined;
   try {
-    await waitForLine(own.stdout, "extension+cdp");
+    await waitForLine(own.stdout, "extension ws");
     const health = async () => (await fetch(`${base}/health`)).json();
     const verifyRefused = async (suffix: string) => {
       const socket = new BunSocket(`ws://127.0.0.1:${ws}/${suffix}`, { headers: { Origin: origin } });

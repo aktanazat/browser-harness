@@ -6,7 +6,6 @@
 // Endpoints:
 //   ws   :BROWSER_HARNESS_WS (default: its browser's, 37333 Safari, 37335 Ladybird)
 //     /              extension background worker connects here
-//     /devtools/…    CDP-compatible shim for Chrome-protocol clients
 //   http :BROWSER_HARNESS_HTTP_PORT (default: 37334 Safari, 37336 Ladybird)
 //     /rpc           {tool,args,caller} -> {ok,value|error}   (CLI + MCP client)
 //     /health        bridge status, calls in flight, the code and directory
@@ -24,7 +23,6 @@ import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TurnPreparation } from "./tools.ts";
-import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
@@ -96,13 +94,10 @@ try {
 }
 startBrowserMemory();
 
-type SocketScope =
-  | { kind: "extension"; state: "ready" | "unpaired" }
-  | { kind: "extension"; state: "refused"; reason: "automation" | "other browser" }
-  | { kind: "extension"; state: "challenge"; client: string; server: string; key: Buffer; timer?: ReturnType<typeof setTimeout> }
-  | { kind: "browser"; connId: number }
-  | { kind: "page"; tabId: number; connId: number };
-let connSeq = 0;
+type SocketState =
+  | { state: "ready" | "unpaired" }
+  | { state: "refused"; reason: "automation" | "other browser" }
+  | { state: "challenge"; client: string; server: string; key: Buffer; timer?: ReturnType<typeof setTimeout> };
 
 function safeParse(s: string): Record<string, unknown> | null {
   try {
@@ -115,17 +110,13 @@ function safeParse(s: string): Record<string, unknown> | null {
 
 // Web pages can reach localhost too: a plain http page's own script POSTed to
 // /rpc and opened a tab. Browsers put the page's Origin on every POST and every
-// WebSocket handshake. The CLI, the MCP server and CDP tools send none.
+// WebSocket handshake. The CLI and MCP server send none.
 // An extension origin admits it to pairing, never to browser work by itself.
 type Caller = "extension" | "local";
 function allowed(req: Request, url: URL, caller: Caller): boolean {
   const origin = req.headers.get("origin");
   if (caller === "extension") return origin?.startsWith("safari-web-extension://") ?? false;
   return origin === null && localRequest(req, url);
-}
-
-function callerOf(path: string): Caller {
-  return path === "/" ? "extension" : "local";
 }
 
 function refuse(req: Request, url: URL): Response {
@@ -141,8 +132,8 @@ function notePairingFailure(code: number) {
   if (code === BRIDGE_PAIR_CLOSE && !bridge.connected) pairRejected = true;
 }
 
-function refusePairing(ws: Bun.ServerWebSocket<SocketScope>, timedOut = false) {
-  ws.data = { kind: "extension", state: "unpaired" };
+function refusePairing(ws: Bun.ServerWebSocket<SocketState>, timedOut = false) {
+  ws.data = { state: "unpaired" };
   const code = timedOut ? BRIDGE_PAIR_TIMEOUT : BRIDGE_PAIR_CLOSE;
   notePairingFailure(code);
   ws.close(code, timedOut ? "bridge pairing timed out" : BRIDGE_PAIR_REPAIR);
@@ -150,7 +141,7 @@ function refusePairing(ws: Bun.ServerWebSocket<SocketScope>, timedOut = false) {
 
 // Both servers bind 127.0.0.1: Bun's default is every interface, which let
 // anyone on the same network drive Safari. Remote use goes over ssh (host.ts).
-const server = Bun.serve<SocketScope>({
+const server = Bun.serve<SocketState>({
   hostname: "127.0.0.1",
   port: WS_PORT,
   async fetch(req, srv) {
@@ -158,18 +149,10 @@ const server = Bun.serve<SocketScope>({
     if (url.pathname === "/fixture") {
       if (fixtureToken === undefined || !allowed(req, url, "local") ||
           req.headers.get("x-browser-harness-fixture") !== fixtureToken) return refuse(req, url);
-      return srv.upgrade(req, { data: { kind: "extension", state: "ready" } }) ? undefined : new Response("upgrade failed", { status: 400 });
-    }
-    if (!allowed(req, url, callerOf(url.pathname))) return refuse(req, url);
-    if (url.pathname.startsWith("/devtools/")) {
-      const pageMatch = url.pathname.match(/^\/devtools\/page\/(\d+)/);
-      const connId = ++connSeq;
-      const scope: SocketScope = pageMatch
-        ? { kind: "page", tabId: Number(pageMatch[1]), connId }
-        : { kind: "browser", connId };
-      return srv.upgrade(req, { data: scope }) ? undefined : new Response("upgrade failed", { status: 400 });
+      return srv.upgrade(req, { data: { state: "ready" } }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     if (url.pathname === "/") {
+      if (!allowed(req, url, "extension")) return refuse(req, url);
       if (fixtureToken !== undefined) return refuse(req, url);
       const refused = !drivenExtension(req.headers.get("origin") ?? "") ? "other browser" as const
         : await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
@@ -177,9 +160,9 @@ const server = Bun.serve<SocketScope>({
       const eligible = !refused && isPairNonce(client);
       const key = eligible ? readBridgeKey() : undefined;
       if (eligible) pairKeyAvailable = key !== undefined;
-      const data: SocketScope = refused ? { kind: "extension", state: "refused", reason: refused }
-        : key && client !== null ? { kind: "extension", state: "challenge", client, server: pairNonce(), key }
-        : { kind: "extension", state: "unpaired" };
+      const data: SocketState = refused ? { state: "refused", reason: refused }
+        : key && client !== null ? { state: "challenge", client, server: pairNonce(), key }
+        : { state: "unpaired" };
       return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     return new Response("not found", { status: 404 });
@@ -193,7 +176,6 @@ const server = Bun.serve<SocketScope>({
     backpressureLimit: MESSAGE_MAX,
     open(ws) {
       const scope = ws.data;
-      if (scope.kind !== "extension") return;
       if (scope.state === "ready") return bridge.attach(ws);
       if (scope.state === "refused") return bridge.attach(ws, scope.reason);
       if (scope.state !== "challenge") return refusePairing(ws);
@@ -206,28 +188,22 @@ const server = Bun.serve<SocketScope>({
     message(ws, raw) {
       const text = String(raw);
       const scope = ws.data;
-      if (scope.kind === "extension") {
-        if (scope.state === "ready") return bridge.handleMessage(text, ws);
-        if (scope.state !== "challenge") return;
-        clearTimeout(scope.timer);
-        const message = safeParse(text);
-        if (message?.op !== "pair" || !pairMatches(message.proof, pairingProof(scope.key, "browser", MODE, scope.client, scope.server))) {
-          return refusePairing(ws);
-        }
-        pairRejected = false;
-        pairingWarnings.clear();
-        ws.data = { kind: "extension", state: "ready" };
-        ws.send(JSON.stringify({ op: "paired" }));
-        bridge.attach(ws);
-        return;
+      if (scope.state === "ready") return bridge.handleMessage(text, ws);
+      if (scope.state !== "challenge") return;
+      clearTimeout(scope.timer);
+      const message = safeParse(text);
+      if (message?.op !== "pair" || !pairMatches(message.proof, pairingProof(scope.key, "browser", MODE, scope.client, scope.server))) {
+        return refusePairing(ws);
       }
-      const msg = safeParse(text);
-      if (msg) handleCdp((obj) => ws.send(JSON.stringify(obj)), msg as CdpMsg, scope);
+      pairRejected = false;
+      pairingWarnings.clear();
+      ws.data = { state: "ready" };
+      ws.send(JSON.stringify({ op: "paired" }));
+      bridge.attach(ws);
     },
     close(ws, code, reason) {
       const scope = ws.data;
-      if (scope.kind !== "extension") stopConnPumps(scope.connId);
-      else if (scope.state === "ready") bridge.detach(ws, code, reason);
+      if (scope.state === "ready") bridge.detach(ws, code, reason);
       else if (scope.state === "challenge") {
         clearTimeout(scope.timer);
         if (code === BRIDGE_PAIR_CLOSE || code === BRIDGE_PAIR_TIMEOUT) notePairingFailure(code);
@@ -399,7 +375,7 @@ const rpcServer = Bun.serve({
   },
 });
 
-console.log(`[browser-harness] extension+cdp ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
+console.log(`[browser-harness] extension ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 
 async function stop(reason: string, drainMs: number) {
   if (stopping) return;
@@ -413,7 +389,6 @@ async function stop(reason: string, drainMs: number) {
     clearTimeout(timer);
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
-  stopAllPumps();
   await stopBrowserMemory();
   server.stop();
   // A drained call is done before its answer is written: exit once the rpc

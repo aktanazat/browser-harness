@@ -1,5 +1,4 @@
 // Tool registry: the aside-style verbs, implemented over the bridge.
-// Every consumer (CLI, MCP server, agent loop, CDP shim) calls these.
 
 import { bridge, type RequestOptions } from "./bridge.ts";
 import { localTime, loginForm, passwords } from "./passwords.ts";

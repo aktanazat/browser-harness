@@ -1,5 +1,5 @@
 // Fake extension: speaks the same ws protocol as background.js + content.js,
-// so the daemon, CLI, CDP shim, and MCP server can be tested end-to-end
+// so the daemon, CLI, and MCP server can be tested end-to-end
 // without Safari. Answers relay ops with canned content-script results.
 
 import { isFixturePort } from "../daemon/front.ts";

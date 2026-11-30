@@ -95,7 +95,7 @@ function connect(): WebSocket {
   return socket;
 }
 
-await logs("extension+cdp ws");
+await logs("extension ws");
 let extension = connect();
 await logs("connect");
 

@@ -65,7 +65,7 @@ function logs(what: string): Promise<void> {
   return promise;
 }
 
-await logs("extension+cdp ws");
+await logs("extension ws");
 const extension = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: { "x-browser-harness-fixture": fixtureToken } });
 extension.onmessage = (e) => {
   const { id, op, args } = JSON.parse(String(e.data)) as { id?: string; op: string; args?: unknown[] };
