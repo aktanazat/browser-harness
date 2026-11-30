@@ -6,7 +6,7 @@
 // a code only from that number, address, or domain, and account picks the
 // Gmail account (0 by default). secret: "page" types the one code shown in
 // tab from (an opened email), within from_selector when given; secret:
-// "env" takes a single value explicitly provisioned for its HTTPS origin;
+// "env" takes one local environment value for an explicitly named HTTPS origin;
 // secret: "passwords" types the code of the key his login vault keeps for the
 // site. real_input's type takes the same, for a field that ignores
 // scripted typing. The answer says only how many characters went in, and
@@ -47,13 +47,13 @@ export async function typeSecret(a: Record<string, unknown>, model: boolean, put
   }
   if (source !== undefined && source !== "sms" && source !== "mail" && source !== "page" && source !== "env") throw new Error('secret must be "sms", "mail", "page", "env", or "passwords"');
   const text = typeof a.text === "string" ? a.text : "";
-  if (!text.includes(CODE)) throw new Error(`put ${CODE} in text where the code goes`);
   if (source === "env") {
     if (!approved) throw new Error('secret "env" requires a direct local browser type call with a destination-scoped value');
-    if (text !== CODE || a.append === true) throw new Error(`secret "env" replaces one field: pass ${CODE} alone without append`);
+    if (a.append === true) throw new Error('secret "env" replaces one field; it cannot append');
     const answer = await put(approved.value, approved.origin);
     return answer && typeof answer === "object" && "ok" in answer ? { ...answer, typed: `secret, ${approved.value.length} chars` } : answer;
   }
+  if (!text.includes(CODE)) throw new Error(`put ${CODE} in text where the code goes`);
   const sent = source === "page" ? undefined : await sentCode(a, source);
   const code = sent?.code ?? await shownCode(a.from, a.from_selector, model);
   // however the page shows it again, the tab's answers have it cut from

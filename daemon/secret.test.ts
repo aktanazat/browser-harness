@@ -185,7 +185,7 @@ test("a code typed as a secret is cut from what its tab answers after, the reque
   expect(await invoke("type", { tab: 6003, ref: "1", text: "{{code}}", secret: "page", from: 6002 }, true)).toEqual({ ok: true, kept: true, typed: "code, 6 chars" });
 });
 
-const envArgs = { tab: 6001, ref: "1", text: "{{code}}", secret: "env" };
+const envArgs = { tab: 6001, ref: "1", text: "x", secret: "env" };
 const approved = { origin: APPROVED_ORIGIN, value: CODE };
 test("an approved environment value is bound to the top-level site's origin and stays out of replies", async () => {
   watchSecretTyping();
@@ -199,9 +199,11 @@ test("an approved environment value is bound to the top-level site's origin and 
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
 });
 
-test("environment values cannot be selected by name, routed through native typing, or read by MCP", async () => {
+test("native typing and MCP cannot read the command's environment value", async () => {
   watchSecretTyping();
-  await expect(invoke("type", { ...envArgs, env: "BROWSER_MODEL_KEY" }, true)).rejects.toThrow("env");
+  await expect(invoke("type", envArgs, true, false, approved)).resolves.toMatchObject({ ok: true, typed: "secret, 6 chars" });
+  fields.length = 0;
+  await expect(invoke("type", { ...envArgs, append: true }, true, false, approved)).rejects.toThrow("cannot append");
   await expect(invoke("real_input", { ...envArgs, do: "type" }, true, false, approved)).rejects.toThrow("secret");
   await expect(mcpCall("type", envArgs)).rejects.toThrow("requires a direct local browser type call");
   expect(fields).toEqual([]);

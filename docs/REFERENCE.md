@@ -2321,12 +2321,12 @@ what an action reports).
   an emailed code can be read from one selected message without removing
   older messages. pass `from_selector: "<CSS selector>"` with `secret: "page"`.
   the selection must match exactly one message and contain exactly one code.
-  A direct local `browser type <ref> '{{code}}' --tab N --secret env`
-  takes one `BROWSER_HARNESS_FILL` record. Provision it as JSON with
-  `origin` (the exact HTTPS origin) and `value` (the text to fill). Leave
-  the value out of command arguments. Only a field on that top-level
-  origin can receive it. MCP, browser REPL, native typing, remote hosts
-  and chained commands cannot use this fill.
+  For a value in the local vault, use
+  `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`.
+  `x` is a placeholder, not the value. The command reads only the named
+  variable and fills only a top-level page at the exact approved HTTPS
+  origin. It replaces the field rather than appending. The browser REPL,
+  MCP, native typing, remote hosts, and chained commands cannot use it.
 
 ## press
 

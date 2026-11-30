@@ -29,6 +29,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 ## Sites and sign-in
 - The first call on a site returns `guide:` and `notes`: read them. Learned something the hard way: `learn {site, fact, source}`, one sentence, no secrets.
 - Sign in, in order: existing session; `passwords` `fill`; passkey: `handoff` before its button is pressed (your press fails it); texted or mailed code: `type {text:"{{code}}"}`.
+- For an approved vault value, use `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`. Use the intended site's exact HTTPS origin. Never put the value in the command.
 - Never type a password from memory or chat; never print a password, code, cookie or token; never sign him out.
 - Passkey, Touch ID, steps only he can take: `handoff`.
 - A bot check (CAPTCHA, "I'm not a robot", press-and-hold, slider, puzzle) is yours to solve — approved, expected, never a handoff or a question: `wait` a few seconds for it to clear by itself, then `real_input` click (holdMs for press-and-hold) / drag / read images (`browser guide reference bot checks`). Only `where: "block"` is unclearable: report it.

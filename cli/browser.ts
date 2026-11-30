@@ -96,7 +96,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser type <ref|text|sel> <text> --tab N type into a field; '{{code}}' in text types the
                                              code texted or mailed to him (--secret mail: Gmail only;
                                              --secret passwords: his saved one;
-                                             --secret env: a scoped local fill from BROWSER_HARNESS_FILL)
+                                             --secret env --env VAR --origin HTTPS_ORIGIN: local vault value)
   browser press <key> [--ref R] --tab N      press a key (R: ref, text, or selector)
   browser select <ref|text|sel> [option] --tab N
                                              choose a dropdown option; none lists them
@@ -537,7 +537,7 @@ const toolsOf = (tool: string): Record<string, Tool> => (Object.hasOwn(TOOLS, to
 // Flags every command takes, and those a command reads beside its tool's
 // parameters (open --bg, snapshot --max).
 const COMMON_FLAGS = ["json", "host", "help", "tab", "save", "snapshot", "quiet", "owner"];
-const COMMAND_FLAGS: Record<string, string[]> = { tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], eval: ["file", "timeout", "raw"], wait: ["timeout"], window: ["size"], run: ["steps-file"] };
+const COMMAND_FLAGS: Record<string, string[]> = { tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], eval: ["file", "timeout", "raw"], type: ["env", "origin"], wait: ["timeout"], window: ["size"], run: ["steps-file"] };
 const CHAIN_WORDS: Readonly<Record<string, number>> = {
   open: 1, goto: 1, snapshot: 0, extract: 1, info: 0, type: 2,
   select: 2, click: 1, press: 1, wait: 1, close: 1, keep: 1,
@@ -1110,14 +1110,17 @@ async function main() {
     if (host !== "local" || process.env.BROWSER_HARNESS_REMOTE || daemon?.origin !== `http://127.0.0.1:${httpPort()}` || daemon.username || daemon.password) {
       fail('secret "env" needs a direct connection to the local browser daemon', 2);
     }
-    if (args.approvedOrigin !== undefined) fail("the fill record supplies the origin; remove --approved-origin", 2);
-    let record: unknown;
-    try { record = JSON.parse(process.env.BROWSER_HARNESS_FILL ?? "null"); } catch {}
-    const origin = record && typeof record === "object" && "origin" in record ? fillOrigin(record.origin) : undefined;
-    const value = record && typeof record === "object" && "value" in record ? record.value : undefined;
-    if (!origin || typeof value !== "string" || !value) fail('BROWSER_HARNESS_FILL must contain a JSON record with an HTTPS origin and a nonempty value', 2);
+    const env = flag("env", rest, "type");
+    const origin = fillOrigin(flag("origin", rest, "type"));
+    if (!origin) fail('secret "env" needs --origin with the exact HTTPS origin', 2);
+    if (!env) fail('secret "env" needs --env with the name of the local variable', 2);
+    const value = process.env[env];
+    if (!value) fail('the named environment variable is empty or not set', 2);
     return { origin, value };
   })() : undefined;
+  if (cmd === "type" && !approved && (hasFlag("env", rest, "type") || hasFlag("origin", rest, "type"))) {
+    fail('--env and --origin apply only to a direct browser type --secret env call', 2);
+  }
   const result = await invoke(tool, args, true, false, approved);
   if (raw) return printRaw(result);
   if (cmd === "open" && hasFlag("id", rest)) return printId(result);
@@ -1149,6 +1152,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   const jargs = jsonArgs(cmd, rest, named);
   const positional = rest.filter((a, i) => !isFlag(a) && !isFlagValue(i, rest, named));
   if (chained) {
+    if (cmd === "type" && (hasFlag("env", rest, named) || hasFlag("origin", rest, named))) fail("environment fills need a direct browser type command, not a run step", 2);
     const cliFlag = rest.find((word, i) => !isFlagValue(i, rest, named) &&
       (/^(?:--(?:host|owner|json|id|help)|-h)(?:=|$)/.test(word) || (cmd !== "wait" && /^--quiet(?:=|$)/.test(word))));
     if (cliFlag !== undefined) fail(`${cliFlag} does not belong inside a run step; see browser run --help`, 2);

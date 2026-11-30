@@ -91,23 +91,25 @@ test("an unsupported flag is rejected before any call", async () => {
 });
 
 test("secret env sends only the local command's destination-scoped value", async () => {
-  const argv = ["type", "#fixture", "{{code}}", "--tab", "7", "--secret", "env"];
+  const argv = ["type", "#fixture", "x", "--tab", "7", "--secret", "env", "--env", "VAULT_FIXTURE"];
   const origin = "https://example.test";
   const value = "synthetic fill";
   const fixture = {
     BROWSER_HARNESS_HTTP_PORT: String(server.port),
-    BROWSER_HARNESS_FILL: JSON.stringify({ origin, value }),
+    VAULT_FIXTURE: value,
     BROWSER_MODEL_KEY: "synthetic unrelated value",
   };
   calls.length = 0;
-  expect(await safariOut(argv, undefined, { ...fixture, BROWSER_HARNESS_FILL: JSON.stringify({ origin: `${origin}/wrong`, value }) })).toMatchObject({ code: 2, err: expect.stringContaining("HTTPS origin") });
-  expect(await safariOut(argv, undefined, { ...fixture, BROWSER_HARNESS_REMOTE: "synthetic-host" })).toMatchObject({ code: 2, err: expect.stringContaining("local browser daemon") });
-  expect(await safariOut([...argv, "--env", "BROWSER_MODEL_KEY"], undefined, fixture)).toMatchObject({ code: 2 });
-  expect(await safariOut([...argv, "--approved-origin", "https://different.example.test"], undefined, fixture)).toMatchObject({ code: 2 });
+  expect(await safariOut(argv, undefined, fixture)).toMatchObject({ code: 2, err: expect.stringContaining("HTTPS origin") });
+  expect(await safariOut([...argv, "--origin", `${origin}/wrong`], undefined, fixture)).toMatchObject({ code: 2, err: expect.stringContaining("HTTPS origin") });
+  expect(await safariOut([...argv, "--origin", origin], undefined, { ...fixture, BROWSER_HARNESS_REMOTE: "synthetic-host" })).toMatchObject({ code: 2, err: expect.stringContaining("local browser daemon") });
+  expect(await safariOut([...argv, "--origin", origin], undefined, { ...fixture, VAULT_FIXTURE: "" })).toMatchObject({ code: 2, err: expect.stringContaining("empty or not set") });
+  expect(await safariOut(["run", ...argv, "--origin", origin], undefined, fixture)).toMatchObject({ code: 2, err: expect.stringContaining("direct browser type") });
   expect(calls).toEqual([]);
-  const accepted = await safariOut(argv, undefined, fixture);
+  const accepted = await safariOut([...argv, "--origin", origin], undefined, fixture);
   expect(accepted.code).toBe(0);
   expect(accepted.out).not.toContain(value);
+  expect(accepted.err).not.toContain(value);
   expect(calls.filter(({ tool }) => tool === "type")).toEqual([{ tool: "type", args: { tab: 7, ref: "#fixture", text: value, append: false, secret: true, approvedOrigin: origin } }]);
 });
 

@@ -147,8 +147,9 @@ action result is not safe to repeat until a fresh read shows what happened.
   the owner, `{secret: "mail"}` for a mailed one, `{secret: "page", from:
   <tab id>}` for one a tab shows, `{secret: "passwords"}` for an
   authenticator code.
-  To fill a locally stored value, use a direct `browser type` command.
-  The REPL cannot use [destination-scoped environment fills](REFERENCE.md#type).
+  An approved vault value uses [the direct local shell command](REFERENCE.md#type):
+  `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`.
+  The REPL cannot read that variable.
 - Locator: `click dragTo paste fill type press hover selectOption setInputFiles check
   uncheck textContent innerText innerHTML inputValue getAttribute isVisible
   isChecked count boundingBox first nth last all allTextContents
