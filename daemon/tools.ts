@@ -51,7 +51,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
-import { answered, formatResults, read as webRead, search as webSearch, searchType, type Hit } from "./web-api.ts";
+import { answered, fencedAnswer, formatResults, read as webRead, search as webSearch, searchType, type Hit } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4355,7 +4355,7 @@ export const TOOLS: Record<string, Tool> = {
       if (results.length === 0) throw new HarnessError("invalid_argument", "web_answer needs results with a title and url");
       const { said, unanswered } = await answered({ query: str(a.query, "query"), engine: "given", results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}) }, 0, true);
       if (!said) throw new HarnessError("unavailable", unanswered ?? "no answer");
-      return said;
+      return { ...said, fenced: fencedAnswer(said) };
     },
   },
   web_fetch: {

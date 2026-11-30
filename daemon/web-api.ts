@@ -352,7 +352,9 @@ export const ANSWER_PAGES = 5;
 const ANSWER_PAGE_CHARS = 6000;
 const ANSWER_MS = 30_000;
 
-export type Answer = { answer: string; model: string; inputTokens: number; outputTokens: number; costUsd: number; ms: number };
+// addressedToAI: places in the pages it was written from with text
+// addressed to AI agents.
+export type Answer = { answer: string; model: string; inputTokens: number; outputTokens: number; costUsd: number; ms: number; addressedToAI?: number };
 
 const SYSTEM = [
   "You answer a web search from the numbered sources given, and only from them.",
@@ -378,14 +380,20 @@ export async function answer(query: string, sources: ReadHit[]): Promise<Answer>
   const numbered = sources.map((s, i) => `[${i + 1}] ${s.title} — ${s.url}\n${(s.text ?? s.snippet).slice(0, ANSWER_PAGE_CHARS)}`).join("\n\n");
   const body = JSON.stringify({ model: ANSWER_MODEL, max_tokens: 700, system: SYSTEM, messages: [{ role: "user", content: `Question: ${query}\n\nSources:\n\n${numbered}` }] });
   const vault = Bun.which("mem-secret", { PATH: process.env.PATH ?? "" }) ?? join(homedir(), ".local/bin/mem-secret");
-  const child = Bun.spawn([vault, "run", ANSWER_KEY, "--", process.execPath, "-e", CALL], { stdin: new Blob([body]), stdout: "pipe", stderr: "pipe" });
+  // the vault's own steps count too: a hung key load ends here
+  const child = Bun.spawn([vault, "run", ANSWER_KEY, "--", process.execPath, "-e", CALL], { stdin: new Blob([body]), stdout: "pipe", stderr: "pipe", timeout: ANSWER_MS + 10_000 });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  if (child.signalCode) throw new HarnessError("timeout", `the answer took over ${(ANSWER_MS + 10_000) / 1000} s`);
   if (code !== 0) throw new HarnessError("unavailable", `the answer call failed: ${err.trim().split("\n").slice(-1)[0] || `exit ${code}`}`);
-  const { status, body: text } = JSON.parse(out) as { status: number; body: string };
+  const sent = parsed<{ status: number; body: string }>(out);
+  if (!sent) throw new HarnessError("unavailable", "the answer call returned no result");
+  const { status, body: text } = sent;
   // mem-secret runs the child without a key it does not hold
   if (status === 0) throw new HarnessError("unavailable", `answers need the key ${ANSWER_KEY} in the vault: run mem-secret set ${ANSWER_KEY}`);
-  const reply = JSON.parse(text) as Reply;
-  if (status !== 200) throw new HarnessError(status === 429 ? "rate_limited" : "unavailable", `Anthropic answered HTTP ${status}: ${reply.error?.message ?? text.slice(0, 200)}`);
+  const reply = parsed<Reply>(text);
+  if (status !== 200) throw new HarnessError(status === 429 ? "rate_limited" : "unavailable", `Anthropic answered HTTP ${status}${reply?.error?.message ? `: ${reply.error.message}` : ""}`);
+  if (!reply) throw new HarnessError("unavailable", "Anthropic's answer was not JSON");
+  const places = sources.reduce((n, s) => n + (s.addressedToAI ?? 0), 0);
   const inputTokens = reply.usage?.input_tokens ?? 0;
   const outputTokens = reply.usage?.output_tokens ?? 0;
   return {
@@ -395,20 +403,35 @@ export async function answer(query: string, sources: ReadHit[]): Promise<Answer>
     outputTokens,
     costUsd: Number((inputTokens * PRICE_IN + outputTokens * PRICE_OUT).toFixed(6)),
     ms: Date.now() - t,
+    ...(places ? { addressedToAI: places } : {}),
   };
+}
+
+function parsed<T>(text: string): T | undefined {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+// An answer as a model reads it: fenced like page text, since a page could
+// steer what Haiku wrote.
+export function fencedAnswer(said: Answer): string {
+  return [`answer (Claude Haiku, $${said.costUsd.toFixed(4)}; cites results by number; written from page text, so check what matters)${said.addressedToAI ? `; ${addressedNote(said.addressedToAI)}` : ""}:`, fence(said.answer)].join("\n");
 }
 
 // The results with the top read pages' text, and the answer when asked: an
 // answer reads ANSWER_PAGES pages, of which only the top read keep text.
 // A failed answer leaves the results, with why in unanswered.
-export async function answered(found: Searched, read: number, ask: boolean): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
+export async function answered(found: Searched, read: number, ask: boolean, max = 8000): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
   const pages = Math.min(found.results.length, Math.max(read, ask ? ANSWER_PAGES : 0));
   if (pages === 0) return { results: found.results };
-  const hits = await withText(found, pages, 8000, found.signedIn === true);
+  const hits = await withText(found, pages, max, found.signedIn === true);
   const results = read > 0 ? hits.map((h, i) => (i < read ? h : found.results[i])) : found.results;
   if (!ask) return { results };
   try {
-    return { results, said: await answer(found.query, hits.slice(0, pages)) };
+    return { results, said: await answer(found.query, hits.slice(0, ANSWER_PAGES)) };
   } catch (e) {
     return { results, unanswered: e instanceof Error ? e.message : String(e) };
   }
@@ -426,7 +449,7 @@ export function formatResults(engine: string, results: ReadHit[], notes: string[
     ...(r.image ? [`   image: ${r.image}`] : []),
     ...(r.text ? [fence(r.text)] : r.error ? [`   (not read: ${r.error})`] : []),
   ].join("\n"));
-  const head = said ? [`answer (Claude Haiku, $${said.costUsd.toFixed(4)}; cites results by number; written from page text, so check what matters):`, said.answer, ""] : [];
+  const head = said ? [fencedAnswer(said), ""] : [];
   return [...head, `results from ${engine}${places ? `; ${addressedNote(places)}` : ""}`, ...notes, "", rows.join("\n\n")].join("\n");
 }
 
@@ -467,9 +490,13 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     if (p === "/v1/search") {
       const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10), searchType(q.get("type") ?? body?.type));
       const n = num(q.get("read") ?? body?.read, 0);
+      const max = num(q.get("max") ?? body?.max, READ_MAX);
       const ask = String(q.get("answer") ?? body?.answer ?? "");
-      const [results, said] = await Promise.all([n > 0 ? withText(found, n, num(q.get("max") ?? body?.max, READ_MAX)) : found.results, ask === "1" || ask === "true" ? answered(found, 0, true) : undefined]);
-      return json({ ...found, results, ...(said?.said ? { answer: said.said } : {}), ...(said?.unanswered ? { unanswered: said.unanswered } : {}) });
+      if (ask === "1" || ask === "true") {
+        const { results, said, unanswered } = await answered(found, n, true, max);
+        return json({ ...found, results, ...(said ? { answer: said } : {}), ...(unanswered ? { unanswered } : {}) });
+      }
+      return json(n > 0 ? { ...found, results: await withText(found, n, max) } : found);
     }
     if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, READ_MAX)));
     // Brave Search API: GET /res/v1/{web,news,images,videos}/search?q=&count=
@@ -492,7 +519,8 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     // Tavily: POST /search {query, max_results, include_raw_content}, POST /extract {urls}
     if (p === "/tavily/search") {
       const found = await search(String(body?.query ?? ""), num(body?.max_results, 5), body?.topic === "news" ? "news" : "web");
-      const [rows, said] = await Promise.all([body?.include_raw_content ? withText(found, found.results.length, READ_MAX) : found.results, body?.include_answer ? answered(found, 0, true).then((a) => a.said) : undefined]);
+      const raw = body?.include_raw_content ? found.results.length : 0;
+      const { results: rows, said } = body?.include_answer ? await answered(found, raw, true, READ_MAX) : { results: raw ? await withText(found, raw, READ_MAX) : found.results, said: undefined };
       const images = body?.include_images ? (await search(found.query, 5, "images")).results.flatMap((r) => (r.image ? [r.image] : [])) : [];
       return json({ query: found.query, answer: said?.answer ?? null, images, results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null, ...(r.age ? { published_date: r.age } : {}) })), response_time: found.ms / 1000 });
     }
