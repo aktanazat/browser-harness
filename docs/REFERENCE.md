@@ -1628,6 +1628,7 @@ the part you need.
   attention. An unnamed field can take its question's label or fieldset
   legend. A split date can show names such as `California residency
   start Month`; pass the displayed name or ref to `select`.
+  When a section-derived name matches more than one control, use its ref.
 - A dropdown shows its value and option count, not each option. `select`
   with no option lists them; `select` with one picks it.
   A dropdown the page draws itself, with no `<select>` behind it, opens on
