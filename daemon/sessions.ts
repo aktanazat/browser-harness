@@ -25,6 +25,8 @@ export type SessionRecord = {
   answer?: string;
   messages: ChatMsg[];
   readOnly?: true;
+  legacyMessages?: number;
+  trustedMessages?: number;
 };
 
 const recordPath = (id: string) => join(SESSIONS_DIR, `${id}.json`);
@@ -84,10 +86,11 @@ export async function listSessionRecords(): Promise<SessionRecord[]> {
 
 export async function newSession(task: string, opts: { tab?: number; host: string; model: string; baseUrl: string }): Promise<SessionRecord> {
   const now = new Date().toISOString();
+  const messages = firstMessages(task, opts.tab);
   const rec: SessionRecord = {
     id: crypto.randomUUID().replaceAll("-", "").slice(0, 8), task, created: now, updated: now, status: "running",
     host: opts.host, model: opts.model, baseUrl: opts.baseUrl,
-    messages: firstMessages(task, opts.tab),
+    messages, trustedMessages: messages.length,
     readOnly: true,
   };
   await save(rec);
@@ -144,6 +147,26 @@ async function lockSession(id: string): Promise<FileHandle> {
   throw new Error(`session ${id} is already running`);
 }
 
+function resumeMessages(legacy: ChatMsg[]): ChatMsg[] {
+  const messages: ChatMsg[] = [];
+  let privateContext = false;
+  for (const message of legacy) {
+    if (message.role === "tool" || message.tool_calls?.length) {
+      privateContext = true;
+      continue;
+    }
+    if (message.role === "assistant" && privateContext) continue;
+    if (message.role === "system" && (message.content?.startsWith("You are a browser agent controlling Safari on macOS through tools.") ||
+      message.content?.startsWith("Read only the page the user selected for this run."))) {
+      privateContext = true;
+      messages.push(firstMessages("")[0]);
+    } else {
+      messages.push(message);
+    }
+  }
+  return messages;
+}
+
 // Runs the session's conversation on in this process, saving it after
 // every step. Ctrl-C leaves it stopped, ready to resume.
 export async function runSession(rec: SessionRecord, opts: {
@@ -160,17 +183,28 @@ export async function runSession(rec: SessionRecord, opts: {
   try {
     const current = await loadSession(rec.id);
     if (current.created !== rec.created || current.updated !== rec.updated) throw new Error(`session ${rec.id} changed; load it again before resuming`);
-    if (current.readOnly !== true) throw new Error("this session used a broader set of tools and cannot be resumed; start a new browser do task");
+    const trusted = current.trustedMessages === current.messages.length;
+    const legacy = rec.messages.slice(0, trusted ? current.legacyMessages ?? 0 : current.messages.length);
+    if (!trusted) delete rec.readOnly;
+    if (!trusted || legacy.length) rec.legacyMessages = legacy.length;
     if (await opts.shouldStop?.()) throw new Error(`session ${rec.id} continuation was paused or removed before starting`);
     if (opts.prompt) rec.messages.push({ role: "user", content: opts.prompt });
+    const messages = legacy.length ? resumeMessages(legacy) : rec.messages;
+    const newTurns = legacy.length ? messages.length : 0;
+    if (legacy.length) messages.push(...rec.messages.slice(legacy.length));
+    const persist = () => {
+      if (legacy.length) rec.messages = [...legacy, ...messages.slice(newTurns)];
+      rec.trustedMessages = rec.messages.length;
+      return save(rec);
+    };
     rec.status = "running";
     rec.pid = process.pid;
-    await save(rec);
+    await persist();
     const started = Date.now();
     const onSignal = () => {
       rec.status = "stopped";
       delete rec.pid;
-      save(rec).finally(() => process.exit(130));
+      persist().finally(() => process.exit(130));
     };
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
@@ -188,9 +222,9 @@ export async function runSession(rec: SessionRecord, opts: {
           if ((opts.maxTimeMs !== undefined && Date.now() - started >= opts.maxTimeMs) || await opts.shouldStop?.()) controls.push({ kind: "stop" });
           return controls;
         },
-        save: () => save(rec),
+        save: persist,
       };
-      const result = await runAgent(rec.messages, cfg);
+      const result = await runAgent(messages, cfg);
       rec.status = result.status;
       rec.answer = result.answer;
     } catch (e) {
@@ -200,7 +234,7 @@ export async function runSession(rec: SessionRecord, opts: {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       delete rec.pid;
-      await save(rec);
+      await persist();
       await rm(inboxOf(rec.id), { recursive: true, force: true });
     }
     return rec;

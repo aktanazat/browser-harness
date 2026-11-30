@@ -28,7 +28,7 @@ process.stdout.write(JSON.stringify({ listed, refused, kept }));`;
   }
 });
 
-test("an old unattended session can be read locally but is never sent to a model on resume", async () => {
+test("legacy sessions resume without forwarding old private tool history or restoring browser access", async () => {
   const home = mkdtempSync(join(tmpdir(), "bh-session-privacy-"));
   try {
     const dir = join(home, ".local/share/browser-harness/sessions");
@@ -37,19 +37,44 @@ test("an old unattended session can be read locally but is never sent to a model
     const code = `import { loadSession, runSession } from ${JSON.stringify(SESSIONS)};
 import { writeFileSync } from "node:fs";
 const id = "abcabcab";
-const messages = [{ role: "tool", content: ${JSON.stringify(sample)} }];
-let requested = false;
-const model = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { requested = true; return new Response(null, { status: 400 }); } });
+const privateText = ${JSON.stringify(sample)};
+const messages = [
+  { role: "system", content: "You are a browser agent controlling Safari on macOS through tools.\\nCall memory_read." },
+  { role: "user", content: "First request" },
+  { role: "assistant", content: "Earlier implicit recall: " + privateText },
+  { role: "assistant", content: "Call a tool", tool_calls: [{ id: "private", type: "function", function: { name: "memory_read", arguments: privateText } }] },
+  { role: "tool", content: privateText, tool_call_id: "private" },
+  { role: "assistant", content: "Repeats " + privateText },
+];
+const requests = [];
+const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+  requests.push(await req.json());
+  return Response.json({ choices: [{ message: { role: "assistant", content: "continued" } }] });
+} });
 try {
   writeFileSync(${JSON.stringify(join(dir, "abcabcab.json"))}, JSON.stringify({ id, task: "read", model: "test", baseUrl: model.url.href, messages }));
-  const rec = await loadSession(id);
-  const refusal = await runSession(rec, { maxSteps: 1, onEvent() {} }).then(() => null, (e) => e.message);
-  process.stdout.write(JSON.stringify({ kept: rec.messages[0].content, requested, refusal }));
+  await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue now", onEvent() {} });
+  await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue again", onEvent() {} });
+  const stored = await loadSession(id);
+  writeFileSync(${JSON.stringify(join(dir, "abcabcab.json"))}, JSON.stringify({ ...stored,
+    messages: [...stored.messages, { role: "tool", content: privateText + " after rollback" }, { role: "assistant", content: privateText }] }));
+  await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue after rollback", onEvent() {} });
+  process.stdout.write(JSON.stringify({ retained: stored.messages[4].content, answer: stored.answer, requests }));
 } finally { model.stop(true); }`;
     const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
     const [stdout, exit] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
     expect(exit).toBe(0);
-    expect(JSON.parse(stdout)).toMatchObject({ kept: sample, requested: false, refusal: expect.stringContaining("cannot be resumed") });
+    const { requests, answer, retained } = JSON.parse(stdout);
+    expect(retained).toBe(sample);
+    expect(answer).toBe("continued");
+    expect(requests).toHaveLength(3);
+    for (const request of requests) {
+      expect(request).not.toHaveProperty("tools");
+      expect(JSON.stringify(request)).not.toContain(sample);
+      expect(JSON.stringify(request)).not.toContain("memory_read");
+    }
+    expect(requests[1].messages).toContainEqual({ role: "user", content: "First request" });
+    expect(requests[1].messages).toContainEqual({ role: "assistant", content: "continued" });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
