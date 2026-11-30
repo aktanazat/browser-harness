@@ -68,17 +68,16 @@ daemon/
                     is missing (browser doctor and status check it)
   watch.ts          watch routines: one value read off a page on a schedule,
                     alerted when it changes, with no model
-  recordings.ts     teach mode's recordings, saved for the user alone (0600),
-                    each typed secret kept only as its kind
+  recordings.ts     playbooks' verified agent runs, saved for the user alone
+                    (0600), each with its parameters but never their values
   drafts.ts         what a form held before a click or Enter sent it on, kept
                     for the user alone (0600) a day, no secret in it; refill
                     puts it back when the page emptied the form
-  replay.ts         a recording done again in a background tab, each step's
-                    target found by its fingerprint
+  replay.ts         a playbook's run done again in a background tab, each
+                    step's target found by its fingerprint
   playbooks.ts      opt-in agent runs stored as verified, parameterized
                     recordings; Jev chooses, replay checks live targets and
                     stops before any approval or sign-in boundary
-  request-catalog.ts private checked JSON GETs saved from observed page traffic
   save.ts           save on extract, snapshot, eval, fetch, and read: the whole
                     output goes to a file, and the reply is its path, size,
                     and first 500 characters; an extract past its limit keeps
@@ -619,7 +618,7 @@ browser routine run sell --dry
 A routine is a prompt file in `~/.local/share/browser-harness/routines/` plus a
 launchd agent `at.aktan.browser-harness.routine.<name>` that runs
 `omp -p --auto-approve` with it. A watch (`--watch <url>` with `--selector`,
-`--text`, `--eval`, or `--replay`) runs no model: each run reads one value off
+`--text`, or `--eval`) runs no model: each run reads one value off
 the page, keeps it in a series of its last 100 readings (`routine history`),
 and alerts the user's phone when it changes; with `--kind price`, only when
 the price falls below every price in the series, and with `--kind

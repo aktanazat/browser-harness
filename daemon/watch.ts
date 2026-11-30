@@ -10,22 +10,20 @@
 // the terminal's permissions (telegram.ts).
 
 import { statSync } from "node:fs";
-import { join } from "node:path";
 import type { Challenge } from "./challenge.ts";
 import { alert, dataFile, readJson, writeJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 
 // How the value is read: a CSS selector's text, a regex over the page's
-// text (its first group, else the whole match), a JS expression's value,
-// or the last read of a recording played back (browser replay).
-export type How = "selector" | "text" | "eval" | "replay";
+// text (its first group, else the whole match), or a JS expression's value.
+export type How = "selector" | "text" | "eval";
 // What a change means: any change (the default), a price that fell below
 // the series' lowest, or an opening after none.
 export type Kind = "price" | "availability";
 export type Watch = { url: string; how: How; what: string; kind?: Kind };
 export type Ran = { code: number; note: string };
 
-const HOWS: How[] = ["selector", "text", "eval", "replay"];
+const HOWS: How[] = ["selector", "text", "eval"];
 const KINDS: Kind[] = ["price", "availability"];
 const DAY_MS = 24 * 3_600_000;
 // How long a value may take to show on a page still filling in.
@@ -38,8 +36,6 @@ const SERIES_MAX = 100;
 const VALUE_MAX = 2_000;
 // Only the user's account may read the series: it records what he watches.
 const OWNER_ONLY = 0o600;
-const CLI = join(import.meta.dir, "..", "cli", "browser.ts");
-const NO_REPLAY = "this safari has no replay command, so a watch cannot play a recording back; deploy a release that has it";
 
 type Reading = { at: number; value: string };
 type State = { readings: Reading[]; checkAlertedAt?: number };
@@ -113,11 +109,11 @@ const CLOSED = /\b(?:sold out|out of stock|unavailable|(?:not|no longer) (?:\w+ 
 const isOpen = (value: string) => !NONE.test(value.trim()) && !CLOSED.test(value);
 
 // The watch that `routine add --watch url` with one of --selector, --text,
-// --eval, or --replay, and --kind if given, describes.
-export async function parseWatch(url: string, reads: Partial<Record<How, string>>, kind?: string): Promise<Watch> {
+// or --eval, and --kind if given, describes.
+export function parseWatch(url: string, reads: Partial<Record<How, string>>, kind?: string): Watch {
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw new Error("--watch needs an http or https address");
   const given = HOWS.filter((h) => reads[h] !== undefined);
-  if (given.length !== 1) throw new Error("a watch reads its value one way: give one of --selector, --text, --eval, or --replay");
+  if (given.length !== 1) throw new Error("a watch reads its value one way: give one of --selector, --text, or --eval");
   const how = given[0];
   const what = reads[how] ?? "";
   if (!what.trim()) throw new Error(`--${how} needs a value`);
@@ -130,36 +126,7 @@ export async function parseWatch(url: string, reads: Partial<Record<How, string>
   }
   const k = KINDS.find((x) => x === kind);
   if (kind !== undefined && !k) throw new Error(`--kind is ${KINDS.join(" or ")}`);
-  if (how === "replay" && (await replayMissing())) throw new Error(NO_REPLAY);
   return { url, how, what, ...(k ? { kind: k } : {}) };
-}
-
-// Whether the browser command lacks replay: it answers an unknown command
-// with exit 2.
-async function replayMissing(): Promise<boolean> {
-  const p = Bun.spawn([process.execPath, CLI, "replay", "--help"], { stdout: "ignore", stderr: "pipe" });
-  const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
-  return code === 2 && err.includes("unknown command: replay");
-}
-
-// The recording's last read, played back by the replay command, which
-// opens and closes a tab of its own. It prints one JSON object whether or
-// not the replay went through: ok, and value when the recording ends on a
-// read.
-async function replay(recording: string): Promise<Read> {
-  const p = Bun.spawn([process.execPath, CLI, "replay", recording, "--json"], { stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code === 2 && err.includes("unknown command: replay")) return { error: NO_REPLAY };
-  let r: unknown;
-  try {
-    r = JSON.parse(out);
-  } catch {
-    return { error: `replay ${recording} gave no result: ${(err || out).trim().slice(0, 300)}` };
-  }
-  if (!r || typeof r !== "object" || !("ok" in r)) return { error: `replay ${recording} gave no result: ${out.trim().slice(0, 300)}` };
-  if (r.ok !== true) return { error: `replay ${recording} failed: ${"error" in r && typeof r.error === "string" ? r.error : `exit ${code}`}` };
-  if (!("value" in r) || typeof r.value !== "string") return { error: `recording ${recording} ends on no read, so it gives nothing to watch; record it again ending on the value` };
-  return { value: r.value };
 }
 
 // A price element's text without its crossed-out parts (s, del, strike, or
@@ -182,7 +149,7 @@ const unstruck = (selector: string) => `(() => {
 
 // The value as the open tab shows it, or none; a wait that missed says
 // whether a check stands in its way.
-async function valueOf(tab: number, how: Exclude<How, "replay">, what: string, kind?: Kind): Promise<{ value?: string; challenge?: Challenge }> {
+async function valueOf(tab: number, how: How, what: string, kind?: Kind): Promise<{ value?: string; challenge?: Challenge }> {
   if (how === "selector") {
     const seen = (await rpc("wait", { tab, selector: what, ms: SHOW_MS })) as { found?: boolean; challenge?: Challenge };
     if (!seen.found) return seen.challenge ? { challenge: seen.challenge } : {};
@@ -215,7 +182,6 @@ async function valueOf(tab: number, how: Exclude<How, "replay">, what: string, k
 // where the value should be. On an availability watch, a page that shows
 // nothing for the read, with neither in the way, reads as none open.
 async function read(w: Watch): Promise<Read> {
-  if (w.how === "replay") return replay(w.what);
   const tab = (await rpc("open", { url: w.url, background: true })) as { id: number; challenge?: Challenge };
   try {
     if (tab.challenge?.where === "block") return { error: `${tab.challenge.kind} turns this browser away from ${w.url}` };

@@ -1,22 +1,17 @@
 // A task's reads of each kind of page, for the offer of a faster way to the
 // same data (tools.ts). Of the 10,204 page loads logged from 11-06 to 11-11,
 // 320 were the Hacker News front page, 286 eBay listings, and 50 one GitHub
-// repo's home, each read whole again, while such a page gets its data from
-// one JSON request of its own or a saved reader reads it in one call.
+// repo's home, each read whole again, while a saved reader reads such a
+// page in one call.
 import { watchOwner } from "./owner.ts";
 
 const OFFER_AT = 3;
-// A page may make its own JSON request after a read: on 11-11 three
-// snapshots of a GitHub pull request, each taken as its load ended, came
-// before it asked for its checks (page_data/status_checks), which a read
-// 4 seconds later found. A page read again is looked at on 2 more reads.
-const LOOKS = 3;
 // A tab read again this soon, at the same address and in the same document,
 // is still one look at the page; a later read sees what changed since.
 const SAME_LOOK_MS = 120_000;
 const KEPT = 200;
 
-type Kind = { reads: number; pages: Map<bigint, number>; offered: boolean };
+type Kind = { reads: number; offered: boolean };
 type Look = { page: bigint; document?: string; at: number };
 const owners = new Map<number, Map<string, { kinds: Map<string, Kind>; looks: Map<number, Look> }>>();
 
@@ -39,13 +34,9 @@ function kept<K, V>(map: Map<K, V>, key: K, value: V): V {
 }
 
 // Counts a model's read of the page at url in task, in tab (none for a map
-// page). From the third read of one kind of page, answers it once: whether
-// this address was read before (a page read again may come from the JSON
-// request it made, while a kind read across pages needs a reader), whether
-// this read is the kind's first to look for that request, and whether it is
-// the last one to offer on. The answer holds the kind's offer, so two reads
-// at once make one; a read that offers nothing yet gives it back (deferred).
-export function scraped(owner: number, task: string, tab: number | undefined, url: string, document?: string): { kind: string; again: boolean; first: boolean; last: boolean } | undefined {
+// page). From the third read of one kind of page, answers its kind once; a
+// read that offers nothing gives it back (deferred).
+export function scraped(owner: number, task: string, tab: number | undefined, url: string, document?: string): { kind: string } | undefined {
   const kind = pageKind(url);
   if (kind === undefined) return undefined;
   let tasks = owners.get(owner);
@@ -62,12 +53,10 @@ export function scraped(owner: number, task: string, tab: number | undefined, ur
       && (last.document === undefined || document === undefined || last.document === document)) return undefined;
     kept(reads.looks, tab, { page, document, at: now });
   }
-  const seen = reads.kinds.get(kind) ?? kept(reads.kinds, kind, { reads: 0, pages: new Map(), offered: false });
-  const before = seen.pages.get(page) ?? 0;
-  kept(seen.pages, page, before + 1);
+  const seen = reads.kinds.get(kind) ?? kept(reads.kinds, kind, { reads: 0, offered: false });
   if (++seen.reads < OFFER_AT || seen.offered) return undefined;
   seen.offered = true;
-  return { kind, again: before > 0, first: seen.reads === OFFER_AT, last: seen.reads >= OFFER_AT + LOOKS - 1 };
+  return { kind };
 }
 
 export function deferred(owner: number, task: string, kind: string): void {

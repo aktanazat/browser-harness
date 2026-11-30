@@ -30,8 +30,7 @@ import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
 import { ownerOf, runAs } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
-import { saveRecording } from "./recordings.ts";
-import { DAEMONS, drivenExtension, httpPort, MODE, notify, wsPort } from "./front.ts";
+import { DAEMONS, drivenExtension, httpPort, MODE, wsPort } from "./front.ts";
 import { displaysChanged, loadSpaces } from "./spaces.ts";
 import { watchDisplayChanges } from "./display-watch.ts";
 import { loadsFile, openLoads } from "./loads.ts";
@@ -88,17 +87,6 @@ try {
 } catch (e) {
   console.error("[browser-harness] form drafts not swept:", e instanceof Error ? e.message : String(e));
 }
-// What the user taught in a tab (teach mode) is saved as he stops it; a
-// notification tells him its name, or why it was not saved.
-bridge.onRecording = (recording) => {
-  try {
-    notify(`Saved the recording as ${saveRecording(recording)}`);
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    console.error("[browser-harness] recording not saved:", why);
-    notify(`The recording was not saved: ${why}`);
-  }
-};
 startBrowserMemory();
 
 type SocketScope =

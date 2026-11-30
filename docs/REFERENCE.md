@@ -362,9 +362,7 @@ a code other than 0, a non-empty record), an `errors` list without
 `ok: false` alone reads `unjudged`. `[]`, or an object whose one list is
 empty beside only pager counts (`{items: [], total: 0}`, also under one
 wrapping object) reads `empty`; any other JSON reads `content`. A wall
-needs one of those fields: thin JSON is never a wall. request_catalog
-refuses every answer that reads `login_wall`, `loading`, `error`, or that
-bare `ok: false`.
+needs one of those fields: thin JSON is never a wall.
 `net` with `body`, `pdf` read of an address, and `harvest` are judged too
 (harvest by its items' words). A model's `eval` is judged by its page's
 title and address, as map's evals are, since its value says nothing of
@@ -1148,7 +1146,7 @@ have, use `browser goto <url> --tab N`.
   action changed since it loaded (a form in progress), nor one another
   `open` is still loading, so two opens at once each get a tab. For a
   second tab beside it, to compare two pages, pass `new: true` (CLI
-  `--new`). A script's `openTab` (`repl`), `map`, `replay`, and
+  `--new`). A script's `openTab` (`repl`), `map`, and
   `playbooks run` open a tab of
   their own; `openTab` prints a `hint:` naming the tabs you had there:
   `goto` one of those next time, and close the one you are done with.
@@ -2483,11 +2481,6 @@ arriving comes back as far as it came, with a note. A body no longer kept:
 the call says so; `fetch` its url to ask again. CLI: `browser net --url
 offer-acceptance --tab N`, then `browser net read --body -1 --tab N`.
 
-A read that saw the page ask its own site for JSON with a plain GET (no
-query) lists those requests as `readers`, each with its `request` index and
-`observedAt` time: save one with `request_catalog` and later calls get the
-same data in one request, without loading or reading the page.
-
 `net {tab, pages: N}` reads the JSON list behind the page, and its next N
 pages (at most 20 a call), as rows. It picks, among the successful JSON GETs
 the top page made with fetch or XHR to its own site, the reply whose array
@@ -2584,58 +2577,6 @@ cross-origin redirect, failed status, or unreadable file is not a
 successful read. Unlike `fetch`, `read` never retries outside the
 page without its sign-in. Use `download` for files and a normal `open`
 when the page needs clicks.
-
-## request_catalog
-
-An owned page's `net read` shows the GETs it made. To save one queryless,
-same-origin JSON GET for later, use its index in the unfiltered list and
-its exact `t` timestamp:
-
-```
-browser request_catalog try --tab N --request I --observed-at T \
-  --field data.items --type array
-browser request_catalog save --tab N --name catalog-items \
-  --request I --observed-at T --field data.items --type array
-browser request_catalog run --tab N --name catalog-items
-browser request_catalog list
-browser request_catalog forget --name catalog-items
-```
-
-`try` makes the same checks and the same fresh request as `save`, saves
-nothing, and returns the live value, `same` (whether it kept every text
-of that field the page got), and in `next` the one `save` call that keeps
-it.
-
-A model that keeps reading one kind of page in a task (one origin and
-path, ids aside) by `snapshot`, `extract` or `map` gets a `hint` on its
-third read, once. When it read the same page again and that page got its
-data from one of its own JSON requests, the hint gives the request's
-number in `net read` and how many of the page's texts its best field
-holds (the one no longer than the page's read, when one holds 2 or more
-and a quarter as many as the field with the most), with the `try` step to
-run; a request the page has not made yet, or a read that answered only
-what changed, is looked at again on the next two reads. Otherwise the
-hint names the readers saved for the site, or how to save one. The hint's
-words hold no value, path or field name from the page (the field goes
-only in the step), and nothing is saved until the `save` call.
-
-From MCP, call `run` with one step, for example
-`{"steps":[{"tool":"request_catalog","args":{"do":"list"}}]}`.
-This occasional writer stays off the default tool list; `run` uses the
-same arguments as the CLI.
-
-Save requires the observed complete JSON response and a passing
-nonempty field/type check. It makes a fresh page request and checks the
-same result before saving. Run needs an owned tab on that origin and
-checks the original status, content type, JSON root and field again.
-A changed or unreadable result comes back with `ok: false`; the saved
-check stays unchanged. Runs return the checked field's current value.
-
-The private catalog holds at most 50 records. It stores the route,
-status, field and shape, but no URL query, headers, cookies, raw body,
-result values, or scripts. It does not grant authority for a site action
-and cannot run against the user's front tab or a remote browser. Use
-`forget` before saving a changed request under the same name.
 
 ## download
 
@@ -3016,6 +2957,10 @@ it reads the page's own script variables.
   what they return. `learn {site}` lists them as shipping with the
   harness. One saved by the same name takes its place; forgetting that
   brings the shipped one back, which itself cannot be forgotten.
+- A model that keeps reading one kind of page in a task (one origin and
+  path, ids aside) by `snapshot`, `extract` or `map` gets a `hint` on its
+  third read, once, naming the readers saved for the site, or how to save
+  one. The hint's words hold no value, path or field name from the page.
 
 ## guide
 
@@ -3053,45 +2998,6 @@ Read it before working on that site.
   When nothing matches, it fails and lists the guide's headings.
 - `browser guide google` and `browser guide search` print the Google search
   guide, with a line naming google's other guides.
-
-## replay
-
-The user can show you a task once instead of describing it. He clicks the
-harness's toolbar button (it shows REC), does the task in that tab, and
-clicks it again; closing the tab, or 30 minutes, also stops it. The daemon
-saves the recording in `~/.local/share/browser-harness/recordings/` (a folder
-only he can read, each file 0600), named for the site and the minute it began
-(`shop.example-20260928-1412`, `-2` for a second that minute), and a
-notification tells him the name. No secret he typed is saved: a password,
-one-time code, card, or hidden field keeps only its kind.
-
-- `replay {name}` does the task again in a background tab of yours, finding
-  each step's target by what it looked like when he used it, and closes the
-  tab when every step went through. It answers `{ok, name, steps, value}`:
-  `value` is the text of the last thing he selected to read.
-- A step whose target is gone, or looks like several elements with none
-  clearly the one, stops the replay: `failedAt` is its number (from 1; 0 is
-  the first page), `error` says what it looked for, and the tab stays open,
-  with its `url` and `title`, for you to look at.
-- `vars` changes what is typed or chosen: `{"q": "shoes"}` types `shoes` into
-  the field whose name, id, or label is `q`. A name no field has is refused
-  before anything opens.
-- A password step fills the saved login from Apple Passwords (`vars.username`
-  picks one of several), and a code step its verification code; a locked vault
-  fails that step with how to pair. A card or hidden field fails its step:
-  replay never types one.
-- A bot check stops it with the tab left open: wait for the page to clear
-  in the browser, then replay with `tab`; otherwise use another permitted source
-  or report the limitation. A browser-wide block cannot be cleared.
-- `browser replay <name> --json` prints one JSON line and exits 0 only when
-  every step went through, so a watch routine's `--replay <name>` reads the
-  value a replay ends on.
-
-## recordings
-
-- `recordings` lists them, newest first; `do: "show"` with `name` gives one's
-  steps, `do: "rm"` deletes one. `browser record list | show <name> | rm
-  <name>` does the same.
 
 ## playbooks
 
@@ -3339,7 +3245,6 @@ when it changes. No model runs.
 browser routine add stock --every 30 --watch https://example.com/item --selector ".stock"
 browser routine add rate --every 60 --watch https://example.com/rates --text "30-year fixed ([0-9.]+)%"
 browser routine add cart --every 15 --watch https://example.com/cart --eval "document.querySelectorAll('.item').length"
-browser routine add orders --at 09:00 --watch https://example.com/orders --replay orders
 browser routine add tv --every 60 --watch https://example.com/tv --selector ".price" --kind price
 browser routine add dmv --every 15 --watch https://example.com/book --selector ".slot" --kind availability
 browser routine history tv
@@ -3347,8 +3252,7 @@ browser routine history tv
 
 - Give one way to read the value: `--selector` (the element's text),
   `--text` (a regular expression over the page's text: its first group,
-  else the whole match), `--eval` (a JavaScript expression), or `--replay`
-  (a recording played back with `browser replay`, which must end on a read).
+  else the whole match), or `--eval` (a JavaScript expression).
   Learned agent playbooks are not unattended watches: they require an
   explicit current request, parameter values and the same approval gates.
 - Each run opens the page in a background tab, reads the value, and closes

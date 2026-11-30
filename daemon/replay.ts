@@ -1,17 +1,17 @@
-// Replay: does again what the user taught in teach mode (recordings.ts), in
-// a background tab of the caller's. Each step's target is found by its
+// Replay: does again a playbook's verified agent run (recordings.ts), in a
+// background tab of the caller's. Each step's target is found by its
 // fingerprint (fingerprint.ts) among the page's lookalikes, looked for again
-// while the page draws; one still missing, or one of several the matcher
-// cannot tell apart, stops the replay at its step. It acts through the
-// tools, as an agent would, so lanes, tab ownership, action receipts, and
-// bot checks work as they do for one. Replay stops at a bot check.
+// while the page draws; one still missing, or one of several, stops the
+// replay at its step. It acts through the tools, as an agent would, so
+// lanes, tab ownership, action receipts, and bot checks work as they do for
+// one. Replay stops at a bot check.
 
 import { createHmac, randomBytes } from "node:crypto";
 import type { Challenge } from "./challenge.ts";
 import type { Clock } from "./downloads.ts";
-import { isFingerprint, lookalikeKey, matchFingerprint, unmatched, type Candidate } from "./fingerprint.ts";
+import { isFingerprint, lookalikeKey, unmatched, type Candidate } from "./fingerprint.ts";
 import { assertAgentRecording, gateOfStep, loadRecording, outputOf, playbookUrl, readOnlySearchSubmit } from "./recordings.ts";
-import type { AgentRecording, AgentStep, AppliedInput, PlaybookOutput } from "./recordings.ts";
+import type { AgentStep, AppliedInput, PlaybookOutput } from "./recordings.ts";
 import { BROWSER_NAME } from "./front.ts";
 
 type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -25,10 +25,6 @@ export type Replayed = { ok: boolean; name: string; steps: number; failedAt?: nu
 const FIND_MS = 10_000;
 const POLL_MS = 250;
 const REAL: Clock = { now: Date.now, sleep: Bun.sleep };
-
-// A secret step's field, filled from Apple Passwords by its do; the user
-// never recorded the secret itself (recordings.ts).
-const FILL: Record<string, string> = { password: "fill", "one-time-code": "code" };
 
 const fields = (v: unknown): Fields => (v && typeof v === "object" && !Array.isArray(v) ? (v as Fields) : {});
 
@@ -52,14 +48,14 @@ function wallOf(result: unknown, tab: unknown): void {
   if (typeof c.kind === "string" && (c.where === "page" || c.where === "box" || c.where === "block")) throw new Wall({ kind: c.kind, where: c.where }, tab);
 }
 
-// vars replace the text typed, or the option chosen, in the field they name
-// by its name, id, or label; username picks the saved login a password step
-// fills. A name no field has is a mistake, told before anything opens.
+// vars give each parameter's text, by the parameter's name or its field's
+// name, id, or label. A name no field has is a mistake, told before
+// anything opens.
 function varsOf(v: unknown, steps: unknown[]): Record<string, string> {
   if (v === undefined) return {};
   const vars = fields(v);
   if (typeof v !== "object" || !Object.values(vars).every((x) => typeof x === "string")) throw new Error('vars must map field names to text: {"q": "shoes"}');
-  const known = new Set(["username"]);
+  const known = new Set<string>();
   for (const s of steps) {
     const f = fields(fields(s).field);
     for (const k of [f.name, f.id, f.label]) if (typeof k === "string" && k) known.add(k);
@@ -178,98 +174,70 @@ export async function readPlaybookOutput(call: Call, tab: unknown, output: Playb
 
 export async function replay(a: Record<string, unknown>, call: Call, clock: Clock = REAL): Promise<Replayed> {
   const rec = loadRecording(a.name);
-  let learned: AgentRecording | undefined;
-  if (fields(rec).source === "agent") {
-    assertAgentRecording(rec);
-    learned = rec;
-  }
+  assertAgentRecording(rec);
   const vars = varsOf(a.vars, rec.steps);
-  if (learned) for (const param of learned.params) if (!Object.hasOwn(vars, param)) throw new Error(`missing playbook parameter ${param}; nothing was opened`);
+  for (const param of rec.params) if (!Object.hasOwn(vars, param)) throw new Error(`missing playbook parameter ${param}; nothing was opened`);
   const done = { name: String(a.name), steps: rec.steps.length };
   const given = a.tab !== undefined;
   let tab = a.tab;
   let at = 0; // the step running; 0 while the first page opens
-  let quiet: number | undefined; // the latest step whose action the page ignored
   let value: string | undefined;
   let rows: PlaybookRow[] | undefined;
 
   // The ref of the one element a step's fingerprint names on the page now.
-  const find = async (s: Fields): Promise<unknown> => {
+  const find = async (s: AgentStep): Promise<unknown> => {
     if (!isFingerprint(s.target)) throw new Error("the step names no element to find");
     const fp = s.target;
     const deadline = clock.now() + FIND_MS;
     for (;;) {
       const seen = await call("lookalikes", { tab, target: fp });
       const found = (Array.isArray(seen) ? seen : []).filter((c): c is Candidate & { ref: unknown } => ["role", "name", "tag", "near", "path"].every((k) => typeof fields(c)[k] === "string"));
-      const m = learned
-        ? found.length === 1 && lookalikeKey(found[0]) === lookalikeKey(fp) ? { index: 0 } : { count: found.length }
-        : matchFingerprint(fp, found);
-      if ("index" in m) return found[m.index].ref;
-      if (clock.now() >= deadline) throw new Error(unmatched(fp, m.count));
+      if (found.length === 1 && lookalikeKey(found[0]) === lookalikeKey(fp)) return found[0].ref;
+      if (clock.now() >= deadline) throw new Error(unmatched(fp, found.length));
       await clock.sleep(POLL_MS);
     }
   };
-  // The recorded text or option, or the var for its field.
-  const textOf = (s: Fields, key: "value" | "option"): string => {
+  // The var for the step's parameter or its field.
+  const textOf = (s: AgentStep): string => {
     const f = fields(s.field);
     const named = [s.param, f.name, f.id, f.label].find((k): k is string => typeof k === "string" && k !== "" && Object.hasOwn(vars, k));
-    const text = named === undefined ? s[key] : vars[named];
-    if (typeof text !== "string") throw new Error("the step has no text to enter");
-    return text;
+    if (named === undefined) throw new Error("the step has no text to enter");
+    return vars[named];
   };
   const acted = (result: unknown) => {
     wallOf(result, tab);
-    if (learned && (fields(result).ok === false || fields(result).kept === false || fields(result).invalid || fields(result).effect === "none")) throw new Error("the page did not verify the action");
-    if (fields(result).effect === "none") quiet = at;
-    else quiet = undefined;
+    if (fields(result).ok === false || fields(result).kept === false || fields(result).invalid || fields(result).effect === "none") throw new Error("the page did not verify the action");
   };
 
-  const step = async (s: Fields): Promise<void> => {
-    if (learned) {
-      const gate = gateOfStep(s as AgentStep);
-      if (gate) throw new Gated(gate);
-      if (s.kind !== "navigate" && playbookUrl(fields(await call("info", { tab })).url) !== s.url) throw new Error("the page path changed before the action; nothing at this step was replayed");
-    }
+  const step = async (s: AgentStep): Promise<void> => {
+    const gate = gateOfStep(s);
+    if (gate) throw new Gated(gate);
+    if (s.kind !== "navigate" && playbookUrl(fields(await call("info", { tab })).url) !== s.url) throw new Error("the page path changed before the action; nothing at this step was replayed");
     const target = async () => {
       const ref = await find(s);
-      if (learned) {
-        if (!/^\d+$/.test(String(ref))) throw new Error("the live target is not a top-document ref");
-        const live = fields(fields(await call("eval", { tab, expression: `(() => { const el = sh.resolve(${JSON.stringify(String(ref))}); if (!el) return null; const form = el.type === "submit" ? el.form : null; return {type: el.type || el.localName, autocomplete: el.getAttribute("autocomplete") || "", name: el.getAttribute("name") || "", submit: el.type === "submit", searchForm: form ? {method: el.hasAttribute("formmethod") ? el.formMethod : form.method, action: el.hasAttribute("formaction") ? el.formAction : form.action, inputs: Array.from(form.elements).filter(input => input.localName === "input" && ["text", "search"].includes(input.type)).map(input => ({name: input.name, id: input.id, type: input.type}))} : null, href: el.localName === "a" ? el.href : null}; })()` })).result);
-        if (typeof live.type !== "string") throw new Error("the live control disappeared");
-        if (live.submit === true && !readOnlySearchSubmit(String(fields(s.target).name ?? ""), live.searchForm, learned.steps.slice(0, at - 1), learned.url)) throw new Gated("send or submit");
-        if ((s.href ?? null) !== live.href) throw new Error("the link destination changed; no action was replayed");
-        if (s.kind === "type" || s.kind === "select") {
-          const original = fields(s.field);
-          if (["type", "autocomplete", "name"].some((key) => live[key] !== original[key])) throw new Error("the field changed; no parameter was entered");
-        }
+      if (!/^\d+$/.test(String(ref))) throw new Error("the live target is not a top-document ref");
+      const live = fields(fields(await call("eval", { tab, expression: `(() => { const el = sh.resolve(${JSON.stringify(String(ref))}); if (!el) return null; const form = el.type === "submit" ? el.form : null; return {type: el.type || el.localName, autocomplete: el.getAttribute("autocomplete") || "", name: el.getAttribute("name") || "", submit: el.type === "submit", searchForm: form ? {method: el.hasAttribute("formmethod") ? el.formMethod : form.method, action: el.hasAttribute("formaction") ? el.formAction : form.action, inputs: Array.from(form.elements).filter(input => input.localName === "input" && ["text", "search"].includes(input.type)).map(input => ({name: input.name, id: input.id, type: input.type}))} : null, href: el.localName === "a" ? el.href : null}; })()` })).result);
+      if (typeof live.type !== "string") throw new Error("the live control disappeared");
+      if (live.submit === true && !readOnlySearchSubmit(String(fields(s.target).name ?? ""), live.searchForm, rec.steps.slice(0, at - 1), rec.url)) throw new Gated("send or submit");
+      if ((s.href ?? null) !== live.href) throw new Error("the link destination changed; no action was replayed");
+      if (s.kind === "type" || s.kind === "select") {
+        const original = fields(s.field);
+        if (["type", "autocomplete", "name"].some((key) => live[key] !== original[key])) throw new Error("the field changed; no parameter was entered");
       }
       return ref;
     };
-    if ((s.kind === "type" || s.kind === "select") && typeof s.secret === "string") {
-      if (!Object.hasOwn(FILL, s.secret)) throw new Error(`a ${s.secret} field: replay fills only saved passwords and verification codes`);
-      await call("passwords", { do: FILL[s.secret], tab, ...(vars.username === undefined ? {} : { username: vars.username }) });
-      return;
-    }
     switch (s.kind) {
       case "navigate":
-        // one the step before led to comes of itself
-        if (s.from === "user") wallOf(await call("goto", { tab, url: s.url }), tab);
+        wallOf(await call("goto", { tab, url: s.url }), tab);
         return;
       case "click":
         return acted(await call("click", { tab, ref: await target() }));
       case "press":
         return acted(await call("press", { tab, ref: await target(), key: s.key }));
       case "type":
-        return acted(await call("type", { tab, ref: await target(), text: textOf(s, "value") }));
+        return acted(await call("type", { tab, ref: await target(), text: textOf(s) }));
       case "select":
-        return acted(await call("select", { tab, ref: await target(), option: textOf(s, "option") }));
-      case "read": {
-        // without a selector, wait would sleep out its whole limit
-        if (typeof s.selector !== "string") throw new Error("the step names nothing to read");
-        shown(await call("wait", { tab, selector: s.selector, ms: FIND_MS }), `nothing on the page is where the text was read (${s.selector})`, `whether the text is at ${s.selector} is unknown`);
-        value = String(await call("element", { tab, ref: s.selector, what: "innerText" })).replace(/\s+/g, " ").trim();
-        return;
-      }
+        return acted(await call("select", { tab, ref: await target(), option: textOf(s) }));
       default:
         throw new Error(`replay cannot do a ${String(s.kind)} step`);
     }
@@ -279,38 +247,35 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
     const first = await call(given ? "goto" : "open", given ? { tab, url: rec.url } : { url: rec.url, background: true });
     if (!given) tab = fields(first).id;
     wallOf(first, tab);
-    if (learned) {
-      if (playbookUrl(fields(first).url) !== learned.url) throw new Error("the first page changed path; no steps were replayed");
-      const before = await call("wait", { tab, ...learned.before, ms: FIND_MS });
-      wallOf(before, tab);
-      shown(before, "the start condition is missing; no steps were replayed", "whether the start condition holds is unknown; no steps were replayed");
-    }
-    const salt = learned?.applied && learned.output ? randomBytes(16).toString("hex") : undefined;
-    const baseline = salt && learned?.output ? fingerprintRows(await readPlaybookOutput(call, tab, learned.output, { allowEmpty: true }), salt) : undefined;
-    for (const [i, s] of rec.steps.entries()) {
+    if (playbookUrl(fields(first).url) !== rec.url) throw new Error("the first page changed path; no steps were replayed");
+    const before = await call("wait", { tab, ...rec.before, ms: FIND_MS });
+    wallOf(before, tab);
+    shown(before, "the start condition is missing; no steps were replayed", "whether the start condition holds is unknown; no steps were replayed");
+    const salt = rec.applied && rec.output ? randomBytes(16).toString("hex") : undefined;
+    const baseline = salt && rec.output ? fingerprintRows(await readPlaybookOutput(call, tab, rec.output, { allowEmpty: true }), salt) : undefined;
+    const steps: AgentStep[] = rec.steps;
+    for (const [i, s] of steps.entries()) {
       at = i + 1;
-      await step(fields(s));
+      await step(s);
     }
-    if (learned) {
-      at = rec.steps.length + 1;
-      const origin = new URL(learned.url).origin;
-      if (learned.applied) await waitForAppliedInput(call, tab, learned.applied, vars, origin, clock);
-      const checked = await call("wait", { tab, ...learned.verify, ...(learned.applied ? { quiet: true } : {}), ms: FIND_MS });
-      wallOf(checked, tab);
-      shown(checked, "the end condition was not verified", "whether the end condition holds is unknown; it was not verified");
-      if (learned.resultSelector) value = await readPlaybookResult(call, tab, learned.resultSelector);
-      if (learned.output) {
-        rows = await readPlaybookOutput(call, tab, learned.output, { origin, applied: learned.applied, vars });
-        if (salt && fingerprintRows(rows, salt) === baseline) throw new Error("the result rows did not change after the new search; no result was returned");
-      }
+    at = rec.steps.length + 1;
+    const origin = new URL(rec.url).origin;
+    if (rec.applied) await waitForAppliedInput(call, tab, rec.applied, vars, origin, clock);
+    const checked = await call("wait", { tab, ...rec.verify, ...(rec.applied ? { quiet: true } : {}), ms: FIND_MS });
+    wallOf(checked, tab);
+    shown(checked, "the end condition was not verified", "whether the end condition holds is unknown; it was not verified");
+    if (rec.resultSelector) value = await readPlaybookResult(call, tab, rec.resultSelector);
+    if (rec.output) {
+      rows = await readPlaybookOutput(call, tab, rec.output, { origin, applied: rec.applied, vars });
+      if (salt && fingerprintRows(rows, salt) === baseline) throw new Error("the result rows did not change after the new search; no result was returned");
     }
   } catch (e) {
-    return failed(e, tab, at, rec.steps[at - 1], quiet, done, call);
+    return failed(e, tab, at, rec.steps[at - 1], done, call);
   }
   // The tab it opened is done with; a close that fails leaves it to close
   // with the caller's other tabs.
   if (!given) await call("close", { tab }).catch(() => {});
-  return { ok: true, ...done, ...(value === undefined ? {} : { value }), ...(rows === undefined ? {} : { rows }), ...(learned ? { verified: true } : {}) };
+  return { ok: true, ...done, ...(value === undefined ? {} : { value }), ...(rows === undefined ? {} : { rows }), verified: true };
 }
 
 // A wait the page gave no answer by its end (unanswered: wait in tools.ts)
@@ -326,7 +291,7 @@ function shown(w: unknown, missing: string, unknown: string): void {
 // A failed replay leaves its tab open, for the caller to look at, hand to
 // the user, or go on in; where the tab is, and a bot check it shows, come
 // with the error.
-async function failed(e: unknown, tab: unknown, at: number, raw: unknown, quiet: number | undefined, done: { name: string; steps: number }, call: Call): Promise<Replayed> {
+async function failed(e: unknown, tab: unknown, at: number, raw: unknown, done: { name: string; steps: number }, call: Call): Promise<Replayed> {
   const where = at === 0 ? "the first page" : at > done.steps ? "the end check" : `step ${at} (${String(fields(raw).kind)})`;
   const page = tab === undefined || e instanceof Wall ? {} : fields(await call("snapshot", { tab, maxNodes: 1 }).catch(() => ({})));
   let why = e instanceof Error ? e.message : String(e);
@@ -336,12 +301,11 @@ async function failed(e: unknown, tab: unknown, at: number, raw: unknown, quiet:
   } catch (wall) {
     if (wall instanceof Wall) ({ message: why, challenge } = wall);
   }
-  const ignored = quiet !== undefined && challenge === undefined ? ` (the page did not react to step ${quiet})` : "";
   return {
     ok: false,
     ...done,
     failedAt: at,
-    error: `${where}: ${why}${ignored}`,
+    error: `${where}: ${why}`,
     ...(tab === undefined ? {} : { tab }),
     ...(typeof page.url === "string" ? { url: page.url, title: page.title } : {}),
     ...(challenge ? { challenge } : {}),

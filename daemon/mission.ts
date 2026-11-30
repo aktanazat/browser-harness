@@ -26,7 +26,7 @@ import { onRaised } from "./front.ts";
 import { removeCapture, verifyEvidence } from "./evidence.ts";
 import { failedValue, failureOf, HarnessError } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
-import { captureSummaries, failureContextSummary, historyToolName, MissionHistory, type CaptureSummary, type FailureContext, type HistoryPicture } from "./mission-history.ts";
+import { captureSummaries, failureContextSummary, MissionHistory, type CaptureSummary, type FailureContext, type HistoryPicture } from "./mission-history.ts";
 import { note } from "./journal.ts";
 import { alive, currentOwner, watchOwner } from "./owner.ts";
 import { rexTabOf, rexTitle, showRexTab, type RexTab } from "./rex.ts";
@@ -500,7 +500,6 @@ function inspectionAllowed(tool: string, args: Record<string, unknown>): boolean
   if (INSPECTION_READS.has(tool)) return !(tool === "extract" && (args.expand === true || args.scroll === true));
   if (tool === "dialog") return args.do === undefined || args.do === "read";
   if (tool === "pdf") return args.do === "read";
-  if (tool === "recordings") return args.do === undefined || args.do === "list" || args.do === "show";
   if (tool === "memory") return args.do === undefined || args.do === "status" || args.do === "search" || args.do === "show";
   return false;
 }
@@ -620,7 +619,7 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   const rawTab = tabOf(args.tab).tab;
   const tab = rawTab === undefined ? undefined : followTab(rawTab);
   const effectful = affectsPage(tool, args);
-  const guarded = effectful && tool !== "run" && tool !== "replay";
+  const guarded = effectful && tool !== "run";
   const key = guarded ? fingerprint(tool, args) : undefined;
   const site = guarded && origin !== undefined && Object.hasOwn(SITE_WIDE, tool) ? siteKey(tool, args, origin) : undefined;
   const view = tab === undefined ? undefined : agent.views.get(tab);
@@ -947,7 +946,7 @@ function publicRecentTab(tab: RecentTab): RecentTabSummary {
 
 function publicCall<T extends { tool: string; picture?: HistoryPicture }>(call: T, mission: string) {
   const { picture, ...rest } = call;
-  return { ...rest, tool: historyToolName(call.tool), ...(picture ? { picture: "missing" in picture ? picture : { id: picture.id, capture: picture.capture }, mission } : {}) };
+  return { ...rest, ...(picture ? { picture: "missing" in picture ? picture : { id: picture.id, capture: picture.capture }, mission } : {}) };
 }
 
 async function historyRows(url: URL): Promise<Response> {
@@ -982,7 +981,7 @@ async function overview(): Promise<Overview> {
     const last = a.calls.at(-1);
     return {
       ...summaryOf(a),
-      last: last ? { ...last, tool: historyToolName(last.tool), picture: undefined } : null,
+      last: last ? { ...last, picture: undefined } : null,
       tasks: mine.map((w) => ({ id: w.id, name: w.name })),
       // On 10-07 an agent showed 0 tabs while one it opened sat in a window
       // apart from its own.

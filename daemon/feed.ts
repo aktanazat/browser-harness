@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { markLines } from "./injection.ts";
 import { currentOwner, currentTask } from "./owner.ts";
-import { endpointOf, textShownOn } from "./request-catalog.ts";
+import { gateOfStep, playbookUrl } from "./recordings.ts";
 import { jsonWall } from "./page-state.ts";
 
 // net {tab, pages}: the JSON list behind a page, read a page at a time the
@@ -82,6 +82,77 @@ export function siteOf(host: string): string {
   const parts = host.toLowerCase().split(".");
   const keep = parts.length >= 3 && parts.at(-1)!.length === 2 && parts.at(-2)!.length <= 3 ? 3 : 2;
   return parts.slice(-keep).join(".");
+}
+
+// An exact public path the feed may ask again: no query, fragment,
+// credentials, or shortened address, and no path that signs in or out or
+// changes the account.
+function endpointOf(value: unknown): string {
+  const url = playbookUrl(value);
+  if (value !== url || url.length > 500) throw new Error("the observed endpoint must be an exact public path without a query, fragment, credentials, or a shortened URL");
+  const gate = gateOfStep({ kind: "navigate", url });
+  if ((gate !== undefined && gate !== "account settings") || /\/(?:log[-_]?out|sign[-_]?out)(?:\/|$)/i.test(new URL(url).pathname)) throw new Error("this endpoint may sign in or change the account; use the normal authorized browser flow instead");
+  return url;
+}
+
+// Folded the same way on both sides of a comparison: lower case, each run of
+// white space one space.
+const folded = (text: string) => text.toLowerCase().replace(/\s+/g, " ");
+
+// A JSON string as a text a page shows and few pages share by chance: 8 to
+// 300 characters, or from 4 with a space, digit, dot, dash, or underscore
+// in it, and not an address. Numbers are left out: counts and times match
+// any page.
+function textOf(value: string): string | undefined {
+  const text = folded(value).trim();
+  return text.length <= 300 && (text.length >= 8 || (text.length >= 4 && /[\s\d._-]/.test(text)))
+    && !/^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/.test(text) ? text : undefined;
+}
+
+// Where each word of a folded text starts, so a text is looked for only
+// where its rarest word is: on 11-11 matching 12 bodies of 89 KB (63,012
+// strings) against a 300,000-character page by reading the page for each
+// string took 544 ms of the daemon's one thread.
+function wordsAt(page: string): Map<string, number[]> {
+  const at = new Map<string, number[]>();
+  for (const { 0: word, index } of page.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const starts = at.get(word);
+    if (starts) starts.push(index);
+    else at.set(word, [index]);
+  }
+  return at;
+}
+
+// Whether the page has text as words of its own: text there with no letter
+// or digit on either side, so each of text's words is a word of the page.
+function onPage(page: string, words: Map<string, number[]>, text: string): boolean {
+  let rarest: { starts: number[]; offset: number } | undefined;
+  for (const { 0: word, index } of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const starts = words.get(word);
+    if (!starts) return false;
+    if (!rarest || starts.length < rarest.starts.length) rarest = { starts, offset: index };
+  }
+  if (!rarest) return false;
+  for (const start of rarest.starts) {
+    const at = start - rarest.offset;
+    if (at >= 0 && page.startsWith(text, at) && !/[\p{L}\p{N}]/u.test(page[at - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(page[at + text.length] ?? " ")) return true;
+  }
+  return false;
+}
+
+// Whether the page's text has a JSON string as words of its own; false for
+// a string too short or common to say.
+function textShownOn(page: string): (value: string) => boolean {
+  const text = folded(page);
+  const words = wordsAt(text);
+  const shows = new Map<string, boolean>();
+  return (value) => {
+    const t = textOf(value);
+    if (t === undefined) return false;
+    let shown = shows.get(t);
+    if (shown === undefined) shows.set(t, (shown = onPage(text, words, t)));
+    return shown;
+  };
 }
 
 // Why the feed may not ask url again from page, or undefined when it may.

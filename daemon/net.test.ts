@@ -108,13 +108,3 @@ test("urls lists one line per request with no bodies, and url takes either of a|
   expect(await callTool("net", { tab: 1, url: "/feed/", urls: true })).toEqual({ requests: [] });
   expect(await callTool("net", { tab: 2, urls: true })).not.toHaveProperty("readers");
 });
-
-test("a read offers as readers only the page's own JSON GETs request_catalog save accepts: address, method, and whole body", async () => {
-  expect(await callTool("net", { tab: 2 })).toMatchObject({
-    readers: [{ request: 1, observedAt: 45, path: "/rows" }],
-    next: expect.stringContaining("request_catalog"),
-  });
-  expect(await callTool("net", { tab: 2, url: "rows" })).toMatchObject({ readers: [{ request: 1, observedAt: 45, path: "/rows" }] });
-  expect(await callTool("net", { tab: 2, url: "export" })).not.toHaveProperty("readers");
-  expect(await callTool("net", { tab: 1 })).not.toHaveProperty("readers");
-});

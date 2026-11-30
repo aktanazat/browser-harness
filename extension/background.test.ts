@@ -167,7 +167,6 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const onMessage = new Hook<[unknown, Sender]>();
   const onUpdated = new Hook<[number, { status?: string; url?: string }, { url: string }]>();
   const onActivated = new Hook<[{ tabId: number; windowId: number }]>();
-  const onClicked = new Hook<[{ id: number; url: string; title: string }]>();
   const onRemoved = new Hook<[number, { windowId: number; isWindowClosing: boolean }?]>();
   const heldCloses = new Set<number>();
   let picture: () => string | Promise<string> = () => `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`;
@@ -279,7 +278,6 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const reloadsAsked: number[] = [];
   const browser = {
     runtime: { onMessage, onInstalled: hook(), onStartup: hook(), onConnect: hook(), reload: () => { reloadsAsked.push(clock.now); } },
-    action: { onClicked, setBadgeText: async () => {}, setTitle: async () => {} },
     alarms: { onAlarm: hook(), create: () => {}, clear: async () => true },
     tabs: {
       onUpdated,
@@ -571,16 +569,8 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     captureWith(next: () => string | Promise<string>) { picture = next; },
     active(window = 1) { return actives.get(window); },
     tabListenerCounts() { return { updated: onUpdated.listeners.size, activated: onActivated.listeners.size }; },
-    // He clicks the toolbar button with tab in front.
-    toolbar(tab: Tab) {
-      onClicked.fire({ id: tab.id, url: tab.doc.url, title: "Example" });
-    },
-    // The page in tab reports a step it recorded.
-    step(tab: Tab, step: unknown) {
-      onMessage.fire({ __safariHarnessStep: 1, step }, { tab: { id: tab.id, windowId: 1 }, frameId: 0 });
-    },
-    // Safari makes a tab: one a page opened, or one of its own making (a
-    // tab group's), with its opener when Safari says it; its page reports in.
+    // Safari makes a tab: one a page opened, or one of its own making, with
+    // its opener when Safari says it; its page reports in.
     // A blank one loads nothing and takes no script; Safari's Start Page is
     // one at a favorites: address.
     create(opener?: Tab, blank = false, window = 1, blankUrl = ""): Tab {
@@ -1301,67 +1291,6 @@ test("an action whose ref went stale with a load goes again with that ref's fing
   b.navigate(tab, fresh);
   expect((await b.ask(tab, "click", ["2"])).value).toEqual({ ok: true, healed: { ref: "2", now: "7" } });
   expect(kept).toEqual([undefined, { url, last: 6, fingerprints: { 2: button("Save") } }]);
-});
-
-const clickStep = (n: number) => ({ kind: "click", url: "https://example.com/", target: { role: "button", name: `Step ${n}`, tag: "button", near: "", path: "", index: 0, count: 1 } });
-const recordings = (b: { told: { op: string; [key: string]: unknown }[] }) => b.told.filter((m) => m.op === "recording").map((m) => m.recording);
-
-test("teach mode records the steps of the tab he started it in, and the daemon gets them when he stops", async () => {
-  const b = await start();
-  await b.clock.advance(60_000);
-  const tab = b.open("https://example.com/");
-  const other = b.open("https://example.org/");
-  b.toolbar(tab);
-  await b.clock.advance(0);
-  b.step(tab, clickStep(1));
-  b.step(other, clickStep(99));
-  b.step(tab, clickStep(2));
-  await b.clock.advance(1000);
-  // what he was still typing when he stopped comes back with the stop
-  const typing = { kind: "type", url: "https://example.com/", target: clickStep(3).target, value: "Ada" };
-  tab.doc.does = (op) => (op === "record" ? { ok: true, recording: false, pending: typing } : {});
-  b.toolbar(tab);
-  await b.clock.advance(0);
-  expect(recordings(b)).toEqual([{ url: "https://example.com/", title: "Example", startedAt: 60_000, steps: [clickStep(1), clickStep(2), typing], stoppedAt: 61_000, why: "stopped" }]);
-  // stopped means stopped: a later step is nobody's
-  b.step(tab, clickStep(4));
-  await b.clock.advance(0);
-  expect(recordings(b)).toHaveLength(1);
-});
-
-test("a load soon after a step is that step's doing, and one long after is his own", async () => {
-  const b = await start();
-  await b.clock.advance(60_000);
-  const tab = b.open("https://example.com/");
-  b.toolbar(tab);
-  await b.clock.advance(0);
-  b.step(tab, clickStep(1));
-  await b.clock.advance(1000);
-  b.navigate(tab, new Doc("https://example.com/next"));
-  await b.clock.advance(20_000);
-  b.navigate(tab, new Doc("https://example.com/later"));
-  await b.clock.advance(1000);
-  b.toolbar(tab);
-  await b.clock.advance(0);
-  expect(recordings(b)[0]).toMatchObject({
-    steps: [clickStep(1), { kind: "navigate", url: "https://example.com/next", from: "step" }, { kind: "navigate", url: "https://example.com/later", from: "user" }],
-  });
-});
-
-test("closing the recorded tab ends its recording, and one ended while the daemon is away reaches it when it is back", async () => {
-  const b = await start();
-  const tab = b.open("https://example.com/");
-  b.toolbar(tab);
-  await b.clock.advance(0);
-  b.step(tab, clickStep(1));
-  await b.clock.advance(0);
-  b.drop();
-  b.close(tab);
-  await b.clock.advance(0);
-  expect(recordings(b)).toEqual([]);
-  b.reconnect();
-  await b.clock.advance(0);
-  expect(recordings(b)).toMatchObject([{ url: "https://example.com/", steps: [clickStep(1)], why: "closed" }]);
 });
 
 test("a tab that appears while a click runs is not the click's unless its page says one is coming", async () => {
