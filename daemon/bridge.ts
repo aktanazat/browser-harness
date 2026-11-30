@@ -400,6 +400,7 @@ export class Bridge {
       if (!alive) return this.take(sock);
       if (!this.refusing) note("connect", { refused: "another copy of the extension is connected and answering" });
       this.refusing = true;
+      this.said.delete(sock);
       sock.close(4001, "another Safari Harness extension is connected");
     });
   }
@@ -460,6 +461,7 @@ export class Bridge {
   // why it closed (causeOf), and the journal notes how long it lived.
   detach(sock: ExtSocket, code?: number, reason = "") {
     this.candidates.delete(sock);
+    this.said.delete(sock);
     const lost = this.lose(sock);
     const current = this.sock === sock;
     if (!current && lost.length === 0) return;
@@ -480,10 +482,12 @@ export class Bridge {
 
   // called by the server for every inbound frame on an extension socket
   handleMessage(raw: string, from: ExtSocket | null = this.sock) {
+    if (!from) return;
+    const active = from === this.sock;
+    if (!active && !this.candidates.has(from)) return;
     const msg = asWire(raw);
     if (!msg) return;
     if (msg.op === "hello" || msg.op === "ticks") {
-      if (!from) return;
       const said = this.said.get(from) ?? { ticks: false };
       if (msg.op === "hello") {
         said.ua = msg.ua;
@@ -493,13 +497,26 @@ export class Bridge {
         from.send(JSON.stringify({ op: "limit", bytes: MESSAGE_MAX }));
       } else said.ticks = msg.on === true;
       this.said.set(from, said);
-      if (from !== this.sock) return;
+      if (!active) return;
       if (msg.op === "hello") this.hello(said);
       else this.ticks(said.ticks);
       return;
     }
+    if (msg.op === "tab") {
+      if (!active && msg.kind !== "renumbered") return;
+      const event = tabEvent(msg);
+      if (!event) return;
+      if (!active && event.kind === "renumbered") {
+        this.said.set(from, { ticks: false, ...this.said.get(from), renumbered: event });
+        return;
+      }
+      this.epoch++;
+      this.onTab(event);
+      return;
+    }
+    if (!active) return;
     if (msg.op === "memory") {
-      if (from === this.sock && typeof msg.tab === "number" && Number.isSafeInteger(msg.tab) && typeof msg.url === "string" && msg.url.length <= 4096 && typeof msg.revision === "number" && Number.isSafeInteger(msg.revision) && msg.revision >= 0) this.onMemory(msg.tab, msg.url, msg.revision);
+      if (typeof msg.tab === "number" && Number.isSafeInteger(msg.tab) && typeof msg.url === "string" && msg.url.length <= 4096 && typeof msg.revision === "number" && Number.isSafeInteger(msg.revision) && msg.revision >= 0) this.onMemory(msg.tab, msg.url, msg.revision);
       return;
     }
     if (msg.op === "note" && typeof msg.kind === "string") {
@@ -507,36 +524,25 @@ export class Bridge {
       return;
     }
     if (msg.op === "load") {
-      if (from && from === this.sock && typeof msg.url === "string" && typeof msg.from === "number" && Number.isFinite(msg.from) && typeof msg.to === "number" && Number.isFinite(msg.to) && msg.from <= msg.to) {
+      if (typeof msg.url === "string" && typeof msg.from === "number" && Number.isFinite(msg.from) && typeof msg.to === "number" && Number.isFinite(msg.to) && msg.from <= msg.to) {
         this.epoch++;
         noteLoad({ from: msg.from, to: msg.to, urls: [msg.url] });
       }
       return;
     }
-    if (msg.op === "tab") {
-      const event = tabEvent(msg);
-      if (!event) return;
-      // new ids are those of the Safari behind the connected socket
-      if (event.kind === "renumbered" && from !== this.sock) {
-        if (from) this.said.set(from, { ticks: false, ...this.said.get(from), renumbered: event });
-        return;
-      }
-      this.epoch++;
-      this.onTab(event);
-      return;
-    }
     if (msg.id === undefined) return;
     const key = String(msg.id);
     const p = this.pending.get(key);
+    if (p && p.sock !== from) return;
     // an answer the daemon gave up on still shows the extension answers; a
     // Safari call the page gave up on shows only that its page runs
     const safariSilent = msg.phase !== undefined;
-    if (from === this.sock && !safariSilent) this.heard(key, p?.asked, msg.error === undefined);
+    if (!safariSilent) this.heard(key, p?.asked, msg.error === undefined);
     if (!p) {
       const gave = this.abandoned.get(key);
-      if (!gave) return;
+      if (!gave || gave.sock !== from) return;
       this.abandoned.delete(key);
-      if (gave.sock === from && from === this.sock && msg.error === undefined) this.onLateOpen(gave.op, gave.args, msg.value, gave);
+      if (msg.error === undefined) this.onLateOpen(gave.op, gave.args, msg.value, gave);
       return;
     }
     this.pending.delete(key);
@@ -544,7 +550,7 @@ export class Bridge {
     // a typed refusal may name the address of the link it did not click
     if (msg.error !== undefined) p.reject(answeredError(msg.failure === undefined ? String(msg.error) : redactUrl(String(msg.error)), msg.failure));
     else p.resolve(msg.value);
-    if (from === this.sock && safariSilent && p.asked) this.unanswered(p.asked);
+    if (safariSilent && p.asked) this.unanswered(p.asked);
   }
 
   // Takes sock's requests off the wire: it will answer none of them.
