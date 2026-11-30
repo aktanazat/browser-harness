@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host, type HostEvent } from "./host.ts";
+import { createImageBitmap, OffscreenCanvas } from "./raster.ts";
 
 // The real app, built afresh: what the bridge drives, off screen.
 const dir = mkdtempSync(join(tmpdir(), "harness-browser-"));
@@ -212,10 +213,26 @@ test("Command-A selects as Safari's Edit menu does unless the page takes the key
   expect(await evaluate(context, "[u.selectionStart, u.selectionEnd].join('-')")).toBe("1-1");
 });
 
-test("a page's exception comes back as one, and a screenshot is the page's pixels", async () => {
+test("a page's exception comes back as one, and a screenshot is the requested tab's pixels", async () => {
   const context = await page("<body style='margin:0;background:rgb(0,128,255)'>");
   const thrown = await host.call<Remote>("script.callFunction", { functionDeclaration: "() => { throw new Error('boom') }", target: { context }, awaitPromise: true, arguments: [] });
   expect(thrown.exceptionDetails?.text).toContain("boom");
+  const other = await page("<body style='margin:0;background:rgb(235,32,21)'>");
+  await host.call("browsingContext.activate", { context: other });
   const { data } = await host.call<{ data: string }>("browsingContext.captureScreenshot", { context });
-  expect(Buffer.from(data, "base64").subarray(1, 4).toString()).toBe("PNG");
+  const bytes = Buffer.from(data, "base64");
+  const blob = () => new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)]);
+  const image = await createImageBitmap(blob());
+  const center = (Math.floor(image.height / 2) * image.width + Math.floor(image.width / 2)) * 4;
+  expect(image.width).toBeGreaterThan(100);
+  expect(image.height).toBeGreaterThan(100);
+  expect(Array.from(image.data.subarray(center, center + 4))).toEqual([0, 128, 255, 255]);
+  const canvas = new OffscreenCanvas(2, 1);
+  const drawing = canvas.getContext("2d");
+  drawing.drawImage(image, 40, 50, 2, 1, 0, 0, 2, 1);
+  drawing.fillStyle = "#000000";
+  drawing.fillRect(0, 0, 1, 1);
+  expect(Array.from((await createImageBitmap(await canvas.convertToBlob())).data)).toEqual([0, 0, 0, 255, 0, 128, 255, 255]);
+  bytes[29] ^= 0x01;
+  await expect(createImageBitmap(blob())).rejects.toThrow("checksum");
 });
