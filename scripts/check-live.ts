@@ -28,8 +28,6 @@ const installPhase = phase === "--before-install" || phase === "--after-install"
 if (!installPhase) ownCalls();
 const native: typeof invoke = (...args) => onDaemon(new URL(HTTP).origin, () => invoke(...args));
 const held = { held: true, ended: true };
-// When this run began: the pages it opens are visited after.
-const STARTED = Date.now();
 
 type Tab = { id: number; active: boolean; front?: boolean; shown?: boolean };
 
@@ -1040,15 +1038,6 @@ const mixed = await native("run", { steps: [
 ] });
 const mixedSteps = mixed && typeof mixed === "object" && "steps" in mixed && Array.isArray(mixed.steps) ? mixed.steps : [];
 check("run takes a real_input step", mixedSteps.length === 5 && mixedSteps.every((s) => s.error === undefined) && mixedSteps[3].value?.result === "true", mixed);
-
-// ---------- browsing history ----------
-
-// Runs in this process: reading History.db needs the terminal's Full Disk
-// Access. The pages these checks opened are an agent's visits, not the
-// user's: none shows as his since the run began, and they are counted.
-const answer = (await CALLER_TOOLS.browsing_history.run({ text: new URL(HOME).hostname, days: 1 })) as { history: { url: string; lastVisit: string }[]; agentVisitsLeftOut: number };
-const ours = answer.history.filter((p) => p.url === HOME && Date.parse(p.lastVisit) >= STARTED);
-check("browsing_history leaves out the pages these checks opened, and counts them", ours.length === 0 && answer.agentVisitsLeftOut > 0, { ours, agentVisitsLeftOut: answer.agentVisitsLeftOut });
 
 // ---------- tabs close with the program that opened them ----------
 

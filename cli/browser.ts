@@ -33,7 +33,8 @@ import type { Overview } from "../daemon/mission.ts";
 import { failureOf, textNotKept } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
-import { BROWSER_NAME, httpPort, isMode, MODE, MODES, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
+import { isMode, MODES } from "../daemon/browser-modes.ts";
+import { BROWSER_NAME, DAEMONS, httpPort, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
 // Commands beyond the tools (guide, repl, daemon, routine, doctor)
@@ -50,7 +51,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser guide                              the short card of rules for browsing
   browser guide reference                    every tool in full
   browser help <command>                     one command's usage and flags
-  browser serve [--ws 37333] [--http 37334]  start the daemon in the foreground
+  browser serve [--ws ${DAEMONS[MODE].ws}] [--http ${DAEMONS[MODE].http}]  start the selected browser's daemon
   browser daemon install|uninstall           keep a daemon for each browser always on (launchd)
   browser mode [webkit|safari]               the browser calls use without --browser; with
                                              one, the default for every agent on this Mac

@@ -1,3 +1,5 @@
+import { isMode } from "../daemon/browser-modes.ts";
+
 // Words before a command's own name: shell keywords, and wrappers that run
 // the command after them. A Set, as an object with a then key is thenable.
 const LEADS = new Set(["do", "then", "else", "elif", "if", "!", "{", "time", "command", "exec", "nohup"]);
@@ -27,8 +29,8 @@ function ownWords(words: Command): Command {
   for (;;) {
     const flag = words[i];
     if (flag === "-q") i++;
-    else if (!chosen && /^--browser=(?:safari|ladybird)$/.test(flag ?? "")) { chosen = true; i++; }
-    else if (!chosen && flag === "--browser" && /^(?:safari|ladybird)$/.test(words[i + 1] ?? "")) { chosen = true; i += 2; }
+    else if (!chosen && flag?.startsWith("--browser=") && isMode(flag.slice("--browser=".length))) { chosen = true; i++; }
+    else if (!chosen && flag === "--browser" && isMode(words[i + 1])) { chosen = true; i += 2; }
     else break;
   }
   return [name, ...words.slice(i)];

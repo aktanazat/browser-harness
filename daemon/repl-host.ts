@@ -26,7 +26,8 @@ import { connectHost } from "./host.ts";
 import { pageHost } from "./notes.ts";
 import { alive, ownerOf, watchOwner } from "./owner.ts";
 import { callFor, currentTask, ownCalls, withTask } from "./rpc.ts";
-import { MODE, type Mode } from "./front.ts";
+import type { Mode } from "./browser-modes.ts";
+import { MODE } from "./front.ts";
 
 export const REPL_DIR = join(homedir(), ".local/share/browser-harness/repl");
 const IDLE_MS = 30 * 60_000;

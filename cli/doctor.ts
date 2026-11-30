@@ -271,9 +271,10 @@ function swapCheck(got: Outcome<number | undefined>): Check {
   return { name: "swap", status: "ok", detail: `${Math.round(got.value)} MB of swap in use` };
 }
 
-function laneCheck(mcp: Outcome<boolean>, remote: boolean): Check {
+function laneCheck(safari: [Outcome<boolean>, boolean] | undefined): Check {
   const name = "safaridriver";
-  if (WEBKIT) return { name, status: "skip", detail: "Apple's safaridriver lane drives Safari only" };
+  if (!safari) return { name, status: "skip", detail: "Apple's safaridriver lane drives Safari only" };
+  const [mcp, remote] = safari;
   if ("error" in mcp) return { name, status: "skip", detail: `safaridriver --help failed: ${mcp.error}` };
   if (!mcp.value) return { name, status: "off", detail: "this Mac's safaridriver has no --mcp, so Apple's own automation lane is not available" };
   if (!remote) {
@@ -292,10 +293,9 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   const facts = Promise.all([
     probe.launchd(),
     probe.extensionKeys(),
-    outcome(probe.accessibility, by),
+    WEBKIT ? undefined : outcome(probe.accessibility, by),
     outcome(probe.messages, by),
-    outcome(probe.safaridriverMcp, by),
-    probe.remoteAutomation(),
+    WEBKIT ? undefined : Promise.all([outcome(probe.safaridriverMcp, by), probe.remoteAutomation()]),
     probe.freeBytes(),
     outcome(probe.swapMb, by),
   ]);
@@ -312,7 +312,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     const started = performance.now();
     return { tabs: await probe.tabs(), ms: Math.round(performance.now() - started) };
   };
-  const [[loaded, keys, access, messages, mcp, remote, free, swap], tabs, passwords, trip] = await Promise.all([
+  const [[loaded, keys, access, messages, safari, free, swap], tabs, passwords, trip] = await Promise.all([
     facts,
     connected && !extension?.stuck ? outcome(listed, by) : undefined,
     up ? outcome(probe.passwords, by) : undefined,
@@ -340,7 +340,9 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
         : "error" in trip
           ? { name: "round trip", status: "fail", detail: trip.error, fix: `${RELOAD}; if the round trip still fails, ${EXTENSIONS}` }
           : { name: "round trip", status: "ok", detail: `a hidden tab opened, answered, and closed in ${trip.value} ms` },
-    accessibilityCheck(access),
+    access === undefined
+      ? { name: "accessibility", status: "skip", detail: "Harness Browser sends input without macOS Accessibility permission" }
+      : accessibilityCheck(access),
     "error" in messages
       ? { name: "messages", status: "fail", detail: "cannot read the Messages database, so codes sent by text are not found", fix: `System Settings > Privacy & Security > Full Disk Access: ${TERMINAL}` }
       : { name: "messages", status: "ok", detail: "the Messages database is readable, so codes sent by text are found" },
@@ -350,7 +352,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
       ? { name: "disk", status: "fail", detail: `${(free / 1024 ** 3).toFixed(1)} GB free`, fix: "free up space: downloads, saved PDFs, and deploys need it" }
       : { name: "disk", status: "ok", detail: `${(free / 1024 ** 3).toFixed(1)} GB free` },
     swapCheck(swap),
-    laneCheck(mcp, remote),
+    laneCheck(safari),
   ];
 }
 

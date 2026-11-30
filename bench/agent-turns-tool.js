@@ -26,7 +26,7 @@ export default function fixtureBrowser(pi) {
     return url;
   };
   const call = async (tool, args, signal) => {
-    const proc = Bun.spawn([process.env.BROWSER_BENCH_BUN, process.env.BROWSER_BENCH_CLI, "--browser", "safari", "call", tool, JSON.stringify(args), "--json"], {
+    const proc = Bun.spawn([process.env.BROWSER_BENCH_BUN, process.env.BROWSER_BENCH_CLI, "--browser", "webkit", "call", tool, JSON.stringify(args), "--json"], {
       stdout: "pipe", stderr: "pipe", signal,
     });
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);

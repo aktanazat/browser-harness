@@ -6,14 +6,13 @@
 // instead, which reaches a window behind other apps.
 //   input webarea                 Safari's page viewport in its front window:
 //                                 {"x","y","width","height"}
-//   input press MARK W H          presses the element marked MARK in the
-//                                 Safari window of that size, from behind
+//   input press MARK LEFT TOP W H presses the element marked MARK in the
+//                                 Safari window at that position and size
 //   input setvalue [--append] MARK W H
 //                                 sets the text of the field marked MARK to
 //                                 UTF-8 text on stdin, or after its own with
 //                                 --append, from behind
 //   input click X Y [--count N] [--button left|right]
-//   input move X Y
 //   input type [--gap MS]         UTF-8 text on stdin, through EOF
 //   input key SPEC                Enter, Tab, Escape, Backspace, ArrowUp, cmd+a, shift+Tab
 //   input idle MS MAX             waits until the user has let go of keys and
@@ -155,15 +154,6 @@ func click(_ args: [String]) {
     }
     if let home, CGEvent(source: nil)?.location == at { mouse(.mouseMoved, home) }
     mark()
-    printJSON(["x": at.x, "y": at.y])
-}
-
-func move(_ args: [String]) {
-    guard args.count >= 2 else { fail("usage: input move X Y", 2) }
-    let at = point(args[0], args[1])
-    requireAccess()
-    requireOnScreen(at)
-    mouse(.mouseMoved, at)
     printJSON(["x": at.x, "y": at.y])
 }
 
@@ -664,11 +654,10 @@ case "webarea": webarea()
 case "press": press(rest)
 case "setvalue": setValue(rest)
 case "click": click(rest)
-case "move": move(rest)
 case "type": typeText(rest)
 case "key": keyCombo(rest)
 case "idle": idle(rest)
 case "front": front()
 case "activate": activate(rest)
-default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] [--hold MS] | move X Y | type [--gap MS] (UTF-8 text on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID", 2)
+default: fail("usage: input webarea | press MARK LEFT TOP W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] [--hold MS] | type [--gap MS] (UTF-8 text on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID", 2)
 }

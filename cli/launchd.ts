@@ -10,7 +10,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { BROWSER_CHOICE, DAEMONS, readChoice, WEBKIT_BRIDGE, type Mode } from "../daemon/front.ts";
+import { isMode, MODES, type Mode } from "../daemon/browser-modes.ts";
+import { BROWSER_CHOICE, DAEMONS, readChoice, WEBKIT_BRIDGE } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
 import { alert, alertFailureText } from "../daemon/phone.ts";
@@ -111,17 +112,11 @@ async function unload(label: string): Promise<boolean> {
 
 // ---------- daemon ----------
 
-// The browsers each Mac has: Harness Browser, which each release carries
-// (webkit/), and Safari.
-export function browsersHere(): Mode[] {
-  return ["webkit", "safari"];
-}
-
 // A daemon for each browser (front.ts DAEMONS), each job naming its browser
 // in BROWSER_HARNESS_MODE, and for Harness Browser its bridge, which starts
 // the app as its child and starts again with it if it crashes. A job
 // already loaded starts again.
-export async function daemonInstall(modes: Mode[] = browsersHere()): Promise<string> {
+export async function daemonInstall(modes: Mode[] = Object.keys(MODES).filter(isMode)): Promise<string> {
   const main = join(CURRENT, "daemon", "main.ts");
   if (!existsSync(main)) throw new Error("no release is deployed; run scripts/dev-install.sh in the checkout");
   const said: string[] = [];

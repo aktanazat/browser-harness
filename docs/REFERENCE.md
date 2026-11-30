@@ -40,8 +40,9 @@ Three ways in:
 No health check is needed first: when the extension is not connected, every
 tool says so. Then `browser doctor` checks every part the harness needs on
 this Mac and prints the fix for each that fails (`browser guide reference troubleshooting`).
-When Safari is not running, tools say "Safari is not running" and start it
-again hidden, without taking the screen; call again a few seconds later.
+If Harness Browser is disconnected, follow the repair from
+`browser --browser webkit doctor`. If Safari is closed, a call starts it
+without bringing it to the front; retry once it connects.
 
 ## Two lanes: this harness or Apple's safaridriver
 
@@ -240,11 +241,9 @@ the browser to the front of his screen, the other tabs in the window, and your
 last 50 calls, newest first, with what each did and how long it took. Its
 status reads working, waiting on the user (a `handoff` waits for him),
 paused, the user is driving, stopped, or ended.
-`http://127.0.0.1:37334/agents` lists every agent that used the browser in the
-last hour, those at work first, each with the tabs it opened that are
-still open, how many times it brought the browser to the front, a link to its
-window's page, and the same buttons.
-`browser agents` prints that list (`--json` for the whole answer).
+`browser agents` lists the agents for the selected browser and shows where
+to open its dashboard. The dashboard lists open tabs, links to each
+agent's page, and its controls. Use `--json` for the full answer.
 Recently closed on that page follows the [five-minute recovery
 rules](#cleanup-authority); it is not a list of windows kept alive.
 
@@ -940,7 +939,7 @@ things unless its saved task explicitly says to.
 - No bookmarks, top sites, download list, or tab groups API: Safari gives
   its web extensions none (a file an agent's own click saves is found in
   `~/Downloads` instead).
-- Screenshots need the tab's window on screen (not minimized).
+- Harness Browser can take screenshots of hidden tabs. Safari may need its window on screen.
 - No reach inside closed shadow DOM.
   automatic hiding cannot catch private text inside every image or part of
   a page. check saved pictures before sharing them.
@@ -958,9 +957,9 @@ things unless its saved task explicitly says to.
   then tell the user. Do not run `browser extension reload`, `doctor`,
   `guide`, or `status` for it, and never loop on them.
 - `daemon not reachable`: run `browser daemon install`. Its log is at
-  `~/Library/Logs/browser-harness/daemon.log`. `browser is restarting for a
-  deploy; try again in N s` means a deploy is starting the new daemon:
-  wait that long, then call again.
+  `~/Library/Logs/browser-harness/daemon-webkit.log` for Harness Browser
+  or `~/Library/Logs/browser-harness/daemon.log` for Safari. If the daemon
+  is restarting for an install, retry after it starts.
 - When the extension reloads (every deploy of it, and each reload the
   daemon asks for), a page already open
   gets a fresh copy of the harness's script at the next call to it, and
@@ -1015,38 +1014,11 @@ things unless its saved task explicitly says to.
   answer then carries a `note`. A page that stayed silent is remembered for
   30 s: the next request gives it 1 s and fails then, until it answers or
   loads anew. Reload it with `goto` rather than retrying the same call.
-- "Safari has not allowed the extension on <host>": in Safari Settings,
-  Extensions, Safari Harness Bridge, Edit Websites, set that host to
-  Allow, then retry; ask the user, as it is his setting. "Safari lets no
-  extension into <url>" means a page no extension may touch (Safari's own
-  pages): `goto` a web address in that tab, or use another. "no page
-  loaded into this tab" means the tab still has no address: `goto` it
-  again; a PDF reads with `pdf {do: "read", url}`, a file saves with
-  `download {url}`. "Safari would not let the extension into the tab at
-  <url>" is Safari's refusal of a page no extension may read, most often
-  its own page for a site that did not load (check the address in Safari:
-  a VPN or Tailscale off, a site down).
-- "Safari is not running": the tool has started Safari hidden, without
-  taking the screen; call again in a few seconds.
-- "Safari extension not connected" while Safari runs, or `extension` is
-  `null` in `browser status`: the extension is off, or it stopped and did
-  not connect again. In Safari Settings, go to Extensions and turn "Safari
-  Harness Bridge" off and on. Turning it on asks for the Mac's password or
-  Touch ID, so ask the user to do it. It should connect within seconds.
-- Calls fail with `extension request … timed out`, or start with
-  `extension stuck:`, while the extension is connected: see `browser guide
-  extension`.
-- `extension disconnected` on every call: two copies of the app are
-  registered and knock each other offline. Keep only
-  `/Applications/Safari Harness.app`.
-- Safari turns "Safari Harness Bridge" off each time it starts: a build of
-  the app that was since deleted is still registered, and Safari, finding
-  that copy's extension but not its app, turns the extension off by name.
-  Each deploy unregisters every copy but `/Applications/Safari Harness.app`.
-  By hand: `lsregister -dump | grep 'path: .*Safari Harness'` lists the
-  copies; run `lsregister -u PATH` on each other app (lsregister is in
-  `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support`),
-  then turn the Bridge back on.
+- A tab with no address needs `goto` again. A PDF reads with
+  `pdf {do: "read", url}`; a file saves with `download {url}`.
+- For a disconnected or unresponsive browser, follow `browser guide extension`.
+  Safari-only site permissions and extension repairs are in
+  `browser guide reference "Safari screen and input"`.
 - "stale ref": the ref's element left the page, the page drew several
   lookalikes in its place, or the tab loaded another address (a reload of
   the same one keeps the latest snapshot's refs). Take a new snapshot.
@@ -1076,7 +1048,7 @@ parameter is a flag (`select --ref 3 --option Large`), and `browser help
 ## memory
 
 Personal browsing capture and agent research saving have separate opt-in
-permissions at `http://127.0.0.1:37334/memory`, also linked from `/agents`.
+permissions on the Memory page linked from the browser's agent dashboard.
 Both start off. Personal capture requires exact selected sites:
 `example.com` does not include `mail.example.com`. Only the foreground,
 non-private user page is eligible after a short dwell. Agent tabs, forms,
@@ -1214,11 +1186,10 @@ have, use `browser goto <url> --tab N`.
   whole file `saved` in ~/Downloads); any other file saved in ~/Downloads,
   with its `path`. The blank tab `open` made closes (`keep: true` leaves
   it); `goto`'s tab keeps the page it had.
-- `open` and `goto` take a whole `http` or `https` address (or
-  `about:blank`). Anything else fails before a tab opens: Safari opens no
-  local file for the extension, so serve its folder
-  (`python3 -m http.server -d <folder> <port>`) and open
-  `http://127.0.0.1:<port>/`: Safari fails to open `localhost` on this Mac.
+- `open` and `goto` take a full `http` or `https` address or `about:blank`.
+  Harness Browser also accepts `file:` addresses. The CLI converts an
+  existing local path for you: `browser open ./report.html`. Safari's
+  extension cannot read local files.
 - `open` and `goto` return the page's `title` once it has one of its own; a
   page still without one after a moment returns none.
 - A page whose title a site guide lists as its error page (`error-titles:`
@@ -1226,9 +1197,8 @@ have, use `browser goto <url> --tab N`.
   `warning`, and the tab stays yours: an error page is not an empty
   result. Load it again, or the address the site's guide gives.
 - `open` with `background: true` keeps his current tab in front.
-- The daemon's own pages (`/agents`, `/space`, `/memory` on
-  `127.0.0.1:37334`) open in your agent window, made as for any open if
-  you have none. No open puts a tab in a window of the user's.
+- The daemon's own pages (`/agents`, `/space`, `/memory`) use the selected
+  browser's port. `browser agents` shows where to open the dashboard.
 - `keep: true` (CLI `--keep`) leaves the tab open for the user past your
   turn (`browser guide keep`); `group` (CLI `--group trip`) names the project's
   shared window (`browser guide reference lifecycle`).
@@ -1311,28 +1281,18 @@ is done with it. `close` on a tab already closed does not fail: it answers
 - Keep a tab only while it waits on the user: a page he asked to see, or a
   form waiting on his answer. `keep: true` on `open` (CLI `browser open
   <url> --keep`), or `keep {tab}` once you know (CLI `browser keep <tab>`),
-  leaves it open past your turn and your exit; close it yourself once he
-  is done with it. Until your turn ends you can go on in it in your window;
-  then, or when you exit, it moves to the end of the browser window he had
-  in front last, without taking focus (to a new window when he has no
-  normal one as private as the tab), under the same tab id. If the move
-  briefly fails, the harness tries again. If the browser cannot identify
-  the original tab, it leaves it open without moving it.
-  Its popups are his as well, and still come in your next result
-  (`browser guide reference lifecycle`). Tabs on another Mac (`--host`)
-  close only once nobody has used them for 20 minutes. `keep` on a tab
-  the browser no longer has fails as `activate` does, with nothing kept.
+  leaves it open past your turn and your exit. In Harness Browser the tab
+  stays in Harness Browser and does not take the user's screen. Use
+  `handoff` if he needs to see or operate it. If the tab is gone, nothing
+  is kept. Its popups still appear in your next result.
 
 ## activate
 
-- `activate` brings the browser and the tab's window to the front. A window of
-  yours also comes onto the main display, inside the part the menu bar and
-  Dock leave free, at its own size, and stays there, off the Agents
-  display too, until your turn ends; the answer's `window` is where it is now,
-  in screen points. The user's own windows stay where he put them.
-- Never `activate` a tab to wake it: a tab the harness opened runs while
-  hidden (`browser guide wait`). Bring it to the front only for a step that
-  needs the screen.
+- In Harness Browser, `activate` selects the tab in its own window without
+  making that window visible. In Safari, it brings the tab's window to
+  the front. Use `handoff` when the user needs to see the page.
+- Do not use `activate` to wake a tab. Harness Browser tabs already run
+  while hidden.
 
 ## info
 
@@ -2144,17 +2104,10 @@ Wait for the page, not the clock.
   text, or tell the user". A new answer, or a different action in between
   (the next field, another button), starts the count again. An action that
   works is never counted, and neither is `wait`.
-- A tab the harness opened in the background keeps running while hidden: its
-  page reads as visible, and its timers and frame callbacks run as in a tab
-  in front, so a web app redirects and fills in without coming to the front.
-  Never use `activate`, `shot`, or `real_input` to wake a tab. A tab the user
-  opened runs as the browser runs any hidden tab: slowly.
-- Only drawing waits for the screen: CSS animations and transitions run only
-  in front. `wait` with `front: true` holds the tab on screen until
-  the text appears or `ms` runs out (with only `ms`, for that long; 30000
-  at most), then gives back the user's tab and app. Use it only for a page
-  that waits on an animation. It takes the screen from the user for that
-  time, so keep `ms` short; like real input, it waits for him to pause.
+- Harness Browser tabs keep running while hidden. Do not use `activate`,
+  `shot`, or `real_input` to wake them. `wait --front` does not show a
+  Harness Browser tab on screen. In Safari, `--front` takes the screen
+  until the condition or deadline, then restores the previous tab and app.
 
 - A wait that ends without what it waited for answers `ok: false` with
   `found: false` (CLI: exit 1), so a script stops there instead of going
@@ -2401,6 +2354,43 @@ be refilled.
 
 ## real_input
 
+- `real_input` sends trusted input when `click`, `type`, or `press` did
+  not work. In Harness Browser it sends input to the specified tab
+  without touching the user's mouse, keyboard, or screen. It does not
+  require macOS Accessibility permission.
+- `do: "click"` accepts a ref or viewport `x`, `y` in CSS pixels. It also
+  accepts `count`, `button`, and `holdMs`. `do: "type"` types at a ref
+  (replacing the existing value unless `append: true`) or at the caret.
+  Check `kept` before using the result. `do: "key"` accepts `Enter`,
+  `Cmd+A`, `Shift+Tab`, and other key combinations.
+- For input in Safari, see `browser guide reference "Safari screen and input"`.
+
+- A chat reply is one call. A final line break sends the text: the
+  Send button the page shows by the field is clicked from behind, and
+  the answer names it (`sendButton`); a page with none gets Return. In
+  Safari, pressing Return can bring its window to the front. `send` takes the ref of a
+  Send button the search misses. Text that came out wrong is never sent.
+  `sent` says whether the page took the text out of the field, as a chat
+  does once it sends; `sent: false` comes with a `hint`. `reply: 100000`
+  then waits up to that many ms (110000 at most, counted from the call's
+  start) for new lines, as `wait` with `changed` does, and returns them
+  as `reply`, or `reply: null` if none came. Your own message is not
+  counted as a reply. In a support chat: `real_input {do: "type", ref,
+  text: "…\n", reply: 100000}`, read `reply`, answer, repeat.
+  If typing already changed the field and bringing the browser forward then
+  fails, the error is not safe to retry: read the field before repeating
+  the action. Only a failure before any input reached the page reports
+  that nothing was sent.
+
+## Safari screen and input
+
+These screen and Accessibility details apply to Safari only. To check
+Safari's permissions or connection, use `browser --browser safari doctor`.
+Allow individual sites in Safari Settings > Extensions > Safari Harness
+Bridge > Edit Websites. Ask the user before changing that setting.
+If the extension ignores a reload, reopen Safari or ask the user to toggle
+Safari Harness Bridge in Settings > Extensions.
+
 - `real_input` uses the real mouse and keyboard, so the page sees trusted
   events: `do: "click"` a ref, or a point `x`, `y` as `click` takes them
   (for a page drawn on a canvas, with no refs); `count: 2` double-clicks,
@@ -2464,22 +2454,6 @@ be refilled.
   can be checked after, and text that came out wrong is typed again at
   60 ms a character, the pace elsewhere. `kept` says whether the field
   holds the text as typed.
-- A chat reply is one call. A final line break sends the text: the
-  Send button the page shows by the field is clicked from behind, and
-  the answer names it (`sendButton`); a page with none gets Return, which
-  brings the tab to the front for a moment. `send` takes the ref of a
-  Send button the search misses. Text that came out wrong is never sent.
-  `sent` says whether the page took the text out of the field, as a chat
-  does once it sends; `sent: false` comes with a `hint`. `reply: 100000`
-  then waits up to that many ms (110000 at most, counted from the call's
-  start) for new lines, as `wait` with `changed` does, and returns them
-  as `reply`, or `reply: null` if none came. Your own message is not
-  counted as a reply. In a support chat: `real_input {do: "type", ref,
-  text: "…\n", reply: 100000}`, read `reply`, answer, repeat.
-  If typing already changed the field and bringing the browser forward then
-  fails, the error is not safe to retry: read the field before repeating
-  the action. Only a failure before any input reached the page reports
-  that nothing was sent.
 
 ## handoff
 
@@ -3408,9 +3382,9 @@ its own `browser` command.
 `browser doctor` checks every part the harness needs on this Mac and prints
 the fix under each failure: the browser, the daemon and its launchd job, the
 extension (connected, stuck, or disconnected, and whether it is the
-deployed release's), Accessibility, Messages access, the login vault,
-free disk, swap, and Apple's safaridriver lane. It answers in
-about 3 s, changes no setting, starts no browser, and exits 1 when a check
+deployed release's), Messages access, the login vault, free disk, and swap.
+The Accessibility and safaridriver checks run only in Safari mode.
+It answers in about 3 s, changes no setting, starts no browser, and exits 1 when a check
 fails (`--json` for data; `-q` prints only the failed checks, a line each
 on stderr with its fix). `--deep` adds a round trip through a hidden tab
 it opens and closes, which takes longer.
@@ -3421,21 +3395,9 @@ before a task, never after a call that worked, never in a loop with
 
 ## status
 
-`browser status` shows the daemon's recent events, one a line: its starts
-and stops and why, the extension connecting and disconnecting (with the
-close code, why: `too_large`, `restarted`, `quit`, or `dropped`, how long
-the link lived, and the requests it failed by kind), the browser loading the
-extension again (`restarted`), requests
-the extension never answered, the daemon asking a stuck extension to
-reload itself, and why, pages that got a fresh copy of the
-harness's script, pages it could not be put in, agent windows opening
-and ending, the tabs it closed and why, each time an agent brought
-the browser to the front, and the user pausing, resuming, stopping, or taking
-over an agent from its page. The same event several times in a row shows
-once, with `n` (how many) and `since` (the first). An extension answer
-slower than 5 s shows as `slow` with the operation and its time (page
-waits, screenshots, and fetches do not count). `--json` prints the whole
-health answer.
+`browser status` summarizes the selected daemon, the extension connection,
+and recent extension events. It prints up to five of those events from
+the last ten minutes. `browser status --json` includes the full journal.
 
 Its first lines say whether the extension is connected, stuck (with how
 long since it last answered), or disconnected; whether phone alerts work
@@ -3444,7 +3406,7 @@ the live release is not on origin/master, how many commits ahead it is,
 as its deploy found it (`upstream` in `--json`); the last 24 hours' calls,
 how many failed by code, and how many times the extension's link dropped
 by why (`calls` in `--json`); then the last few events.
-`browser status --journal` prints them all. "daemon not reachable" means
+"Daemon not reachable" means
 nothing listens on the daemon's port: `browser daemon install`. No `status`
 check is needed before work: every tool says so when the extension is not
 connected.
@@ -3477,23 +3439,13 @@ minutes. One reload is asked per connection at most. `browser extension
 reload` does it by hand: it takes a second or two and asks for no
 password. Calls in flight fail and can be tried again; tab ids agents
 hold keep working, and a tab whose page answers late keeps its agent.
-Turn the extension off and on in Safari Settings only when `browser
-doctor` still fails its round trip after a reload; that asks for the
-password.
+If Harness Browser stays disconnected, follow `browser --browser webkit
+doctor`. For Safari-only recovery, see
+`browser guide reference "Safari screen and input"`.
 
-Safari can stop doing what the extension asks while the extension's page
-stays connected (11-06): a reload then goes unheard too, and its socket
-never closes. Once a reload has gone 30 s unheard with a kind still stuck
-and nothing answered since, the daemon asks no more reloads on that link:
-calls that meet a stuck kind fail at once saying Safari ignored its
-reload, `browser extension reload` refuses, and `/health`, `browser status`
-and `browser doctor` say `reloadIgnored`. Quitting Safari and opening it
-again clears it (History > Reopen All Windows brings its windows back), as
-does the Settings toggle. Any answer from the extension ends the state.
-
-When the extension's link drops, a call in flight that only reads (a
-snapshot, an extract, a tab list) is sent once more on the link that
-comes back within 10 s. A call that acts is never sent again: it fails
+When the extension's link drops, a read that leaves the page alone (a
+snapshot, a plain extract, or a tab list) can be sent once more on the
+link that comes back within 10 s. A call that acts is never sent again: it fails
 saying why the link dropped, which is an answer too large for it, the
 extension restarting, the browser quitting, or the link's close code. An
 answer over the 160 MB a message may hold fails only its own call, with

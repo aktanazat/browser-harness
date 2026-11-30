@@ -116,15 +116,13 @@ const env = {
   ...(content !== undefined ? { BROWSER_BENCH_FORM_PLAN: formPlan } : {}),
   BROWSER_BENCH_BUN: process.execPath,
   BROWSER_BENCH_CLI: cli,
-  BROWSER_HARNESS_MODE: "safari",
-  BROWSER_HARNESS_HTTP: "http://127.0.0.1:37334",
 };
 for (const key of ["BROWSER_OWNER", "BROWSER_HARNESS_REMOTE"]) delete env[key];
 const system = `Use only fixture_browser. It opens or reads the local fixture in background tabs. Pass a list of steps, such as {"steps":[{"tool":"open","url":"${server.url.origin}/..."}]}. Use the tab from its reply for later steps. Form actions accept refs and CSS selectors. Follow the requested reply format.\n\n${card}`;
 
 try {
   if (content !== undefined) {
-    // Swap only the content script in this one owned Safari fixture tab.
+    // Swap only the content script in this one owned benchmark tab.
     const expression = `await (async () => {
       if (location.href !== ${JSON.stringify(url(formPath))} || window !== window.top || !window.__safariHarnessRun)
         throw new Error("not the benchmark tab in the extension's world");
