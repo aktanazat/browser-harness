@@ -320,7 +320,7 @@ const FORM_MS = 3000;
 function bounded(step, phase, until) {
   const began = Date.now();
   const late = Promise.withResolvers();
-  const timer = setTimeout(() => late.reject(Object.assign(new Error(`Safari did not answer ${phase} in time`), { phase })), Math.max(0, until - began));
+  const timer = setTimeout(() => late.reject(Object.assign(new Error(`${api.harness ? "Harness Browser" : "Safari"} did not answer ${phase} in time`), { phase })), Math.max(0, until - began));
   return Promise.race([step, late.promise]).finally(() => {
     clearTimeout(timer);
     const ms = Date.now() - began;
@@ -583,6 +583,19 @@ function fileText(file) {
 // within 1 s, before FILE_WAIT_MS.
 async function openedOrFile(tabId, url, until, before = "", previousTitle) {
   files.delete(tabId);
+  if (api.harness?.navigate) {
+    const result = await bounded(api.harness.navigate(tabId, url), "navigation", until);
+    if (result.interrupted) {
+      const file = await fileAt(url);
+      if (!file) throw new Error(`Harness Browser could not open ${url}: the navigation was interrupted`);
+      files.set(tabId, file);
+      return { tab: await api.tabs.get(tabId), loading: false, file };
+    }
+    if (result.sameDocument) {
+      markReady(tabId);
+      previousTitle = undefined;
+    }
+  }
   const opened = openedPage(tabId, until, previousTitle);
   let timer;
   const looked = new Promise((resolve) => { timer = setTimeout(resolve, FILE_WAIT_MS); }).then(() => api.tabs.get(tabId).catch(() => null));
@@ -2161,7 +2174,8 @@ async function handle(msg) {
       // owned: the daemon may close it, and its dialogs are answered here
       const [url, background, windowId, owned = background] = args;
       const known = await fileFirst(url);
-      const tab = await createInAgentWindow(windowId, { url: known || !url ? "about:blank" : url, active: !background }, (placed) => {
+      const navigate = api.harness?.navigate && !known && url && url !== "about:blank";
+      const tab = await createInAgentWindow(windowId, { url: navigate ? undefined : known || !url ? "about:blank" : url, active: !background }, (placed) => {
         if (url === "about:blank" && blankTab(placed)) return;
         if (ready.get(placed.id) !== true) ready.set(placed.id, false);
         drive(placed.id);
@@ -2169,7 +2183,17 @@ async function handle(msg) {
       const blank = url === "about:blank" && blankTab(tab);
       if (owned) await ownTab(tab.id);
       if (known) files.set(tab.id, known);
-      const { tab: t, loading, file } = known || blank ? { tab, loading: false, file: known } : await openedOrFile(tab.id, url, Date.now() + 15000);
+      let opened;
+      try {
+        opened = known || blank ? { tab, loading: false, file: known } : await openedOrFile(tab.id, url, Date.now() + 15000);
+      } catch (error) {
+        if (navigate) {
+          closing.add(tab.id);
+          await api.tabs.remove(tab.id).catch(() => closing.delete(tab.id));
+        }
+        throw error;
+      }
+      const { tab: t, loading, file } = opened;
       if (failedPage(t)) {
         closing.add(t.id);
         api.tabs.remove(t.id).catch(() => closing.delete(t.id));
@@ -2259,7 +2283,7 @@ async function handle(msg) {
       const before = await api.tabs.get(tabId).catch(() => null);
       ready.set(tabId, false);
       keepAwake(tabId);
-      await api.tabs.update(tabId, { url });
+      if (!api.harness?.navigate) await api.tabs.update(tabId, { url });
       const changed = before?.url !== url;
       const { tab: t, loading, file } = await openedOrFile(tabId, url, Date.now() + 20000, changed ? before?.url : "", changed ? before?.title : undefined);
       if (failedPage(t)) throw unopened(url);

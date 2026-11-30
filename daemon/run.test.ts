@@ -150,6 +150,23 @@ test("a standalone wait miss skips the next action but still cleans up", async (
   expect(t.calls.map(([tool]) => tool)).toEqual(["eval", "keep"]);
 });
 
+test("text the page did not keep stops dependent steps and preserves the receipt through cleanup", async () => {
+  const t = tools();
+  const value = { ok: true, kept: false, invalid: "Enter a valid name" };
+  const result = await runSteps([
+    { tool: "open", args: { url: "https://shop.example/" } },
+    { tool: "type", args: { ref: "#name", text: "Sample" } },
+    { tool: "click", args: { ref: "#next" } },
+    { tool: "close" },
+  ], (tool, args) => tool === "type" ? Promise.resolve(value) : t.call(tool, args));
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { step: 1, tool: "open" },
+    { step: 2, tool: "type", value, failure: { code: "command_failed", retryable: false, effect: "possibly_effected" } },
+    { step: 4, tool: "close", value: { ok: true } },
+  ] });
+  expect(t.calls).toEqual([["open", { url: "https://shop.example/" }], ["close", { tab: 5 }]]);
+});
+
 test("a refused close leaves its tab available for the keep step", async () => {
   const t = tools();
   const refused = { ok: false, error: "the page still has a form" };

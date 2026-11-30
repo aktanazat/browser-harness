@@ -30,7 +30,7 @@ import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } fr
 import { endLease, holdLease, ownerKey } from "../daemon/lease.ts";
 import type { JournalEvent } from "../daemon/journal.ts";
 import type { Overview } from "../daemon/mission.ts";
-import { failureOf } from "../daemon/failures.ts";
+import { failureOf, textNotKept } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
 import { BROWSER_NAME, httpPort, isMode, MODE, MODES, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
@@ -317,12 +317,12 @@ function fail(message: string, code = 1): never {
 // page that did, or ok, found, or kept false.
 function missOf(r: unknown): string | undefined {
   if (!r || typeof r !== "object" || Array.isArray(r)) return undefined;
-  const a = r as { ok?: unknown; found?: unknown; kept?: unknown; steps?: unknown; notRun?: unknown; files?: unknown };
+  const a = r as { ok?: unknown; found?: unknown; steps?: unknown; notRun?: unknown; files?: unknown };
   const step = Array.isArray(a.steps) ? a.steps.find((s) => typeof s?.error === "string") : undefined;
   if (step) return `[${step.step} ${step.tool}] ${step.error}${typeof a.notRun === "number" && a.notRun > 0 ? `; the ${a.notRun} other step${a.notRun === 1 ? "" : "s"} did not run` : ""}`;
   const shots = Array.isArray(a.files) ? a.files.filter((f) => typeof f?.error === "string") : [];
   if (shots.length) return shots.map((f) => `${f.url} at ${f.width}: ${f.error}`).join("; ");
-  return a.ok === false || a.found === false || a.kept === false ? JSON.stringify(r) : undefined;
+  return a.ok === false || a.found === false || textNotKept(r) ? JSON.stringify(r) : undefined;
 }
 
 // A miss exits 1, with or without -q, so a && chain stops at it: a wait
