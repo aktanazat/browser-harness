@@ -44,7 +44,9 @@ type Collected = { url: string; captcha: boolean; results: SearchResult[]; next:
 // text after the title and source lines, minus Google's own "Read more"
 // and "Missing: …" notes. Class names churn, so none are used.
 export const COLLECT = `(() => {
-  const out = { url: location.href, captcha: location.pathname.startsWith("/sorry") || /unusual traffic/i.test(document.body.innerText), results: [], next: null };
+  const captcha = /^\\/sorry(?:\\/|$)/.test(location.pathname) || !!document.querySelector("form#captcha-form, form[action^='/sorry/']");
+  const out = { url: location.href, captcha, results: [], next: null };
+  if (captcha) return out;
   const seen = new Set();
   for (const block of document.querySelectorAll("#rso div[data-rpos], #search div[data-rpos]")) {
     if (block.parentElement.closest("div[data-rpos]")) continue;

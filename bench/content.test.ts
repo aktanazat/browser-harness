@@ -1,5 +1,7 @@
 import { expect } from "bun:test";
 import { PROBE } from "../daemon/challenge.ts";
+import { collector as bingCollector } from "../daemon/sites/bing-search.ts";
+import { COLLECT as googleCollector } from "../daemon/sites/google-search.ts";
 import { benchRows } from "./bench.ts";
 
 // net-body.html's two response bodies, and how the request log names each:
@@ -1826,6 +1828,29 @@ benchRows("content.js in WebKit", [
       { op: "extract", answer: { value: { text: expect.stringContaining("Opened 30 comments") } } },
       { op: "snapshot", args: [{ query: "item?id=1" }], answer: { value: { snapshot: '[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" /item?id=1' } } },
       { op: "snapshot", args: [{ everyAddress: true }], answer: { value: { snapshot: expect.stringContaining('[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" /item?id=1\n') } } },
+    ],
+  },
+]);
+
+benchRows("Search result collectors in WebKit", [
+  {
+    name: "Google returns a result that quotes a verification prompt, but detects the actual form",
+    page: "type.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<main id="rso"><div data-rpos="1"><a href="https://fixture.invalid/guide"><h3>Troubleshooting guide</h3></a><p>Google showed unusual traffic in the example.</p></div></main>'`, answer: { value: expect.any(String) } },
+      { op: "eval", args: [googleCollector], answer: { value: { result: { captcha: false, results: [{ title: "Troubleshooting guide", url: "https://fixture.invalid/guide" }] } } } },
+      { pageEval: `document.body.innerHTML = '<main><h1>Unusual traffic</h1><form id="captcha-form"><iframe title="reCAPTCHA"></iframe></form></main>'`, answer: { value: expect.any(String) } },
+      { op: "eval", args: [googleCollector], answer: { value: { result: { captcha: true, results: [] } } } },
+    ],
+  },
+  {
+    name: "Bing returns a result that quotes a verification prompt, but detects the actual form",
+    page: "type.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<ol id="b_results"><li class="b_algo"><h2><a href="https://fixture.invalid/guide">Troubleshooting guide</a></h2><p>One last step: verify you are a human.</p></li><li class="b_pag"></li></ol>'`, answer: { value: expect.any(String) } },
+      { op: "eval", args: [bingCollector(false)], answer: { value: { result: { captcha: false, results: [{ title: "Troubleshooting guide", url: "https://fixture.invalid/guide" }] } } } },
+      { pageEval: `document.body.innerHTML = '<main><h1>One last step</h1><form id="b_captcha"><label>Verification<input></label></form></main>'`, answer: { value: expect.any(String) } },
+      { op: "eval", timeout: 8000, args: [bingCollector(false)], answer: { value: { result: { captcha: true, results: [] } } } },
     ],
   },
 ]);
