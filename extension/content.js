@@ -1044,6 +1044,7 @@
     // hello to each once, and the extension snapshots again after the
     // answers, so their lines have a place.
     let unlinked = 0;
+    let linked = false;
     // Whether the walk met words or a control a person sees (snapshot waits
     // on a page without them).
     let seen = false;
@@ -1134,7 +1135,8 @@
       if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
         const d = inlineDoc(el);
         if (d) walk(d.body, node, [], false, false);
-        else if (!childToken.has(el) && !greeted.has(el)) {
+        else if (childToken.has(el)) linked = true;
+        else if (!greeted.has(el)) {
           greeted.add(el);
           el.contentWindow?.postMessage({ __shHello: 1 }, "*");
           unlinked++;
@@ -1173,9 +1175,11 @@
     // The fingerprint of each ref printed, for background.js to keep
     // (adopt).
     const printed = {};
+    const refLines = prefix || linked ? {} : null;
     const refOf = (el) => {
       const ref = ensureRef(el);
       printed[ref] = fingerprints.get(ref);
+      if (refLines) refLines[lines.length] = ref;
       return ref;
     };
     // A link to an address a line above already gave reads "=[15]", that
@@ -1319,7 +1323,7 @@
       }
     };
     withCensus(() => render(top, 0));
-    return { url: location.href, title: document.title, nodes: lines.length, truncated, snapshot: lines.join("\n"), fingerprints: printed, last: refSeq, ...(unlinked ? { unlinked } : {}), ...(query && !lines.length ? queryMissed(opts.query, dropped) : {}), seen };
+    return { url: location.href, title: document.title, nodes: lines.length, truncated, snapshot: lines.join("\n"), fingerprints: printed, ...(refLines && { refLines }), last: refSeq, ...(unlinked ? { unlinked } : {}), ...(query && !lines.length ? queryMissed(opts.query, dropped) : {}), seen };
   }
 
   // A page still drawing can show for a moment nothing a person sees: a
@@ -1358,7 +1362,17 @@
     return `the page has drawn nothing, and it hit ${count}: ${errors.slice(-3).join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload), then snapshot again`;
   }
   function snapshot(opts = {}) {
-    if (!document.body || document.readyState === "loading") return hasBody().then((has) => (has ? snapshot(opts) : { url: location.href, title: document.title, nodes: 0, truncated: false, snapshot: "", hint: noBody() }));
+    if (document.body && document.readyState !== "loading") return snapshotDrawn(opts);
+    return hasBody().then((has) => {
+      const loading = document.readyState === "loading";
+      if (!has) return { url: location.href, title: document.title, nodes: 0, truncated: loading, snapshot: "", hint: noBody() };
+      if (!loading) return snapshotDrawn(opts);
+      const { seen, ...available } = outline(opts);
+      return { ...available, truncated: true, hint: "the page is still loading; this snapshot includes only what has arrived" };
+    });
+  }
+
+  function snapshotDrawn(opts) {
     if (shownPdf()) return { url: location.href, title: document.title, nodes: 0, truncated: false, snapshot: "", hint: shownPdfText() };
     const top = window === window.top;
     // Flutter's host element sits in the page itself, so only a page with
@@ -4600,6 +4614,8 @@
     const left = () => Math.max(0, until - Date.now());
     const stops = gatherStops;
     const spent = new Set();
+    const maxItems = Number(opts.max) || Infinity;
+    const collectAlongTheWay = opts.scroll || (collect && maxItems !== Infinity);
     const items = new Map();
     const seen = new WeakMap();
     let part;
@@ -4613,6 +4629,7 @@
     let rested = false;
     let stopped = "";
     let refused = "";
+    let itemOmitted = false;
     const members = () => {
       if (opts.item) return deepQueryAll(opts.item, root);
       if (!list?.isConnected) list = (part = partList(root))?.list ?? listIn(root);
@@ -4627,6 +4644,10 @@
         const key = itemKey(el, opts.key);
         const had = items.get(key ?? text);
         if (!text || (had && had.text.length >= text.length)) continue;
+        if (!had && items.size + 1 > maxItems) {
+          itemOmitted = true;
+          continue;
+        }
         chars += text.length - (had?.text.length ?? 0);
         items.set(key ?? text, key ? { key, text } : { text });
       }
@@ -4705,7 +4726,7 @@
         return items.size > had;
       }, Math.min(END_MS, left()));
     };
-    if (opts.scroll) take();
+    if (collectAlongTheWay) take();
     first = [...items.values()].map((item) => item.text);
     for (let began = Date.now(), slowest = 0; ;) {
       slowest = Math.max(slowest, Date.now() - began);
@@ -4720,7 +4741,7 @@
         stopped = "time";
         break;
       }
-      if (chars >= GATHER_CHARS || items.size >= (Number(opts.max) || Infinity) || (!opts.scroll && held >= GATHER_CHARS)) {
+      if (chars >= GATHER_CHARS || itemOmitted || ((opts.expand || opts.scroll) && items.size >= maxItems) || (!opts.scroll && held >= GATHER_CHARS)) {
         stopped = "max";
         break;
       }
@@ -4732,7 +4753,7 @@
         }
         if (did) {
           rested = false;
-          if (opts.scroll) take();
+          if (collectAlongTheWay) take();
           continue;
         }
         // None is left: the page gets a moment, once, to put up what the
@@ -4751,7 +4772,10 @@
       stopped = left() ? "nothing new" : "time";
       break;
     }
-    if (collect && !opts.scroll) take();
+    if (collect && !opts.scroll) {
+      take();
+      if (itemOmitted && stopped !== "user" && stopped !== "left") stopped = "max";
+    }
     const count = collect || opts.scroll ? items.size : members().filter((el) => el.textContent.trim()).length || null;
     return { items: [...items.values()], first, around, clicks, steps, stopped, refused, count, expand: !!opts.expand, scroll: !!opts.scroll };
   }
@@ -5054,12 +5078,17 @@
   // row lines up with the headers (as pandas' read_html reads them).
   function spanGrid(rows) {
     const grid = rows.map(() => []);
+    let groupEnd = 0;
     rows.forEach((row, r) => {
+      if (r === groupEnd) {
+        groupEnd++;
+        while (rows[groupEnd]?.parentElement === row.parentElement) groupEnd++;
+      }
       let c = 0;
       for (const cell of row.cells) {
         while (grid[r][c] !== undefined) c++;
         const text = cellText(cell);
-        const down = Math.min(Math.max(1, cell.rowSpan), rows.length - r);
+        const down = Math.min(cell.rowSpan || groupEnd - r, groupEnd - r);
         const across = Math.max(1, cell.colSpan);
         for (let dr = 0; dr < down; dr++) for (let dc = 0; dc < across; dc++) grid[r + dr][c + dc] = text;
         c += across;

@@ -930,10 +930,11 @@ async function snapshotFrame(tabId, args, timeoutMs, frameId, kept) {
     res = await toTab(tabId, "snapshot", args, timeoutMs, frameId);
   }
   if (res && res.value) {
-    const { url, fingerprints, last } = res.value;
-    if (fingerprints) kept.set(frameId, { url, last, fingerprints });
+    const { url, fingerprints, refLines, last } = res.value;
+    if (fingerprints) kept.set(frameId, { url, last, fingerprints, refLines });
     delete res.value.unlinked;
     delete res.value.fingerprints;
+    delete res.value.refLines;
     delete res.value.last;
   }
   return res;
@@ -941,39 +942,49 @@ async function snapshotFrame(tabId, args, timeoutMs, frameId, kept) {
 
 // Puts each embedded frame's own snapshot under its <iframe> line, with
 // its refs prefixed by the frame's id. Frames nest, so this recurses.
-async function stitchFrames(tabId, snap, opts, tokens, depth, kept) {
-  const lines = snap.snapshot.split("\n");
-  if (!lines.some((l) => MARK.test(l))) return snap;
-  tokens ??= await frameTokens(tabId);
+async function stitchFrames(tabId, snap, opts, frameId, kept) {
+  if (!snap.snapshot.includes(" @@frame:")) return snap;
+  const tokens = await frameTokens(tabId);
   const out = [];
-  let truncated = snap.truncated;
+  let truncated = false;
   const limit = opts.maxNodes || 600;
-  // "a|b" keeps lines containing either, and a leading (?i) is dropped, as
-  // in the frame's own snapshot (alternatives in content.js)
   const alts = String(opts.query ?? "").replace(/^\(\?i\)/, "").toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
-  for (const line of lines) {
-    const m = MARK.exec(line);
-    if (!m) { out.push(line); continue; }
-    const head = line.replace(MARK, "");
-    const frameId = tokens.get(m[1]);
-    let inner = [];
-    if (frameId !== undefined && depth < 4 && out.length < limit) {
+  const append = async (piece, owner, depth, prefix) => {
+    truncated ||= piece.truncated;
+    const stored = kept.get(owner);
+    const visible = stored?.refLines ? {} : null;
+    const emit = (line, index) => {
+      out.push(prefix + line);
+      const ref = stored?.refLines?.[index];
+      if (ref !== undefined) visible[ref] = stored.fingerprints[ref];
+    };
+    const lines = piece.snapshot ? piece.snapshot.split("\n") : [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (out.length >= limit) {
+        truncated = true;
+        continue;
+      }
+      const marker = MARK.exec(line);
+      if (!marker) { emit(line, i); continue; }
+      const head = line.slice(0, marker.index);
+      if (!opts.query || alts.some((a) => head.toLowerCase().includes(a))) emit(head, i);
+      const childId = tokens.get(marker[1]);
+      if (childId === undefined || depth >= 4) continue;
+      if (out.length >= limit) { truncated = true; continue; }
       try {
-        const res = await snapshotFrame(tabId, [{ ...opts, root: undefined, refPrefix: `f${frameId}:`, maxNodes: Math.max(50, limit - out.length) }], 10000, frameId, kept);
-        if (res && res.value && typeof res.value.snapshot === "string") {
-          const child = await stitchFrames(tabId, res.value, opts, tokens, depth + 1, kept);
-          truncated ||= child.truncated;
-          inner = child.snapshot ? child.snapshot.split("\n") : [];
+        const res = await snapshotFrame(tabId, [{ ...opts, root: undefined, refPrefix: `f${childId}:`, maxNodes: limit - out.length }], 10000, childId, kept);
+        if (typeof res?.value?.snapshot === "string") {
+          const indent = opts.query ? "" : head.match(/^ */)[0] + "  ";
+          await append(res.value, childId, depth + 1, prefix + indent);
         }
       } catch (e) {
-        log("frame snapshot failed", frameId, String(e));
+        log("frame snapshot failed", childId, String(e));
       }
     }
-    // with a query, the frame's line stood in for its matches
-    if (!opts.query || alts.some((a) => head.toLowerCase().includes(a))) out.push(head);
-    const indent = opts.query ? "" : head.match(/^ */)[0] + "  ";
-    for (const l of inner) out.push(indent + l);
-  }
+    if (visible) stored.fingerprints = visible;
+  };
+  await append(snap, frameId, 0, "");
   return { ...snap, snapshot: out.join("\n"), nodes: out.length, truncated };
 }
 
@@ -1004,11 +1015,12 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     const kept = new Map();
     const res = await snapshotFrame(tabId, args, timeoutMs, frameId, kept);
     if (!res || !res.value || typeof res.value.snapshot !== "string") return res;
-    const value = await stitchFrames(tabId, res.value, (args && args[0]) || {}, null, 0, kept);
+    const value = await stitchFrames(tabId, res.value, (args && args[0]) || {}, frameId, kept);
     if (identify) {
       const afterDocument = await upgradeDocumentId(tabId);
       if (beforeDocument && beforeDocument === afterDocument) value.documentId = afterDocument;
     }
+    for (const stored of kept.values()) delete stored.refLines;
     snapshotRefs.set(tabId, kept);
     return { value };
   }
@@ -1562,18 +1574,22 @@ async function screenshotInWindow(tabId, windowId, opts) {
   let started = false;
   let stilled = false;
   let annotated = false;
-  let selected = false;
+  let restoreSelection = !!flip;
+  const selectionChanged = (info) => {
+    if (info.windowId === windowId && info.tabId !== tabId) restoreSelection = false;
+  };
   let failure;
   let box;
   let page;
   const shots = [];
   const cropFrames = [];
+  if (flip) api.tabs.onActivated.addListener(selectionChanged);
   try {
     // The tab comes to the front of its window before anything is measured:
     // Safari lays a background tab out at another height until it shows it
     // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
     // background tab failed as a page that changed size.
-    if (flip) { selected = true; await api.tabs.update(tabId, { active: true }); }
+    if (flip) await api.tabs.update(tabId, { active: true });
     // A full shot loads the page's lazy images, and waits for its height to
     // hold before it measures the page and before each screen: loaded as the
     // shot scrolled to them, they changed the page's height and content
@@ -1688,7 +1704,14 @@ async function screenshotInWindow(tabId, windowId, opts) {
     if (started) await clean(() => protectedCapture(tabId, mark, "restore", secrets));
     if (annotated) await clean(() => pageValue(tabId, "annotate", [false]));
     if (stilled) await clean(() => pageValue(tabId, "stillPage", [false]));
-    if (selected) await clean(() => api.tabs.update(front.id, { active: true }));
+    if (flip) {
+      await clean(async () => {
+        if (!restoreSelection) return;
+        const [active] = await api.tabs.query({ active: true, windowId });
+        if (restoreSelection && active?.id === tabId) await api.tabs.update(front.id, { active: true });
+      });
+      api.tabs.onActivated.removeListener(selectionChanged);
+    }
   }
   if (failure) throw failure;
   const afterDocument = await upgradeDocumentId(tabId);
