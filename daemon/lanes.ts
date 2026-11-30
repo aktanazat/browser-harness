@@ -18,6 +18,7 @@ const always = () => true;
 const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   click: always,
   type: always,
+  real_input: (a) => a.do === "type",
   press: always,
   select: always,
   hover: always,

@@ -355,6 +355,70 @@ test("dashboard drive can take over a handoff, pause on dismissal, and recover a
   }
 });
 
+test.each(["focused", "needs focus", "replaced before typing", "focus moved before typing", "paused before send", "inspect-only before send"] as const)("WebKit types with one admitted action: %s", async (scenario) => {
+  const a = agent();
+  const tab = await open(a.pid, "https://input.example/fixture");
+  const steps: string[] = [];
+  let text = "";
+  let document = "original";
+  const relay = s.ops.relay;
+  const script = spyOn(s.ops, "relay").mockImplementation((args) => {
+    const [, op] = args;
+    if (op === "inputState") return { marks: steps.length, focus: true, document };
+    if (op === "typeMark") return { mark: "field", width: 800, height: 600, boxes: 0, multiline: false, plain: true, focused: scenario !== "needs focus" };
+    if (op === "typeField") return { kept: text === "Alice", focused: scenario !== "focus moved before typing" || steps.length === 0 };
+    if (op === "locate") return { x: 100, y: 100, width: 120, height: 30, innerWidth: 800, innerHeight: 600 };
+    return relay(args);
+  });
+  s.ops["native.input"] = async ([, op, raw]) => {
+    const textBody = raw && typeof raw === "object" && "text" in raw ? String(raw.text) : "";
+    if (op === "webarea") return { x: 0, y: 0, width: 800, height: 600 };
+    steps.push(String(op));
+    if (op === "key" && scenario === "replaced before typing") document = "replacement";
+    if (op === "type") {
+      text += textBody;
+      if (scenario === "paused before send") await press(pageOf(tab), "pause");
+      if (scenario === "inspect-only before send") await press(pageOf(tab), "inspect_on");
+    }
+    return {};
+  };
+  try {
+    const interrupted = scenario === "paused before send" || scenario === "inspect-only before send";
+    const result = call(a.pid, "real_input", { tab, do: "type", ref: "#name", text: interrupted ? "Alice\n" : "Alice" });
+    if (interrupted) {
+      await expect(result).rejects.toMatchObject({ code: "effect_unknown" });
+      expect(steps).toEqual(["key", "type"]);
+      expect(text).toBe("Alice");
+      await press(pageOf(tab), scenario === "paused before send" ? "giveback" : "inspect_off");
+      await expect(call(a.pid, "click", { tab, ref: "#send" })).rejects.toMatchObject({ code: "effect_unknown" });
+    } else if (scenario === "replaced before typing" || scenario === "focus moved before typing") {
+      await expect(result).rejects.toMatchObject({ code: "effect_unknown" });
+      expect(steps).toEqual(["key"]);
+      expect(text).toBe("");
+      await expect(call(a.pid, "click", { tab, ref: "#send" })).rejects.toMatchObject({ code: "effect_unknown" });
+    } else {
+      expect(await result).toMatchObject({ kept: true });
+      expect(steps).toEqual(scenario === "focused" ? ["key", "type"] : ["click", "key", "type"]);
+      expect(text).toBe("Alice");
+    }
+    const calls = (await shown(pageOf(tab))).agent.calls;
+    expect(calls.filter((c) => c.tool === "real_input")).toHaveLength(1);
+    expect(calls.filter((c) => c.tool === "action_admit" || c.tool === "native_input" || c.tool === "action_finish")).toHaveLength(0);
+  } finally {
+    delete s.ops["native.input"];
+    script.mockRestore();
+  }
+});
+
+test("a routed WebKit type does not follow a replacement tab even at the same origin", async () => {
+  const a = agent();
+  const original = await open(a.pid, "https://type-routed.example/first");
+  const next = await open(a.pid, "https://type-routed.example/second");
+  recordReplaced(original, next);
+  await expect(call(a.pid, "real_input", { tab: original, do: "type", text: "Alice", routeOrigin: "https://type-routed.example" }))
+    .rejects.toMatchObject({ code: "stale_view", effect: "none" });
+});
+
 test("a control without its page's secret, or from another site, is refused and leaves the agent working", async () => {
   const a = agent();
   const tab = await open(a.pid, "https://a.example/");

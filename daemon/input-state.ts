@@ -2,7 +2,7 @@ import { bridge } from "./bridge.ts";
 import { HarnessError } from "./failures.ts";
 import type { Tool } from "./tools.ts";
 
-export type InputTarget = true | { x: number; y: number };
+export type InputTarget = boolean | { x: number; y: number };
 export type InputBinding = { target: InputTarget; document?: string };
 export type InputState = { marks: number; focus: boolean; document?: string };
 export type InputStateOptions = { focus: boolean; after: number; ms: number; binding?: InputBinding };
@@ -24,7 +24,7 @@ function bindingOf(raw: unknown): InputBinding | undefined {
     const target = raw.target;
     if (token === undefined || typeof token === "string") {
       const document = typeof token === "string" ? token : undefined;
-      if (target === true) return { target, document };
+      if (typeof target === "boolean") return { target, document };
       if (target && typeof target === "object" && "x" in target && "y" in target &&
           typeof target.x === "number" && Number.isFinite(target.x) && typeof target.y === "number" && Number.isFinite(target.y)) {
         return { target: { x: target.x, y: target.y }, document };

@@ -13,8 +13,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { BROWSER, frontApp, inFront, input, type TabOps, WEBKIT } from "./front.ts";
 import { HarnessError } from "./failures.ts";
 import type { InputState, InputStateOptions, InputTarget } from "./input-state.ts";
+import { requireNativeInputTurn } from "./mission.ts";
 import { pageErrorsOf } from "./receipt.ts";
-import { rpc } from "./rpc.ts";
+import { rpc as callDaemon } from "./rpc.ts";
 import { qaAround, refuseSlackSend, slackEnter, type SlackAct } from "./slack-send.ts";
 import { CODE_ACCOUNT, CODE_SENDER, REF, TAB, TOOLS, type TabInfo, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
@@ -25,7 +26,25 @@ type Point = { x: number; y: number };
 // Real input reaches tabs through the daemon's RPC port. It gives the user
 // back his own front tab, so it lists his tabs too (tabs-view.ts).
 const VIA_RPC: TabOps = { tabs: async () => rowsOf(await rpc("tabs", { all: true })), activate: (tab) => rpc("activate", { tab }) };
-const deliveryState = new AsyncLocalStorage<{ sent: boolean; routeOrigin?: string }>();
+type Delivery = { sent: boolean; routeOrigin?: string; document?: string; focus?: () => Promise<void> };
+const deliveryState = new AsyncLocalStorage<Delivery>();
+const inDaemon = new AsyncLocalStorage<true>();
+
+async function rpc(tool: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  return inDaemon.getStore() ? TOOLS[tool].run(args) : callDaemon(tool, args);
+}
+
+let daemonTool: Tool | undefined;
+export function webKitTypingTool(): Tool {
+  return daemonTool ??= {
+    ...INPUT_TOOLS.real_input,
+    hidden: true,
+    run: async (args) => {
+      if (!WEBKIT || args.do !== "type") throw new HarnessError("invalid_argument", "the daemon only accepts WebKit typing here", { effect: "none" });
+      return inDaemon.run(true, () => INPUT_TOOLS.real_input.run(args));
+    },
+  };
+}
 
 // Refuses real input that would send a Slack message from Slack's own
 // page (slack-send.ts): a click on its send button, Return in its message
@@ -99,6 +118,19 @@ async function native(tab: number, args: string[], timeout = 10000, stdin?: stri
 }
 
 async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
+  if (inDaemon.getStore()) {
+    await preflight?.();
+    requireNativeInputTurn(tab);
+    try {
+      const result = await native(tab, args, timeout, stdin);
+      const state = deliveryState.getStore();
+      if (state) state.sent = true;
+      await confirm?.(result);
+      return result;
+    } catch (error) {
+      throw new HarnessError("effect_unknown", error instanceof Error ? error.message : "native input may have happened", { next: "read the tab before repeating input" });
+    }
+  }
   const routeOrigin = deliveryState.getStore()?.routeOrigin;
   const admitted = await rpc("action_admit", { tab, ...(routeOrigin === undefined ? {} : { routeOrigin }) }) as { ok?: boolean; tab?: number; permit?: string; originChecked?: boolean };
   if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string" || (routeOrigin !== undefined && admitted.originChecked !== true)) {
@@ -147,18 +179,20 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
 // frame, so that wait ends after half a second. Its failure is ignored: the
 // input is already sent, and an error would invite a retry that repeats it.
 async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, point?: Point): Promise<unknown> {
+  const checkFocus = keys ? deliveryState.getStore()?.focus : undefined;
+  const document = deliveryState.getStore()?.document;
   const target: InputTarget | undefined = point ?? (args[0] === "key" && slackEnter(args[1]) ||
-    args[0] === "type" && /[\r\n]/.test(stdin ?? "") ? true : undefined);
-  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target } }) });
+    args[0] === "type" && /[\r\n]/.test(stdin ?? "") ? true : document ? false : undefined);
+  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target, document } }) });
   if (keys && !before.focus) throw new Error("the page does not have keyboard focus, so no keys were sent; click a field with real_input first");
-  const check = target === undefined ? undefined : async () => {
+  const check = target === undefined || document !== undefined ? undefined : async () => {
     if (!before.document) throw new HarnessError("stale_view", "the browser did not identify the native input document; read the page again", { effect: "none" });
     const live = await pageState(tab, { focus: keys, after: -1, ms: 0, binding: { target, document: before.document } });
     if (live.document !== before.document || keys && !live.focus) {
       throw new HarnessError("stale_view", "the native input target changed; read the page again", { effect: "none" });
     }
   };
-  const result = await deliver(tab, args, timeout, stdin, check);
+  const result = await deliver(tab, args, timeout, stdin, checkFocus ?? check);
   await pageState(tab, { focus: false, after: before.marks, ms: 500 }).catch(() => {});
   return result;
 }
@@ -325,7 +359,7 @@ async function pressBehind(tab: number, ref: unknown): Promise<string[] | null> 
 // row of code boxes, which takes a character a box; whether it takes line
 // breaks (a textarea or editable text); and whether its text is plain (not
 // editable text), which more can be set after.
-type Field = Mark & { boxes: number; multiline: boolean; plain: boolean };
+type Field = Mark & { boxes: number; multiline: boolean; plain: boolean; focused: boolean };
 
 // Marks the field: ref's, or with no ref the focused element. null where
 // there is no text field to check (a canvas editor, a frame of another
@@ -334,7 +368,8 @@ async function markField(tab: number, ref: unknown, text: string, append: boolea
   const r = await rpc("type_mark", { tab, ...(ref === undefined ? {} : { ref }), text, append });
   if (r && typeof r === "object" && "field" in r) return null;
   if (!isMark(r) || !("boxes" in r) || typeof r.boxes !== "number" || !("multiline" in r) || !("plain" in r)) throw new Error(`type_mark returned no mark: ${JSON.stringify(r)}`);
-  return { mark: r.mark, width: r.width, height: r.height, boxes: r.boxes, multiline: r.multiline === true, plain: r.plain === true };
+  return { mark: r.mark, width: r.width, height: r.height, boxes: r.boxes, multiline: r.multiline === true, plain: r.plain === true,
+    focused: "focused" in r && r.focused === true };
 }
 
 // Whether the field holds the text (after its own, with append) and has
@@ -463,6 +498,13 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     }
     const append = a.append === true;
     const field = await markField(tab, a.ref, body, append);
+    const state = deliveryState.getStore();
+    if (inDaemon.getStore() && state && field) state.focus = async () => {
+      const result = await rpc("type_field", { tab, ...(a.ref === undefined ? {} : { ref: a.ref }), mark: field.mark, text: "", focusOnly: true });
+      if (!result || typeof result !== "object" || !("focused" in result) || result.focused !== true) {
+        throw new HarnessError("stale_view", "the marked field no longer has focus; read the page again", { effect: "none" });
+      }
+    };
     // what the check can judge: no Tab, which real keys take as a move to
     // the next field, and line breaks only in a field that holds them
     const checkable = field !== null && body !== "" && !body.includes("\t") && (field.multiline || !body.includes("\n")) ? field : null;
@@ -480,7 +522,7 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
       await inFront(tab, VIA_RPC, async () => {
         if (!background) {
           if (a.ref !== undefined) {
-            await clickAt(tab, a, 1, "left");
+            if (!inDaemon.getStore() || !field?.focused) await clickAt(tab, a, 1, "left");
             // Text typed at a ref replaces the field's, as type's does unless
             // append: a click leaves the caret where it lands, and on 09-30 a
             // field on my.uscis.gov took the text only after Cmd+A (USCIS, 09-30).
@@ -517,8 +559,8 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
   },
 };
 
-export const INPUT_TOOLS: Record<string, Tool> = {
-  real_input: {
+function inputTool(): Tool {
+  return {
     desc: "Real mouse/keyboard when scripts fail. Ref-click and ref-type stay behind; others briefly bring the tab forward. {{code}} fills unseen codes.",
     params: {
       tab: TAB,
@@ -548,13 +590,26 @@ export const INPUT_TOOLS: Record<string, Tool> = {
       if (point && (a.do !== "click" || a.ref !== undefined)) throw new Error("x and y need click without ref");
       if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw new Error("a point needs x and y, both finite numbers");
       if (a.do === "click" && !point && a.ref === undefined) throw new Error("click needs ref, or x and y");
+      if (WEBKIT && a.do === "type" && !inDaemon.getStore()) return rpc("real_input", a);
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
       const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;
-      const { tab, originChecked, ...news } = (await rpc("resolve_tab", { tab: a.tab, ...(routeOrigin === undefined ? {} : { routeOrigin }) })) as { tab: number; originChecked?: boolean };
-      if (routeOrigin !== undefined && originChecked !== true) throw new HarnessError("stale_view", "the tab's origin could not be checked before native input", { effect: "none" });
+      const local = inDaemon.getStore();
+      const { tab, originChecked, ...news } = (await rpc("resolve_tab", { tab: a.tab, ...(routeOrigin === undefined || local ? {} : { routeOrigin }) })) as { tab: number; originChecked?: boolean };
+      if (!local && routeOrigin !== undefined && originChecked !== true) throw new HarnessError("stale_view", "the tab's origin could not be checked before native input", { effect: "none" });
+      const state: Delivery = { sent: false, routeOrigin };
+      if (local) {
+        const initial = await pageState(tab, { focus: false, after: -1, ms: 0, binding: { target: false } }).catch(() => undefined);
+        if (!initial?.document) throw new HarnessError("unavailable", "the browser did not identify the typing document; reload the browser extension and read the page again", { effect: "none" });
+        state.document = initial.document;
+        if (routeOrigin !== undefined) await rpc("resolve_tab", { tab, routeOrigin });
+      }
       await slackSend(tab, a);
-      return deliveryState.run({ sent: false, routeOrigin }, async () => {
+      if (state.document !== undefined) {
+        await pageState(tab, { focus: false, after: -1, ms: 0, binding: { target: false, document: state.document } });
+        requireNativeInputTurn(tab);
+      }
+      return deliveryState.run(state, async () => {
         try {
           return { ...(await act(tab, a)), ...news };
         } catch (error) {
@@ -565,5 +620,10 @@ export const INPUT_TOOLS: Record<string, Tool> = {
         }
       });
     },
-  },
+  };
+}
+
+let sharedTool: Tool | undefined;
+export const INPUT_TOOLS: Record<string, Tool> = {
+  get real_input() { return sharedTool ??= inputTool(); },
 };
