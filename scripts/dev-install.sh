@@ -265,6 +265,16 @@ finish() {
   esac
   if [ "$status" != 0 ] && [ -n "$journaled" ]; then
     now="$(release_id "$(readlink "$CURRENT" 2>/dev/null || true)")"
+    if [ "$what" = deploy ] && [ "$phase" = "Safari app install" ] && [ -f "$pair_tool" ] &&
+       [ "$now" = "$sha" ] && [ -n "$switch_from" ] && [ "$switch_from" != "$sha" ]; then
+      echo "Safari installation did not finish; restoring the previous release" >&2
+      if /bin/bash "$0" --with-install-lock --rollback; then
+        echo "restored previous release $switch_from, including its daemon and Safari bundle" >&2
+        return
+      fi
+      now="$(release_id "$(readlink "$CURRENT" 2>/dev/null || true)")"
+      echo "automatic rollback did not finish; check the transition before redeploying" >&2
+    fi
     echo "deployment incomplete at $phase; current is ${now:-not selected}. Transition and recovery backups retained in $TRANSITION" >&2
   elif [ -n "$checkpoints" ] && [ -z "$journaled" ]; then
     echo "checkpoint rollback backups retained: $(cut -d" " -f2 <<<"$checkpoints" | tr "\n" " ")" >&2
@@ -663,6 +673,11 @@ if [ -f "$pair_tool" ]; then
   pair_app="${staged_app:-$APP}"
   bun "$pair_tool" verify "$pair_file" "$pair_app/$pair_resource"
   codesign --verify --deep "$pair_app" || { echo "the paired Safari bundle did not verify; no release changed" >&2; exit 1; }
+  if [ -n "$staged_app" ] && [ "$what" = deploy ] && [ -n "$before_id" ] && [ "$before_id" != "$sha" ]; then
+    while read -r m label base log <&3; do
+      bun "$CHECKPOINTS" check "$DATA" "$base" "$REL" "$previous"
+    done 3< <(daemons)
+  fi
 fi
 
 # Xcode registers each copy of the app it builds, and a copy deleted later
@@ -684,6 +699,9 @@ fi
 
 # The one daemon's state splits before the switch (split), so the release
 # that starts goes live on its own ports, and its snapshot is the moved state.
+safari_was="$(health .extension.started "$SAFARI_BASE")"
+LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
+ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.started "$LADYBIRD_BASE")"
 split
 while read -r m label base log <&3; do
   c="$(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"
@@ -779,9 +797,7 @@ rm -f "$DATA/deploying"
 # (11-28: b9564d6 still ran after 106e311 went live). Every job is rewritten
 # first; a job loaded again has its bridge stopped (it has no RunAtLoad), so
 # each bridge that needs this release starts before waiting on Safari.
-LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
 record_transition "browser bridges"
-ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
 bridges=()
 for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
   [ -f "$plist" ] || continue
@@ -796,7 +812,7 @@ for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
   bridge_changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/ladybird" "$REL/ladybird" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
   # A bridge whose daemon has no extension connected starts again too, which
   # until 11-29 only an extension reinstall did on the side.
-  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$ladybird_was" ] || echo 1)"
+  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$(health .extension.started "$LADYBIRD_BASE")" ] || echo 1)"
   if [ "$pair_needs_install" = true ] || [ -n "$moved" ] || [ -n "$bridge_changed" ] || [ -n "$disconnected" ]; then bridges+=("$label"); fi
 done
 
@@ -815,7 +831,6 @@ fi
 
 if [ -n "$app" ]; then
   record_transition "Safari app install"
-  was="$(health .extension.connectedAt "$SAFARI_BASE")"
   rm -f "$DATA/installed-extension"
   rsync -a --delete "$staged_app/" "$APP/"
   rm -rf -- "$tmp"
@@ -828,11 +843,11 @@ if [ -n "$app" ]; then
   if browser_running safari; then
     now=""
     for i in $(seq 1 60); do
-      now="$(health .extension.connectedAt "$SAFARI_BASE")"
-      if [ -n "$now" ] && [ "$now" != "$was" ]; then echo "extension: installed; Safari's reconnected after $((i / 2)) s"; break; fi
+      now="$(health .extension.started "$SAFARI_BASE")"
+      if [ -n "$now" ] && [ "$now" != "$safari_was" ]; then echo "extension: installed; Safari's reconnected after $((i / 2)) s"; break; fi
       sleep 0.5
     done
-    [ -n "$now" ] && [ "$now" != "$was" ] || { echo "extension: installed, but Safari's has not reconnected after 30 s" >&2; exit 1; }
+    [ -n "$now" ] && [ "$now" != "$safari_was" ] || { echo "extension: installed, but Safari did not send a new hello after 30 s" >&2; exit 1; }
   else
     echo "extension: installed; Safari is not running, so it loads it when it starts"
   fi
@@ -849,7 +864,7 @@ if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
   record_transition "Ladybird bridge startup"
   now=""
   for i in $(seq 1 60); do
-    now="$(health .extension.connectedAt "$LADYBIRD_BASE")"
+    now="$(health .extension.started "$LADYBIRD_BASE")"
     if [ -n "$now" ] && [ "$now" != "$ladybird_was" ]; then echo "ladybird: its bridge reconnected after $((i / 2)) s"; break; fi
     sleep 0.5
   done

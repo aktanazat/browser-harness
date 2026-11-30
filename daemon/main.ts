@@ -54,6 +54,7 @@ if (fixtureToken !== undefined &&
 }
 let pairKeyAvailable = fixtureToken === undefined && readBridgeKey() !== undefined;
 let pairRejected = false;
+const pairingWarnings = new Set<number>();
 
 // Every line of the log (launchd's StandardOutPath) says when.
 for (const level of ["log", "warn", "error"] as const) {
@@ -134,10 +135,19 @@ function refuse(req: Request, url: URL): Response {
   return new Response("forbidden", { status: 403 });
 }
 
+function notePairingFailure(code: number) {
+  if (!pairingWarnings.has(code)) {
+    pairingWarnings.add(code);
+    console.warn(`[browser-harness] ${MODE} extension: ${code === BRIDGE_PAIR_CLOSE ? BRIDGE_PAIR_REPAIR : "bridge pairing timed out"}`);
+  }
+  if (code === BRIDGE_PAIR_CLOSE && !bridge.connected) pairRejected = true;
+}
+
 function refusePairing(ws: Bun.ServerWebSocket<SocketScope>, timedOut = false) {
   ws.data = { kind: "extension", state: "unpaired" };
-  if (!timedOut && !bridge.connected) pairRejected = true;
-  ws.close(timedOut ? BRIDGE_PAIR_TIMEOUT : BRIDGE_PAIR_CLOSE, timedOut ? "bridge pairing timed out" : BRIDGE_PAIR_REPAIR);
+  const code = timedOut ? BRIDGE_PAIR_TIMEOUT : BRIDGE_PAIR_CLOSE;
+  notePairingFailure(code);
+  ws.close(code, timedOut ? "bridge pairing timed out" : BRIDGE_PAIR_REPAIR);
 }
 
 // Both servers bind 127.0.0.1: Bun's default is every interface, which let
@@ -207,6 +217,7 @@ const server = Bun.serve<SocketScope>({
           return refusePairing(ws);
         }
         pairRejected = false;
+        pairingWarnings.clear();
         ws.data = { kind: "extension", state: "ready" };
         ws.send(JSON.stringify({ op: "paired" }));
         bridge.attach(ws);
@@ -221,7 +232,7 @@ const server = Bun.serve<SocketScope>({
       else if (scope.state === "ready") bridge.detach(ws, code, reason);
       else if (scope.state === "challenge") {
         clearTimeout(scope.timer);
-        if (code === BRIDGE_PAIR_CLOSE && !bridge.connected) pairRejected = true;
+        if (code === BRIDGE_PAIR_CLOSE || code === BRIDGE_PAIR_TIMEOUT) notePairingFailure(code);
       }
     },
   },

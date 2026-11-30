@@ -101,11 +101,20 @@ lockf() {
   shift 4
   command lockf -k -t 0 "$HOME/install.lock" "$@"
 }
-pgrep() { return 1; }
+pgrep() { [ "\${PAIR_FIXTURE:-}" = socket-only ] && [ "$*" = '-x Safari' ]; }
+sleep() { return 0; }
 curl() {
   case "$*" in */shutdown*) if [ -n "\${DEPLOY_THROUGH:-}" ]; then
     command cp "$HOME/.local/share/browser-harness/deploying" "$HOME/deploying-seen" 2>/dev/null
-    jq '.pid = 2 | .code = "new"' "$HOME/health.json" >"$HOME/health.next" && command mv "$HOME/health.next" "$HOME/health.json"
+    if [ -n "\${PAIR_FIXTURE:-}" ]; then
+      local selected code
+      selected="$(readlink "$HOME/.local/share/browser-harness/current")"
+      code="$(command cat "$HOME/.local/share/browser-harness/$selected/daemon/codehash.ts")"
+      jq --arg root "$HOME/.local/share/browser-harness/$selected" --arg code "$code" '.pid += 1 | .root = $root | .code = $code | .extension = {}' "$HOME/health.json" >"$HOME/health.next"
+    else
+      jq '.pid = 2 | .code = "new"' "$HOME/health.json" >"$HOME/health.next"
+    fi
+    command mv "$HOME/health.next" "$HOME/health.json"
   fi ;; esac
   command cat "$HOME/health.json"
 }
@@ -120,7 +129,8 @@ bun() {
   [ -n "\${DEPLOY_THROUGH:-}" ] || return 99
   case "$1" in
     */scripts/deploy-checkpoints.ts) "$REAL_BUN" "$@" ;;
-    */daemon/codehash.ts) echo new ;;
+    */daemon/codehash.ts)
+      if [ -n "\${PAIR_FIXTURE:-}" ]; then command cat "$1"; else echo new; fi ;;
     */daemon/bridge-pairing.ts) "$REAL_BUN" "$@" ;;
     *) return 99 ;;
   esac
@@ -146,16 +156,39 @@ xcodebuild() {
   fi
 }
 lsregister() { [ -n "\${DEPLOY_THROUGH:-}" ] || return 99; }
-pluginkit() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "\${DEPLOY_FAULT:-}" != registration ]; }
+pluginkit() {
+  [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "\${DEPLOY_FAULT:-}" != registration ] || return 1
+  if [ "\${PAIR_FIXTURE:-}" = socket-only ]; then
+    local build
+    build="$(command cat "$HOME/copied-bundle")"
+    jq --arg bundle "$build" '.extension = (if $bundle == "previous" then {connectedAt: 2, started: 21} else {connectedAt: 2} end)' "$HOME/health.json" >"$HOME/health.next"
+    command mv "$HOME/health.next" "$HOME/health.json"
+  fi
+}
 launchctl() { return 99; }
-rsync() { [ "\${DEPLOY_THROUGH:-}" = 1 ] && printf '%s\\n' copied >>"$HOME/app-copies"; }
+rsync() {
+  [ "\${DEPLOY_THROUGH:-}" = 1 ] || return 1
+  printf '%s\\n' copied >>"$HOME/app-copies"
+  if [ -n "\${PAIR_FIXTURE:-}" ]; then
+    if [ -f "$3/Contents/PlugIns/Safari Harness Extension.appex/Contents/Resources/bridge-pairing" ]; then
+      echo paired >"$HOME/copied-bundle"
+      [ "$PAIR_FIXTURE" != rejected ]
+    else
+      echo previous >"$HOME/copied-bundle"
+    fi
+  fi
+}
 codesign() {
   [ "\${DEPLOY_THROUGH:-}" = 1 ] && [ "\${DEPLOY_FAULT:-}" != sign ] || return 1
   [ "$*" = '--verify --deep /Applications/Safari Harness.app' ] || { [ -n "\${PAIR_FIXTURE:-}" ] && [ -d "$3" ]; }
 }
 ditto() {
   [ "\${DEPLOY_THROUGH:-}" = 1 ] || return 1
-  [ -z "\${PAIR_FIXTURE:-}" ] || /usr/bin/ditto "$@"
+  if [ -n "\${PAIR_FIXTURE:-}" ] && [ "$1" = -x ] && [ ! -s "$3" ]; then
+    command mkdir -p "$4/Safari Harness.app"
+  elif [ -n "\${PAIR_FIXTURE:-}" ]; then
+    /usr/bin/ditto "$@"
+  fi
 }
 `);
   env = {
@@ -398,14 +431,21 @@ test("a rollback to a release from before each browser had a daemon is refused b
 
 // The whole deploy, past checkpoint admission: the daemon's code changed,
 // so it restarts; the app and extension stay as they are.
-function deployThrough(target: string, connected = true, failure?: "sign" | "registration", command = target, pairing?: "matching" | "mismatch") {
-  writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: connected ? "old" : "new", root: join(releases, short(installed)), extension: connected ? { connectedAt: 1 } : {} }));
+function deployThrough(target: string, connected = true, failure?: "sign" | "registration", command = target, pairing?: "matching" | "mismatch" | "rejected" | "socket-only") {
+  writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: connected ? "old" : "new", root: join(releases, short(installed)), extension: connected ? { connectedAt: 1, started: 11 } : {} }));
   writeFileSync(join(releases, short(target), ".extension"), "app-key\n");
   if (command !== "--rollback") writeFileSync(join(data, "installed-extension"), "app-key\n");
   if (pairing) {
     mkdirSync(join(home, ".Trash"), { recursive: true });
     mkdirSync(join(releases, short(target), "Safari Harness"));
     copyFileSync(join(import.meta.dir, "../daemon/bridge-pairing.ts"), join(releases, short(target), "daemon/bridge-pairing.ts"));
+    if (pairing === "rejected" || pairing === "socket-only") {
+      writeFileSync(join(releases, short(target), ".extension"), "paired-key\n");
+      for (const [revision, code] of [[installed, "old"], [target, "new"]]) writeFileSync(join(releases, short(revision), "daemon/codehash.ts"), code + "\n");
+      writeFileSync(join(releases, short(installed), ".extension"), "app-key\n");
+      mkdirSync(join(data, "apps"), { recursive: true });
+      writeFileSync(join(data, "apps/app-key.zip"), "");
+    } else writeFileSync(join(releases, short(target), "daemon/codehash.ts"), "new\n");
   }
   if (failure || command === "--rollback") {
     mkdirSync(join(data, "apps"), { recursive: true });
@@ -467,6 +507,18 @@ test("a bundled proof that does not match the daemon leaves current unchanged", 
   expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
   expect(existsSync(join(home, "app-copies"))).toBe(false);
   expect(failure.log).toBeUndefined();
+});
+
+test.each(["rejected", "socket-only"] as const)("a paired Safari install that is %s restores the previous whole release", (pairing) => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  const result = deployThrough(descendant, true, undefined, descendant, pairing);
+  expect(result.code).toBe(1);
+  expect(result.err).toContain("restored previous release");
+  if (pairing === "socket-only") expect(result.err).toContain("did not send a new hello");
+  expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
+  expect(JSON.parse(readFileSync(join(home, "health.json"), "utf8"))).toMatchObject({ root: join(releases, short(installed)), code: "old" });
+  expect(readFileSync(join(home, "copied-bundle"), "utf8").trim()).toBe("previous");
+  expect(readFileSync(join(data, "installed-extension"), "utf8").trim()).toBe("app-key");
 });
 
 test("an extension signing failure keeps an accurate rollback target after the release switch", () => {

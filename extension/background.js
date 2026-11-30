@@ -44,6 +44,7 @@ let reloadAsked = false;
 const PAIR_CLOSE = 4004;
 const PAIR_TIMEOUT = 4005;
 const PAIR_WAIT_MS = 10_000;
+const pairingWarnings = new Set();
 const PAIR_REASON = "the browser bridge and daemon are not paired; redeploy Browser Harness";
 const PAIR_HEX = /^[0-9a-f]{64}$/;
 const pairingMode = typeof getBridgeKey === "function" ? "ladybird" : "safari";
@@ -88,6 +89,7 @@ function connect() {
     sock.onopen = () => { pairTimer = setTimeout(() => rejectPair(PAIR_TIMEOUT, "bridge pairing timed out"), PAIR_WAIT_MS); };
     const connected = () => {
       clearTimeout(pairTimer);
+      pairingWarnings.clear();
       pairedSocket = sock;
       backoff = 500;
       messageMax = DEFAULT_MESSAGE_MAX;
@@ -160,6 +162,10 @@ function connect() {
       ws = null;
       if (pairedSocket === sock) pairedSocket = null;
       closed = ev.code;
+      if ((ev.code === PAIR_CLOSE || ev.code === PAIR_TIMEOUT) && !pairingWarnings.has(ev.code)) {
+        pairingWarnings.add(ev.code);
+        log(ev.code === PAIR_CLOSE ? PAIR_REASON : "bridge pairing timed out");
+      }
       clearTimeout(memoryTimer);
       memoryPolicy = { enabled: false, sites: [], excludedSites: [] };
       memoryRevision = -1;
