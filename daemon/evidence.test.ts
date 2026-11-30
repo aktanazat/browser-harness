@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as syncFiles from "node:fs";
 import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -299,6 +300,39 @@ test("failed output publication cleans its partial bundle and preserves an unrel
   expect(readFileSync(target, "utf8")).toBe("owner's original content");
   expect(readFileSync(out, "utf8")).toBe("owner's original content");
   expect(existsSync(`${out}.evidence`)).toBe(false);
+});
+
+test("a failed first receipt does not erase an existing caller file", async () => {
+  const directory = temporary(), out = join(directory, "capture.png"), sidecar = `${out}.evidence`;
+  writeFileSync(out, "original caller file");
+  mkdirSync(join(sidecar, "latest.json"), { recursive: true });
+  await expect(saveCapture(capture(), out)).rejects.toThrow(/regular file, not a link/);
+  expect(existsSync(out) && readFileSync(out, "utf8")).toBe("original caller file");
+  expect(readdirSync(sidecar)).toEqual(["latest.json"]);
+});
+
+test.each([true, false])("a late receipt failure restores the prior capture with or without hard links (links: %s)", async (links) => {
+  const directory = temporary(), out = join(directory, "capture.png"), sidecar = `${out}.evidence`;
+  const previous = await saveCapture(capture(), out);
+  const pointer = join(sidecar, "latest.json"), oldPointer = readFileSync(pointer, "utf8");
+  const flag = (name: string) => {
+    const run = Bun.spawnSync(["/usr/bin/chflags", name, pointer]);
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+  };
+  flag("uchg");
+  const unavailable = links ? undefined : spyOn(syncFiles, "linkSync").mockImplementationOnce(() => {
+    throw Object.assign(new Error("filesystem does not support hard links"), { code: "ENOTSUP" });
+  });
+  try {
+    await expect(saveCapture(capture(20), out)).rejects.toThrow(/EPERM/);
+    expect(existsSync(out) ? readFileSync(out, "base64") : null).toBe(png().toString("base64"));
+    expect(readFileSync(pointer, "utf8")).toBe(oldPointer);
+    expect(readdirSync(sidecar).sort()).toEqual([dirname(previous.evidence.path).split("/").at(-1)!, "latest.json"].sort());
+    expect(readdirSync(directory).sort()).toEqual(["capture.png", "capture.png.evidence"]);
+  } finally {
+    unavailable?.mockRestore();
+    flag("nouchg");
+  }
 });
 
 test("cleanup refuses corrupt evidence without deleting its output or manifest", async () => {
