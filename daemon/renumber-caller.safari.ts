@@ -108,7 +108,7 @@ async function deploy(old: WebSocket): Promise<void> {
   await logs("renumbered");
 }
 
-await logs("extension+cdp ws");
+await logs("extension ws");
 const first = await extension(1);
 
 afterAll(async () => {

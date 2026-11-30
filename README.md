@@ -1,12 +1,12 @@
 # browser-harness
 
-Drive Harness Browser, the agents' own, or Safari from the terminal, an agent,
-or any Chrome-DevTools-Protocol client — without WebKit's remote-inspection toggle.
+Drive the agents' own Harness Browser or Safari from the terminal, an agent,
+or an MCP client without enabling remote inspection.
 
 Safari web extensions cannot use `chrome.debugger` (it does not exist there),
 so this harness is built the way Safari allows: a signed Safari Web Extension
 whose background page keeps a WebSocket to a local daemon. The daemon exposes
-the same tool surface Aside's daemon does, plus a CDP shim and an MCP server.
+the same tool surface Aside's daemon does and an MCP server.
 
 Browser Harness is one harness with two browsers, Harness Browser and
 Safari, each driven by a daemon of its own; both run at once. Harness
@@ -25,7 +25,7 @@ a shell or a process; without either, a call drives the default, which
 | Directory | What it contains |
 | --- | --- |
 | `extension/` | Safari extension. It connects to the daemon and reads or acts on pages. |
-| `daemon/` | Browser tools, local HTTP and CDP endpoints, the MCP server, and task state. |
+| `daemon/` | Browser tools, local HTTP endpoints, the MCP server, and task state. |
 | `cli/`, `omp/` | The `browser` command and the agent integration. |
 | `webkit/`, `Safari Harness/` | Harness Browser (its app and bridge) and the Safari extension app. |
 | `scripts/`, `bench/`, `qa/` | Install and release scripts, native helpers, and checks. |
@@ -81,7 +81,7 @@ the default.
 
 | Port  | What |
 |-------|------|
-| 37333 | Safari's daemon, WebSocket: `/` extension socket, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
+| 37333 | Safari's daemon, WebSocket: `/` extension socket |
 | 37334 | Safari's daemon, HTTP: `POST /rpc {tool,args,task?}`, `GET /health`, `GET /calls`, `POST /turn-end/prepare {owner,task?}`, `POST /turn-end {owner,task?,prepared}`, `POST /shutdown` |
 | 37335 | Harness Browser's daemon, WebSocket, as 37333; its bridge dials it |
 | 37336 | Harness Browser's daemon, HTTP, as 37334 |
@@ -567,20 +567,6 @@ the tool list keeps the repl help short. full examples stay in
 { "mcpServers": { "browser": { "command": "bun", "args": ["/path/to/browser-harness/daemon/mcp.ts"], "timeout": 130000 } } }
 ```
 
-### CDP clients
-
-Attach to `ws://127.0.0.1:37333/devtools/browser` (or a page id like
-`/devtools/page/101`). A command acts on the tab its page socket or attached
-session names; a browser-level command with neither is an error, never a
-read of the tab the user has in front. Implemented: `Target.*`, `Page.navigate/reload/
-captureScreenshot/getFrameTree/getNavigationHistory`, `Runtime.evaluate/
-`Network.enable` + `Log.enable` (polled from the content-script capture, so
-requests are those the page actually made after enabling; no request bodies,
-no interception). Common setup calls (`DOM/CSS/Debugger/Profiler/
-Performance.enable`, `Emulation.setDeviceMetricsOverride`, …) get empty
-acks so clients can attach; the methods behind them, and anything else
-unlisted, answer `-32000 not supported` — never a fake result.
-
 ## Known Safari limits (vs Chrome/Aside)
 
 - no `chrome.debugger`: no CPU profiling, no request interception/blocking,
@@ -593,8 +579,7 @@ unlisted, answer `-32000 not supported` — never a fake result.
 - screenshots use `tabs.captureVisibleTab`, so a background tab comes to the
   front of its window for the capture
 - content scripts don't pierce closed shadow DOM
-- the extension socket is single-client: one daemon owns Safari; CDP clients
-  share it through the shim
+- the extension socket is single-client: one daemon owns Safari
 - the background is a non-persistent MV3 page, not a service worker: as a
   service worker Safari starts it but it never opens its socket, and its
   console cannot be inspected. The page held its socket through a full test
@@ -607,7 +592,7 @@ unlisted, answer `-32000 not supported` — never a fake result.
 
 keep tests for observable behavior, data integrity, privacy, public contracts and measured resource limits. remove tests that only pin wording, code layout, private bookkeeping or an answer supplied by the test itself. a meaningful failing test stays.
 
-`scripts/fake-extension.ts` exercises the CLI, CDP shim, MCP, and agent loop
+`scripts/fake-extension.ts` exercises the CLI and MCP server
 without a browser. Run a scratch daemon with a temporary `HOME` under
 `/private/var/tmp`, separate `BROWSER_HARNESS_WS` and `BROWSER_HARNESS_HTTP_PORT`
 values outside the installed ports, and a unique `BROWSER_HARNESS_FIXTURE_TOKEN`.
