@@ -64,6 +64,7 @@ type State = {
   seen: Set<string>;
   prints: Set<string>;
   total?: number;
+  reading?: true;
 };
 
 export const FEED_MAX_PAGES = 20;
@@ -564,10 +565,10 @@ const print = (rows: Row[], idKey: string | undefined) => createHash("sha1").upd
 
 // The rows of list not seen before, by the id key, or whole when the rows
 // have none.
-function fresh(list: Row[], state: Pick<State, "idKey" | "seen">): Row[] {
+function fresh(list: Row[], state: Pick<State, "idKey" | "seen">, seenBefore?: Set<string>): Row[] {
   return list.filter((row) => {
     const id = state.idKey ? String(row[state.idKey]) : createHash("sha1").update(JSON.stringify(row)).digest("hex");
-    if (state.seen.has(id)) return false;
+    if (state.seen.has(id) || seenBefore?.has(id)) return false;
     state.seen.add(id);
     return true;
   });
@@ -577,13 +578,13 @@ const SCROLL = "scroll instead: extract {tab, scroll: true} lets the page ask fo
 
 type Paged = { pages: number; rows: Row[]; stopped?: string; ended?: string };
 
-async function readOn(state: State, want: number, deps: FeedDeps, started: number): Promise<Paged> {
+async function readOn(state: State, want: number, deps: FeedDeps, started: number, prior?: Pick<State, "seen" | "prints">): Promise<Paged> {
   const sleep = deps.sleep ?? Bun.sleep;
   const out: Paged = { pages: 0, rows: [] };
   let lastAt = 0;
   while (out.pages < want) {
     if (Date.now() - started > BUDGET_MS) return { ...out, stopped: `the call's ${BUDGET_MS / 1000} s ran out` };
-    if (state.total !== undefined && state.seen.size >= state.total) return { ...out, ended: `all ${state.total} rows the reply counts are read` };
+    if (state.total !== undefined && state.seen.size + (prior?.seen.size ?? 0) >= state.total) return { ...out, ended: `all ${state.total} rows the reply counts are read` };
     const next = nextValue(state.pager, state.last, state.rows);
     if ("end" in next) return { ...out, ended: next.end };
     const url = withKey(state.last.url, state.pager.key, next.value);
@@ -618,12 +619,12 @@ async function readOn(state: State, want: number, deps: FeedDeps, started: numbe
     if (!list) return { ...out, stopped: `the next page's reply has no rows at ${rowsName(state.rows)}` };
     if (!list.length) return { ...out, ended: "the next page had no rows: the list ended" };
     const fingerprint = print(list, state.idKey);
-    if (state.prints.has(fingerprint)) return { ...out, ended: "the site sent the same rows again: the list ended or ignores the pager" };
+    if (state.prints.has(fingerprint) || prior?.prints.has(fingerprint)) return { ...out, ended: "the site sent the same rows again: the list ended or ignores the pager" };
     state.prints.add(fingerprint);
     state.last = { url, body };
     state.total ??= totalOf(body, state.rows);
     out.pages++;
-    const added = fresh(list, state);
+    const added = fresh(list, state, prior?.seen);
     if (!added.length) return { ...out, ended: "the next page had only rows already read: the list ended or ignores the pager" };
     out.rows.push(...added);
   }
@@ -673,7 +674,7 @@ function ownerKey(): string {
 
 function sweep(): void {
   const now = Date.now();
-  for (const [handle, state] of held) if (state.expires < now) held.delete(handle);
+  for (const [handle, state] of held) if (!state.reading && state.expires < now) held.delete(handle);
 }
 
 function pagesOf(value: unknown): number {
@@ -704,13 +705,28 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   const maxBytes = typeof args.maxBytes === "number" && args.maxBytes > 0 ? args.maxBytes : 20_000;
   const pageUrl = await deps.pageUrl(tab);
   if (args.continue !== undefined) {
-    const state = typeof args.continue === "string" ? held.get(args.continue) : undefined;
-    if (!state || state.owner !== ownerKey() || state.tab !== tab) throw new Error(`that continue handle is not this agent's for tab ${tab}, or it ran out after ${HANDLE_MS / 60_000} minutes; start again with net {tab, pages}`);
+    const handle = args.continue;
+    const state = typeof handle === "string" ? held.get(handle) : undefined;
+    if (typeof handle !== "string" || !state || state.owner !== ownerKey() || state.tab !== tab) throw new Error(`that continue handle is not this agent's for tab ${tab}, or it ran out after ${HANDLE_MS / 60_000} minutes; start again with net {tab, pages}`);
     if (state.pageUrl !== pageUrl) throw new Error("the tab left the page this feed was read from; start again with net {tab, pages}");
+    if (state.reading) throw new Error("already reading from that continue handle; wait for its result before continuing");
+    state.reading = true;
     state.expires = Date.now() + HANDLE_MS;
-    const paged = await readOn(state, want, deps, started);
-    if (paged.ended !== undefined || paged.stopped !== undefined) held.delete(String(args.continue));
-    return answer(state, [], paged, maxBytes, String(args.continue), deps, []);
+    try {
+      const next: State = { ...state, seen: new Set(), prints: new Set() };
+      const paged = await readOn(next, want, deps, started, state);
+      const result = await answer(next, [], paged, maxBytes, handle, deps, []);
+      if (result.continue) {
+        for (const id of next.seen) state.seen.add(id);
+        for (const print of next.prints) state.prints.add(print);
+        state.last = next.last;
+        state.total = next.total;
+        state.expires = Date.now() + HANDLE_MS;
+      } else held.delete(handle);
+      return result;
+    } finally {
+      delete state.reading;
+    }
   }
 
   let entries = await deps.entries(tab);
@@ -814,12 +830,13 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
     return { ...(await answer(state, observed, { pages: 0, rows: [], stopped: `${why}; ${SCROLL}` }, maxBytes, undefined, deps, notes)), feed: { request: point, rows: rowsName(best.rows) } };
   }
   const paged = await readOn(state, want, deps, started);
-  let handle: string | undefined;
-  if (paged.ended === undefined && paged.stopped === undefined) {
-    handle = randomBytes(12).toString("base64url");
+  const handle = paged.ended === undefined && paged.stopped === undefined ? randomBytes(12).toString("base64url") : undefined;
+  const result = await answer(state, observed, paged, maxBytes, handle, deps, notes);
+  if (handle) {
+    state.expires = Date.now() + HANDLE_MS;
     held.set(handle, state);
   }
-  return answer(state, observed, paged, maxBytes, handle, deps, notes);
+  return result;
 }
 
 // For a table or list read: a hint naming the JSON request whose reply
