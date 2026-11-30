@@ -47,12 +47,23 @@ RELEASES="$DATA/releases"
 CURRENT="$DATA/current"
 APP="/Applications/Safari Harness.app"
 APPEX="$APP/Contents/PlugIns/Safari Harness Extension.appex"
-LOCK=/private/var/tmp/browser-harness-install.lock
+LOCK=/private/var/tmp/browser-harness-install.flock
+if [ "${1:-}" != "--with-install-lock" ]; then
+  if [ -d /private/var/tmp/browser-harness-install.lock ]; then
+    echo "an older installer holds its lock; no release changed" >&2
+    exit 1
+  fi
+  exec_lock=0
+  lockf -k -t 0 "$LOCK" /bin/bash "$0" --with-install-lock "$@" || exec_lock=$?
+  [ "$exec_lock" != 75 ] || echo "another installer holds $LOCK; no release changed" >&2
+  exit "$exec_lock"
+fi
+shift
 JOBS="$HOME/Library/LaunchAgents"
 LOGS="$HOME/Library/Logs/browser-harness"
 MCP="$HOME/.omp/agent/mcp.json"
 EXTENSIONS="$HOME/.omp/agent/extensions"
-CHECKPOINTS="$ROOT/scripts/deploy-checkpoints.ts"
+TRANSITION="$DATA/deploy-transition.json"
 # Xcode's build folder for the app, kept from one build to the next. Until
 # 10-21 each build made a new one in /private/var/tmp and moved it to the
 # Trash: six of 217 MB in 3.5 hours.
@@ -226,12 +237,49 @@ retire() {
   echo "retired the links from Safari Harness's old paths"
 }
 
+release_id() {
+  case "$1" in
+    releases/*) printf '%s' "${1#releases/}" ;;
+    "$RELEASES"/*) printf '%s' "${1#"$RELEASES/"}" ;;
+    "$OLD/releases"/*) printf '%s' "${1#"$OLD/releases/"}" ;;
+  esac
+}
+
+previous_release() {
+  awk -v current="$1" '$2 == current && ($4 == "deploy" || $4 == "rollback") && $3 ~ /^[0-9a-fA-F]+$/ && $3 != $2 { prev=$3 } END { print prev }' "$DATA/deploys.log" 2>/dev/null || true
+}
+
+record_transition() {
+  phase="$1"
+  jq -n --arg from "$switch_from" --arg to "$sha" --arg phase "$phase" \
+    --argjson changed "$changed" --arg snapshots "$retained" '{from:$from,to:$to,phase:$phase,changed:$changed,snapshots:$snapshots}' >"$TRANSITION.new"
+  mv -f "$TRANSITION.new" "$TRANSITION"
+  journaled=1
+}
+
+finish() {
+  local status=$? now
+  [ -z "$tmp" ] || trash "$tmp" || true
+  if [ "$status" != 0 ] && [ -n "$journaled" ]; then
+    now="$(release_id "$(readlink "$CURRENT" 2>/dev/null || true)")"
+    echo "deployment incomplete at $phase; current is ${now:-not selected}. Transition and recovery backups retained in $TRANSITION" >&2
+  elif [ -n "$checkpoints" ] && [ -z "$journaled" ]; then
+    echo "checkpoint rollback backups retained: $(cut -d" " -f2 <<<"$checkpoints" | tr "\n" " ")" >&2
+  fi
+  rm -f "$DATA/deploying"
+}
+
 # point RELEASE: current becomes it in one step (a rename over the link);
 # when each release was last current orders them for pruning
 point() {
   ln -sfn "releases/$1" "$DATA/.current.new"
   bun -e 'require("node:fs").renameSync(process.argv.at(-2), process.argv.at(-1))' "$DATA/.current.new" "$CURRENT"
-  [ -z "$before" ] || touch "$DATA/$before"
+  if [ -n "$before" ]; then
+    local previous_id
+    previous_id="$(release_id "$before")"
+    [ -z "$previous_id" ] || touch "$RELEASES/$previous_id"
+  fi
+  [ "$phase" != "switching" ] || record_transition switched
   touch "$RELEASES/$1"
 }
 
@@ -312,8 +360,9 @@ restart() {
 # from before each browser had a daemon ran one for the whole Mac, which
 # cannot run beside these jobs.
 fallback() {
-  [ -n "$before" ] && [ "$before" != "releases/$sha" ] || return 0
-  local back="${before#releases/}" m label base log c blocked="" stopped=() running=""
+  local back m label base log c blocked="" stopped=() running=""
+  back="$(release_id "$before")"
+  [ -n "$back" ] && [ "$back" != "$sha" ] || return 0
   if ! grep -qs "DAEMONS" "$RELEASES/$back/daemon/front.ts"; then
     echo "no fallback: release $back ran one daemon for both browsers; release $sha stays current" >&2
     return 0
@@ -332,6 +381,7 @@ fallback() {
     done 3<<<"$checkpoints"
     if [ -z "$blocked" ]; then
       before="releases/$sha"
+      record_transition "automatic fallback"
       point "$back"
       echo "put back release $back with compatible checkpoints" >&2
     else
@@ -400,21 +450,55 @@ rebridge() {
   echo "ladybird: the bridge ($new) dials the Ladybird daemon on $LADYBIRD_WS now"
 }
 
-until mkdir "$LOCK" 2>/dev/null; do sleep 1; done
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 tmp=""
 checkpoints=""
-trap '[ -z "$tmp" ] || trash "$tmp"; [ -z "$checkpoints" ] || echo "checkpoint rollback backups retained: $(cut -d" " -f2 <<<"$checkpoints" | tr "\n" " ")" >&2; rm -f "$DATA/deploying"; rmdir "$LOCK"' EXIT
+retained=""
+journaled=""
+phase=""
+trap finish EXIT
 # Before anything makes the new data folder, which would stop the move.
 migrate
 mkdir -p "$RELEASES"
 before="$(readlink "$CURRENT" 2>/dev/null || true)"
+before_id="$(release_id "$before")"
+pending_from=""
+pending_to=""
+pending_phase=""
+pending_changed=false
+if [ -e "$TRANSITION" ]; then
+  if ! jq -e '
+    type == "object" and (.from | type == "string" and test("^(|[0-9a-fA-F]{4,64})$")) and
+    (.to | type == "string" and test("^[0-9a-fA-F]{4,64}$")) and
+    (.phase | type == "string") and (.changed | type == "boolean") and (.snapshots | type == "string")
+  ' "$TRANSITION" >/dev/null; then
+    echo "cannot read the deployment transition in $TRANSITION; no release changed" >&2
+    exit 1
+  fi
+  pending_from="$(jq -r .from "$TRANSITION")"
+  pending_to="$(jq -r .to "$TRANSITION")"
+  pending_phase="$(jq -r .phase "$TRANSITION")"
+  pending_changed="$(jq -r .changed "$TRANSITION")"
+  retained="$(jq -r .snapshots "$TRANSITION")"
+  [ -z "$retained" ] || retained+=$'\n'
+  if [ "$before_id" != "$pending_to" ] && [ "$before_id" != "$pending_from" ]; then
+    echo "current does not match the unfinished transition in $TRANSITION; no release changed" >&2
+    exit 1
+  fi
+fi
 SAFARI_BASE="$(daemons | awk '$1 == "safari" { print $3 }')"
 
 # A commit from before deploys by release has no daemon/codehash.ts: its
 # daemon cannot say what it runs, so none is deployed or rolled back to.
 if [ "$what" = rollback ]; then
-  sha="$(tail -n 1 "$DATA/deploys.log" 2>/dev/null | cut -d' ' -f3)"
-  [ -n "$sha" ] && [ -f "$RELEASES/$sha/daemon/codehash.ts" ] || { echo "no earlier release deployed by this script is recorded in $DATA/deploys.log" >&2; exit 1; }
+  if [ -n "$pending_to" ] && [ "$before_id" = "$pending_to" ] && [ "$before_id" != "$pending_from" ]; then
+    sha="$pending_from"
+  else
+    sha="$(previous_release "$before_id")"
+  fi
+  [[ "$sha" =~ ^[0-9a-fA-F]{4,64}$ ]] && [ -f "$RELEASES/$sha/daemon/codehash.ts" ] || { echo "no earlier release deployed by this script is recorded for ${before_id:-current}" >&2; exit 1; }
   # Releases before 11-27 are Safari Harness: other paths, labels, command
   # and MCP name, none of which this deploy can put back.
   [ -f "$RELEASES/$sha/cli/browser.ts" ] || { echo "$sha is from before Safari Harness became Browser Harness; rolling back across the rename is not supported" >&2; exit 1; }
@@ -477,6 +561,24 @@ else
   fi
 fi
 REL="$RELEASES/$sha"
+changed=true
+switch_from="$before_id"
+if [ "$before_id" = "$sha" ]; then
+  changed=false
+  if [ "$pending_to" = "$sha" ] && [ "$pending_from" != "$sha" ]; then
+    switch_from="$pending_from"
+    changed="$pending_changed"
+  else
+    switch_from="$(previous_release "$before_id")"
+  fi
+fi
+helper_sha="$sha"
+if [ ! -f "$REL/scripts/deploy-checkpoints.ts" ]; then helper_sha="$before_id"; fi
+CHECKPOINTS="$RELEASES/$helper_sha/scripts/deploy-checkpoints.ts"
+if [ -z "$helper_sha" ] || [ ! -f "$CHECKPOINTS" ]; then
+  echo "no versioned recovery helper in the selected or installed release; no release changed" >&2
+  exit 1
+fi
 
 if ! (cd "$REL" && bun -e '
   const { success, logs } = await Bun.build({ entrypoints: Bun.argv.slice(1), target: "bun", throw: false });
@@ -503,7 +605,8 @@ key="$(cat "$REL/.extension")"
 app=""
 # The extension is installed again when it changed, or when the installed
 # app is missing or invalid.
-if [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
+if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; } ||
+   [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
   app="$DATA/apps/$key.zip"
   if [ ! -f "$app" ]; then
     # Products is made anew, so the app holds only this release's files,
@@ -555,7 +658,15 @@ fi
 # The one daemon's state splits before the switch (split), so the release
 # that starts goes live on its own ports, and its snapshot is the moved state.
 split
-while read -r m label base log <&3; do checkpoints+="$base $(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"$'\n'; done 3< <(daemons)
+while read -r m label base log <&3; do
+  c="$(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"
+  checkpoints+="$base $c"$'\n'
+  retained+="$helper_sha $base $c"$'\n'
+done 3< <(daemons)
+record_transition switching
+if [ "$before_id" != "$sha" ]; then
+  printf '%s %s %s switching %s\n' "$(date -u +%FT%TZ)" "$sha" "${switch_from:--}" "$what" >>"$DATA/deploys.log"
+fi
 point "$sha"
 echo "current: release $sha"
 relabel
@@ -618,6 +729,7 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
+record_transition "daemon startup"
 while read -r m label base log <&3; do
   ran="$(job "$label")"
   if [ "$ran" != "$CURRENT/daemon/main.ts" ]; then
@@ -643,6 +755,7 @@ rm -f "$DATA/deploying"
 # files changed, or its daemon has no extension connected) starts once,
 # below, after Safari's extension step.
 LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
+record_transition "browser bridges"
 ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
 bridges=()
 for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
@@ -663,13 +776,15 @@ for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
 done
 
 if [ -n "$app" ]; then
+  record_transition "Safari app install"
   was="$(health .extension.connectedAt "$SAFARI_BASE")"
   tmp="$(mktemp -d /private/var/tmp/sh-app.XXXXXX)"
   ditto -x -k "$app" "$tmp"
+  rm -f "$DATA/installed-extension"
   rsync -a --delete "$tmp/Safari Harness.app/" "$APP/"
   trash "$tmp"
   tmp=""
-  codesign --verify --deep "$APP"
+  codesign --verify --deep "$APP" || { echo "extension: the installed Safari app could not be verified" >&2; exit 1; }
   lsregister -f "$APP"
   pluginkit -a "$APPEX"
   echo "$key" >"$DATA/installed-extension"
@@ -690,6 +805,7 @@ else
   echo "extension: unchanged"
 fi
 
+record_transition "Ladybird bridge startup"
 if browser_running ladybird; then
   for label in ${bridges[@]+"${bridges[@]}"}; do
     launchctl kickstart -k "gui/$(id -u)/$label"
@@ -705,7 +821,7 @@ if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
     if [ -n "$now" ] && [ "$now" != "$ladybird_was" ]; then echo "ladybird: its bridge reconnected after $((i / 2)) s"; break; fi
     sleep 0.5
   done
-  [ -n "$now" ] && [ "$now" != "$ladybird_was" ] || echo "ladybird: its bridge has not reconnected after 30 s; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2
+  [ -n "$now" ] && [ "$now" != "$ladybird_was" ] || { echo "ladybird: its bridge has not reconnected after 30 s; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2; exit 1; }
 fi
 
 # The live release sat off master for a day on 10-23, and work started from
@@ -724,10 +840,29 @@ if [ -n "$ahead" ]; then
 else
   rm -f "$REL/.upstream"
 fi
-[ "$before" = "releases/$sha" ] || echo "$(date -u +%FT%TZ) $sha ${before#releases/} $what$unmerged" >>"$DATA/deploys.log"
-while read -r base c <&3; do
-  [ -z "$c" ] || bun "$CHECKPOINTS" discard "$DATA" "$base" "$c"
-done 3<<<"$checkpoints"
+record_transition verified
+if [ "$changed" = true ]; then
+  last="$(tail -n 1 "$DATA/deploys.log" 2>/dev/null | cut -d' ' -f2- || true)"
+  action="$sha ${switch_from:--} $what$unmerged"
+  [ "$last" = "$action" ] || printf '%s %s\n' "$(date -u +%FT%TZ)" "$action" >>"$DATA/deploys.log"
+fi
+while read -r owner base c <&3; do
+  [ -n "$c" ] && [ -e "$c" ] || continue
+  if ! [[ "$owner" =~ ^[0-9a-fA-F]{4,64}$ ]] || [ ! -f "$RELEASES/$owner/scripts/deploy-checkpoints.ts" ]; then
+    echo "cannot discard recovery backup with missing versioned helper: $c" >&2
+    exit 1
+  fi
+  bun "$RELEASES/$owner/scripts/deploy-checkpoints.ts" discard "$DATA" "$base" "$c"
+done 3<<<"$retained"
+for orphan in "$DATA"/.checkpoint-rollback-*; do
+  [ -d "$orphan" ] || continue
+  port="$(jq -er '.port | numbers | select(. >= 1 and . <= 65535 and . == floor)' "$orphan/snapshot.json" 2>/dev/null)" || port=""
+  if [ -z "$port" ] || ! bun "$CHECKPOINTS" discard "$DATA" "http://127.0.0.1:$port" "$orphan"; then
+    echo "unrecognized recovery backup retained at $orphan" >&2
+  fi
+done
+rm -f "$TRANSITION"
+journaled=""
 checkpoints=""
 retire
 
