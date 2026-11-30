@@ -1866,11 +1866,11 @@
     return null;
   }
   const UNSEEN_MS = 500;
-  function clickShown(ref, opts) {
+  function clickShown(ref, opts, ready) {
     const prior = opts?.expectedTarget ? refMap.get(opts.expectedTarget) : null;
     const el = resolve(ref, true);
     const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { record: recordOf(el) }));
-    const once = () => expectedClick(el, opts, prior) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
+    const once = () => (ready && !ready() ? staleDraft : expectedClick(el, opts, prior)) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
     const retry = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : once();
     lastCover = null;
     const first = once();
@@ -3731,11 +3731,16 @@
   // fields }, each field with what fieldFacts says of it and what a draft
   // keeps of it; null when it sends no form on. A field disabled,
   // read-only, not on show, or empty is left out.
+  const draftTarget = (ref, enter) => ref == null ? focusedNow() : enter ? fieldOf(resolve(ref)) : resolve(ref, true);
+
   function formDraft(ref, how) {
     const enter = how === "Enter";
-    const target = ref === null ? focusedNow() : enter ? fieldOf(resolve(ref)) : resolve(ref, true);
-    if (!target) return ref === null ? null : missing(ref);
-    const step = enter ? enterStep(target) : clickStep(target);
+    const target = draftTarget(ref, enter);
+    if (!target) return ref == null ? null : missing(ref);
+    return draftContents(enter ? enterStep(target) : clickStep(target));
+  }
+
+  function draftContents(step) {
     const form = step && formKey(step);
     if (!form || draftScopes().get(form)?.scope !== step.scope) return null;
     const fields = [];
@@ -3746,6 +3751,40 @@
       if (kept) fields.push({ key, ...fieldFacts(el), label: accessibleName(el).slice(0, 80), ...kept });
     }
     return { final: step.final, form, page: draftPage(), origin: location.origin, fields };
+  }
+
+  const staleDraft = { error: "the prepared form changed before input; read it again", failure: UNSENT };
+  let draftStage = null;
+  let draftSequence = 0;
+
+  function draftAction(ref, opts, enter) {
+    if (!onRouteOrigin(opts?.routeOrigin)) return wrongRouteOrigin;
+    const run = (ready) => enter ? afterward(() => withOutcome(() => ready && !ready() ? staleDraft : pressKey(ref, "Enter")), opts) : clickShown(ref, opts, ready);
+    const choose = (target) => target && (enter ? enterStep(target) : clickStep(target));
+    const previous = draftStage;
+    draftStage = null;
+    if (opts?.draftToken !== undefined) {
+      if (previous?.token !== opts.draftToken || previous.enter !== enter) return staleDraft;
+      const ready = () => {
+        const target = draftTarget(ref, enter);
+        const step = choose(target);
+        return !!step && target === previous.target.deref() && target.isConnected && step.scope === previous.scope.deref()
+          && draftPage() === previous.page && location.origin === previous.origin;
+      };
+      if (!ready()) return staleDraft;
+      return Promise.resolve(run(ready)).then((result) => {
+        if (result?.failure?.recovery === "present" && result.failure.effect === "none" && draftStage === null && draftSequence === previous.sequence) draftStage = previous;
+        return result;
+      });
+    }
+    const target = draftTarget(ref, enter);
+    const step = choose(target);
+    const draft = draftContents(step);
+    if (!draft) return run();
+    const sequence = ++draftSequence;
+    const token = `${frameToken}:${sequence}`;
+    draftStage = { token, sequence, enter, target: new WeakRef(target), scope: new WeakRef(step.scope), page: draft.page, origin: draft.origin };
+    return { draftOffer: { token, draft } };
   }
 
   // How this frame stands after a click sent a draft's form on (the
@@ -6185,7 +6224,9 @@
   const handlers = {
     snapshot: (opts) => memoryRead(snapshot, opts),
     memoryPage,
-    click: clickShown,
+    click: (ref, opts) => clickShown(ref, opts),
+    draftClick: (ref, opts) => draftAction(ref, opts, false),
+    draftEnter: (ref, opts) => draftAction(ref, opts, true),
     clickProbe,
     assertFrameClickable,
     nativeProbe,
@@ -6449,6 +6490,12 @@
     if (msg.op === "ping") return Promise.resolve({ id: msg.id, value: true });
     const fn = handlers[msg.op];
     if (!fn) return Promise.resolve({ id: msg.id, error: `unknown op ${msg.op}` });
+    const draftVerb = msg.op === "draftClick" ? "click" : msg.op === "draftEnter" ? "press" : null;
+    const failed = (err) => ({
+      id: msg.id,
+      error: unsecret(String(err && err.message || err)),
+      ...(draftVerb === null ? {} : { failure: { code: "effect_unknown", effect: "possibly_effected" } }),
+    });
     // Handlers report expected failures (stale ref, no such option) as
     // { error }; send those as errors so callers never mistake them for success.
     // Neither carries a secret the harness typed on this page (unsecret).
@@ -6460,13 +6507,13 @@
     changedNow = null;
     ambiguousText = false;
     adopt(msg.kept);
-    acting = ACTS.has(msg.op) || (msg.op === "locate" && msg.args?.[1]?.act === true);
+    acting = ACTS.has(draftVerb ?? msg.op) || (msg.op === "locate" && msg.args?.[1]?.act === true);
     peeking = msg.op === "formDraft";
-    const armed = DIALOG_OPS.has(msg.op) || (msg.op === "extract" && (msg.args?.[0]?.expand === true || msg.args?.[0]?.scroll === true));
+    const armed = DIALOG_OPS.has(draftVerb ?? msg.op) || (msg.op === "extract" && (msg.args?.[0]?.expand === true || msg.args?.[0]?.scroll === true));
     try {
       out = armed ? withDialogs(() => fn(...(msg.args || []))) : fn(...(msg.args || []));
     } catch (e) {
-      return Promise.resolve({ id: msg.id, error: unsecret(String(e && e.message || e)) });
+      return Promise.resolve(failed(e));
     } finally {
       carried = null;
       acting = false;
@@ -6476,7 +6523,7 @@
     // made now is this request's.
     const healed = healedNow;
     if (out && typeof out.then === "function") {
-      return out.then(settle, (err) => ({ id: msg.id, error: unsecret(String(err && err.message || err)) }));
+      return out.then(settle, failed);
     }
     return Promise.resolve(settle(out));
   }

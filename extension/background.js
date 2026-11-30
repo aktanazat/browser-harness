@@ -94,7 +94,7 @@ function connect() {
       backoff = 500;
       messageMax = DEFAULT_MESSAGE_MAX;
       log("connected to daemon on", port);
-      send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true });
+      send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true, draftCheckpoint: true });
       if (needsTicks()) send({ op: "ticks", on: true });
       if (adopted) adopted.then(sendIds, () => {});
       else void sendIds({ tabs: {} });
@@ -446,7 +446,9 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       if (sent && gathers(op, args)) throw await wentOn(tabId, deadline);
       if (sent && op === "eval") throw new Error("the page navigated while eval was running; its result was lost");
       if (sent && op === "inputState") throw new Error("the page navigated before it reported its native input state");
-      if (sent && !READS.has(op)) return { value: { ok: true } };
+      if (sent && !READS.has(op)) {
+        return { value: { ok: true, ...(op === "draftClick" || op === "draftEnter" ? { draftUnconfirmed: true } : {}) } };
+      }
       if (Date.now() >= deadline) throw new Error("the page kept navigating; read it again once it settles");
     }
   }
@@ -652,7 +654,8 @@ async function unlessSilent(tabId, frameId, until) {
 // the user's tab again. Its waits end by the action's time limit.
 async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
   const deadline = until ?? Date.now() + timeoutMs;
-  const routeOrigin = op === "click" ? args[1]?.routeOrigin : op === "type" ? args[2]?.routeOrigin : undefined;
+  const verb = op === "draftClick" ? "click" : op === "draftEnter" ? "press" : op;
+  const routeOrigin = verb === "click" ? args[1]?.routeOrigin : verb === "type" ? args[2]?.routeOrigin : undefined;
   const tabDetails = () => beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
   let source;
   if (typeof routeOrigin === "string") {
@@ -662,7 +665,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
       return { error: "the tab changed origin before input; read it again", failure: { code: "stale_view", effect: "none" } };
     }
   }
-  const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, op, args, deadline, frameId, kept));
+  const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, verb, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
   source ??= await tabDetails();
@@ -691,10 +694,14 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
   acting.set(tabId, claim);
   api.tabs.onUpdated.addListener(onUpdated);
   try {
-    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(op), until);
+    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(verb), until);
     if (res && res.error) return res;
     // an action answers an object; anything else is passed on as it came
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;
+    if (op !== verb && res.value.draftOffer) {
+      const repair = res.value.healed ?? healed;
+      return { value: { draftOffer: { ...res.value.draftOffer, frame: frameId }, ...(repair === undefined ? {} : { healed: repair }) } };
+    }
     const { expect, ...value } = res.value;
     if (healed && value.healed === undefined) value.healed = healed;
     // A copy that answers through executeScript (a page open since before

@@ -30,7 +30,7 @@ import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, re
 import { tabsView } from "./tabs-view.ts";
 import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type NetEntry } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
-import { afterStep, checkpoint, refill } from "./drafts.ts";
+import { refill, withDraft, type DraftResume } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
 import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
 import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, type Failure } from "./failures.ts";
@@ -1717,23 +1717,29 @@ export async function click(opts: { tab?: number; ref?: number | string; x?: num
   const ref = opts.ref;
   if (ref !== undefined) {
     const routeOrigin = routedOrigin(tab);
-    const sent = await checkpoint(tab, routeOrigin === undefined ? [ref] : [ref, null, routeOrigin]);
-    const result = await clickRef(tab, ref, { ...(opts.noWaitAfter === true ? { noWaitAfter: true } : {}), ...(opts.dismiss === true ? { dismiss: true } : {}), ...(routeOrigin === undefined ? {} : { routeOrigin }) });
-    return sent ? afterStep(tab, sent, result, opts.noWaitAfter !== true) : result;
+    const options = { ...(opts.noWaitAfter === true ? { noWaitAfter: true as const } : {}), ...(opts.dismiss === true ? { dismiss: true as const } : {}), ...(routeOrigin === undefined ? {} : { routeOrigin }) };
+    return withDraft(tab, "draftClick", routeOrigin === undefined ? [ref] : [ref, null, routeOrigin],
+      () => clickRef(tab, ref, options), (resume) => clickRef(tab, ref, options, "draftClick", resume), opts.noWaitAfter !== true);
   }
   if (opts.x !== undefined && opts.y !== undefined) return relay(tab, "clickAt", [num(opts.x, "x"), num(opts.y, "y")]);
   throw new HarnessError("invalid_argument", "click needs a target: a snapshot ref, the control's visible text, or a CSS selector (or x and y); an empty grep for a ref leaves none");
 }
 
-async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?: true; dismiss?: true; routeOrigin?: string }): Promise<unknown> {
+function stagedRef<T extends number | string | null>(ref: T, resume?: DraftResume): T | string {
+  return resume?.frame && typeof ref === "string" ? ref.replace(/^f\d+:/, "") : ref;
+}
+
+async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?: true; dismiss?: true; routeOrigin?: string }, op = "click", resume?: DraftResume): Promise<unknown> {
+  const at = stagedRef(ref, resume);
+  const settings = resume ? { ...opts, draftToken: resume.token } : opts;
   try {
-    return await relay(tab, "click", Object.keys(opts).length ? [ref, opts] : [ref]);
+    return await bridge.tab(tab, op, Object.keys(settings).length ? [at, settings] : [at], undefined, resume?.frame);
   } catch (error) {
     if (!(error instanceof HarnessError) || error.effect !== "none" || error.recovery?.kind !== "present") throw error;
     const { document, target, frame } = error.recovery;
-    const retryRef = frame === undefined || (typeof ref === "string" && /^f\d+:/.test(ref)) ? ref : `f${frame}:${ref}`;
+    const retryRef = resume || frame === undefined || (typeof at === "string" && /^f\d+:/.test(at)) ? at : `f${frame}:${at}`;
     return inFront(tab, { tabs: listTabs, activate: activateTab },
-      () => relay(tab, "click", [retryRef, { ...opts, expectedDocument: document, expectedTarget: target }]));
+      () => bridge.tab(tab, op, [retryRef, { ...settings, expectedDocument: document, expectedTarget: target }], undefined, resume?.frame));
   }
 }
 
@@ -1760,10 +1766,14 @@ export async function type(opts: { tab?: number; ref: number | string; text: str
 // holds first, as a click does.
 export async function press(opts: { tab?: number; ref?: number | string; key: string; noWaitAfter?: boolean }) {
   const tab = await resolveTab(opts.tab);
-  const args = [opts.ref ?? null, str(opts.key, "key")];
-  const sent = args[1] === "Enter" ? await checkpoint(tab, args) : null;
-  const result = await relay(tab, "press", opts.noWaitAfter === true ? [...args, { noWaitAfter: true }] : args);
-  return sent ? afterStep(tab, sent, result, opts.noWaitAfter !== true) : result;
+  const ref = opts.ref ?? null;
+  const args = [ref, str(opts.key, "key")];
+  const settings = opts.noWaitAfter === true ? { noWaitAfter: true } : undefined;
+  const action = () => relay(tab, "press", settings ? [...args, settings] : args);
+  if (args[1] !== "Enter") return action();
+  return withDraft(tab, "draftEnter", args, action, (resume) => bridge.tab(tab, "draftEnter", [
+    stagedRef(ref, resume), resume ? { ...settings, draftToken: resume.token } : settings,
+  ], undefined, resume?.frame), opts.noWaitAfter !== true);
 }
 
 // With no option, select lists the options and picks none: on 10-07 an

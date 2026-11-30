@@ -238,17 +238,66 @@ export function saveDraft(tab: number, answer: unknown, now = Date.now()): Sent 
   return { origin: taken.origin, form, scope: taken.form, page, final: taken.final, keys: kept.map((f) => f.key) };
 }
 
-// Before a click on args[0], or an Enter (args [ref or null, "Enter"]),
-// what the form it sends on holds, kept. A page that does not answer, or
-// an extension without formDraft, leaves the click to go on without one;
-// a draft that cannot be written says so beside the click's answer.
-export async function checkpoint(tab: number, args: unknown[]): Promise<Sent | null> {
-  const answer = await bridge.tab(tab, "formDraft", args, TAKE_MS).catch(() => null);
+function keepDraft(tab: number, answer: unknown): Sent | null {
   try {
     return saveDraft(tab, answer);
   } catch (e) {
     return { unsaved: e instanceof Error ? e.message : String(e) };
   }
+}
+
+export type DraftResume = { token: string; frame: number };
+
+export async function withDraft(
+  tab: number,
+  op: "draftClick" | "draftEnter",
+  legacyArgs: unknown[],
+  legacy: () => Promise<unknown>,
+  action: (resume?: DraftResume) => Promise<unknown>,
+  look: boolean,
+): Promise<unknown> {
+  if (bridge.extensionInfo?.draftCheckpoint === true) {
+    let result: unknown;
+    try {
+      result = await action();
+    } catch (error) {
+      if (!(error instanceof Error) || error instanceof HarnessError || error.message !== `unknown op ${op}`) throw error;
+      return oldDraftStep(tab, legacyArgs, legacy, look);
+    }
+    if (!result || typeof result !== "object" || !("draftOffer" in result)) return unconfirmedDraft(result) ?? result;
+    const offer = result.draftOffer;
+    if (!offer || typeof offer !== "object" || !("token" in offer) || !short(offer.token)
+      || !("frame" in offer) || typeof offer.frame !== "number" || !Number.isSafeInteger(offer.frame) || offer.frame < 0 || !("draft" in offer)) {
+      throw new HarnessError("command_failed", "the browser did not finish preparing the form; read it before trying again", { effect: "none" });
+    }
+    const sent = keepDraft(tab, offer.draft);
+    const acted = await action({ token: offer.token, frame: offer.frame });
+    if (acted && typeof acted === "object" && "draftOffer" in acted) {
+      throw new HarnessError("command_failed", "the browser did not accept the prepared form; read it again", { effect: "none" });
+    }
+    const unconfirmed = unconfirmedDraft(acted);
+    const received = unconfirmed ?? acted;
+    const healed = "healed" in result ? result.healed : null;
+    const reply = healed && typeof healed === "object" && "ref" in healed && typeof healed.ref === "string" && "now" in healed && typeof healed.now === "string"
+      && received && typeof received === "object" && !Array.isArray(received) && !("healed" in received)
+      ? { ...received, healed: { ref: healed.ref, now: healed.now } }
+      : received;
+    return sent ? afterStep(tab, sent, reply, look && unconfirmed === undefined) : reply;
+  }
+  return oldDraftStep(tab, legacyArgs, legacy, look);
+}
+
+function unconfirmedDraft(value: unknown): unknown {
+  if (!value || typeof value !== "object" || !("draftUnconfirmed" in value) || value.draftUnconfirmed !== true) return undefined;
+  const { draftUnconfirmed: _, ...receipt } = value;
+  return beside({ ...receipt, delivery: "unconfirmed" }, "note", "the page moved before it confirmed input; read it before repeating this action");
+}
+
+async function oldDraftStep(tab: number, args: unknown[], action: () => Promise<unknown>, look: boolean): Promise<unknown> {
+  const answer = await bridge.tab(tab, "formDraft", args, TAKE_MS).catch(() => null);
+  const sent = keepDraft(tab, answer);
+  const result = await action();
+  return sent ? afterStep(tab, sent, result, look) : result;
 }
 
 function lookOf(v: unknown): Look | null {
