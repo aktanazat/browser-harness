@@ -286,18 +286,13 @@ async function untakenSize(dims, own) {
   return { width: dims.width, height };
 }
 
-// Safari may give a window another size than it was asked: on 11-29 it
-// opened every window on the Agents display at that display's size, and
-// it keeps a window at least 400 points high (420 by 380 came out 420 by
-// 400, beside another of 420 by 400). The window is set to the size asked,
-// then made taller while another window has the size it got.
-async function ownSize(id, asked, place = {}) {
-  let w = await api.windows.get(id);
-  if (w.width === asked.width && w.height === asked.height) return w;
-  w = await api.windows.update(id, { ...asked, ...place });
-  if (w.width === asked.width && w.height === asked.height) return w;
-  const own = await untakenSize({ width: w.width, height: w.height }, id);
-  return own.height === w.height ? w : api.windows.update(id, own);
+// Safari may give a window another size than it was asked, and still tell
+// windows.get the size asked: on 11-29 it opened a window on the Agents
+// display at that display's size, 2560 by 1410, as it had eleven others,
+// and reported 1162 by 820. A size set once the window is open stays, so
+// the window is always set to the size asked.
+function ownSize(id, asked, place = {}) {
+  return api.windows.update(id, { ...asked, ...place });
 }
 
 function creationPosition(bounds, size) {
