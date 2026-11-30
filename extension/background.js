@@ -3404,6 +3404,7 @@ const needsTicks = () => awake.size > 0 || deadlinePorts.size > 0;
 
 function keepAwake(tabId) {
   drive(tabId);
+  if (api.harness) return;
   ownsTab(tabId).then((owned) => {
     if (!owned) return;
     const waking = !needsTicks();
@@ -3427,7 +3428,7 @@ api.runtime.onConnect.addListener((port) => {
     if (waking) send({ op: "ticks", on: true });
     return;
   }
-  if (port.name !== "ticks") return;
+  if (port.name !== "ticks" || api.harness) return;
   if (!tickPorts.has(id)) tickPorts.set(id, new Set());
   tickPorts.get(id).add(port);
   port.onDisconnect.addListener(() => {

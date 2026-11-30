@@ -794,6 +794,22 @@ test("only the borrowed deadlines that are still open receive daemon clock pulse
   expect(subscriptions()).toEqual([true, false]);
 });
 
+test("a WebKit tab read does not arm Safari's clock, but an independent deadline still receives a pulse", async () => {
+  const b = await start(undefined, undefined, undefined, true);
+  const tab = b.open("https://fixture.invalid/quiet");
+  await b.own(tab);
+  const ticks = b.tickPort(tab, "ticks");
+  expect((await b.ask(tab, "tabInfo")).value).toEqual({ url: tab.doc.url });
+  b.pulse();
+  expect(ticks.received).toEqual([]);
+  expect(b.told.filter((event) => event.op === "ticks" && event.on)).toEqual([]);
+  const deadline = b.tickPort(tab, "deadline");
+  b.pulse();
+  deadline.close();
+  expect(deadline.received).toEqual([1]);
+  expect(ticks.received).toEqual([]);
+});
+
 test("a page that answered once takes each next request in one trip", async () => {
   const b = await start();
   const tab = b.open("https://example.com/", false);
