@@ -91,11 +91,9 @@ function safari() {
     },
     // how an owned tab answers dialogs, which also owns it (renumber)
     dialogs: ([id]) => { owned.add(Number(id)); return { ok: true }; },
-    // background.js "window": the size a window gets is one no other window
-    // has, here a point taller than asked.
-    window: ([id, size, whole]) => {
+    "window.resizeOwned": ([id, size, claim]) => {
       const { width, height } = size as { width: number; height: number };
-      sized.push({ tab: id as number, whole: whole as boolean });
+      sized.push({ tab: id as number, whole: Array.isArray((claim as { tabs?: unknown }).tabs) });
       return { ok: true, windowId: tabs.get(id as number)!.windowId, size: { width, height: height + 1 } };
     },
   };
@@ -650,14 +648,28 @@ test("an agent's window called every 30 s keeps its last use in the daemon's fil
 test("an agent sizing its tab sizes its own window, which a sheet's caller still finds by the number it opened with; a user's tab leaves his window alone", async () => {
   const s = safari();
   const h = agent();
-  const t = await runAs(h.pid, () => openTab("https://h.example/", true));
+  const t = await runAs(h.pid, () => callTool("open", { url: "https://h.example/", background: true })) as { id: number; windowId: number };
   const opened = numberOf(named(pageIn(s.tabs, t.windowId)!));
   await runAs(h.pid, () => callTool("window", { tab: t.id, width: 390, height: 844 }));
-  await callTool("window", { tab: 1, width: 390, height: 844 });
+  await expect(callTool("window", { tab: 1, width: 390, height: 844 })).rejects.toMatchObject({ code: "blocked" });
   const windows = ((await spaceTool({ op: "windows" })) as { windows: { window: number; pid: number }[] }).windows.map((w) => w.window);
   expect([windows.includes(opened), windows.includes(numberOf({ width: 390, height: 845 }))]).toEqual([true, false]);
-  expect(s.sized).toEqual([{ tab: t.id, whole: true }, { tab: 1, whole: false }]);
+  expect(s.sized).toEqual([{ tab: t.id, whole: true }]);
   h.kill();
+});
+
+test("a caller cannot resize or move the user's lone tab or a tab owned by another task", async () => {
+  const s = safari();
+  const h = agent();
+  try {
+    const peer = await runAs(h.pid, () => callTool("open", { url: "https://already-open.example/", background: true }), "peer") as { id: number };
+    for (const tab of [1, peer.id]) {
+      for (const width of [{ width: 390 }, { cssWidth: 390 }]) {
+        await expect(runAs(h.pid, () => callTool("window", { tab, height: 844, ...width }), "asking")).rejects.toMatchObject({ code: "blocked", effect: "none" });
+      }
+    }
+    expect(s.sized).toEqual([]);
+  } finally { h.kill(); }
 });
 
 // 11-11: a window left from the morning had the size a new agent window

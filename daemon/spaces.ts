@@ -828,6 +828,13 @@ export function windowOwners(task?: string): Map<number, number | undefined> {
   }));
 }
 
+export function resizeMarker(window: number, owner: number | undefined): number | undefined {
+  const link = bridge.extensionInfo?.connectedAt;
+  for (const space of spaces.values()) {
+    if (space.window === window && space.owner === owner && space.page && space.page.link === link) return space.page.tab;
+  }
+}
+
 // A window its agent sized (tools.ts viewport), which place.ts finds by
 // the size it has now.
 export function resized(window: number, size: Size): void {

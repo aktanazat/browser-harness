@@ -60,14 +60,17 @@ test("a hidden window waits for the extension's placement handshake without send
   expect(ext.asked).toEqual(["tabs.list", "limit", "windows.open"]);
 });
 
-test("a hidden window is never sent to an extension without placement support", async () => {
+test.each([
+  ["windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }]],
+  ["window.resizeOwned", [17, { width: 900, height: 700 }, { windowId: 4 }, { left: 1, top: 1 }]],
+] as const)("a hidden window is never sent to an extension without placement support (%s)", async (op, args) => {
   jest.useFakeTimers();
   try {
     const bridge = new Bridge();
     const ext = extension(bridge);
     bridge.attach(ext.sock);
     ext.says({ op: "hello" });
-    const opened = bridge.request("windows.open", ["/space", { width: 900, height: 700 }, { left: 1, top: 1 }]).catch((error: unknown) => error);
+    const opened = bridge.request(op, [...args]).catch((error: unknown) => error);
     jest.advanceTimersByTime(60_000);
     expect(await opened).toMatchObject({ code: "unavailable", effect: "none", retryable: true });
     expect(ext.asked).toEqual(["limit"]);

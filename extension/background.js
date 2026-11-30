@@ -2158,6 +2158,21 @@ async function handle(msg) {
     // moves first, taking no focus: left and top count from the top-left of
     // the screen it is on, as with tabs.activate. Safari moves only a normal
     // window; one minimized, zoomed or in full screen stays as it is.
+    case "windows.frameOwned": {
+      const [tabId, bounds, claim] = args;
+      const tab = await resizeTarget(tabId, claim);
+      if (!await resizeSameWindow(tab, claim)) throw new Error("that is not a verified agent window");
+      return api.windows.update(tab.windowId, { left: Math.round(bounds.left), top: Math.round(bounds.top) });
+    }
+    case "windows.frameAt": {
+      const [claim, expected, target] = args;
+      const { windowId, tabs } = claim;
+      const present = await api.tabs.query({ windowId });
+      if (!windowLists.agentWindows.includes(windowId) || !present.some((tab) => tabs?.includes(tab.id))) throw new Error("the original agent window could not be verified");
+      const frame = await api.windows.get(windowId);
+      if (!target || frame.left !== expected?.left || frame.top !== expected?.top || frame.state !== "normal") return frame;
+      return api.windows.update(windowId, target);
+    }
     case "windows.frame": {
       const [tabId, bounds] = args;
       const { windowId } = await api.tabs.get(tabId);
@@ -2244,27 +2259,27 @@ async function handle(msg) {
     }
     case "shot":
       return screenshot(args[0], args[1] || {});
-    // whole: the tab is in its agent's window (daemon/spaces.ts), which
-    // takes the size with the agent's other tabs and its name: on 10-07
-    // each size an agent asked for split its tab into a window of its own,
-    // which named no agent. That window keeps a size no other window has.
-    // A tab in a window of the user's goes to one of its own, and his keeps
-    // its size.
-    case "window": {
-      const [tabId, size, whole, bounds] = args;
-      const t = await api.tabs.get(tabId);
-      const alone = (await api.tabs.query({ windowId: t.windowId })).length === 1;
+    case "window.resizeOwned": {
+      const [tabId, size, claim, bounds, isolated] = args;
+      const t = await resizeTarget(tabId, claim);
       const dims = { width: Math.round(size.width), height: Math.round(size.height) };
       const view = () => blankTab(t) ? undefined : toTab(tabId, "tabInfo", [], 5000).then((r) => r?.value?.viewport, () => undefined);
       const was = await view();
       let sized;
-      if (whole || alone) {
+      if (await resizeSameWindow(t, claim)) {
         const untaken = await untakenSize(dims, t.windowId);
-        await api.windows.update(t.windowId, { ...untaken, state: "normal" });
+        if (!await resizeSameWindow(await resizeTarget(tabId, claim), claim)) throw new Error("the owned window changed before resizing");
+        sized = await api.windows.update(t.windowId, { ...untaken, state: "normal" });
+        const stillOwned = await resizeTarget(tabId, claim).then((tab) => resizeSameWindow(tab, claim)).catch(() => false);
+        if (!stillOwned) return { ok: false, windowId: t.windowId, size: { width: sized.width, height: sized.height }, missed: "the window changed tabs after resizing; no further resize was applied" };
         sized = await ownSize(t.windowId, untaken);
       } else {
+        if (isolated) throw new Error("the screenshot tab is no longer in its capture window");
         const fresh = await untakenSize(dims);
-        const w = await api.windows.create({ tabId, focused: false, ...fresh, ...creationPosition(bounds, fresh) });
+        await resizeTarget(tabId, claim);
+        const w = await api.windows.create({ tabId, focused: false, ...creationPosition(bounds, fresh) });
+        const moved = await api.tabs.query({ windowId: w.id });
+        if (w.id === t.windowId || moved.length !== 1 || moved[0].id !== tabId) throw new Error("the browser did not put the owned tab alone in a new window");
         await markAgentWindow(w.id);
         sized = await ownSize(w.id, fresh);
       }
@@ -2393,6 +2408,19 @@ async function policyOf(tabId) {
 
 async function ownsTab(tabId) {
   return (await policyOf(tabId)) !== null;
+}
+
+async function resizeTarget(tabId, claim) {
+  const tab = await api.tabs.get(tabId);
+  if (claim?.windowId !== tab.windowId || !await ownsTab(tabId)) throw new Error("the tab moved or is not owned by the harness");
+  return tab;
+}
+
+async function resizeSameWindow(tab, claim) {
+  if (!claim.tabs || !windowLists.agentWindows.includes(tab.windowId)) return false;
+  const present = await api.tabs.query({ windowId: tab.windowId });
+  if (!present.some((page) => page.id === tab.id) || present.some((page) => !claim.tabs.includes(page.id))) throw new Error("the owned window has changed tabs");
+  return true;
 }
 
 const blankTab = (tab) => !tab.url || tab.url === "about:blank";

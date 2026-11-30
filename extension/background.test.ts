@@ -156,6 +156,8 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   let focusRead: { entered: () => void; wait: Promise<void> } | undefined;
   // Each window's size, once one is set.
   const sizes = new Map<number, { width: number; height: number }>();
+  const positions = new Map<number, { left: number; top: number }>();
+  let afterResize: ((windowId: number) => void) | undefined;
   // What Safari shows at each address the harness opens a tab on or loads
   // in one; any other address shows a page of its own.
   const pages = new Map<string, Doc>();
@@ -428,16 +430,22 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         copyIn(tab, tab.doc);
         return { id: tab.window, tabs: [row(tab)] };
       },
-      update: async (id: number, { width, height, focused: focus }: { width?: number; height?: number; focused?: boolean } = {}) => {
-        if (width !== undefined && height !== undefined) sizes.set(id, { width, height });
+      update: async (id: number, { width, height, focused: focus, left, top }: { width?: number; height?: number; focused?: boolean; left?: number; top?: number } = {}) => {
+        if (width !== undefined && height !== undefined) {
+          sizes.set(id, { width, height });
+          const changed = afterResize;
+          afterResize = undefined;
+          changed?.(id);
+        }
+        if (left !== undefined && top !== undefined) positions.set(id, { left, top });
         reported.delete(id);
         if (focus && focused !== id) {
           focused = id;
           browser.windows.onFocusChanged.fire(id);
         }
-        return { id, ...sizes.get(id) };
+        return { id, ...sizes.get(id), ...positions.get(id), state: "normal" };
       },
-      get: async (id: number) => ({ id, focused: id === focused, ...(reported.get(id) ?? sizes.get(id)) }),
+      get: async (id: number) => ({ id, focused: id === focused, ...(reported.get(id) ?? sizes.get(id)), ...positions.get(id), state: "normal" }),
       getAll: async () => (windowsStalled ? never() : [...new Set([...tabs.values()].map((t) => t.window ?? 1))].map((id) => ({ id, ...sizes.get(id) }))),
       getLastFocused: async () => {
         const held = focusRead;
@@ -501,6 +509,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   return {
     clock,
     trips,
+    nextResize(callback: (windowId: number) => void) { afterResize = callback; },
     told,
     localReads,
     jar,
@@ -806,7 +815,9 @@ test("a blank owned tab opens and resizes before navigation without asking for c
   const tab = b.showing(blank);
   expect(opened).toMatchObject({ value: { id: tab.id, url: blank.url } });
   let sized: Answer | undefined;
-  void b.request("window", [tab.id, { width: 390, height: 844 }, true]).then((answer) => { sized = answer; });
+  const rows = (await b.request("tabs.list", [])).value as { id: number; windowId: number }[];
+  const claim = { windowId: window, tabs: rows.filter((row) => row.windowId === window).map((row) => row.id) };
+  void b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, claim, null, true]).then((answer) => { sized = answer; });
   await b.clock.advance(0);
   expect(sized).toMatchObject({ value: { ok: true, size: { width: 390, height: 844 } } });
   expect(b.trips).not.toContain("script on about:blank");
@@ -2263,12 +2274,59 @@ test("sizing a tab in its agent's window sizes that window, at a size no other w
   b.size(1, 390, 844);
   const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
   await b.clock.advance(0);
-  const { windowId } = (await made).value as { windowId: number };
+  const { windowId, tabId: marker } = (await made).value as { windowId: number; tabId: number };
   const tab = b.open("https://example.com/", true, windowId);
-  const sized = await b.request("window", [tab.id, { width: 390, height: 844 }, true]);
+  await b.own(tab);
+  const sized = await b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, { windowId, tabs: [marker, tab.id] }]);
   expect(tab.window).toBe(windowId);
   expect(sized.value).toMatchObject({ windowId, size: { width: 390, height: 845 } });
   expect([b.sizeOf(windowId), b.sizeOf(his.window ?? 1)]).toEqual([{ width: 390, height: 845 }, { width: 390, height: 844 }]);
+});
+
+test("resizing or moving a verified window refuses when an unrelated tab joined it", async () => {
+  const b = await start();
+  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
+  await b.clock.advance(0);
+  const { windowId, tabId: marker } = (await made).value as { windowId: number; tabId: number };
+  const tab = b.open("https://example.test/", true, windowId);
+  await b.own(tab);
+  const claim = { windowId, tabs: [marker, tab.id] };
+  const other = b.open("https://unrelated.example/", true, windowId);
+  expect((await b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, claim])).error).toContain("changed tabs");
+  expect((await b.request("windows.frameOwned", [tab.id, { left: 80, top: 80 }, claim])).error).toContain("changed tabs");
+  expect([tab.window, other.window, b.sizeOf(windowId)]).toEqual([windowId, windowId, { width: 1001, height: 777 }]);
+});
+
+test("resizing preserves the receipt if another tab joins between browser updates", async () => {
+  const b = await start();
+  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
+  await b.clock.advance(0);
+  const { windowId, tabId: marker } = (await made).value as { windowId: number; tabId: number };
+  const tab = b.open("https://example.test/", true, windowId);
+  await b.own(tab);
+  const claim = { windowId, tabs: [marker, tab.id] };
+  b.nextResize((id) => { b.open("https://another-task.example/", true, id); });
+  const answer = await b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, claim]);
+  expect(answer.value).toMatchObject({ ok: false, windowId, size: { width: 390, height: 844 }, missed: expect.stringContaining("no further resize") });
+  expect(b.sizeOf(windowId)).toEqual({ width: 390, height: 844 });
+});
+
+test("restoration returns the original window even if another tab joined after uncovering", async () => {
+  const b = await start();
+  const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
+  await b.clock.advance(0);
+  const { windowId, tabId: marker } = (await made).value as { windowId: number; tabId: number };
+  const tab = b.open("https://example.test/", true, windowId);
+  await b.own(tab);
+  const claim = { windowId, tabs: [marker, tab.id] };
+  const before = { left: 20, top: 40 };
+  const exposed = { left: 90, top: 70 };
+  await b.request("windows.frameOwned", [tab.id, before, claim]);
+  expect((await b.request("windows.frameOwned", [tab.id, exposed, claim])).value).toMatchObject(exposed);
+  b.open("https://another-task.example/", true, windowId);
+  tab.window = 1;
+  expect((await b.request("windows.frameAt", [claim, exposed, before])).value).toMatchObject(before);
+  expect((await b.request("windows.frameAt", [claim, exposed, { left: 0, top: 0 }])).value).toMatchObject(before);
 });
 
 // 11-11: a window left from the morning had the size a new agent window
@@ -2316,7 +2374,8 @@ test("a tab sized out of its agent's window gets a window of a size no other win
   await b.clock.advance(0);
   const { windowId } = (await made).value as { windowId: number };
   const tab = b.open("https://example.com/", true, windowId);
-  const sized = b.request("window", [tab.id, { width: 420, height: 380 }]);
+  await b.own(tab);
+  const sized = b.request("window.resizeOwned", [tab.id, { width: 420, height: 380 }, { windowId }]);
   await b.clock.advance(1000);
   expect((await sized).value).toMatchObject({ size: { width: 420, height: 381 } });
   expect([tab.window === windowId, b.sizeOf(tab.window ?? 1)]).toEqual([false, { width: 420, height: 381 }]);
@@ -2478,7 +2537,8 @@ test("sizing a window answers the viewport the page lays out at once it has", as
     if (size && laidOut === undefined) laidOut = b.clock.now + 300;
     return { url: "https://example.com/", viewport: { w: size && b.clock.now >= (laidOut ?? Infinity) ? size.width : 1440, h: 900 } };
   };
-  const sized = b.request("window", [tab.id, { width: 390, height: 844 }]);
+  await b.own(tab);
+  const sized = b.request("window.resizeOwned", [tab.id, { width: 390, height: 844 }, { windowId: tab.window }]);
   await b.clock.advance(1000);
   expect((await sized).value).toMatchObject({ viewport: { w: 390, h: 900 } });
 });
