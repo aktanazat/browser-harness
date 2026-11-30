@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { guide, narrow, noGuide } from "./guides.ts";
@@ -87,6 +88,27 @@ test("browser guide reference lists the sections instead of printing the referen
   expect(index).toContain("real_input");
   expect(headings(await guide("reference two lanes"))).toEqual(["## Two lanes: this harness or Apple's safaridriver"]);
   expect(await guide("reference no such section")).toBeNull();
+});
+
+test("site and direct guides never load the reference, and topic lookups read it once", async () => {
+  const read = spyOn(fs, "readFile");
+  try {
+    const path = "./guides.ts?read-budget";
+    const { guide: fresh } = await import(path) as typeof import("./guides.ts");
+    const reads = () => read.mock.calls.filter(([file]) => String(file).endsWith("/REFERENCE.md")).length;
+    expect(await fresh()).toContain("browser");
+    expect(await fresh("repl")).toContain("REPL");
+    expect(await fresh("https://mail.google.com/mail/u/0/")).toContain("Gmail");
+    expect(await fresh("linkedin")).toContain("LinkedIn");
+    expect(await fresh("sites")).toContain("google-search");
+    expect(reads()).toBe(0);
+    expect(headings(await fresh("reference snapshot"))).toEqual(["## snapshot"]);
+    expect(headings(await fresh("real-input"))).toEqual(["## real_input"]);
+    expect(await fresh("reference all")).toContain("## snapshot");
+    expect(reads()).toBe(1);
+  } finally {
+    read.mockRestore();
+  }
 });
 
 // On 10-22 `browser guide repl x linkedin` missed whole, and its agent asked

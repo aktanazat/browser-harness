@@ -11,6 +11,13 @@ import { bundled, covering, covers, type Guide } from "./site-guides.ts";
 
 const DOCS = new URL("../docs/", import.meta.url);
 
+let reference: Promise<{ markdown: string; index: Section[] }> | undefined;
+function readReference() {
+  return reference ??= readFile(new URL("REFERENCE.md", DOCS), "utf8")
+    .then(markdown => ({ markdown, index: sections(markdown) }))
+    .catch(error => { reference = undefined; throw error; });
+}
+
 // which is what followed `browser guide`, its words joined by spaces. Words
 // that name nothing together are each a topic of their own: on 10-22
 // `browser guide repl x linkedin` missed, and its agent asked three times.
@@ -19,11 +26,17 @@ export async function guide(which?: string): Promise<string | null> {
   if (words.length === 0) return readFile(new URL("GUIDE.md", DOCS), "utf8");
   const [first, ...rest] = words;
   if (first === "repl" && rest.length === 0) return readFile(new URL("REPL.md", DOCS), "utf8");
-  const reference = await readFile(new URL("REFERENCE.md", DOCS), "utf8");
-  if (first === "reference") return referenceSection(reference, rest.join(" "));
-  const tool = rest.length === 0 ? sections(reference).find((s) => s.tool === toolName(first)) : undefined;
+  const query = words.join(" ");
+  if (first === "reference") return referenceSection(await readReference(), rest.join(" "));
+  const site = first === "sites" || /[./]/.test(query) || bundled().some(g => g.slug === query.toLowerCase() || g.name.toLowerCase() === query.toLowerCase());
+  if (site) {
+    const found = await siteGuide(query);
+    if (found !== null) return found;
+  }
+  const { index } = await readReference();
+  const tool = rest.length === 0 ? index.find(s => s.tool === toolName(first)) : undefined;
   if (tool) return tool.text;
-  const whole = (await siteGuide(words.join(" "))) ?? find(sections(reference), words.join(" "))?.text ?? null;
+  const whole = (site ? null : await siteGuide(query)) ?? find(index, query)?.text ?? null;
   if (whole !== null || rest.length === 0) return whole;
   const each = await Promise.all(words.map((word) => guide(word)));
   if (each.every((text) => text === null)) return null;
@@ -125,9 +138,8 @@ function find(all: Section[], words: string): Section | undefined {
 // `browser guide reference` lists the sections: on 10-16 an agent printed
 // all 113 KB of the reference (omp showed 52 KB of it), and others paged
 // it with sed. `all` prints the whole file; a name prints that section.
-function referenceSection(md: string, words: string): string | null {
-  if (words === "all") return md;
-  const all = sections(md);
+function referenceSection({ markdown, index: all }: { markdown: string; index: Section[] }, words: string): string | null {
+  if (words === "all") return markdown;
   if (words) return find(all, words)?.text ?? null;
   const ideas = all.filter((s) => !s.tool).map((s) => `  ${s.heading}`);
   const tools = all.flatMap((s) => (s.tool ? [s.tool] : []));
