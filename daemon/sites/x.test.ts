@@ -39,6 +39,32 @@ test.each([
   expect((await site(body).getBookmarks({ cursor: "C1" })).nextCursor).toBe(next);
 });
 
+test("X resumes within an overfilled timeline and refuses when the consumed posts changed", async () => {
+  const item = (id: string) => ({ content: { ...post.content, itemContent: { tweet_results: { result: { rest_id: id, legacy: { full_text: id } } } } } });
+  let initial = [item("1"), item("2"), item("3"), item("4")];
+  const requests: { count: number; cursor?: string }[] = [];
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const variables = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]).variables;
+    requests.push(variables);
+    return { result: { status: 200, body: variables.cursor ? answer(item("5")) : answer(...initial, bottom("NEXT")) } };
+  };
+  const read = x(new SiteKit(send)).getTimeline;
+  const first = await read({ count: 2 });
+  expect(first.tweets.map(t => t.id)).toEqual(["1", "2"]);
+  expect(first.nextCursor).toBeDefined();
+  const second = await read({ count: 1, cursor: first.nextCursor });
+  const third = await read({ count: 5, cursor: second.nextCursor });
+  const last = await read({ count: 2, cursor: third.nextCursor });
+  expect([second, third, last].map(p => p.tweets.map(t => t.id))).toEqual([["3"], ["4"], ["5"]]);
+  expect(requests.map(({ count, cursor }) => [count, cursor ?? null])).toEqual([[2, null], [2, null], [2, null], [2, "NEXT"]]);
+  expect(last.nextCursor).toBeUndefined();
+  initial = [item("9"), ...initial.slice(1)];
+  await expect(read({ count: 1, cursor: first.nextCursor })).rejects.toThrow(/start the read again/);
+});
+
 // Each agent's x global is its own session's, and X counts them as one
 // account: two sessions' requests still go a turn apart.
 test("two sessions reading X at once reach it a turn apart", async () => {

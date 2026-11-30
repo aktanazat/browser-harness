@@ -5,7 +5,7 @@
 // answers them as signed out: nothing lands in the owner's search or watch
 // history. The player endpoint, which the watch page uses, is never called.
 
-import type { SiteKit } from "./kit.ts";
+import { pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.youtube.com";
 // The kit's tab opens on the lightest page that still carries the app and
@@ -502,6 +502,8 @@ export function youtube(kit: SiteKit) {
     async getComments(idOrUrl: string, opts: { limit?: number; continuation?: string } = {}): Promise<Comments> {
       const id = videoId(idOrUrl);
       const limit = opts.limit ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+      const source = `YouTube:comments:${id}`;
       let token = opts.continuation;
       if (token === undefined) {
         const res = await next(id);
@@ -515,12 +517,13 @@ export function youtube(kit: SiteKit) {
       }
       const out: Comments = { videoId: id, comments: [] };
       while (out.comments.length < limit && token) {
-        const page = commentsPage(id, await innertube(kit, "next", { continuation: token }, COMMENTS_DROP));
-        out.comments.push(...page.comments);
-        token = page.continuation;
-        if (page.comments.length === 0) break;
+        const start = pagePoint(token, source);
+        const page = commentsPage(id, await innertube(kit, "next", { continuation: start.cursor }, COMMENTS_DROP));
+        const taken = takeSitePage(page.comments, start, limit - out.comments.length, page.continuation, source);
+        out.comments.push(...taken.items);
+        token = taken.continuation;
+        if (taken.items.length === 0) break;
       }
-      out.comments = out.comments.slice(0, limit);
       if (token) out.continuation = token;
       return out;
     },

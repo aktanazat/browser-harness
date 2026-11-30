@@ -9,10 +9,19 @@
 // at least 1 s apart, across every session.
 
 import { rateLimited } from "../failures.ts";
-import type { SiteKit } from "./kit.ts";
+import { pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.reddit.com";
 const SITE = "reddit.com";
+const SEARCH_PATH = /^\/svc\/shreddit\/(?:r\/\w+\/)?search\/?$/;
+
+function searchUrl(value: string): string {
+  const url = URL.parse(value, ORIGIN);
+  if (!url || url.origin !== ORIGIN || !SEARCH_PATH.test(url.pathname) || url.username || url.password || url.hash) {
+    throw new Error("not a cursor from reddit.search on www.reddit.com");
+  }
+  return url.href;
+}
 // The kit's tab opens on a path Reddit has nothing for: its small
 // not-found page, which carries the session like any other.
 const PARK_URL = `${ORIGIN}/safari-repl`;
@@ -121,6 +130,7 @@ const run = async (job) => {
     return { status: 200, url: location.href, post: p, comments: comments(document), more: more(document), held: held(document) };
   }
   const init = job.cursor === undefined ? { credentials: "include" } : { method: "POST", credentials: "include", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "cursor=" + encodeURIComponent(job.cursor) };
+  if (job.kind === "search") init.redirect = "error";
   const r = await fetch(job.url, init);
   const html = await r.text();
   const out = { status: r.status, url: r.url, retryAfter: r.headers.get("retry-after") };
@@ -235,20 +245,23 @@ export function reddit(kit: SiteKit) {
     const limit = opts.limit ?? 25;
     const sub = opts.subreddit?.trim().replace(/^\/?r\//i, "").replace(/\/$/, "");
     if (sub !== undefined && !/^\w{2,21}$/.test(sub)) throw new Error(`not a subreddit name: ${opts.subreddit}`);
-    // The path as fetch will resolve it, so ../ cannot leave the fragments.
-    if (opts.cursor !== undefined && !new URL(opts.cursor, ORIGIN).pathname.startsWith("/svc/shreddit/")) throw new Error(`not a cursor from reddit.search: ${opts.cursor}`);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
     const q = new URLSearchParams({ q: query, type: "posts", sort: opts.sort ?? "relevance", t: opts.time ?? "all", ...(sub ? { restrict_sr: "1" } : {}) });
-    let url: string | undefined = opts.cursor ?? `/svc/shreddit/${sub ? `r/${sub}/` : ""}search/?${q}`;
+    const initial = searchUrl(`/svc/shreddit/${sub ? `r/${sub}/` : ""}search/?${q}`);
+    let cursor = opts.cursor ?? initial;
     const results: SearchResult[] = [];
     const seen = new Set<string>();
-    while (url && results.length < limit) {
+    while (results.length < limit) {
+      const start = pagePoint(cursor, initial);
+      const url = searchUrl(start.cursor ?? initial);
       const page = await call({ kind: "search", url });
-      const fresh = (page.results ?? []).filter((r) => !seen.has(r.id));
-      for (const r of fresh) { seen.add(r.id); results.push(r); }
-      // A page that adds nothing new would be asked for again forever.
-      url = fresh.length && page.next ? page.next : undefined;
+      const next = page.next ? searchUrl(page.next) : undefined;
+      const taken = takeSitePage(page.results ?? [], { ...start, cursor: url }, limit - results.length, next, initial, seen);
+      results.push(...taken.items);
+      if (!taken.items.length || !taken.continuation) return { results };
+      cursor = taken.continuation;
     }
-    return { results: results.slice(0, limit), ...(url ? { nextCursor: url } : {}) };
+    return { results, nextCursor: cursor };
   }
 
   return {

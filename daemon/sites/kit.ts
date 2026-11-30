@@ -28,6 +28,49 @@ export type FetchInit = { method?: string; headers?: Record<string, string>; bod
 // the whole text's length, of which text holds the first maxBytes.
 export type FetchResult = { status: number; url: string; type: string | null; text: string; truncated: boolean; headers?: [string, string][]; total?: number };
 
+const PAGE_CUT = "bh-page:";
+type PagePoint = { cursor?: string; offset: number; prefix?: string; count?: number };
+const pageKey = (source: string) => createHash("sha256").update(source).digest("base64url");
+const movedPage = () => new Error("that continuation no longer identifies this results page; start the read again");
+
+function pagePrefix(rows: { id: string }[], offset: number): string {
+  const hash = createHash("sha256");
+  for (let i = 0; i < offset; i++) hash.update(JSON.stringify(rows[i].id));
+  return hash.digest("base64url");
+}
+
+export function pagePoint(cursor: string | undefined, source: string): PagePoint {
+  if (!cursor?.startsWith(PAGE_CUT)) return { cursor, offset: 0 };
+  try {
+    const [key, raw, offset, prefix, count] = JSON.parse(Buffer.from(cursor.slice(PAGE_CUT.length), "base64url").toString());
+    if (key === pageKey(source) && (raw === null || typeof raw === "string") &&
+        Number.isSafeInteger(offset) && offset > 0 && typeof prefix === "string" && prefix &&
+        (count === null || (Number.isSafeInteger(count) && count > 0))) {
+      return { cursor: raw ?? undefined, offset, prefix, count: count ?? undefined };
+    }
+  } catch {}
+  throw movedPage();
+}
+
+export function takeSitePage<T extends { id: string }>(
+  rows: T[], start: PagePoint, limit: number, next: string | undefined, source: string, seen?: Set<string>,
+): { items: T[]; continuation?: string } {
+  const { cursor, offset, prefix, count } = start;
+  if (offset > 0 && (offset > rows.length || pagePrefix(rows, offset) !== prefix)) throw movedPage();
+  const items: T[] = [];
+  for (let i = offset; i < rows.length; i++) {
+    const row = rows[i];
+    if (seen?.has(row.id)) continue;
+    if (items.length === limit) {
+      const cut = [pageKey(source), cursor ?? null, i, pagePrefix(rows, i), count ?? null];
+      return { items, continuation: PAGE_CUT + Buffer.from(JSON.stringify(cut)).toString("base64url") };
+    }
+    seen?.add(row.id);
+    items.push(row);
+  }
+  return { items, ...(next && next !== cursor ? { continuation: next } : {}) };
+}
+
 // The reset a response names, in epoch ms: Retry-After, in seconds or as a
 // date, or x-rate-limit-reset, in epoch seconds (X sends it with every API
 // answer, beside x-rate-limit-remaining: 10-29).

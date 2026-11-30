@@ -14,6 +14,7 @@ The `youtube` global reads YouTube through the page's own data calls from a back
 - `youtube.listTranscriptLanguages(video)`: the caption tracks: language code, YouTube's name for the track, and whether it is auto-generated.
 - `youtube.getTranscript(video, {lang})`: timed segments (`start`, `end` in seconds, `text`) plus the joined `text`; `lang` picks a track by code (`en`, `ko`) or name, default the video's own track. The helper waits for YouTube's navigation and the requested video's data before deciding whether captions exist. A video without captions throws "has no transcript"; a page that has not finished loading reports a readiness failure instead.
 - `youtube.getComments(video, {limit, continuation})`: top-level comments (author, text, likes, published, reply count) in "top comments" order; `limit` defaults to 20, and the answer's `continuation` pages on.
+  Pass `continuation` unchanged for the same video. If the comments changed before the read continued, start the read again.
 
 ```js
 const [hit] = await youtube.search("bun javascript runtime", { limit: 1 });
