@@ -1,0 +1,64 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { apiKey, apiRoute, htmlText } from "./web-api.ts";
+
+let server: Bun.Server<undefined>;
+let base: string;
+const dir = mkdtempSync(join(tmpdir(), "web-api-"));
+const key = apiKey(join(dir, "key"));
+
+const ARTICLE = `<html><head><title>WAL &amp; you</title><script>track()</script></head><body>
+<nav>Home About</nav><header>Site name</header>
+<main><h1>Write-ahead logging</h1><p>${"WAL lets readers and a writer work at once. ".repeat(20)}</p>
+<ul><li>fast</li><li>safe</li></ul><img hidden src="x.png"><a href="/a">one</a><a href="/b">two</a></main>
+<footer>copyright</footer></body></html>`;
+
+beforeAll(() => {
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => new URL(req.url).pathname === "/article" ? new Response(ARTICLE, { headers: { "content-type": "text/html" } }) : new Response("plain words", { headers: { "content-type": "text/plain" } }),
+  });
+  base = `http://127.0.0.1:${server.port}`;
+});
+afterAll(() => {
+  server.stop(true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("a page's text keeps its title, headings, paragraphs and list items and drops scripts and chrome", async () => {
+  const { title, text } = await htmlText(ARTICLE);
+  expect(title).toBe("WAL & you");
+  expect(text).toStartWith("# Write-ahead logging\n\nWAL lets readers");
+  expect(text).toContain("\n- fast\n- safe");
+  expect(text).toContain("one two");
+  expect(text).not.toMatch(/track\(\)|Home About|Site name|copyright/);
+});
+
+test("the local key is made once, private, and every route refuses a request without it", async () => {
+  expect(statSync(join(dir, "key")).mode & 0o777).toBe(0o600);
+  expect(apiKey(join(dir, "key"))).toBe(key);
+  const res = await apiRoute(new Request(`http://127.0.0.1/v1/read?url=${base}/article`), new URL(`http://127.0.0.1/v1/read?url=${base}/article`), key);
+  expect(res.status).toBe(401);
+  const wrong = new Request("http://127.0.0.1/jina/r/x", { headers: { authorization: "Bearer nope" } });
+  expect((await apiRoute(wrong, new URL(wrong.url), key)).status).toBe(401);
+});
+
+test("reads answer in each provider's shape, with the key sent the way that provider sends it", async () => {
+  const call = async (path: string, init: RequestInit = {}) => {
+    const req = new Request(`http://127.0.0.1${path}`, init);
+    return apiRoute(req, new URL(req.url), key);
+  };
+  const own = await (await call(`/v1/read?url=${encodeURIComponent(`${base}/article`)}`, { headers: { authorization: `Bearer ${key}` } })).json();
+  expect(own).toMatchObject({ url: `${base}/article`, title: "WAL & you", via: "plain" });
+  const jina = await (await call(`/jina/r/${base}/article`, { headers: { authorization: `Bearer ${key}` } })).text();
+  expect(jina).toStartWith(`Title: WAL & you\n\nURL Source: ${base}/article\n\nMarkdown Content:\n# Write-ahead logging`);
+  const fire = await (await call("/firecrawl/v1/scrape", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ url: `${base}/plain` }) })).json();
+  expect(fire).toMatchObject({ success: true, data: { markdown: "plain words", metadata: { sourceURL: `${base}/plain` } } });
+  const tavily = await (await call("/tavily/extract", { method: "POST", body: JSON.stringify({ api_key: key, urls: [`${base}/plain`, "ftp://nope"] }) })).json();
+  expect(tavily).toMatchObject({ results: [{ url: `${base}/plain`, raw_content: "plain words" }], failed_results: [{ url: "ftp://nope" }] });
+  const exa = await (await call("/exa/contents", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ urls: [`${base}/plain`] }) })).json();
+  expect(exa.results).toEqual([{ id: `${base}/plain`, url: `${base}/plain`, title: "", text: "plain words" }]);
+});

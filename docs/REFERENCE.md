@@ -2637,6 +2637,47 @@ without it.
   '<json>'` for a POST. The tab is one of yours on that site, so the
   request carries its cookies and passes its CORS rules.
 
+## web_search
+
+- `web_search {query, count?, read?}` searches Google through the
+  browser (Bing when Google is busy or checking) and answers titles, real
+  page addresses (Google's redirect links resolved) and snippets. `read: n`
+  also returns the text of the top n results in the same call.
+- MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
+  of the `browser` server; deny their own web search to make it the only one.
+
+## web_fetch
+
+- `web_fetch {url, maxBytes?}` returns a page's readable text: one plain
+  request first (headings as `#`, list items as `-`; scripts, menus,
+  headers and footers left out), Harness Browser with the owner's logins
+  when the page needs scripts or answers thin.
+- MCP clients see it as a tool of the `browser` server; deny their own web
+  fetch to make it the only one.
+
+## Search API for other apps
+
+The daemon answers search and read requests from any app on this Mac, in
+the shapes of the search APIs apps already support. Set the app's base URL
+to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
+`~/.local/share/browser-harness/search-api-key` (made on first use, 0600).
+
+| Provider shape | Base URL suffix | Routes |
+|---|---|---|
+| Brave Search | `/brave` | `GET /res/v1/web/search?q=&count=` |
+| Tavily | `/tavily` | `POST /search` (`include_raw_content`), `POST /extract` |
+| Exa | `/exa` | `POST /search` (`contents.text`), `POST /contents` |
+| SerpAPI | `/serpapi` | `GET /search.json?q=&num=` |
+| Jina Reader | `/jina` | `GET /r/<url>` |
+| Firecrawl | `/firecrawl` | `POST /v1/scrape` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=`, `GET /read?url=` |
+
+- The key goes the way each provider sends it: `Authorization: Bearer`,
+  `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.
+  Without it every route answers 401; a page in a browser cannot call it.
+- When both engines are busy the answer is 429 with `Retry-After`, as those
+  APIs answer.
+
 ## download
 
 - `download` saves a file into `~/Downloads` and returns its path: pass the

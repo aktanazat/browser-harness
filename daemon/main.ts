@@ -41,6 +41,7 @@ import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./bro
 import { pruneSaved } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
+import { apiRoute, isApiPath } from "./web-api.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
@@ -243,6 +244,7 @@ const rpcServer = Bun.serve({
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
     if (!allowed(req, url, "local")) return refuse(req, url);
+    if (isApiPath(url.pathname)) return apiRoute(req, url);
     if (url.pathname === "/health") {
       return Response.json({
         ok: true,
