@@ -26,6 +26,21 @@ export async function closeSession() {}
 }
 writeFileSync(join(marked, "daemon", "mcp-marks.txt"), "");
 
+test("changing test material alone does not change the daemon's release identity", () => {
+  const root = mkdtempSync(join(scratch, "hash-"));
+  const daemon = join(root, "daemon");
+  mkdirSync(daemon);
+  const source = join(daemon, "main.ts");
+  writeFileSync(source, "export const value = 1;");
+  const baseline = codeHash(root);
+  for (const name of ["main.test.ts", "native.fixture.ts", "challenge-corpus.json", "fake-safari.ts"]) {
+    writeFileSync(join(daemon, name), "synthetic test content");
+    expect(codeHash(root)).toBe(baseline);
+  }
+  writeFileSync(source, "export const value = 2;");
+  expect(codeHash(root)).not.toBe(baseline);
+});
+
 function daemon(code: string, root = release) {
   const server = Bun.serve({
     port: 0,
