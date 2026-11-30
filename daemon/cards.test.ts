@@ -3,6 +3,7 @@ import { bridge } from "./bridge.ts";
 import { invoke } from "./call.ts";
 import * as cardVault from "./card-vault.ts";
 import { connect } from "./fake-safari.ts";
+import { INPUT_TOOLS } from "./input.ts";
 import { recent } from "./journal.ts";
 import { watched } from "./mission.ts";
 import { tabSecrets } from "./redact.ts";
@@ -51,6 +52,7 @@ const FRAMES = [
 let frames = FRAMES;
 const NAMES: Record<string, string> = { number: "number", month: "expiry", csc: "security code", name: "name", zip: "zip" };
 const fillCalls: { frame: unknown; site: unknown; card: unknown }[] = [];
+let misses: { field: string; token: string; ref: string }[] | undefined;
 connect({
   send(data: string) {
     const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: unknown[] };
@@ -59,7 +61,8 @@ connect({
     if (op === "relay" && args[1] === "fillCard" && Array.isArray(args[2])) {
       const [site, card] = args[2];
       fillCalls.push({ frame: args[4], site, card });
-      value = { ok: true, filled: Object.keys(card).flatMap((k) => (Object.hasOwn(NAMES, k) ? [NAMES[k]] : [])) };
+      value = args[4] === 3 && misses !== undefined ? { ok: true, filled: [], missed: misses }
+        : { ok: true, filled: Object.keys(card).flatMap((k) => (Object.hasOwn(NAMES, k) ? [NAMES[k]] : [])) };
     }
     if (op === "relay" && args[1] === "extract") value = { title: "Checkout", url: "https://shop.example", text: `Card ${NUMBER}, spaced 4242 4242 4242 4242, code 737. Order 1737.` };
     queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
@@ -77,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   mock.restore();
   frames = FRAMES;
+  misses = undefined;
   fillCalls.length = 0;
   tabSecrets.clear();
   process.env.BROWSER_HARNESS_AWAY = "0";
@@ -153,4 +157,18 @@ test("a Shopify checkout's card fields in frames from checkout.pci.shopifyinc.co
   frames = [{ ...FRAMES[0], origin: "https://www.slip.com", fields: [] }, { ...FRAMES[1], origin: "https://checkout.pci.shopifyinc.com" }];
   expect(await fillVisa()).toMatchObject({ card: "Visa", filled: ["number", "security code", "expiry", "zip"] });
   expect(fillCalls).toEqual([{ frame: 3, site: "checkout.pci.shopifyinc.com", card: { number: NUMBER, csc: "737", month: 7, year: 2029, zip: "94107" } }]);
+});
+
+test("card fallback leaves unknown controls untouched and counts only retained values", async () => {
+  kept = [{ ...VISA, card: { ...VISA.card, name: "Ada" } }];
+  const fields = ["cc-unsupported", "cc-family-name", "cc-name", "postal-code"];
+  frames = [FRAMES[0], { ...FRAMES[1], fields }];
+  misses = fields.map((token, index) => ({ field: token, token, ref: `e${index + 1}` }));
+  const typed = spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async (args) => ({ ok: true, kept: args.ref === "f3:e4" }));
+  expect(await fillVisa()).toMatchObject({
+    filled: ["name"], typed: ["postal-code"], unfilled: ["cc-unsupported", "cc-family-name", "cc-name"],
+  });
+  expect(typed.mock.calls.map(([args]) => ({ ref: args.ref, text: args.text }))).toEqual([
+    { ref: "f3:e3", text: "Ada" }, { ref: "f3:e4", text: VISA.card.zip },
+  ]);
 });

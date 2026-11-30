@@ -82,30 +82,27 @@ function partFor(fields: string[], card: Card): Partial<Card> {
 
 // What real keys type into a field that took no text from a script. The
 // expiry goes as MM/YY, which a field's mask takes as typed.
-function keysFor(token: string, card: Card): string {
-  const [given = "", ...family] = card.name.trim().split(/\s+/);
-  const month = String(card.month).padStart(2, "0");
+function keysFor(token: string, card: Card): string | undefined {
   switch (token) {
     case "cc-number":
       return card.number;
     case "cc-csc":
       return card.csc;
     case "cc-exp":
-      return `${month}/${String(card.year % 100).padStart(2, "0")}`;
+      return `${String(card.month).padStart(2, "0")}/${String(card.year % 100).padStart(2, "0")}`;
     case "cc-exp-month":
-      return month;
+      return String(card.month).padStart(2, "0");
     case "cc-exp-year":
       return String(card.year);
     case "cc-name":
       return card.name;
     case "cc-given-name":
-      return given;
+      return card.name.trim().split(/\s+/, 1)[0];
     case "cc-family-name":
-      return family.join(" ");
+      return card.name.trim().split(/\s+/).slice(1).join(" ");
     case "postal-code":
       return card.zip;
   }
-  return "";
 }
 
 function missesOf(res: unknown): Miss[] {
@@ -156,7 +153,8 @@ async function fill(a: Reply): Promise<unknown> {
     if (res && typeof res === "object" && "filled" in res && Array.isArray(res.filled)) filled.push(...res.filled.map(String));
     navigated ??= navigatedOf(res);
     for (const miss of missesOf(res)) {
-      if (miss.ref === undefined || !f.fields.includes(miss.token)) {
+      const text = f.fields.includes(miss.token) ? keysFor(miss.token, got) : undefined;
+      if (miss.ref === undefined || !text) {
         unfilled.push(miss.field);
         continue;
       }
@@ -166,8 +164,9 @@ async function fill(a: Reply): Promise<unknown> {
           unfilled.push(miss.field);
           continue;
         }
-        await INPUT_TOOLS.real_input.run({ tab, do: "type", ref: f.frame === 0 ? miss.ref : `f${f.frame}:${miss.ref}`, text: keysFor(miss.token, got) });
-        typed.push(miss.field);
+        const receipt = await INPUT_TOOLS.real_input.run({ tab, do: "type", ref: f.frame === 0 ? miss.ref : `f${f.frame}:${miss.ref}`, text });
+        if (receipt && typeof receipt === "object" && "kept" in receipt && receipt.kept === true) typed.push(miss.field);
+        else unfilled.push(miss.field);
       } catch {
         unfilled.push(miss.field);
       }
