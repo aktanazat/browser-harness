@@ -478,6 +478,17 @@ else
 fi
 REL="$RELEASES/$sha"
 
+if ! (cd "$REL" && bun -e '
+  const { success, logs } = await Bun.build({ entrypoints: Bun.argv.slice(1), target: "bun", throw: false });
+  if (!success) {
+    for (const log of logs) console.error(log);
+    process.exit(1);
+  }
+' ./cli/browser.ts ./daemon/main.ts ./daemon/mcp.ts); then
+  echo "release $sha has entry points that cannot build; no release changed" >&2
+  exit 1
+fi
+
 split_check
 
 # Refuse a manual downgrade before changing the app, links or daemon.
