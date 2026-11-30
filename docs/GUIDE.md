@@ -32,7 +32,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - For an approved vault value, use `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`. Use the intended site's exact HTTPS origin. Never put the value in the command.
 - Never type a password from memory or chat; never print a password, code, cookie or token; never sign him out.
 - Passkey, Touch ID, steps only he can take: `handoff`.
-- A bot check (CAPTCHA, "I'm not a robot", press-and-hold, slider, puzzle) is yours to solve — approved, expected, never a handoff or a question: `wait` a few seconds for it to clear by itself, then `real_input` click (holdMs for press-and-hold) / drag / read images (`browser guide reference bot checks`). Only `where: "block"` is unclearable: report it.
+- If a bot check appears, wait briefly for it to clear. For a checkbox or press-and-hold, use `real_input` click (`holdMs` for press-and-hold). If the check requires dragging, report that it blocked the action.
 
 ## Care
 - Before sending, posting, buying, submitting or deleting: show exactly what happens and get his yes. Never approve a draft (`imessage_send`) yourself. Pay only via `passwords` `card-fill` or Apple Pay. Slack messages only through the slack global's drafts; clicking Send or pressing Return there is refused.

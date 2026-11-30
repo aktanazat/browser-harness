@@ -82,7 +82,6 @@ type Waiter<T> = { resolve: (v: T) => void; reject: (e: Error) => void };
 type SnapshotOptions = { interactive?: boolean; showHidden?: boolean; ref?: string; selector?: string; maxNodes?: number };
 type HarvestOptions = { selector?: string; item?: string; key?: string; expand?: boolean; scroll?: boolean; max?: number; ms?: number };
 type Snapshot = { tree: string; diff: string; pageState?: PageState; memoryReceipt?: ResearchReceipt; memoryWarning?: string };
-type PasteOptions = { html?: string; tsv?: string };
 
 // "[12]" and Aside-style "e12" name the ref "12", and "f1e3" the frame ref
 // "f1:3"; anything else passes as a selector or visible text, which the
@@ -203,15 +202,6 @@ export class Locator {
   async click(opts: { noWaitAfter?: boolean } = {}): Promise<void> {
     await this.#page.clickTarget(this.target, opts.noWaitAfter === true);
   }
-  async dragTo(target: Locator): Promise<void> {
-    if (!(target instanceof Locator) || target.#page.id !== this.#page.id || target.#page.session !== this.#page.session) {
-      throw new Error("dragTo needs a locator in the same page");
-    }
-    await this.#page.act("real_input", { do: "drag", ref: this.target, target: target.target });
-  }
-  async paste(text: string, opts: PasteOptions = {}): Promise<void> {
-    await this.#page.act("real_input", { do: "paste", ref: this.target, text: String(text), ...(opts.html === undefined ? {} : { html: opts.html }), ...(opts.tsv === undefined ? {} : { tsv: opts.tsv }) });
-  }
   // opts names where a {{code}} in text comes from: { secret: "mail" } for
   // a mailed one, which skips the wait for a text, or { secret: "page",
   // from: <mail tab> }. On 10-02 a script's emailed code waited 30 s for a
@@ -322,7 +312,7 @@ export class Page {
   #title: string;
   downloadWaiter: Waiter<Download> | null = null;
   popupWaiter: Waiter<Page> | null = null;
-  readonly keyboard: { press: (key: string) => Promise<void>; type: (text: string) => Promise<void>; paste: (text: string, opts?: PasteOptions) => Promise<void> };
+  readonly keyboard: { press: (key: string) => Promise<void>; type: (text: string) => Promise<void> };
   readonly mouse: { click: (x: number, y: number) => Promise<void> };
 
   constructor(session: ReplSession, row: TabRow) {
@@ -333,7 +323,6 @@ export class Page {
     this.keyboard = {
       press: async (key) => { await this.act("press", { key: String(key) }); },
       type: async (text) => { await this.act("type", { ref: ":focus", text: String(text), append: true }); },
-      paste: async (text, opts = {}) => { await this.act("real_input", { do: "paste", text: String(text), ...(opts.html === undefined ? {} : { html: opts.html }), ...(opts.tsv === undefined ? {} : { tsv: opts.tsv }) }); },
     };
     this.mouse = { click: async (x, y) => { await this.act("click", { x, y }); } };
   }

@@ -4269,16 +4269,6 @@ export const TOOLS: Record<string, Tool> = {
     hidden: true,
     run: (a) => searchPage(str(a.url, "url"), a.maxWait === undefined ? undefined : num(a.maxWait, "maxWait")),
   },
-  native_preflight: {
-    desc: "Check native drag or paste targets without scrolling or sending input.",
-    hidden: true,
-    params: { tab: TAB, do: { type: "string", enum: ["drag", "paste"] }, ref: REF, target: REF, x: X, y: Y, targetX: X, targetY: Y, expected: { type: "object" } },
-    required: ["tab", "do"],
-    run: async (args) => {
-      const tab = await resolveTab(args.tab);
-      return bridge.request("upgrade.native", [tab, args], 12000);
-    },
-  },
   // Harness Browser's real input (input.ts, webkit/host/Input.swift): the
   // daemon hands it to the tab's bridge, so the caller needs no
   // Accessibility permission and nothing comes in front.

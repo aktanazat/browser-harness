@@ -2389,8 +2389,6 @@ async function handle(msg) {
       };
       return source ? sourcedEval(tabId, source, timeoutMs, run) : run(timeoutMs);
     }
-    case "upgrade.native":
-      return upgradeNativePreflight(args[0], args[1]);
     case "fetchLimited":
       return fetchLimited(args[0], args[1], args[2]);
     case "fetchFile": {

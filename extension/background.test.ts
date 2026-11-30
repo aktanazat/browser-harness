@@ -3533,53 +3533,6 @@ test("forget during the foreground eligibility check cannot send a stale memory 
   expect(b.told.filter((event) => event.op === "memory")).toEqual([{ op: "memory", tab: tab.id, url: tab.doc.url, revision: 2 }]);
 });
 
-test("native preparation binds both points to the current document and refuses a moved target before delivery", async () => {
-  const b = await start();
-  const tab = b.open("https://example.com/editor");
-  let destination = 80;
-  tab.doc.does = (op) => op === "nativeProbe" ? {
-    document: tab.doc.world.__safariHarnessFrame, innerWidth: 800, innerHeight: 600,
-    from: { x: 20, y: 30 }, to: { x: destination, y: 90 },
-  } : { url: tab.doc.url };
-  const initial = await b.request("upgrade.native", [tab.id, { do: "drag", ref: "#source", target: "#destination" }]);
-  expect(initial.error).toBeUndefined();
-  expect(initial.value).toMatchObject({ from: { x: 20, y: 30 }, to: { x: 80, y: 90 }, inputFrame: 0 });
-  destination = 100;
-  const moved = await b.request("upgrade.native", [tab.id, { do: "drag", ref: "#source", target: "#destination", expected: initial.value }]);
-  expect(moved.value).toBeUndefined();
-  expect(moved.error).toContain("changed before input");
-  expect(tab.doc.ran).toEqual(["nativeProbe", "nativeProbe"]);
-});
-
-test("native embedded-frame preparation does not scroll its containing page and rejects a covering parent", async () => {
-  const b = await start();
-  const tab = b.open("https://example.com/editor");
-  const child = b.frame(tab, 5, "https://frame.example/editor");
-  let covered = false;
-  let scroll = 0;
-  child.does = (op) => op === "nativeProbe" ? {
-    document: child.world.__safariHarnessFrame, innerWidth: 200, innerHeight: 100,
-    from: { x: 20, y: 30 }, to: { x: 80, y: 70 },
-  } : { url: child.url };
-  tab.doc.does = (op, message) => {
-    if (op !== "assertFrameClickable") return { url: tab.doc.url };
-    const [token, point, options] = message.args as [string, { x: number; y: number }, { scroll?: boolean }];
-    if (token !== child.world.__safariHarnessFrame) return { found: false };
-    if (options.scroll !== false) scroll += 100;
-    return covered ? { found: true, blocker: "the frame is covered by another element" }
-      : { found: true, frame: tab.doc.world.__safariHarnessFrame, x: point.x + 100, y: point.y + 150 };
-  };
-  const initial = await b.request("upgrade.native", [tab.id, { do: "drag", ref: "f5:#source", target: "f5:#destination" }]);
-  expect(initial.error).toBeUndefined();
-  expect(initial.value).toMatchObject({ from: { x: 120, y: 180 }, to: { x: 180, y: 220 }, inputFrame: 5 });
-  expect(scroll).toBe(0);
-  covered = true;
-  const blocked = await b.request("upgrade.native", [tab.id, { do: "drag", ref: "f5:#source", target: "f5:#destination", expected: initial.value }]);
-  expect(blocked.value).toBeUndefined();
-  expect(blocked.error).toContain("covered");
-  expect(scroll).toBe(0);
-});
-
 test("research reads do not enable personal capture and strip candidates when independent permission is off", async () => {
   const b = await start();
   const tab = b.open("https://example.com/research");

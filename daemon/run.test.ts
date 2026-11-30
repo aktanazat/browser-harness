@@ -184,13 +184,12 @@ test("cleanup uses the tab opened by a failed page check, not the previous tab",
   expect(t.calls.at(-1)).toEqual(["close", { tab: 6 }]);
 });
 
-test("runs still accept the CLI's empty host and its additional input actions", async () => {
+test("runs still accept the CLI's empty host and a real click at a point", async () => {
   const t = tools();
   const registry = { ...TOOLS, ...CALLER_TOOLS };
   const inputs = [
     { tool: "tabs", args: { host: null } },
-    { tool: "real_input", args: { tab: 7, do: "drag", ref: "#handle", target: "#drop" } },
-    { tool: "real_input", args: { tab: 7, do: "paste", ref: "#cell", text: "fixture" } },
+    { tool: "real_input", args: { tab: 7, do: "click", x: 10, y: 20 } },
     { tool: "type", args: { tab: 7, ref: "#field", text: "{{code}}", secret: "sms" } },
   ];
   const result = await runSteps(inputs, t.call, (tool, args) => checkStep(registry, tool, args));

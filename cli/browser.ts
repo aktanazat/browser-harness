@@ -210,10 +210,6 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser call <tool> '<json args>'          any tool by name, as MCP calls it
   browser <tool> [--<param> value ...]       the same, with each parameter as a flag
                                              (browser passwords logins --tab N: a first word is do)
-  browser real_input --do drag --ref R --target R --tab N
-                                             guarded native drag; no implicit scroll
-  browser real_input --do paste --text text [--html html] [--tsv text] --tab N
-                                             formatted paste; restores an unchanged clipboard
   browser run open <url> --bg then type <ref> "<text>" then click <ref> then wait --text "<result>" --snapshot
                                              use ordinary arguments and flags; run flags (e.g. --tab N) go first
                                              steps: open, goto, snapshot, extract, info, type, select, click, press, wait, close, keep
