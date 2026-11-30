@@ -1,9 +1,9 @@
-import { afterAll, afterEach, expect, jest, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, spyOn, test } from "bun:test";
 import { bridge } from "./bridge.ts";
 import { queuePopup } from "./continuity.ts";
 import { connect } from "./fake-safari.ts";
 import { runAs } from "./owner.ts";
-import { inLane } from "./lanes.ts";
+import { inLane, ordered } from "./lanes.ts";
 import { callTool } from "./tools.ts";
 
 // One acting call at a time on a tab (lanes.ts). Safari is a fake: it
@@ -148,6 +148,33 @@ test("a read run again after its agent's click loses no popup waiting for that a
   const answers = await Promise.all([read, click]);
   expect(answers[0]).toMatchObject({ note: expect.stringContaining("read again after this agent's click") });
   expect(answers.filter((a) => a && typeof a === "object" && "popup" in a)).toEqual([expect.objectContaining({ popup: expect.objectContaining({ tab: 99 }) })]);
+});
+
+test("a continuing read reruns after completed actions without waiting on their old promises", async () => {
+  const tab = 509, args = { tab }, tabId = async () => tab;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let reads = 0;
+  const read = runAs(other, () => ordered("info", args, tabId, async () => {
+    ++reads;
+    if (reads === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return { read: reads };
+  }));
+  await entered.promise;
+  for (let i = 0; i < 30; i++) await runAs(other, () => inLane(i === 0 ? "type" : "click", args, tabId, async () => ({})));
+  await runAs(agent.pid, () => inLane("press", args, tabId, async () => ({})));
+  const waits = spyOn(Promise, "all");
+  try {
+    release.resolve();
+    const result = await read;
+    expect(result).toMatchObject({ read: 2, note: expect.stringContaining("after this agent's type and click") });
+    expect(result).not.toMatchObject({ note: expect.stringContaining("press") });
+    expect(waits.mock.calls.filter(([list]) => Array.isArray(list)).map(([list]) => (list as unknown[]).length)).toEqual([]);
+  } finally {
+    waits.mockRestore();
+  }
 });
 
 test("a call that fails gives the tab to the next in line", async () => {

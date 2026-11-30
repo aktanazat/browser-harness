@@ -295,11 +295,9 @@ const SLOW_ANSWER_MS = 5000;
 // to 11-23, 142 of 146 slow notes were opens and navigations of 5.0-20.1 s,
 // while a local page opened in 60-80 ms and navigated in 11-57 ms.
 const PAGE_WAIT_MS: Record<string, number> = { "tabs.open": 15000, "tabs.navigate": 20000 };
-// The requests Safari may still carry out after the daemon gave up on them:
-// on 11-08 a slow Safari opened the windows and tabs of timed-out opens
-// tens of seconds later, which no record named. Agent 14158 had eight
-// windows each named "window 3", each holding only its page.
-const OPENS: Record<string, true> = { "windows.open": true, "tabs.open": true };
+function canLeaveOwnedTab(op: string, args: unknown[]): boolean {
+  return op === "windows.open" || (op === "tabs.open" && args[3] === true);
+}
 
 function needsWindowPlacement(op: string, args: unknown[]): boolean {
   return Boolean(op === "windows.open" ? args[2] : op === "window.resizeOwned" && args[3]);
@@ -316,7 +314,7 @@ export class Bridge {
   private sock: ExtSocket | null = null;
   private seq = 0;
   private pending = new Map<string, Pending>();
-  // Opens no one waits on any longer (OPENS), until their late answer.
+  // An unanswered owned open stays eligible for cleanup until its socket ends.
   private abandoned = new Map<string, Opening & { op: string; sock: ExtSocket }>();
   private ticker: Timer | undefined;
   private waitingForPlacement = new Set<() => void>();
@@ -718,7 +716,7 @@ export class Bridge {
     }
     const id = `d${++this.seq}`;
     const relay = op === "relay";
-    const asked: Asked = { id, op, latencyKey: relay ? `relay ${String(args[1])}` : op, detail: relay ? { tab: args[0], dom: args[1] } : {}, sock, sent: now, epoch: this.epoch, ms: 0, waiters: new Set(), ...(Object.hasOwn(OPENS, op) ? { opens: { args, owner: currentOwner(), task: currentTask() } } : {}) };
+    const asked: Asked = { id, op, latencyKey: relay ? `relay ${String(args[1])}` : op, detail: relay ? { tab: args[0], dom: args[1] } : {}, sock, sent: now, epoch: this.epoch, ms: 0, waiters: new Set(), ...(canLeaveOwnedTab(op, args) ? { opens: { args, owner: currentOwner(), task: currentTask() } } : {}) };
     const each = (settle: (w: Waiter) => void) => {
       for (const w of asked.waiters) {
         clearTimeout(w.timer);
@@ -748,8 +746,15 @@ export class Bridge {
       reject,
       timer: setTimeout(() => {
         asked.waiters.delete(waiter);
+        if (!this.pending.has(asked.id)) {
+          reject(new Dropped(droppedMessage("dropped", undefined, ""), "dropped"));
+          return;
+        }
         reject(new TimedOut(`extension request ${asked.op} timed out after ${timeoutMs}ms`));
-        if (asked.waiters.size === 0) this.unanswered(asked);
+        if (asked.waiters.size === 0) {
+          if (asked.opens) this.abandoned.set(asked.id, { ...asked.opens, op: asked.op, sock: asked.sock });
+          this.unanswered(asked);
+        }
       }, timeoutMs),
     };
     asked.waiters.add(waiter);
@@ -784,7 +789,6 @@ export class Bridge {
   // (ask), and stuck a while, the extension is asked to reload itself.
   private unanswered(asked: Asked) {
     this.pending.delete(asked.id);
-    if (asked.opens) this.abandoned.set(asked.id, { ...asked.opens, op: asked.op, sock: asked.sock });
     const now = Date.now();
     note("timeout", { op: asked.op, ...asked.detail, ms: asked.ms });
     if (asked !== this.listing) this.epoch++;
