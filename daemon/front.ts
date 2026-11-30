@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { isMode, MODES, type Mode } from "./browser-modes.ts";
 import { HarnessError } from "./failures.ts";
 import type { TabInfo } from "./tools.ts";
 
@@ -33,8 +34,6 @@ const INPUT = join(import.meta.dir, "..", "scripts", "input");
 // bundle in BROWSER_HARNESS_BUNDLE. The native helpers (scripts/*.swift)
 // get the bundle from input's environment.
 export const BROWSER_CHOICE = join(homedir(), ".local", "share", "browser-harness", "browser.json");
-export const MODES = { safari: "com.apple.Safari", webkit: "at.aktan.browser-harness.webkit" } as const;
-export type Mode = keyof typeof MODES;
 // Each browser's daemon: its ports, launchd job and log. Safari's extension
 // dials 37333 (extension/background.js), so Safari keeps the ports, job and
 // log the harness always had.
@@ -48,16 +47,13 @@ export function isFixturePort(port: number): boolean {
     Object.values(DAEMONS).every(({ ws, http }) => port !== ws && port !== http);
 }
 export type Choice = { mode?: Mode };
-export function isMode(name: unknown): name is Mode {
-  return typeof name === "string" && Object.hasOwn(MODES, name);
-}
 export function readChoice(): Choice {
   return existsSync(BROWSER_CHOICE) ? JSON.parse(readFileSync(BROWSER_CHOICE, "utf8")) as Choice : {};
 }
 const chosen = readChoice();
 const asked = process.env.BROWSER_HARNESS_MODE;
 if (asked !== undefined && !isMode(asked)) throw new Error(`BROWSER_HARNESS_MODE is ${JSON.stringify(asked)}; it takes ${Object.keys(MODES).join(" or ")}`);
-export const MODE: Mode = asked ?? (isMode(chosen.mode) ? chosen.mode : "webkit");
+export const MODE: Mode = isMode(asked) ? asked : isMode(chosen.mode) ? chosen.mode : "webkit";
 // The daemon's own ports: its mode's, unless a scratch daemon names others.
 // Read on each use: a test loads a module afresh under another port.
 export function wsPort(): number {

@@ -9,12 +9,13 @@
 // left to the command, as the value of a flag before it (guide --query
 // --browser) or for its own error.
 
-const NAMES = ["webkit", "safari"];
+import { isMode } from "../daemon/browser-modes.ts";
+
 const argv = process.argv;
 for (let i = 2; i < argv.length; i++) {
   const word = argv[i];
   const name = word === "--browser" ? argv[i + 1] : word.startsWith("--browser=") ? word.slice("--browser=".length) : undefined;
-  if (name === undefined || !NAMES.includes(name)) continue;
+  if (!isMode(name)) continue;
   process.env.BROWSER_HARNESS_MODE = name;
   argv.splice(i, word === "--browser" ? 2 : 1);
   break;

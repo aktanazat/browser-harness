@@ -38,6 +38,8 @@ test.each(["reported only", "admitted", "follow"] as const)("the benchmark score
     const model = join(scratch, "fixture-model.ts");
     const cli = join(scratch, "fixture-cli.ts");
     writeFileSync(cli, `
+      if (process.argv.slice(2, 4).join(" ") !== "--browser webkit" || process.env.BROWSER_HARNESS_MODE === "safari")
+        throw Error("Benchmark must choose Harness Browser, not Safari");
       const base = new URL(process.env.BROWSER_BENCH_ORIGIN);
       await fetch(${JSON.stringify(new URL("/fixture", daemon.url).href)}, { method: "PUT", body: base.origin });
       process.env.BROWSER_HARNESS_HTTP = ${JSON.stringify(daemon.url.origin)};

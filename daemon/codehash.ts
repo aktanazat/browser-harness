@@ -17,7 +17,7 @@ const PARTS: Record<string, (file: string) => boolean> = {
 const BRIDGE_PARTS: typeof PARTS = {
   webkit: (f) => f.startsWith("host/") || f === "build-app.sh" || (!f.includes("/") && f.endsWith(".ts") && !f.endsWith(".test.ts")),
   extension: (f) => !f.endsWith(".test.ts"),
-  daemon: (f) => f === "bridge-pairing.ts" || f === "codehash.ts" || f === "failures.ts" || f === "front.ts",
+  daemon: (f) => f === "bridge-pairing.ts" || f === "browser-modes.ts" || f === "codehash.ts" || f === "failures.ts" || f === "front.ts",
 };
 
 function hashParts(root: string, parts: typeof PARTS): string {
