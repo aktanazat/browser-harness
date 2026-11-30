@@ -21,7 +21,7 @@ import { HarnessError, readFailure } from "./failures.ts";
 import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
-import { DAEMONS, MODE } from "./front.ts";
+import { DAEMONS, MODE, WEBKIT } from "./front.ts";
 
 // The daemon of the browser this process drives (front.ts MODE), unless the
 // call is made inside onDaemon: a turn end looks for print sheets left in
@@ -183,9 +183,27 @@ export function verbatim<T>(fn: () => T): T {
   return verbatimCalls.run(true, fn);
 }
 
+// Harness Browser's pages are signed in as the user's Safari is: a call
+// from this Mac first hands it the cookies Safari changed since the last
+// call (safari-cookies.ts), which only a caller may read. A sync that fails
+// leaves the call to go on, and says so once.
+let cookieSync: Promise<unknown> | undefined;
+let cookieSyncFailed = false;
+async function syncCookies(): Promise<void> {
+  cookieSync ??= import("./safari-cookies.ts")
+    .then((m) => (m.canSyncSafariCookies() ? m.syncSafariCookies() : undefined))
+    .catch((e: unknown) => {
+      if (!cookieSyncFailed) console.error(`[browser-harness] Safari's cookies did not reach Harness Browser: ${e instanceof Error ? e.message : String(e)}`);
+      cookieSyncFailed = true;
+    })
+    .finally(() => { cookieSync = undefined; });
+  await cookieSync;
+}
+
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
 export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false): Promise<unknown> {
+  if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies();
   const base = daemonHttp();
   const asked = asker.getStore();
   const task = currentTask();

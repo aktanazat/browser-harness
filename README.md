@@ -1,21 +1,21 @@
 # browser-harness
 
-Drive Safari or Ladybird from the terminal, an agent, or any Chrome-DevTools-Protocol
-client — without WebKit's remote-inspection toggle.
+Drive Harness Browser, the agents' own, or Safari from the terminal, an agent,
+or any Chrome-DevTools-Protocol client — without WebKit's remote-inspection toggle.
 
 Safari web extensions cannot use `chrome.debugger` (it does not exist there),
 so this harness is built the way Safari allows: a signed Safari Web Extension
 whose background page keeps a WebSocket to a local daemon. The daemon exposes
 the same tool surface Aside's daemon does, plus a CDP shim and an MCP server.
 
-Browser Harness is one harness with two browsers, Safari and Ladybird, each
-driven by a daemon of its own; both run at once. Safari needs the Safari
-Harness extension app (see Setup). Ladybird needs the Ladybird Harness app
-built from the fork, with its bridge (see Ladybird). Any command takes
-`--browser safari|ladybird` for that call alone, and
-`BROWSER_HARNESS_MODE=safari|ladybird` does the same for a shell or a
-process; without either, a call drives the default, which `browser mode`
-prints and sets. The default on this Mac is Ladybird.
+Browser Harness is one harness with two browsers, Harness Browser and
+Safari, each driven by a daemon of its own; both run at once. Harness
+Browser is the default: the agents' own browser, which nothing an agent
+does shows on the user's screen (see Harness Browser). Safari needs the
+Safari Harness extension app (see Setup). Any command takes `--browser
+webkit|safari` for that call alone, and `BROWSER_HARNESS_MODE=webkit|safari`
+does the same for a shell or a process; without either, a call drives the
+default, which `browser mode` prints and sets.
 
 ## Pieces
 
@@ -24,7 +24,7 @@ prints and sets. The default on this Mac is Ladybird.
 | `extension/` | Safari extension. It connects to the daemon and reads or acts on pages. |
 | `daemon/` | Browser tools, local HTTP and CDP endpoints, the MCP server, and task state. |
 | `cli/`, `omp/` | The `browser` command and the agent integration. |
-| `ladybird/`, `Safari Harness/` | The Ladybird bridge and the Safari extension app. |
+| `webkit/`, `Safari Harness/` | Harness Browser (its app and bridge) and the Safari extension app. |
 | `scripts/`, `bench/`, `qa/` | Install and release scripts, native helpers, and checks. |
 
 Start with [`browser guide`](docs/GUIDE.md). The
@@ -41,38 +41,38 @@ each alert; no daemon restart is needed to change the URL. Use a tailnet-only
 viewer with its own authentication. The link does not approve a prompt or
 carry a password.
 
-## Ladybird
+## Harness Browser
 
-In Ladybird mode the harness drives Ladybird instead of Safari: the fork
-(`aktanazat/ladybird`, branch `harness`) adds WebDriver `--attach` to the
-running browser, real client windows, tab moves, BiDi cookies, sandbox
-realms, user prompt events, the toolbar button the extension's action
-needs (`ladybird:setAction`) and window names for agents' tasks
-(`ladybird:setWindowName`); `ladybird/bridge.ts` runs `background.js` and
-the content scripts unchanged over WebDriver BiDi, the content scripts in
-a sandbox realm of their own as Safari runs them in their own world.
+Harness Browser (`webkit/host`) is a small app of Safari's engine: each tab
+is a WKWebView in a window placed where no display reaches, which WebKit
+is told is shown and in front, so pages draw, run their timers and have
+keyboard focus off screen. It never comes in front, has no Dock icon and
+opens no port: `webkit/bridge.ts` starts it as its child and talks to it
+over its stdin and stdout, and runs `background.js` and the content
+scripts unchanged against it, the content scripts in a world of their own
+as Safari runs them. Real clicks and keys go into the tab itself, as
+AppKit events WebKit takes as a person's, with nothing coming in front.
+A handoff alone shows a tab on the user's main display, in front, and
+puts it away when he is done; his close button puts it away too.
 
-To set up Ladybird mode on a Mac:
-
-```
-./Meta/ladybird.py build          # in the fork, configured with
-                                  # -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF
-~/.local/share/browser-harness/current/ladybird/install-app.sh --bridge 37335
-browser mode ladybird             # only to make Ladybird the default
-```
-
-Ladybird Harness then starts its bridge whenever it starts, and the daemon,
-its routines and its helpers (`scripts/*.swift`) drive it. `browser doctor`
-names Ladybird. Differences from Safari: agent windows take their task's
-name, and the safaridriver lane is Safari's only.
+It keeps its own cookies and site data, and starts with the user's: a
+call from a terminal or agent, which may read Safari's files, first hands
+it the Safari cookies that changed since the last call
+(`daemon/safari-cookies.ts`). Each release carries its build of the app;
+`browser daemon install` starts its bridge with its daemon, and
+`scripts/dev-install.sh` builds both. It replaces Ladybird Harness, whose
+windows showed on the user's screens: a deploy removes Ladybird Harness's
+jobs and quits it.
 
 `browser mode` prints the default browser. `browser mode safari` or
-`browser mode ladybird` saves it in
-`~/.local/share/browser-harness/browser.json` (`{"mode": "ladybird"}`) for
+`browser mode webkit` saves it in
+`~/.local/share/browser-harness/browser.json` (`{"mode": "safari"}`) for
 every agent on the Mac; no daemon restarts and no agent's tabs move. A
-deploy keeps the saved choice. The default on this Mac is Ladybird. An
-agent that needs the other browser for one step passes `--browser` and
-never changes the default.
+deploy keeps the saved choice, except the one that first installs Harness
+Browser, which makes it the default before any daemon restarts; running
+MCP servers take it with the release's tools they load then. An agent that
+needs the other browser for one step passes `--browser` and never changes
+the default.
 
 ## Ports
 
@@ -80,12 +80,12 @@ never changes the default.
 |-------|------|
 | 37333 | Safari's daemon, WebSocket: `/` extension socket, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
 | 37334 | Safari's daemon, HTTP: `POST /rpc {tool,args,task?}`, `GET /health`, `GET /calls`, `POST /turn-end/prepare {owner,task?}`, `POST /turn-end {owner,task?,prepared}`, `POST /shutdown` |
-| 37335 | Ladybird's daemon, WebSocket, as 37333; the Ladybird bridge dials it |
-| 37336 | Ladybird's daemon, HTTP, as 37334 |
+| 37335 | Harness Browser's daemon, WebSocket, as 37333; its bridge dials it |
+| 37336 | Harness Browser's daemon, HTTP, as 37334 |
 
 Local clients use `127.0.0.1` or `localhost`, without a page's `Origin` or
 cross-site fetch metadata. Task pages use their own origin under the same
-loopback check. Safari and Ladybird prove their installation identity before
+loopback check. Safari and Harness Browser prove their installation identity before
 the daemon sends browser work. Deploy the app and daemon together with
 `scripts/dev-install.sh`. If their versions do not match, `browser doctor`
 reports that the bridge needs to be redeployed. The bridge's extension

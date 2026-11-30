@@ -25,7 +25,7 @@ const CURRENT = join(HOME, ".local", "share", "browser-harness", "current");
 const AGENTS = join(HOME, "Library", "LaunchAgents");
 const LOGS = join(HOME, "Library", "Logs", "browser-harness");
 const ROUTINES = join(HOME, ".local", "share", "browser-harness", "routines");
-const LADYBIRD_APP = "/Applications/Ladybird Harness.app";
+const BUN = join(HOME, ".bun", "bin", "bun");
 const ROUTINE_PREFIX = "at.aktan.browser-harness.routine.";
 const OMP = join(HOME, ".bun", "bin", "omp");
 const PATH = [join(HOME, ".bun", "bin"), join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
@@ -112,13 +112,16 @@ async function unload(label: string): Promise<boolean> {
 
 // ---------- daemon ----------
 
-// The browsers this Mac has: Safari always, Ladybird once its app is in.
+// The browsers each Mac has: Harness Browser, which each release carries
+// (webkit/), and Safari.
 export function browsersHere(): Mode[] {
-  return existsSync(LADYBIRD_APP) ? ["safari", "ladybird"] : ["safari"];
+  return ["webkit", "safari"];
 }
 
 // A daemon for each browser (front.ts DAEMONS), each job naming its browser
-// in BROWSER_HARNESS_MODE. A job already loaded starts again.
+// in BROWSER_HARNESS_MODE, and for Harness Browser its bridge, which starts
+// the app as its child and starts again with it if it crashes. A job
+// already loaded starts again.
 export async function daemonInstall(modes: Mode[] = browsersHere()): Promise<string> {
   const main = join(CURRENT, "daemon", "main.ts");
   if (!existsSync(main)) throw new Error("no release is deployed; run scripts/dev-install.sh in the checkout");
@@ -134,6 +137,14 @@ export async function daemonInstall(modes: Mode[] = browsersHere()): Promise<str
     );
     await load(label, body);
     said.push(`${mode} daemon installed (logs: ${join(LOGS, log)})`);
+    if (mode !== "webkit") continue;
+    await load(WEBKIT_BRIDGE, plist(
+      WEBKIT_BRIDGE,
+      [existsSync(BUN) ? BUN : process.execPath, join(CURRENT, "webkit", "bridge.ts"), "--daemon-port", String(DAEMONS.webkit.ws)],
+      "  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n  <key>LimitLoadToSessionType</key><string>Aqua</string>",
+      join(LOGS, "webkit-bridge"),
+    ));
+    said.push(`Harness Browser's bridge installed (logs: ${join(LOGS, "webkit-bridge.log")})`);
   }
   return said.join("; ");
 }
@@ -142,9 +153,6 @@ export async function daemonInstall(modes: Mode[] = browsersHere()): Promise<str
 // on, for every agent on this Mac. Each browser's daemon keeps running, so
 // no agent's tabs move or close.
 export async function setMode(mode: Mode): Promise<string> {
-  if (mode === "ladybird" && !existsSync(LADYBIRD_APP)) {
-    throw new Error(`Ladybird mode needs ${LADYBIRD_APP}: build the fork and run ladybird/install-app.sh --bridge ${DAEMONS.ladybird.ws} (README, Ladybird)`);
-  }
   const was = readChoice();
   await mkdir(join(BROWSER_CHOICE, ".."), { recursive: true });
   await replaceFile(BROWSER_CHOICE, `${JSON.stringify({ ...was, mode })}\n`);
@@ -157,6 +165,7 @@ export async function daemonUninstall(): Promise<string> {
   for (const mode of Object.keys(DAEMONS) as Mode[]) {
     if (await unload(DAEMONS[mode].label)) had.push(mode);
   }
+  await unload(WEBKIT_BRIDGE);
   return had.length > 0 ? `uninstalled the ${had.join(" and ")} daemon${had.length > 1 ? "s" : ""}` : "no daemon was installed";
 }
 

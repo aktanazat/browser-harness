@@ -1,25 +1,28 @@
-// The Safari extension, run against Ladybird. Ladybird has no extension
-// API, so this process gives the extension's own background.js the
-// browser.* calls it makes (tabs, windows, scripting, cookies, storage,
-// alarms, runtime), each done over WebDriver BiDi (bidi.ts), and puts
-// start.js, dialogs.js and the messaging content.js needs in every frame
-// as a BiDi preload script. background.js, content.js and the daemon run
-// unchanged: background.js connects to the daemon as the extension does.
+// The Safari extension, run against Harness Browser, the agents' own
+// browser (webkit/host): Safari's engine with no window anyone sees. It has
+// no extension API, so this process gives the extension's own background.js
+// the browser.* calls it makes (tabs, windows, scripting, cookies, storage,
+// alarms, runtime), each done over the app's WebDriver BiDi-shaped commands
+// (host.ts), and puts start.js, dialogs.js and the messaging content.js
+// needs in every frame as a preload script. background.js, content.js and
+// the daemon run unchanged: background.js connects to the daemon as the
+// extension does. browser.harness adds what only this browser has: real
+// input into a tab without its coming in front, showing a tab to the user
+// for a handoff, and taking in the user's Safari cookies.
 //
-// As in Safari, the content scripts run in a world of their own (the BiDi
+// As in Safari, the content scripts run in a world of their own (the
 // sandbox SANDBOX), with their own globals and built-ins over the page's
 // DOM; dialogs.js and MAIN-world scripts run in the page's world.
 //
-//   bun ladybird/bridge.ts [--browser attach|launch|headless] [--profile-path DIR | --profile NAME]
-//                          [--driver-port 4470] [--daemon-port 37335]
+//   bun webkit/bridge.ts [--daemon-port 37335] [--state DIR]
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readBridgeKey } from "../daemon/bridge-pairing.ts";
-import { DAEMONS, LADYBIRD_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
-import { appRunning, Ladybird, type BidiEvent } from "./bidi.ts";
+import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
+import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
 const EXT = new URL("../extension/", import.meta.url).pathname;
@@ -27,7 +30,7 @@ const MANIFEST = await Bun.file(join(EXT, "manifest.json")).json();
 const ORIGIN = `safari-web-extension://${EXTENSION_ID}`;
 // The window property each frame's shim lives under: fresh each run, so a
 // page cannot have it ready.
-const KEY = `__lbh_${crypto.randomUUID().slice(0, 8)}`;
+const KEY = `__wkh_${crypto.randomUUID().slice(0, 8)}`;
 // The BiDi sandbox realm the extension's isolated world is.
 const SANDBOX = "browser-harness";
 
@@ -42,7 +45,7 @@ class Ev {
       try {
         (fn as (...a: unknown[]) => unknown)(...args);
       } catch (e) {
-        console.error("[ladybird] listener threw", e);
+        console.error("[webkit] listener threw", e);
       }
     }
   }
@@ -54,26 +57,13 @@ type Win = { id: number; bounds?: [number, number, number, number] };
 type Info = { context: string; parent?: string | null; url?: string; originalOpener?: string | null; children?: Info[] | null };
 type Remote = { type: string; value?: unknown };
 type CallResult = { type: "success"; result: Remote } | { type: "exception"; exceptionDetails: { text: string } };
-type Rect = { x: number; y: number; width: number; height: number };
-type Layout = { screens: { frame: Rect }[]; reference?: Rect };
-
-const INPUT = new URL("../scripts/input", import.meta.url).pathname;
-// How stale the display layout may be when a window sync reads it.
-const LAYOUT_MS = 2000;
-
-// The display holding most of r.
-function holdingScreen(r: Rect, screens: { frame: Rect }[]): Rect | undefined {
-  const shared = (s: Rect) => Math.max(0, Math.min(r.x + r.width, s.x + s.width) - Math.max(r.x, s.x)) * Math.max(0, Math.min(r.y + r.height, s.y + s.height) - Math.max(r.y, s.y));
-  const best = screens.reduce<{ frame: Rect } | undefined>((most, s) => (!most || shared(s.frame) > shared(most.frame) ? s : most), undefined);
-  return best && shared(best.frame) > 0 ? best.frame : undefined;
-}
 
 // dialogs.js, in every frame's page world at document_start.
 function pagePreload(dialogs: string): string {
   return `() => {
   try {
 ${dialogs}
-  } catch (e) { console.error("[ladybird-harness] dialogs.js", e); }
+  } catch (e) { console.error("[webkit] dialogs.js", e); }
 }`;
 }
 
@@ -194,7 +184,7 @@ function readState(path: string): Record<string, unknown> | undefined {
   }
   let value: unknown;
   try { value = JSON.parse(raw); } catch {}
-  if (!stateObject(value)) throw new Error(`invalid Ladybird state at ${path}; the file was left intact`);
+  if (!stateObject(value)) throw new Error(`invalid Harness Browser state at ${path}; the file was left intact`);
   return value;
 }
 
@@ -215,7 +205,7 @@ function browserIds(path: string): { tab: number; win: number } {
   if (data === undefined) return { tab: 1, win: 1 };
   const { tab, win } = data;
   const valid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
-  if (!valid(tab) || !valid(win)) throw new Error(`invalid Ladybird IDs at ${path}; the file was left intact`);
+  if (!valid(tab) || !valid(win)) throw new Error(`invalid Harness Browser IDs at ${path}; the file was left intact`);
   return { tab, win };
 }
 
@@ -226,8 +216,8 @@ class Browser {
   readonly active = new Map<number, number>();
   lastFocused = -1;
   #tabOf = new Map<string, number>();
-  // Windows by the name Ladybird gives each (clientWindow "window-N",
-  // syncWindows), which its UI does once it shows a tab there.
+  // Windows by the name the app gives each (clientWindow "window-N",
+  // syncWindows).
   #winOf = new Map<string, number>();
   #syncing: Promise<void> | undefined;
   // A tab placed by a move's reply keeps that place against a sync whose
@@ -246,7 +236,7 @@ class Browser {
     message: new Ev(), port: new Ev(), frameGone: new Ev(),
   };
 
-  constructor(readonly lb: Ladybird, readonly idsFile: string, ids: { tab: number; win: number }) {
+  constructor(readonly host: Host, readonly idsFile: string, ids: { tab: number; win: number }) {
     this.#nextTab = ids.tab;
     this.#nextWin = ids.win;
   }
@@ -256,15 +246,12 @@ class Browser {
   }
 
   async start() {
-    this.lb.on((e) => this.#event(e));
-    await this.lb.call("session.subscribe", {
-      events: ["browsingContext.contextCreated", "browsingContext.contextDestroyed", "browsingContext.navigationStarted", "browsingContext.navigationCommitted", "browsingContext.load", "browsingContext.historyUpdated", "browsingContext.fragmentNavigated", "script.message"],
-    });
-    const tree = await this.lb.call<{ contexts: Info[] }>("browsingContext.getTree", {});
+    this.host.on((e) => this.#event(e));
+    const tree = await this.host.call<{ contexts: Info[] }>("browsingContext.getTree", {});
     for (const top of tree.contexts) this.#adopt(top, false);
     // The pages the user had open before, which no preload reported, give their titles now.
     await Promise.all([...this.tabs.values()].map(async (tab) => {
-      const r = await this.lb.call<CallResult>("script.evaluate", { expression: "document.title", target: { context: tab.context }, awaitPromise: false }).catch(() => null);
+      const r = await this.host.call<CallResult>("script.evaluate", { expression: "document.title", target: { context: tab.context }, awaitPromise: false }).catch(() => null);
       if (r?.type === "success" && typeof r.result.value === "string") tab.title = r.result.value;
     }));
     await this.syncWindows();
@@ -288,15 +275,14 @@ class Browser {
     return this.windows.has(this.lastFocused) ? this.lastFocused : [...this.windows.keys()][0];
   }
 
-  // Each tab goes to the window Ladybird says shows it, and each window
-  // takes the bounds and focus Ladybird reports.
+  // Each tab goes to the window the app says holds it, and each window
+  // takes the size and focus the app reports.
   syncWindows(): Promise<void> {
     this.#syncing ??= (async () => {
       const asked = this.#placements;
       const [{ contexts }, { clientWindows }] = await Promise.all([
-        this.lb.call<{ contexts: (Info & { clientWindow?: string })[] }>("browsingContext.getTree", { maxDepth: 0 }),
-        this.lb.call<{ clientWindows: { clientWindow: string; active: boolean; x: number; y: number; width: number; height: number }[] }>("browser.getClientWindows"),
-        this.refreshLayout(LAYOUT_MS),
+        this.host.call<{ contexts: (Info & { clientWindow?: string })[] }>("browsingContext.getTree", { maxDepth: 0 }),
+        this.host.call<{ clientWindows: { clientWindow: string; active: boolean; x: number; y: number; width: number; height: number }[] }>("browser.getClientWindows"),
       ]);
       for (const c of contexts) {
         const tab = this.tabs.get(this.#tabOf.get(c.context) ?? -1);
@@ -314,33 +300,12 @@ class Browser {
           this.events.winFocus.emit(win.id);
         }
       }
-      this.#nameWindows();
     })().finally(() => { this.#syncing = undefined; });
     return this.#syncing;
   }
 
-  // An agent's window, the one showing a daemon space page (daemon/spaces.ts),
-  // takes its task's name; the name goes with the page.
-  #named = new Map<string, string>();
-  #nameWindows() {
-    const want = new Map<string, string>();
-    for (const tab of this.tabs.values()) {
-      const page = URL.parse(tab.url);
-      const name = page?.hostname === "127.0.0.1" && page.pathname === "/space" && page.searchParams.has("id") ? page.searchParams.get("name") : null;
-      const client = [...this.#winOf].find(([, id]) => id === tab.windowId)?.[0];
-      if (name && client) want.set(client, name);
-    }
-    for (const client of new Set([...want.keys(), ...this.#named.keys()])) {
-      const name = want.get(client) ?? "";
-      if ((this.#named.get(client) ?? "") === name) continue;
-      if (name) this.#named.set(client, name);
-      else this.#named.delete(client);
-      this.lb.call("ladybird:setWindowName", { clientWindow: client, name }).catch((e: unknown) => console.log(`[ladybird] ${client} not named: ${e}`));
-    }
-  }
-
-  // The tab goes to the window Ladybird names: a window this bridge placed
-  // tabs in takes the first name Ladybird gives it.
+  // The tab goes to the window the app names: a window this bridge placed
+  // tabs in takes the first name the app gives it.
   #place(tab: Tab, clientWindow: string) {
     let windowId = this.#winOf.get(clientWindow);
     if (windowId === undefined) {
@@ -350,17 +315,16 @@ class Browser {
     if (tab.windowId !== windowId) this.#move(tab, windowId);
   }
 
-  // Moves a tab to a window, or to a new one, with Ladybird's
-  // ladybird:moveTab, and answers the window its reply names.
+  // Moves a tab to a window, or to a new one, with the app's
+  // webkit:moveTab, and answers the window its reply names.
   async moveTab(tab: Tab, to: number | "new", background: boolean): Promise<number> {
     await this.syncWindows();
     const name = to === "new" ? undefined : [...this.#winOf].find(([, id]) => id === to)?.[0];
     if (to !== "new" && name === undefined) throw new Error(`No window with id: ${to}.`);
-    const { clientWindow } = await this.lb.call<{ clientWindow: string }>("ladybird:moveTab", { context: tab.context, background, ...(name ? { clientWindow: name } : {}) });
+    const { clientWindow } = await this.host.call<{ clientWindow: string }>("webkit:moveTab", { context: tab.context, background, ...(name ? { clientWindow: name } : {}) });
     this.#placedAt.set(tab.id, ++this.#placements);
     this.#place(tab, clientWindow);
     this.#dropEmptyWindows();
-    this.#nameWindows();
     return tab.windowId;
   }
 
@@ -380,11 +344,7 @@ class Browser {
       if (left.length === 0) {
         this.windows.delete(id);
         this.active.delete(id);
-        for (const [name, w] of this.#winOf) {
-          if (w !== id) continue;
-          this.#winOf.delete(name);
-          this.#named.delete(name);
-        }
+        for (const [name, w] of this.#winOf) if (w === id) this.#winOf.delete(name);
         this.events.winRemoved.emit(id);
       } else if (!this.active.has(id)) {
         this.active.set(id, left[0].id);
@@ -392,7 +352,7 @@ class Browser {
     }
   }
 
-  // A context Ladybird reports, from the tree or as it is made.
+  // A context the app reports, from the tree or as it is made.
   #adopt(info: Info, announce: boolean): void {
     if (info.parent) {
       const tabId = this.frames.get(info.parent)?.tabId;
@@ -415,7 +375,7 @@ class Browser {
     for (const child of info.children ?? []) this.#adopt({ ...child, parent: info.context }, announce);
   }
 
-  #event({ method, params }: BidiEvent) {
+  #event({ method, params }: HostEvent) {
     const context = params.context as string | undefined;
     switch (method) {
       case "browsingContext.contextCreated":
@@ -440,7 +400,6 @@ class Browser {
     } else if (method === "browsingContext.load") {
       tab.status = "complete";
       this.events.tabUpdated.emit(tab.id, { status: "complete" }, this.tabObject(tab));
-      this.#nameWindows();
     } else if (url && url !== tab.url) {
       tab.url = frame.url = url;
       this.events.tabUpdated.emit(tab.id, { url }, this.tabObject(tab));
@@ -468,14 +427,9 @@ class Browser {
     if (left.length === 0) {
       const win = this.windows.get(tab.windowId)!;
       this.windows.delete(win.id);
-      for (const [name, id] of this.#winOf) {
-        if (id !== win.id) continue;
-        this.#winOf.delete(name);
-        this.#named.delete(name);
-      }
+      for (const [name, id] of this.#winOf) if (id === win.id) this.#winOf.delete(name);
       this.events.winRemoved.emit(win.id);
     }
-    this.#nameWindows();
   }
 
   #message(params: Record<string, unknown>) {
@@ -500,6 +454,13 @@ class Browser {
     }
   }
 
+  // The app's name for window id, once a sync has heard of it.
+  async clientWindow(id: number): Promise<string | undefined> {
+    const named = () => [...this.#winOf].find(([, w]) => w === id)?.[0];
+    if (named() === undefined) await this.syncWindows();
+    return named();
+  }
+
   markActive(tab: Tab) {
     if (this.active.get(tab.windowId) === tab.id) return;
     this.active.set(tab.windowId, tab.id);
@@ -521,12 +482,12 @@ class Browser {
   // A new tab, in a new window or beside the active tab of one.
   async create(where: number | "new", background: boolean): Promise<Tab> {
     const ref = typeof where === "number" ? this.active.get(where) : undefined;
-    const { context } = await this.lb.call<{ context: string }>("browsingContext.create", {
+    const { context } = await this.host.call<{ context: string }>("browsingContext.create", {
       type: where === "new" ? "window" : "tab", background, ...(ref !== undefined ? { referenceContext: this.tab(ref).context } : {}),
     });
     // Its contextCreated may come after the reply.
     if (!this.#tabOf.has(context)) {
-      const tree = await this.lb.call<{ contexts: Info[] }>("browsingContext.getTree", { root: context });
+      const tree = await this.host.call<{ contexts: Info[] }>("browsingContext.getTree", { root: context });
       for (const top of tree.contexts) this.#adopt(top, true);
     }
     // The reply names the context, so it goes where it was asked, whichever
@@ -551,25 +512,13 @@ class Browser {
     };
   }
 
-  // The displays, and the one a new window opens on, as the harness's native
-  // helper reads them (scripts/input windows), at most maxAge ms old.
-  layout: Layout = { screens: [] };
-  #layoutAt = 0;
-  async refreshLayout(maxAge: number): Promise<void> {
-    if (Date.now() - this.#layoutAt <= maxAge) return;
-    const helper = Bun.spawn([INPUT, "windows"], { stdout: "pipe", stderr: "ignore" });
-    this.layout = JSON.parse(await new Response(helper.stdout).text()) as Layout;
-    this.#layoutAt = Date.now();
-  }
-
-  // Safari counts a window's left and top from the top-left of the display
-  // holding most of it; Ladybird's are the screen's.
+  // The app's windows are on no display, so a window's left and top are
+  // its own, from 0.
   windowObject(id: number, populate = false) {
     const w = this.win(id);
-    const [x, y, width, height] = w.bounds ?? [0, 0, 0, 0];
-    const origin = holdingScreen({ x, y, width, height }, this.layout.screens) ?? { x: 0, y: 0 };
+    const [left, top, width, height] = w.bounds ?? [0, 0, 0, 0];
     return {
-      id, focused: this.lastFocused === id, left: x - origin.x, top: y - origin.y, width, height, state: "normal", type: "normal", incognito: false, alwaysOnTop: false,
+      id, focused: this.lastFocused === id, left, top, width, height, state: "normal", type: "normal", incognito: false, alwaysOnTop: false,
       ...(populate ? { tabs: [...this.tabs.values()].filter((t) => t.windowId === id).map((t) => this.tabObject(t)) } : {}),
     };
   }
@@ -585,16 +534,8 @@ class Browser {
     return out;
   }
 
-  // script.callFunction, again once when Ladybird moved the page to another
-  // WebContent process mid-call ("WebContent was replaced while executing
-  // the command"), as it does when a navigation changes site.
-  async callFunction<T = CallResult>(params: object): Promise<T> {
-    try {
-      return await this.lb.call<T>("script.callFunction", params);
-    } catch (e) {
-      if (!String(e).includes("WebContent was replaced")) throw e;
-      return this.lb.call<T>("script.callFunction", params);
-    }
+  callFunction<T = CallResult>(params: object): Promise<T> {
+    return this.host.call<T>("script.callFunction", params);
   }
 
   // Runs one function in one frame, in the extension's world or (MAIN) the
@@ -707,7 +648,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
       try {
         out = (fn as (...a: unknown[]) => unknown)(msg, sender, () => {});
       } catch (e) {
-        console.error("[ladybird] onMessage listener threw", e);
+        console.error("[webkit] onMessage listener threw", e);
         continue;
       }
       if (out !== undefined && out !== true && answer === undefined) answer = Promise.resolve(out);
@@ -715,7 +656,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
     void (answer ?? Promise.resolve(null)).then(
       (v) => [true, JSON.stringify(v === undefined ? null : v)] as const,
       (e) => [false, String(e?.message ?? e)] as const,
-    ).then(([ok, json]) => b.lb.call("script.callFunction", {
+    ).then(([ok, json]) => b.host.call("script.callFunction", {
       functionDeclaration: `(id, ok, json) => window[${JSON.stringify(KEY)}]?.reply(id, ok, json)`,
       arguments: [{ type: "number", value: id }, { type: "boolean", value: ok }, { type: "string", value: json }],
       target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false,
@@ -729,7 +670,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
   // message to it finds a newer page in the frame.
   type Port = { frame: Frame; port: object; heard: Ev; closed: Ev };
   const ports = new Map<string, Port>(); // context + the page's port id
-  const callPort = (frame: Frame, fn: string, args: Remote[]) => b.lb.call<CallResult>("script.callFunction", {
+  const callPort = (frame: Frame, fn: string, args: Remote[]) => b.host.call<CallResult>("script.callFunction", {
     functionDeclaration: `(...a) => window[${JSON.stringify(KEY)}]?.${fn}(...a) ?? false`,
     arguments: args, target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false,
   });
@@ -773,7 +714,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
   b.events.frameGone.addListener(onFrameGone);
 
   const cookiesWhere = async (filter: { url?: string; domain?: string; name?: string }) =>
-    (await b.lb.call<{ cookies: BidiCookie[] }>("storage.getCookies", {})).cookies.filter((c) => cookieMatches(c, filter));
+    (await b.host.call<{ cookies: BidiCookie[] }>("storage.getCookies", {})).cookies.filter((c) => cookieMatches(c, filter));
 
   const api = {
     runtime: {
@@ -812,21 +753,21 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         if (props.url) {
           tab.url = props.url;
           tab.status = "loading";
-          void b.lb.call("browsingContext.navigate", { context, url: props.url, wait: "none" }).catch(() => {});
+          void b.host.call("browsingContext.navigate", { context, url: props.url, wait: "none" }).catch(() => {});
         }
         return b.tabObject(tab);
       },
       async update(id: number, props: { url?: string; active?: boolean }) {
         const tab = b.tab(id);
-        if (props.url) await b.lb.call("browsingContext.navigate", { context: tab.context, url: props.url, wait: "none" });
+        if (props.url) await b.host.call("browsingContext.navigate", { context: tab.context, url: props.url, wait: "none" });
         if (props.active) {
-          await b.lb.classic((send) => send("POST", "/window", { handle: tab.context }));
+          await b.host.call("browsingContext.activate", { context: tab.context });
           b.markActive(tab);
         }
         return b.tabObject(tab);
       },
       async remove(ids: number | number[]) {
-        for (const id of typeof ids === "number" ? [ids] : ids) await b.lb.call("browsingContext.close", { context: b.tab(id).context });
+        for (const id of typeof ids === "number" ? [ids] : ids) await b.host.call("browsingContext.close", { context: b.tab(id).context });
       },
       async move(ids: number | number[], props: { windowId: number; index?: number }) {
         const moved = [];
@@ -843,7 +784,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         // An action an agent asked for (background.js act) comes as a user's
         // gesture, so the popup a click opens is not blocked (11-29).
         const act = typeof msg === "object" && msg !== null && "act" in msg && msg.act === true;
-        const r = await b.lb.call<CallResult>("script.callFunction", { functionDeclaration: deliver, arguments: [{ type: "string", value: JSON.stringify(msg) }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: true, ...(act ? { userActivation: true } : {}) });
+        const r = await b.host.call<CallResult>("script.callFunction", { functionDeclaration: deliver, arguments: [{ type: "string", value: JSON.stringify(msg) }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: true, ...(act ? { userActivation: true } : {}) });
         if (r.type === "exception") throw new Error(r.exceptionDetails.text);
         return JSON.parse(String(r.result.value)) ?? undefined;
       },
@@ -851,7 +792,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         const win = windowId ?? b.lastFocused;
         const tabId = b.active.get(win);
         if (tabId === undefined) throw new Error(`No window with id: ${win}.`);
-        const { data } = await b.lb.call<{ data: string }>("browsingContext.captureScreenshot", { context: b.tab(tabId).context, ...(opts.format === "jpeg" ? { format: { type: "image/jpeg" } } : {}) });
+        const { data } = await b.host.call<{ data: string }>("browsingContext.captureScreenshot", { context: b.tab(tabId).context, ...(opts.format === "jpeg" ? { format: { type: "image/jpeg" } } : {}) });
         return `data:image/${opts.format === "jpeg" ? "jpeg" : "png"};base64,${data}`;
       },
       onCreated: ev.tabCreated, onUpdated: ev.tabUpdated, onRemoved: ev.tabRemoved, onActivated: ev.tabActivated,
@@ -880,21 +821,17 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         if (url) {
           tab.url = url;
           tab.status = "loading";
-          void b.lb.call("browsingContext.navigate", { context, url, wait: "none" }).catch(() => {});
+          void b.host.call("browsingContext.navigate", { context, url, wait: "none" }).catch(() => {});
         }
-        await setBounds(tab.windowId, props, true);
+        await setBounds(tab.windowId, props);
         return b.windowObject(tab.windowId, true);
       },
       async update(id: number, props: { focused?: boolean; left?: number; top?: number; width?: number; height?: number; state?: string }) {
         b.win(id);
         await setBounds(id, props);
-        if (props.state === "maximized" || props.state === "minimized" || props.state === "fullscreen") {
-          const tabId = b.active.get(id);
-          if (tabId !== undefined) await b.lb.classic(async (send) => { await send("POST", "/window", { handle: b.tab(tabId).context }); await send("POST", `/window/${props.state === "maximized" ? "maximize" : props.state === "minimized" ? "minimize" : "fullscreen"}`, {}); });
-        }
         if (props.focused) {
           const tabId = b.active.get(id);
-          if (tabId !== undefined) await b.lb.call("browsingContext.activate", { context: b.tab(tabId).context });
+          if (tabId !== undefined) await b.host.call("browsingContext.activate", { context: b.tab(tabId).context });
           if (b.lastFocused !== id) { b.lastFocused = id; ev.winFocus.emit(id); }
         }
         return b.windowObject(id);
@@ -928,43 +865,52 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
           ...(d.sameSite ? { sameSite: d.sameSite === "no_restriction" ? "none" : d.sameSite } : {}),
           ...(d.expirationDate ? { expiry: Math.round(d.expirationDate) } : {}),
         };
-        await b.lb.call("storage.setCookie", { cookie });
+        await b.host.call("storage.setCookie", { cookie });
         return cookieObject({ ...cookie, sameSite: cookie.sameSite ?? "default" });
       },
       async remove(d: { url: string; name: string }) {
         for (const c of await cookiesWhere({ url: d.url, name: d.name })) {
-          await b.lb.call("storage.deleteCookies", { filter: { name: c.name, domain: c.domain, path: c.path } });
+          await b.host.call("storage.deleteCookies", { filter: { name: c.name, domain: c.domain, path: c.path } });
         }
         return { url: d.url, name: d.name, storeId: "0" };
       },
     },
+    // What only Harness Browser has (bridge header).
+    harness: {
+      // Real input into the tab (webkit/host/Input.swift): action click,
+      // move, drag, key, type, paste or pasteDone with its params, or
+      // webarea for the page's area in the points input takes.
+      async input(tabId: number, action: string, params: Record<string, unknown> = {}) {
+        const context = b.tab(tabId).context;
+        if (action === "webarea") return b.host.call("webkit:webarea", { context });
+        return b.host.call("webkit:input", { ...params, context, action });
+      },
+      // Puts the tab on the user's screen in front for a handoff, or back.
+      async show(tabId: number, show: boolean) {
+        return b.host.call("webkit:show", { context: b.tab(tabId).context, show });
+      },
+      // The user's Safari cookies, as cookies.set takes them.
+      async importCookies(list: { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite?: string; expirationDate?: number }[]) {
+        return b.host.call("webkit:setCookies", {
+          cookies: list.map((c) => ({
+            name: c.name, value: { type: "string", value: c.value }, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly,
+            ...(c.sameSite ? { sameSite: c.sameSite } : {}), ...(c.expirationDate ? { expiry: c.expirationDate } : {}),
+          })),
+        });
+      },
+    },
   };
 
-  // left and top count, as in Safari, from the top-left of the display
-  // holding most of the window, or for a new window from the display Safari
-  // opens one on (the helper's reference display). A window that moves
-  // takes its size again on the display it lands on: Set Window Rect sizes
-  // before it moves, and a window sized on a 2x display and moved to a 1x
-  // one came out a point wider (11-27: 1159 asked, 1160 on the Agents
-  // display), so no size check found it.
-  async function setBounds(id: number, p: { left?: number; top?: number; width?: number; height?: number }, opening = false) {
+  // The app's windows show on no display, so only their size counts: it is
+  // the page's viewport. left and top are kept as asked.
+  async function setBounds(id: number, p: { left?: number; top?: number; width?: number; height?: number }) {
     if (p.left === undefined && p.top === undefined && p.width === undefined && p.height === undefined) return;
-    const tabId = b.active.get(id);
-    if (tabId === undefined) return;
-    if (!opening) await b.syncWindows();
-    await b.refreshLayout(0);
-    const [x, y, width, height] = b.win(id).bounds ?? [0, 0, 0, 0];
-    const origin = (opening ? b.layout.reference : holdingScreen({ x, y, width, height }, b.layout.screens)) ?? { x: 0, y: 0 };
-    const rect = await b.lb.classic(async (send) => {
-      await send("POST", "/window", { handle: b.tab(tabId).context });
-      const size = { width: p.width ?? null, height: p.height ?? null };
-      const placed = await send<Rect>("POST", "/window/rect", {
-        x: p.left === undefined ? null : origin.x + p.left, y: p.top === undefined ? null : origin.y + p.top, ...size,
-      });
-      const moved = p.left !== undefined && p.top !== undefined;
-      return moved && p.width !== undefined && p.height !== undefined ? send<Rect>("POST", "/window/rect", { x: null, y: null, ...size }) : placed;
-    });
-    b.win(id).bounds = [rect.x, rect.y, rect.width, rect.height];
+    const name = await b.clientWindow(id);
+    const rect = p.width === undefined && p.height === undefined || name === undefined
+      ? undefined
+      : await b.host.call<{ width: number; height: number }>("webkit:setWindowRect", { clientWindow: name, ...(p.width === undefined ? {} : { width: p.width }), ...(p.height === undefined ? {} : { height: p.height }) });
+    const [left, top, width, height] = b.win(id).bounds ?? [0, 0, 0, 0];
+    b.win(id).bounds = [p.left ?? left, p.top ?? top, rect?.width ?? width, rect?.height ?? height];
   }
 
   const dispose = () => {
@@ -981,7 +927,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
 
 // background.js as Safari runs it: upgrades.js and background.js in one
 // scope, given browser.*, a WebSocket that presents the extension's
-// origin to the daemon, Ladybird's user agent, and the image calls a
+// origin to the daemon, the app's user agent, and the image calls a
 // screenshot makes (raster.ts). Answers its unload: as Safari unloads an
 // extension it reloads, its sockets close and its timers stop, so the
 // daemon sees the old socket go and no old reconnect comes back.
@@ -1024,27 +970,23 @@ async function runBackground(api: object, userAgent: string): Promise<() => void
 async function main() {
   const { values } = parseArgs({
     options: {
-      "profile-path": { type: "string" }, profile: { type: "string" }, browser: { type: "string", default: "launch" },
-      "driver-port": { type: "string", default: "4470" }, "daemon-port": { type: "string", default: String(DAEMONS.ladybird.ws) },
-      state: { type: "string", default: join(homedir(), ".local/share/browser-harness/ladybird") },
+      "daemon-port": { type: "string", default: String(DAEMONS.webkit.ws) },
+      state: { type: "string", default: join(homedir(), ".local/share/browser-harness/webkit") },
     },
   });
   mkdirSync(values.state!, { recursive: true });
-  const browser = values.browser;
-  if (browser !== "attach" && browser !== "launch" && browser !== "headless") throw new Error(`--browser is attach, launch or headless, not ${browser}`);
   const idsFile = join(values.state!, "ids.json");
   const ids = browserIds(idsFile);
   const storage = storageArea(join(values.state!, "storage.json"));
-  const lb = await Ladybird.launch({ port: Number(values["driver-port"]), browser, profilePath: values["profile-path"], profile: values.profile });
-  console.log(`[ladybird] session ${lb.session}, ${lb.userAgent}`);
-  const b = new Browser(lb, idsFile, ids);
+  const host = await Host.launch();
+  console.log(`[webkit] Harness Browser started, ${host.userAgent}`);
+  const b = new Browser(host, idsFile, ids);
   await b.start();
-  await lb.call("ladybird:setAction", { title: "Safari Harness" });
 
   const [dialogs, start] = await Promise.all(["dialogs.js", "start.js"].map((f) => Bun.file(join(EXT, f)).text()));
   const preloads: Preloads = { page: pagePreload(dialogs), shim: shimPreload(start) };
-  await lb.call("script.addPreloadScript", { functionDeclaration: preloads.page });
-  await lb.call("script.addPreloadScript", { functionDeclaration: preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
+  await host.call("script.addPreloadScript", { functionDeclaration: preloads.page });
+  await host.call("script.addPreloadScript", { functionDeclaration: preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
 
   let current: Extension | null = null;
   let unload: (() => void) | null = null;
@@ -1053,27 +995,25 @@ async function main() {
     current?.dispose();
     current = makeApi(b, { local: storage, preloads, reload: () => void load(false) });
     await current.api.storage.local.set({ daemonPort: Number(values["daemon-port"]) });
-    unload = await runBackground(current.api, lb.userAgent);
+    unload = await runBackground(current.api, host.userAgent);
     if (startup) (current.api.runtime.onStartup as Ev).emit();
-    console.log(`[ladybird] extension ${startup ? "started" : "reloaded"}, daemon port ${values["daemon-port"]}`);
+    console.log(`[webkit] extension ${startup ? "started" : "reloaded"}, daemon port ${values["daemon-port"]}`);
   };
   await load(true);
 
   const stop = async (why: string, code = 0) => {
-    console.log(`[ladybird] stopping: ${why}`);
+    console.log(`[webkit] stopping: ${why}`);
     unload?.();
     current?.dispose();
-    await lb.close();
+    await host.close();
     process.exit(code);
   };
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("SIGTERM", () => void stop("SIGTERM"));
-  console.log(`[ladybird] ${await lb.closed}`);
-  // An attached browser can outlive its WebDriver socket (11-28: closed at 18:34, Ladybird Harness still running, no
-  // agent tab worked until the bridge was started by hand). Exiting as a failure has launchd (KeepAlive, restarted
-  // only on failure) start the bridge again, which attaches anew; a browser that really closed exits cleanly.
-  if (browser === "attach" && appRunning()) await stop("the WebDriver socket closed while Ladybird Harness still runs", 1);
-  await stop("browser closed");
+  // The app ends only by crashing while the bridge runs: exiting as a
+  // failure has launchd (KeepAlive, restarted only on failure) start the
+  // bridge and with it the app again.
+  await stop(await host.closed, 1);
 }
 
 if (import.meta.main) await main();

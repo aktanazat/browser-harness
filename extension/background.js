@@ -47,14 +47,14 @@ const PAIR_WAIT_MS = 10_000;
 const pairingWarnings = new Set();
 const PAIR_REASON = "the browser bridge and daemon are not paired; redeploy Browser Harness";
 const PAIR_HEX = /^[0-9a-f]{64}$/;
-const pairingMode = typeof getBridgeKey === "function" ? "ladybird" : "safari";
+const pairingMode = typeof getBridgeKey === "function" ? "webkit" : "safari";
 const pairBytes = (hex) => Uint8Array.from(hex.match(/../g), (byte) => parseInt(byte, 16));
 const pairHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const pairMessage = (role, client, daemon) => new TextEncoder().encode(`browser-harness/pair-v1:${role}:${pairingMode}:${client}:${daemon}`);
 
 async function answerPair(client, message) {
   if (!PAIR_HEX.test(message.nonce) || !PAIR_HEX.test(message.proof)) return null;
-  const raw = pairingMode === "ladybird" ? getBridgeKey()
+  const raw = pairingMode === "webkit" ? getBridgeKey()
     : await fetch(api.runtime.getURL("bridge-pairing")).then((response) => response.ok ? response.arrayBuffer() : null);
   if (raw?.byteLength !== 32) return null;
   const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -281,17 +281,17 @@ async function wentOn(tabId, deadline) {
   return new Error(`the page went to ${url} while expand or scroll gathered it, which lost what they had gathered: read the new page, or go back and call again`);
 }
 // The actions that are a person's gesture on the page, as a click or a key
-// is: Ladybird lets the popup one opens through (toTab's act). An eval, even
-// one that acts, is no gesture (review, 11-29).
+// is: Harness Browser lets the popup one opens through (toTab's act). An
+// eval, even one that acts, is no gesture (review, 11-29).
 const GESTURES = new Set(["click", "clickAt", "press"]);
 // How long an action's predicted change may take to start (see withOutcome
 // in content.js): a load or tab it surely began, or a move the page's script
 // may make. Anything else returns at once.
 const START_MS = { load: 3000, tab: 3000, script: 400 };
 // The page called window.open, and no tab came of it in START_MS.tab:
-// Safari blocks a popup a script asks for outside a real click. Ladybird runs
-// this file too (ladybird/bridge.ts), so the text names neither: on 11-29 it
-// named Safari to an agent driving Ladybird.
+// Safari blocks a popup a script asks for outside a real click. Harness
+// Browser runs this file too (webkit/bridge.ts), so the text names neither:
+// on 11-29 it named Safari to an agent driving another browser.
 const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: the browser blocks a popup a scripted click opens; click the same ref with real_input";
 // How long a page gets to show its script is there. A page that answers
 // nothing (a dialog open on it, or one stuck loading) fails the request
@@ -2496,6 +2496,18 @@ async function handle(msg) {
     case "tabs.toHis":
       if (typeof args[1] !== "string" || !args[1]) return { unverified: true };
       return toHis(args[0], args[1]);
+    // Harness Browser's own (webkit/bridge.ts browser.harness): real input
+    // into a tab off screen, a handoff's showing it to the user, and his
+    // Safari cookies. Safari has none of these.
+    case "native.input":
+      if (!api.harness) throw new Error("native.input is Harness Browser's");
+      return api.harness.input(args[0], args[1], args[2]);
+    case "native.show":
+      if (!api.harness) throw new Error("native.show is Harness Browser's");
+      return api.harness.show(args[0], args[1] === true);
+    case "cookies.import":
+      if (!api.harness) throw new Error("cookies.import is Harness Browser's");
+      return api.harness.importCookies(args[0]);
     case "ping":
       return "pong";
     default:

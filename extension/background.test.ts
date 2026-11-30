@@ -497,14 +497,14 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       this.onopen();
       this.onmessage({ data: JSON.stringify({
         op: "pair", nonce: this.serverNonce,
-        proof: pairingProof(fixtureKey, "daemon", "ladybird", this.clientNonce, this.serverNonce),
+        proof: pairingProof(fixtureKey, "daemon", "webkit", this.clientNonce, this.serverNonce),
       }) });
       await this.accepted.promise;
     }
     send(data: string) {
       const m = JSON.parse(data) as { id?: string; op: string; proof?: string; value?: unknown; error?: string; failure?: unknown };
       if (m.op === "pair") {
-        if (m.proof !== pairingProof(fixtureKey, "browser", "ladybird", this.clientNonce, this.serverNonce)) {
+        if (m.proof !== pairingProof(fixtureKey, "browser", "webkit", this.clientNonce, this.serverNonce)) {
           this.accepted.reject(new Error("background did not prove the installed key"));
           return;
         }

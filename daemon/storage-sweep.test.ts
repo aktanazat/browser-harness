@@ -72,7 +72,7 @@ test("a dry run counts what the sweep would remove and removes nothing", () => {
   }
 });
 
-test("the Safari storage sweep uses Safari history even when Ladybird is selected", () => {
+test("the Safari storage sweep uses Safari history even when Harness Browser is selected", () => {
   const home = mkdtempSync(join(tmpdir(), "storage-mode-"));
   try {
     const data = join(home, "Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default");
@@ -99,15 +99,9 @@ test("the Safari storage sweep uses Safari history even when Ladybird is selecte
       { from: at, to: at, urls: [agentUrl] },
       { from: late, to: late, urls: ["https://older.example/"] },
     ].map(load => JSON.stringify(load)).join("\n") + "\n");
-    const profile = join(home, "ladybird");
-    mkdirSync(join(profile, "data"), { recursive: true });
-    const other = new Database(join(profile, "data/History.db"));
-    other.run("CREATE TABLE History (url TEXT, title TEXT, last_visited_time INTEGER)");
-    other.close();
-
     const processResult = Bun.spawnSync([process.execPath, "-e",
       `import { weeklySweep } from ${JSON.stringify(join(import.meta.dir, "storage-sweep.ts"))}; weeklySweep(${late + 8 * DAY});`], {
-      env: { ...process.env, HOME: home, BROWSER_HARNESS_MODE: "ladybird", LADYBIRD_PROFILE_PATH: profile },
+      env: { ...process.env, HOME: home, BROWSER_HARNESS_MODE: "webkit" },
       stdout: "pipe", stderr: "pipe",
     });
 

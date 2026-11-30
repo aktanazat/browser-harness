@@ -10,7 +10,7 @@
 // through Safari's accessibility tree instead, and nothing comes forward.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { BROWSER, frontApp, inFront, input, type TabOps } from "./front.ts";
+import { BROWSER, frontApp, inFront, input, type TabOps, WEBKIT } from "./front.ts";
 import { HarnessError } from "./failures.ts";
 import type { InputState, InputStateOptions, InputTarget } from "./input-state.ts";
 import { pageErrorsOf } from "./receipt.ts";
@@ -63,6 +63,50 @@ async function pageState(tab: number, want: InputStateOptions, frame = 0): Promi
   }
 }
 
+// Real input into tab: in Safari, scripts/input's events, which land on
+// whatever is in front; Harness Browser takes them into the tab itself, off
+// screen and with nothing coming in front, through the daemon
+// (native_input, webkit/host/Input.swift). Its points are the page's
+// viewport as webarea gives it.
+async function native(tab: number, args: string[], timeout = 10000, stdin?: string, completion?: () => Promise<boolean>): Promise<unknown> {
+  if (!WEBKIT) return input(args, timeout, stdin, completion);
+  const send = (action: string, params: Record<string, unknown> = {}) => rpc("native_input", { tab, action, params, ms: timeout });
+  const [verb, ...rest] = args;
+  const option = (name: string) => rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined;
+  switch (verb) {
+    case "webarea":
+      return send("webarea");
+    case "click": {
+      const hold = option("--hold");
+      return send("click", { x: Number(rest[0]), y: Number(rest[1]), count: Number(option("--count") ?? 1), button: option("--button") ?? "left", ...(hold === undefined ? {} : { holdMs: Number(hold) }) });
+    }
+    case "drag":
+      return send("drag", { x: Number(rest[0]), y: Number(rest[1]), toX: Number(rest[2]), toY: Number(rest[3]) });
+    case "key":
+      return send("key", { key: rest[0] });
+    case "type": {
+      const gap = option("--gap");
+      return send("type", { text: stdin ?? "", ...(gap === undefined ? {} : { gapMs: Number(gap) }) });
+    }
+    case "paste": {
+      // The user's clipboard comes back however the paste went (the app
+      // gives it back by itself 7 s on as well).
+      let complete = false;
+      let done: unknown;
+      try {
+        await send("paste", JSON.parse(stdin ?? "{}") as Record<string, unknown>);
+        complete = completion ? await completion().catch(() => false) : false;
+      } finally {
+        done = await send("pasteDone").catch((e: unknown) => ({ pasted: true, clipboardRestored: false, note: e instanceof Error ? e.message : String(e) }));
+      }
+      if (!complete) throw new Error("paste was sent but the page did not confirm processing its input; the outcome is unknown, so read the editor before repeating it");
+      return done;
+    }
+    default:
+      throw new Error(`Harness Browser takes no native ${verb}`);
+  }
+}
+
 async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, completion?: () => Promise<boolean>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
   const admitted = await rpc("action_admit", { tab }) as { ok?: boolean; tab?: number; permit?: string };
   if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string") throw new HarnessError("unavailable", "native input was not admitted", { effect: "none", retryable: true });
@@ -77,7 +121,7 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
     }
   }
   try {
-    result = await input(args, timeout, stdin, completion);
+    result = await native(tab, args, timeout, stdin, completion);
     if (confirm) await confirm(result);
   } catch (e) {
     try {
@@ -162,7 +206,7 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
     box = await locate();
   }
   if (box.disabled) throw new HarnessError("stale_view", `${what} stayed disabled for ${ENABLE_MS / 1000} s with its tab in front, so it was not clicked and Safari went back behind`, { effect: "none", next: "complete what the page asks before it enables the control, then click again" });
-  if (waited && (await frontApp()) !== BROWSER) throw new HarnessError("unavailable", `another app came in front while ${what} was enabling, so it was not clicked`, { effect: "none", next: "nothing was sent; try again in a moment" });
+  if (waited && !WEBKIT && (await frontApp()) !== BROWSER) throw new HarnessError("unavailable", `another app came in front while ${what} was enabling, so it was not clicked`, { effect: "none", next: "nothing was sent; try again in a moment" });
   const { x, y, width, height, innerWidth, innerHeight } = box;
   if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" || typeof innerWidth !== "number" || typeof innerHeight !== "number") {
     throw new Error(`locate returned no box for ${what}: ${JSON.stringify(box)}`);
@@ -172,7 +216,7 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   if ((!point && (width <= 0 || height <= 0)) || cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) {
     throw new Error(`${what} is not visible in the page's ${innerWidth}x${innerHeight} viewport, so the mouse cannot reach it`);
   }
-  const area = (await input(["webarea"]).catch((e: unknown) => {
+  const area = (await native(tab, ["webarea"]).catch((e: unknown) => {
     if (e instanceof Error && e.message.includes("no web page is showing")) {
       throw new Error(`Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`);
     }
@@ -231,7 +275,7 @@ async function dragAt(tab: number, a: Record<string, unknown>): Promise<object> 
   const destination = probe.to;
   const visible = (point: Point | undefined): point is Point => !!point && Number.isFinite(point.x) && Number.isFinite(point.y) && point.x >= 0 && point.y >= 0 && point.x < probe.innerWidth && point.y < probe.innerHeight;
   if (!visible(source) || !visible(destination)) throw new Error("both drag endpoints must be visible in the same page viewport");
-  const area = await input(["webarea"]) as Rect;
+  const area = await native(tab, ["webarea"]) as Rect;
   const scale = area.width / probe.innerWidth;
   if (![area.x, area.y, area.width, area.height, scale].every(Number.isFinite) || scale <= 0 || Math.abs(area.height / scale - probe.innerHeight) > 2) {
     throw new Error("Safari's front window no longer shows this page viewport, so no drag was sent");
@@ -244,7 +288,7 @@ async function dragAt(tab: number, a: Record<string, unknown>): Promise<object> 
     if (checked.from?.x !== probe.from?.x || checked.from?.y !== probe.from?.y || checked.to?.x !== probe.to?.x || checked.to?.y !== probe.to?.y) {
       throw new HarnessError("stale_view", "a drag endpoint moved before input; read the page again", { effect: "none" });
     }
-    const current = await input(["webarea"]) as Rect;
+    const current = await native(tab, ["webarea"]) as Rect;
     if (current.x !== area.x || current.y !== area.y || current.width !== area.width || current.height !== area.height) {
       throw new HarnessError("stale_view", "Safari's viewport moved before the drag, so nothing was dragged", { effect: "none" });
     }
@@ -323,6 +367,7 @@ async function inTree<T>(tab: number, tabs: TabInfo[], act: () => Promise<T | nu
 // tab the tree cannot reach (inTree); a control Safari answers with its
 // own UI; and an element the tree lacks (a canvas) or offers no press on.
 async function pressBehind(tab: number, ref: unknown): Promise<string[] | null> {
+  if (WEBKIT) return null;
   const [app, tabs] = await Promise.all([frontApp(), VIA_RPC.tabs()]);
   if (app === BROWSER && tabs.find((t) => t.id === tab)?.shown) return null;
   return inTree(tab, tabs, async () => {
@@ -400,6 +445,7 @@ async function held(tab: number, ref: unknown, field: Field, text: string): Prom
 // and autocorrect sent "resham" as "gresham". Returns null, having set
 // nothing, where the tree cannot reach the field.
 async function setBehind(tab: number, ref: unknown, field: Field, text: string, append = false): Promise<Held | null> {
+  if (WEBKIT) return null;
   const set = await inTree(tab, await VIA_RPC.tabs(), async () => {
     const r = await deliver(tab, ["setvalue", ...(append ? ["--append"] : []), field.mark, String(field.width), String(field.height)], 10000, text);
     return !!r && typeof r === "object" && "set" in r && r.set === true;
@@ -492,7 +538,8 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
       if (errors) return { ok: true, background: true, delivered: true, ...pageErrorsOf(errors) };
     }
     const at = await inFront(tab, VIA_RPC, () => clickAt(tab, a, count, button, holdMs));
-    return { ok: true, at };
+    // Harness Browser's real mouse never brings anything in front.
+    return { ok: true, at, ...(WEBKIT ? { background: true } : {}) };
   },
   drag: (tab, a) => inFront(tab, VIA_RPC, () => dragAt(tab, a)),
   paste: (tab, a) => inFront(tab, VIA_RPC, () => pasteAt(tab, a)),

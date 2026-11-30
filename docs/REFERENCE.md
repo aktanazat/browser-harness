@@ -7,9 +7,12 @@ one tool's section from here (`browser guide eval`, `browser guide map`),
 <section>` one idea's (`browser guide reference troubleshooting`). Read the
 section you need; never print the whole file or page it with `sed`.
 
-Browser Harness drives the user's real browser, Safari or Ladybird by
-mode: his logins, cookies, and open windows. The harness's extension talks
-to a local daemon; every tool below goes
+Browser Harness drives one of two browsers by mode. Harness Browser, the
+default, is the agents' own: Safari's engine in an app no one sees, signed
+in with the user's Safari cookies, whose clicks and keys reach the page
+without anything coming in front; only a handoff shows him one of its
+pages. Safari is his real browser: his logins, cookies, and open windows.
+Each browser's extension talks to a local daemon; every tool below goes
 through that daemon.
 
 Three ways in:

@@ -1,4 +1,4 @@
-// --browser safari|ladybird: the browser one command drives, whatever the
+// --browser webkit|safari: the browser one command drives, whatever the
 // default `browser mode` keeps. The mode is read once, as daemon/front.ts
 // loads, so this runs before any module that imports it: cli/browser.ts
 // imports this file first, and modules run in the order they are imported.
@@ -9,7 +9,7 @@
 // left to the command, as the value of a flag before it (guide --query
 // --browser) or for its own error.
 
-const NAMES = ["safari", "ladybird"];
+const NAMES = ["webkit", "safari"];
 const argv = process.argv;
 for (let i = 2; i < argv.length; i++) {
   const word = argv[i];

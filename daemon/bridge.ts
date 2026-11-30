@@ -26,7 +26,7 @@ import { redactUrl, unsecret } from "./redact.ts";
 import { noteLoad } from "./loads.ts";
 import { answeredError, HarnessError } from "./failures.ts";
 import { currentOwner, currentTask } from "./owner.ts";
-import { BROWSER, BROWSER_NAME, browserRunning, LADYBIRD } from "./front.ts";
+import { BROWSER, BROWSER_NAME, browserRunning, WEBKIT, WEBKIT_BRIDGE, WEBKIT_RESTART } from "./front.ts";
 
 export const DEFAULT_PORT = 37333;
 
@@ -110,8 +110,8 @@ const RELOADED_MS = 30000;
 // What clears a reload Safari ignored (reloadIgnored). On 11-06 Safari left
 // every extension call unanswered from 19:16:42 while the extension's page
 // kept its socket open, and eight reloads in 50 minutes each went unheard.
-const IGNORED_FIX = LADYBIRD
-  ? "quit Ladybird Harness and open it again: it starts its bridge (ladybird/bridge.ts) as it starts"
+const IGNORED_FIX = WEBKIT
+  ? WEBKIT_RESTART
   : "quit Safari and open it again (History > Reopen All Windows brings its windows back), or in Safari > Settings > Extensions turn Safari Harness Bridge off and on (turning it on asks for the Mac's password or Touch ID)";
 
 // The extension allows 5 s for tabs.query, then 2.5 s for the front window.
@@ -606,7 +606,11 @@ export class Bridge {
       if (!start) throw new Error(`${BROWSER_NAME} extension not connected`);
       const taken = this.taken(CONNECT_MS);
       running = await browserRunning();
-      if (!running && !this.sock) Bun.spawn(["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
+      // Harness Browser runs as its bridge's child, so its launchd job
+      // starts both; Safari opens hidden.
+      if (!running && !this.sock) {
+        Bun.spawn(WEBKIT ? ["launchctl", "kickstart", `gui/${process.getuid?.() ?? 501}/${WEBKIT_BRIDGE}`] : ["open", "-g", "-j", "-b", BROWSER], { stdout: "ignore", stderr: "ignore" });
+      }
       await taken;
     }
     if (this.sock && placement && this.extensionInfo?.windowPlacement !== true && start) {
@@ -617,10 +621,10 @@ export class Bridge {
       return this.sock;
     }
     throw new Error(running
-      ? LADYBIRD
-        ? "the Ladybird bridge is not connected: Ladybird Harness starts it as it starts when installed with ladybird/install-app.sh --bridge; quit Ladybird Harness and open it again, and read the bridge.log in its state folder if it still does not connect"
+      ? WEBKIT
+        ? `Harness Browser's bridge is not connected: ${WEBKIT_RESTART}`
         : "Safari extension not connected — run browser doctor to check Safari Harness Bridge"
-      : `${LADYBIRD ? "Ladybird Harness" : "Safari"} was not running: it is starting in the background, and its extension did not connect within ${CONNECT_MS / 1000} s; try again`);
+      : `${BROWSER_NAME} was not running: it is starting in the background, and its extension did not connect within ${CONNECT_MS / 1000} s; try again`);
   }
 
   // Waits for a new socket, or for the active socket to advertise placement.

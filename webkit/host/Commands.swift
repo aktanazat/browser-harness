@@ -1,0 +1,270 @@
+import AppKit
+import WebKit
+
+// The commands the bridge sends, named and shaped as WebDriver BiDi's where
+// BiDi has one, and webkit:* for the rest.
+
+extension Host {
+  func handle(_ id: Int, _ method: String, _ p: JSON) {
+    do {
+      switch method {
+      case "browsingContext.getTree": Wire.success(id, ["contexts": tree(root: p["root"] as? String, deep: (p["maxDepth"] as? Int) != 0)])
+      case "browsingContext.create": Wire.success(id, ["context": try create(p).id])
+      case "browsingContext.close":
+        close(try tab(string(p, "context")))
+        Wire.success(id)
+      case "browsingContext.navigate":
+        let tab = try tab(string(p, "context"))
+        guard let url = URL(string: try string(p, "url")) else { throw CommandError("invalid url") }
+        // A local page may read the files of its own folder, as Safari lets one.
+        if url.isFileURL { tab.web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) } else { tab.web.load(URLRequest(url: url)) }
+        Wire.success(id, ["navigation": NSNull(), "url": url.absoluteString])
+      case "browsingContext.activate":
+        let tab = try tab(string(p, "context"))
+        active[tab.clientWindow] = tab.id
+        lastWindow = tab.clientWindow
+        Wire.success(id)
+      case "browsingContext.captureScreenshot": try screenshot(id, p)
+      case "script.addPreloadScript": Wire.success(id, ["script": try addPreload(p)])
+      case "script.removePreloadScript":
+        let script = try string(p, "script")
+        preloads.removeAll { $0.id == script }
+        installScripts()
+        Wire.success(id)
+      case "script.callFunction": try call(id, declaration: string(p, "functionDeclaration"), p)
+      case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression")))", p)
+      case "storage.getCookies": cookies(id)
+      case "storage.setCookie":
+        guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
+        setCookies(id, [c])
+      case "webkit:setCookies":
+        guard let list = p["cookies"] as? [JSON] else { throw CommandError("setCookies needs cookies") }
+        setCookies(id, list)
+      case "storage.deleteCookies": deleteCookies(id, p["filter"] as? JSON ?? [:])
+      case "browser.getClientWindows":
+        let names = Set(tabs.values.map(\.clientWindow))
+        Wire.success(id, ["clientWindows": names.sorted().map { name -> JSON in
+          var w = windowRect(name)
+          w["clientWindow"] = name
+          w["active"] = name == lastWindow
+          return w
+        }])
+      case "webkit:moveTab":
+        let tab = try tab(string(p, "context"))
+        let from = tab.clientWindow
+        let to = p["clientWindow"] as? String ?? newWindow()
+        tab.clientWindow = to
+        if active[from] == tab.id { active[from] = order.last { tabs[$0]?.clientWindow == from } }
+        if p["background"] as? Bool != true || active[to] == nil { active[to] = tab.id }
+        _ = resize(to, width: nil, height: nil)
+        Wire.success(id, ["clientWindow": to])
+      case "webkit:setWindowRect":
+        Wire.success(id, resize(try string(p, "clientWindow"), width: p["width"] as? Double, height: p["height"] as? Double))
+      case "webkit:webarea":
+        let tab = try tab(string(p, "context"))
+        let size = tab.web.bounds.size
+        Wire.success(id, ["x": 0, "y": 0, "width": size.width, "height": size.height])
+      case "webkit:show":
+        let tab = try tab(string(p, "context"))
+        if p["show"] as? Bool == true { show(tab) } else { hide(tab) }
+        Wire.success(id, ["shown": tab.shownOver != nil])
+      case "webkit:input": try input(id, tab(string(p, "context")), p)
+      default: throw CommandError("unknown command \(method)")
+      }
+    } catch let e as CommandError {
+      Wire.failure(id, e.message)
+    } catch {
+      Wire.failure(id, String(describing: error))
+    }
+  }
+
+  func string(_ p: JSON, _ key: String) throws -> String {
+    guard let v = p[key] as? String else { throw CommandError("\(key) must be a string") }
+    return v
+  }
+
+  private func tree(root: String?, deep: Bool) -> [JSON] {
+    let ids = root.map { [$0] } ?? order
+    return ids.compactMap { tabs[$0] }.map { t in
+      var node: JSON = ["context": t.id, "url": t.web.url?.absoluteString ?? "about:blank", "parent": NSNull(), "clientWindow": t.clientWindow]
+      if let opener = t.opener { node["originalOpener"] = opener }
+      node["children"] = deep ? children(of: t.id) : NSNull()
+      return node
+    }
+  }
+
+  private func children(of context: String) -> [JSON] {
+    frames.filter { $0.value.parent == context }.keys.sorted().map { ["context": $0, "url": "about:blank", "children": children(of: $0)] }
+  }
+
+  private func create(_ p: JSON) throws -> Tab {
+    let window: String
+    if p["type"] as? String == "window" {
+      window = newWindow()
+    } else if let ref = p["referenceContext"] as? String {
+      window = try tab(ref).clientWindow
+    } else {
+      window = lastWindow ?? newWindow()
+    }
+    let tab = makeTab(clientWindow: window, opener: nil)
+    if p["background"] as? Bool != true {
+      active[window] = tab.id
+      lastWindow = window
+    }
+    return tab
+  }
+
+  private func screenshot(_ id: Int, _ p: JSON) throws {
+    let tab = try tab(string(p, "context"))
+    let jpeg = ((p["format"] as? JSON)?["type"] as? String) == "image/jpeg"
+    tab.web.takeSnapshot(with: nil) { image, error in
+      guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        return Wire.failure(id, "unable to capture screen: \(error?.localizedDescription ?? "no image")")
+      }
+      let rep = NSBitmapImageRep(cgImage: cg)
+      guard let data = jpeg ? rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) : rep.representation(using: .png, properties: [:]) else {
+        return Wire.failure(id, "unable to encode the screenshot")
+      }
+      Wire.success(id, ["data": data.base64EncodedString()])
+    }
+  }
+
+  // An argument as the page's JavaScript gets it: a value, or for a channel
+  // the function that posts to it.
+  private func argumentSpec(_ arguments: [JSON], world: WKContentWorld, worldKey: String) throws -> [JSON] {
+    try arguments.map { a in
+      switch a["type"] as? String {
+      case "channel":
+        guard let channel = (a["value"] as? JSON)?["channel"] as? String else { throw CommandError("a channel argument needs a channel") }
+        return ["type": "channel", "handler": channelHandler(channel, world, worldKey: worldKey)]
+      case "string", "number", "boolean": return ["type": "value", "value": a["value"] ?? NSNull()]
+      case "null", "undefined": return ["type": "value", "value": NSNull()]
+      default: throw CommandError("unsupported argument type \(a["type"] ?? "none")")
+      }
+    }
+  }
+
+  private func addPreload(_ p: JSON) throws -> String {
+    let declaration = try string(p, "functionDeclaration")
+    let sandbox = p["sandbox"] as? String
+    let world = world(sandbox)
+    let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
+    let args = spec.map { a -> String in
+      if let handler = a["handler"] as? String { return "(m) => window.webkit.messageHandlers[\(quoted(handler))].postMessage(m)" }
+      return json(a["value"] ?? NSNull())
+    }
+    let id = "p\(preloads.count + 1)-\(UUID().uuidString.prefix(8))"
+    preloads.append(Preload(id: id, source: "(\(declaration))(\(args.joined(separator: ", ")));", world: world))
+    installScripts()
+    return id
+  }
+
+  private func call(_ id: Int, declaration: String, _ p: JSON) throws {
+    guard let target = p["target"] as? JSON, let context = target["context"] as? String else { throw CommandError("a call needs target.context") }
+    let tab = try tab(context)
+    let sandbox = target["sandbox"] as? String
+    let world = world(sandbox)
+    let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
+    let wait = p["awaitPromise"] as? Bool ?? true
+    let body = """
+      const __args = JSON.parse(__spec).map((a) => a.type === "channel" ? ((m) => window.webkit.messageHandlers[a.handler].postMessage(m)) : a.value);
+      const __encode = (r) => typeof r === "string" ? ["string", r] : typeof r === "boolean" ? ["boolean", r] : typeof r === "number" ? ["number", r]
+        : r === undefined ? ["undefined"] : r === null ? ["null"] : ["object", String(r)];
+      try {
+        const __r = (\(declaration))(...__args);
+        return JSON.stringify(__encode(\(wait ? "await __r" : "__r")));
+      } catch (e) {
+        return JSON.stringify(["exception", String(e)]);
+      }
+      """
+    let run = { (frame: WKFrameInfo?) in
+      Private.evaluate(tab.web, body, arguments: ["__spec": self.json(spec)], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
+        if let error { return Wire.failure(id, Host.scriptError(error)) }
+        guard let text = value as? String, let data = text.data(using: .utf8), let r = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
+              let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
+        if kind == "exception" {
+          return Wire.success(id, ["type": "exception", "exceptionDetails": ["text": r.count > 1 ? "\(r[1])" : "exception"]])
+        }
+        var result: JSON = ["type": kind]
+        if r.count > 1 { result["value"] = r[1] }
+        Wire.success(id, ["type": "success", "result": result])
+      }
+    }
+    guard context != tab.id else { return run(nil) }
+    Private.frames(tab.web) { list in
+      guard let frame = list.first(where: { "f\($0.id)" == context })?.info else {
+        return Wire.failure(id, "no such frame: \(context)")
+      }
+      run(frame)
+    }
+  }
+
+  static func scriptError(_ error: Error) -> String {
+    let e = error as NSError
+    return (e.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? e.localizedDescription
+  }
+
+  func json(_ value: Any) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return "null" }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  func quoted(_ s: String) -> String { json(s) }
+
+  // MARK: cookies
+
+  private var store: WKHTTPCookieStore { configuration.websiteDataStore.httpCookieStore }
+
+  private func cookies(_ id: Int) {
+    store.getAllCookies { list in
+      Wire.success(id, ["cookies": list.map { c -> JSON in
+        var out: JSON = ["name": c.name, "value": ["type": "string", "value": c.value], "domain": c.domain, "path": c.path,
+                         "httpOnly": c.isHTTPOnly, "secure": c.isSecure,
+                         "sameSite": c.sameSitePolicy == .sameSiteStrict ? "strict" : c.sameSitePolicy == .sameSiteLax ? "lax" : "default"]
+        if let d = c.expiresDate { out["expiry"] = Int(d.timeIntervalSince1970) }
+        return out
+      }])
+    }
+  }
+
+  private func setCookies(_ id: Int, _ list: [JSON]) {
+    var made: [HTTPCookie] = []
+    for c in list {
+      guard let name = c["name"] as? String, let domain = c["domain"] as? String else { continue }
+      let value = (c["value"] as? JSON)?["value"] as? String ?? c["value"] as? String ?? ""
+      var props: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: c["path"] as? String ?? "/"]
+      if c["secure"] as? Bool == true { props[.secure] = "TRUE" }
+      if c["httpOnly"] as? Bool == true { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+      if let expiry = c["expiry"] as? Double { props[.expires] = Date(timeIntervalSince1970: expiry) }
+      switch c["sameSite"] as? String {
+      case "strict": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
+      case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
+      case "none": props[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: "none")
+      default: break
+      }
+      if let cookie = HTTPCookie(properties: props) { made.append(cookie) }
+    }
+    let group = DispatchGroup()
+    for cookie in made {
+      group.enter()
+      store.setCookie(cookie) { group.leave() }
+    }
+    group.notify(queue: .main) { Wire.success(id, ["set": made.count, "skipped": list.count - made.count]) }
+  }
+
+  private func deleteCookies(_ id: Int, _ filter: JSON) {
+    store.getAllCookies { list in
+      let doomed = list.filter { c in
+        (filter["name"] as? String).map { $0 == c.name } ?? true
+          && (filter["domain"] as? String).map { $0 == c.domain } ?? true
+          && (filter["path"] as? String).map { $0 == c.path } ?? true
+      }
+      let group = DispatchGroup()
+      for c in doomed {
+        group.enter()
+        self.store.delete(c) { group.leave() }
+      }
+      group.notify(queue: .main) { Wire.success(id, ["deleted": doomed.count]) }
+    }
+  }
+}

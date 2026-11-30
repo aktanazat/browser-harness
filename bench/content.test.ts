@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { PROBE } from "../daemon/challenge.ts";
-import { collector as bingCollector } from "../daemon/sites/bing-search.ts";
+import { COLLECT as bingCollector } from "../daemon/sites/bing-search.ts";
 import { COLLECT as googleCollector } from "../daemon/sites/google-search.ts";
 import { benchRows } from "./bench.ts";
 
@@ -1939,9 +1939,9 @@ benchRows("Search result collectors in WebKit", [
     page: "type.html",
     steps: [
       { pageEval: `document.body.innerHTML = '<ol id="b_results"><li class="b_algo"><h2><a href="https://fixture.invalid/guide">Troubleshooting guide</a></h2><p>One last step: verify you are a human.</p></li><li class="b_pag"></li></ol>'`, answer: { value: expect.any(String) } },
-      { op: "eval", args: [bingCollector(false)], answer: { value: { result: { captcha: false, results: [{ title: "Troubleshooting guide", url: "https://fixture.invalid/guide" }] } } } },
+      { op: "eval", args: [bingCollector], answer: { value: { result: { captcha: false, results: [{ title: "Troubleshooting guide", url: "https://fixture.invalid/guide" }] } } } },
       { pageEval: `document.body.innerHTML = '<main><h1>One last step</h1><form id="b_captcha"><label>Verification<input></label></form></main>'`, answer: { value: expect.any(String) } },
-      { op: "eval", timeout: 8000, args: [bingCollector(false)], answer: { value: { result: { captcha: true, results: [] } } } },
+      { op: "eval", timeout: 8000, args: [bingCollector], answer: { value: { result: { captcha: true, results: [] } } } },
     ],
   },
 ]);
