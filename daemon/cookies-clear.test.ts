@@ -9,15 +9,14 @@ import { connect } from "./fake-safari.ts";
 import { runAs } from "./owner.ts";
 import { callTool } from "./tools.ts";
 
-// A stand-in extension. showing is Safari's tab list: the user's tabs in his
-// window 7000, and the tabs the harness opens, from 1, in the agent's. A page
-// opened on the bare site lands on www, as tiktok.com's does. sent lists the
-// requests in order.
+// A stand-in extension. Reserve its tab and window IDs so the daemon's
+// shared ownership state cannot confuse them with another test's.
+// The bare site redirects to www. `sent` records requests in order.
 type Shown = { id: number; url: string; windowId: number };
 const sent: { op: string; args: unknown[] }[] = [];
 let showing: Shown[] = [];
-let nextTab = 0;
-let nextWindow = 0;
+let nextTab = 707000;
+let nextWindow = 708000;
 // The site's cookies; a page's storage clear deletes those its script
 // reads, which here is all of them.
 let jar = 5;
@@ -74,9 +73,13 @@ connect({
 const CHANGES = ["tabs.open", "tabs.close", "storage.clear", "cookies.clear"];
 const changes = () => sent.map((m) => m.op).filter((op) => CHANGES.includes(op));
 
-async function opened(agent: number, url: string): Promise<number> {
-  await runAs(agent, () => callTool("open", { url, background: true }));
-  return nextTab;
+async function openOwned(url: string): Promise<number> {
+  const { id } = await callTool("open", { url, background: true, new: true }) as { id: number };
+  return id;
+}
+
+function opened(agent: number, url: string): Promise<number> {
+  return runAs(agent, () => openOwned(url));
 }
 
 // A clear would sign the user out of the site in his own tabs, and his open
@@ -160,19 +163,19 @@ test("a clear removes the cookies last, after every page it opened or closed", a
   agent.kill();
 });
 
-test("clearing one hostname leaves a neighboring origin's tab open", async () => {
+test("clearing one hostname leaves a neighboring origin's tab open", () => runAs(process.pid, async () => {
   showing = [];
-  const chosen = await opened(process.pid, "https://chosen.example.test/settings");
-  const neighbor = await opened(process.pid, "https://neighbor.example.test/settings");
+  const chosen = await openOwned("https://chosen.example.test/settings");
+  const neighbor = await openOwned("https://neighbor.example.test/settings");
   try {
-    const receipt = await runAs(process.pid, () => callTool("cookies", { do: "clear", tab: chosen }));
+    const receipt = await callTool("cookies", { do: "clear", tab: chosen });
 
     expect(showing.map(tab => tab.id)).toEqual([neighbor]);
     expect(receipt).toMatchObject({ site: "chosen.example.test", tabsClosed: [chosen] });
   } finally {
-    if (showing.some(tab => tab.id === neighbor)) await runAs(process.pid, () => callTool("close", { tab: neighbor }));
+    if (showing.some(tab => tab.id === neighbor)) await callTool("close", { tab: neighbor });
   }
-});
+}, "cookies-clear:neighbor"));
 
 test("a cookie-store refusal preserves the receipt for storage that was already cleared", async () => {
   showing = [];
@@ -193,22 +196,22 @@ test("a cookie-store refusal preserves the receipt for storage that was already 
 test.each([
   ["blocked", "close the tab holding the database open"],
   ["legacy", "reload the extension"],
-] as const)("a %s database receipt prevents an origin-wide success or clearing its remaining cookies", async (outcome, advice) => {
+] as const)("a %s database receipt prevents an origin-wide success or clearing its remaining cookies", (outcome, advice) => runAs(process.pid, async () => {
   showing = [];
   jar = 5;
+  const tab = await openOwned("https://fixture.example/");
   databaseOutcome = outcome;
-  const tab = await opened(process.pid, "https://fixture.example/");
   sent.length = 0;
   try {
-    expect(await runAs(process.pid, () => callTool("cookies", { do: "clear", tab }))).toMatchObject({
+    expect(await callTool("cookies", { do: "clear", tab })).toMatchObject({
       ok: false, originsCleared: [], tabsClosed: [], cookiesLeft: 5, notReached: [expect.stringContaining(advice)],
     });
     expect(changes()).toEqual(["storage.clear"]);
   } finally {
     databaseOutcome = "deleted";
-    await runAs(process.pid, () => callTool("close", { tab }));
+    await callTool("close", { tab });
   }
-});
+}, `cookies-clear:database:${outcome}`));
 
 test("a cookie domain outside the selected hostname is refused before writing", async () => {
   showing = [{ id: 7001, url: "https://shop.example.test/", windowId: 7000 }];
