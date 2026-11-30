@@ -109,8 +109,7 @@ function safari(loadMs = LOAD_MS) {
   };
 }
 
-const agent = Bun.spawn(["sleep", "3600"]);
-const kitOf = (task: string) => new SiteKit((tool, args) => watched(agent.pid, tool, args, () => runAs(agent.pid, () => callTool(tool, args, false, true), task)));
+const kitOf = (task: string) => new SiteKit((tool, args) => watched(process.pid, tool, args, () => runAs(process.pid, () => callTool(tool, args, false, true), task)));
 
 type Outcome = { task: string; ms: number; engine?: string; error?: string };
 async function search(task: string, query: string, kits: Map<string, SiteKit>): Promise<Outcome> {
@@ -193,10 +192,18 @@ async function stall(name: string, ms: number) {
   return summary(name, await Promise.all(all), s.loads, began);
 }
 
+const scenarios = {
+  overload: () => overload("overload", LOAD_MS, TASKS),
+  slow: () => overload("slow", SLOW_LOAD_MS, 8),
+  stall: () => stall("stall", 15_000),
+  longstall: () => stall("longstall", 60_000),
+};
 const which = process.argv[2] ?? "all";
-if (which === "overload" || which === "all") console.log(JSON.stringify(await overload("overload", LOAD_MS, TASKS)));
-if (which === "slow" || which === "all") console.log(JSON.stringify(await overload("slow", SLOW_LOAD_MS, 8)));
-if (which === "stall" || which === "all") console.log(JSON.stringify(await stall("stall", 15_000)));
-if (which === "longstall" || which === "all") console.log(JSON.stringify(await stall("longstall", 60_000)));
-agent.kill();
+if (which !== "all" && !Object.hasOwn(scenarios, which)) {
+  console.error(`Unknown research load scenario: ${which}. Choose overload, slow, stall, longstall, or all.`);
+  process.exit(1);
+}
+for (const [name, run] of Object.entries(scenarios)) {
+  if (which === name || which === "all") console.log(JSON.stringify(await run()));
+}
 process.exit(0);
