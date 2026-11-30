@@ -154,8 +154,9 @@ const SIGN_IN = 'form "Sign in"\n  [1] textbox "Email"\n  Forgot your email?\n  
 test("a snapshot with interactive keeps only the lines with refs, unindented", async () => {
   connect({
     send(data: string) {
-      const { id, op } = JSON.parse(data);
-      const value = op === "relay" ? { url: "https://shop.example/login", title: "Sign in", nodes: 4, truncated: false, snapshot: SIGN_IN } : [];
+      const { id, op, args } = JSON.parse(data);
+      const value = op === "relay" ? { url: "https://shop.example/login", title: "Sign in", nodes: 4, truncated: false, snapshot: SIGN_IN,
+        ...(args[2][0].identifyDocument ? { documentId: "sign-in-document" } : {}) } : [];
       queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
     },
     close() {},
@@ -175,8 +176,9 @@ test("a diff gives a link its address: removing the first link to one is one cha
   ];
   connect({
     send(data: string) {
-      const { id, op } = JSON.parse(data);
-      const value = op === "relay" ? { url: "https://news.example/", title: "News", nodes: 5, truncated: false, snapshot: pages.shift() } : [];
+      const { id, op, args } = JSON.parse(data);
+      const value = op === "relay" ? { url: "https://news.example/", title: "News", nodes: 5, truncated: false, snapshot: pages.shift(),
+        ...(args[2][0].identifyDocument ? { documentId: "news-document" } : {}) } : [];
       queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
     },
     close() {},
