@@ -936,8 +936,8 @@ Automation); the first send asks.
 
 All agents and watch routines share six phone alert slots per hour. If
 delivery cannot be confirmed, the alert still counts. A refused call says
-when another slot opens. `~/.local/bin/tell-aktan` sends to the user's
-Telegram chat with Akyl; replies there do not reach the harness.
+when another slot opens. `~/.local/bin/tell-aktan` sends an iMessage.
+Replies do not reach the browser agent.
 `browser status` and `browser doctor` show missing alert support and
 unconfirmed delivery.
 
@@ -2522,8 +2522,8 @@ be refilled.
 - `handoff {tab, why}` hands the tab to the user: it brings the browser and the
   tab to the front, posts a macOS notification that says `why`, and waits
   until he is done. When he is away from the Mac (screen locked or asleep,
-  or no input for 3 minutes) it also alerts his phone on Telegram, once per
-  handoff: a picture of the page and one line naming the site. He cannot
+  or no input for 3 minutes) it sends one phone alert with a picture of
+  the page, the site's name, and the screen-sharing link if configured. He cannot
   answer the alert: the handoff ends only when the page clears or the wait
   runs out. `ms` is how long the whole call may take, finding the tab and
   alerting his phone included (default 60000, max 110000): it answers
@@ -3259,7 +3259,7 @@ does not prove the send failed. The tool never retries a send automatically.
 
 - `ask {question}`: a question only the user can answer. At the Mac it
   sends nothing and returns `{atMac: true}`: ask in your own chat. Away from
-  the Mac, it puts the question on his phone (Telegram) and returns `{sent:
+  the Mac, it puts the question on his phone and returns `{sent:
   true}` at once. He cannot answer there: ask in your own chat too, and he
   answers there once he is back. It returns `{sent: false, why, hint}` if
   nothing was sent, or `{sent: null, why, hint}` when delivery was not

@@ -3,11 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
-import * as telegram from "./telegram.ts";
+import * as tell from "./tell-aktan.ts";
 
 // Every alert to the user's phone goes through phone.ts, which holds them to
-// six an hour across every process. Telegram is a fake that records each
-// line, or fails while failing says so.
+// six an hour across every process. The fake phone helper records each line.
 
 let dir = "";
 let sent: string[] = [];
@@ -18,8 +17,8 @@ beforeEach(() => {
   sent = [];
   failing = false;
   spyOn(phone, "dataFile").mockImplementation((name) => join(dir, name));
-  spyOn(telegram, "sendTelegram").mockImplementation(async (line) => {
-    if (failing) throw new telegram.AlertNotSent("Telegram did not take the message: no route to host");
+  spyOn(tell, "sendAlert").mockImplementation(async (line) => {
+    if (failing) throw new tell.AlertNotSent("the phone did not take the message: no route to host");
     sent.push(line);
   });
 });
@@ -43,9 +42,9 @@ test("the harness alerts the user's phone at most six times an hour; the seventh
   expect(sent).toEqual(["alert 0", "alert 1", "alert 2", "alert 3", "alert 4", "alert 5", "alert 6"]);
 });
 
-test("an alert Telegram fails to take gives back its place in the hour", async () => {
+test("a confirmed non-send gives back its place in the hour", async () => {
   failing = true;
-  await expect(phone.alert("alert 0")).rejects.toThrow("Telegram did not take the message");
+  await expect(phone.alert("alert 0")).rejects.toThrow("the phone did not take the message");
   failing = false;
   for (let i = 1; i <= 6; i++) await phone.alert(`alert ${i}`);
   expect(sent).toHaveLength(6);
@@ -55,7 +54,7 @@ test("a failed reservation never releases another alert started in the same mill
   const now = Date.UTC(2026, 8, 28, 12);
   setSystemTime(now);
   failing = true;
-  await expect(phone.alert("failed")).rejects.toThrow("Telegram did not take the message");
+  await expect(phone.alert("failed")).rejects.toThrow("the phone did not take the message");
   failing = false;
   await phone.alert("first");
   setSystemTime(now + 1);
@@ -65,7 +64,7 @@ test("a failed reservation never releases another alert started in the same mill
 });
 
 test("a failed confirmation of delivery still counts against the cap", async () => {
-  const send = spyOn(telegram, "sendTelegram").mockRejectedValueOnce(new Error("delivery confirmation timed out"));
+  const send = spyOn(tell, "sendAlert").mockRejectedValueOnce(new Error("delivery confirmation timed out"));
   await expect(phone.alert("may have been sent")).rejects.toThrow("delivery confirmation timed out");
   for (let i = 1; i < 6; i++) await phone.alert(`sent ${i}`);
   await expect(phone.alert("one too many")).rejects.toThrow("the most it may");
@@ -77,10 +76,10 @@ test("separate alert processes cannot both take the last place in the same hour"
   const program = `
     import { spyOn } from "bun:test";
     import * as phone from ${JSON.stringify(new URL("./phone.ts", import.meta.url).href)};
-    import * as telegram from ${JSON.stringify(new URL("./telegram.ts", import.meta.url).href)};
+    import * as tell from ${JSON.stringify(new URL("./tell-aktan.ts", import.meta.url).href)};
     const dir = ${JSON.stringify(dir)};
     spyOn(phone, "dataFile").mockImplementation((name) => dir + "/" + name);
-    spyOn(telegram, "sendTelegram").mockImplementation(async () => console.log("sent"));
+    spyOn(tell, "sendAlert").mockImplementation(async () => console.log("sent"));
     console.log("ready");
     await new Response(Bun.stdin.stream()).text();
     try { await phone.alert("synthetic"); }

@@ -6,8 +6,7 @@
 // watch only when something opens after a reading of none. The first run
 // only records. A bot check or a sign-in page is his to clear, never the
 // run's: it alerts him about one at most once a day.
-// launchd runs it (routineRun in cli/launchd.ts); the alert needs none of
-// the terminal's permissions (telegram.ts).
+// The routine runs from launchd; alerts use the same phone helper as handoffs.
 
 import { statSync } from "node:fs";
 import type { Challenge } from "./challenge.ts";

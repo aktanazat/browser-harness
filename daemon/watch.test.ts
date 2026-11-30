@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
 import * as daemonRpc from "./rpc.ts";
-import * as telegram from "./telegram.ts";
+import * as tell from "./tell-aktan.ts";
 import { history, lastValue, runWatch, type Watch } from "./watch.ts";
 
 // A watch routine reads one value off a page on a schedule, with no model,
-// and alerts the user's phone when it changes. Safari and Telegram are
+// and alerts the user's phone when it changes. Safari and the phone helper are
 // fakes: the daemon's tools answer from one page, which may show a check or
 // a sign-in form instead of the value, and an alert is only recorded.
 
@@ -28,7 +28,7 @@ beforeEach(() => {
   opened = [];
   closed = [];
   spyOn(phone, "dataFile").mockImplementation((name) => join(dir, name));
-  spyOn(telegram, "sendTelegram").mockImplementation(async (line) => void texts.push(line));
+  spyOn(tell, "sendAlert").mockImplementation(async (line) => void texts.push(line));
   spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
     if (tool === "open") {
       opened.push(args);
@@ -88,8 +88,8 @@ test("a change the user could not be told about is noted with why, and the next 
   page = { value: "3 left" };
   await runWatch("stock", WATCH);
   page = { value: "2 left" };
-  spyOn(telegram, "sendTelegram").mockImplementationOnce(async () => {
-    throw new telegram.AlertNotSent("the phone alert is off: tell is missing");
+  spyOn(tell, "sendAlert").mockImplementationOnce(async () => {
+    throw new tell.AlertNotSent("the phone alert is off: tell is missing");
   });
   expect(await runWatch("stock", WATCH)).toEqual({ code: 1, note: "changed: 3 left -> 2 left; the user was not told: the phone alert is off: tell is missing" });
   expect(await runWatch("stock", WATCH)).toEqual({ code: 0, note: "changed: 3 left -> 2 left; alerted the user" });

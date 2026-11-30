@@ -1,8 +1,4 @@
-// ask: an agent's question to the user. Away from the Mac (as handoff
-// measures it), it goes to his phone on Telegram, where he reads it but
-// cannot answer: his replies there reach the Hermes bot, not the agent. He
-// answers in the agent's own chat once he is back. At the Mac nothing is
-// sent: the agent asks in its own chat, where he is.
+// Notify the user when they are away. The answer belongs in the agent's chat.
 
 import { alert, alertFailure, isAway } from "./phone.ts";
 import type { Tool } from "./tools.ts";

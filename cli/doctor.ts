@@ -16,7 +16,7 @@ import { BROWSER_NAME, browserRunning, DAEMONS, input, LADYBIRD, MODE } from "..
 import { openChatDb } from "../daemon/imessage.ts";
 import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
 import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
-import { TELL_SHOWN } from "../daemon/telegram.ts";
+import { TELL_SHOWN } from "../daemon/tell-aktan.ts";
 import type { TabInfo } from "../daemon/tools.ts";
 import { BRIDGE_PAIR_REPAIR } from "../daemon/bridge-pairing.ts";
 import { daemonLoaded } from "./launchd.ts";

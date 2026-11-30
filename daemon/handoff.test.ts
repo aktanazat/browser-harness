@@ -8,7 +8,7 @@ import * as front from "./front.ts";
 import { HANDOFF_TOOLS } from "./handoff.ts";
 import * as phone from "./phone.ts";
 import * as daemonRpc from "./rpc.ts";
-import * as telegram from "./telegram.ts";
+import * as tell from "./tell-aktan.ts";
 import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
 import * as spaces from "./spaces.ts";
@@ -18,9 +18,7 @@ import { met, walled } from "./reads.ts";
 // half raises the tab with a notice, looks at the page once a second, and
 // gives back what the user had in front; the caller's half alerts their
 // phone when they are away. Both run here, the caller's RPC calls going
-// straight to the daemon's tools. Safari, the screen, notices, Telegram,
-// and the clock are fakes: a test moves the clock on once every call it
-// made has been taken up.
+// straight to the daemon's tools. The browser, alerts and clock are fakes.
 
 type Page = { url: string; check?: "box" | "block" | "wall"; text?: string };
 // prompt: one holding the front, app behind it, with no Dock icon; the
@@ -106,7 +104,7 @@ function mac(tab: number, page: Page, agents = false): Mac {
     return args[0] === "front" ? (m.prompt ? { bundleId: m.prompt, under: m.app } : { bundleId: m.app }) : {};
   });
   spyOn(front, "notify").mockImplementation((text) => void m.notices.push(text));
-  spyOn(telegram, "sendTelegram").mockImplementation(async (line, picture) => void m.texts.push({ line, picture: picture !== undefined && existsSync(picture) }));
+  spyOn(tell, "sendAlert").mockImplementation(async (line, picture) => void m.texts.push({ line, picture: picture !== undefined && existsSync(picture) }));
   if (agents) {
     spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, process.pid]]));
     // its window on screen, numbered here as the extension's id for it
@@ -149,8 +147,6 @@ beforeEach(() => {
   process.env.BROWSER_HARNESS_AWAY = "0";
   dir = mkdtempSync(join(tmpdir(), "safari-handoff-"));
   spyOn(phone, "dataFile").mockImplementation((name) => join(dir, name));
-  // nothing here reaches the Akyl running on this Mac
-  spyOn(phone, "akyl").mockImplementation(async () => undefined);
   spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
     const result = callTool(tool, args);
     if (tool === "handoff_wait" && next?.is(args)) next.taken();
@@ -411,12 +407,12 @@ test("a user away from the Mac gets one alert with a picture of the page, howeve
 // On 10-23 the alert command was missing, and the agent was left to guess
 // that the user, away, never heard (SONA-03).
 test.each([
-  ["known non-send", 78, new telegram.AlertNotSent("the phone alert is off: tell is missing"), "not sent: the phone alert is off: tell is missing"],
+  ["known non-send", 78, new tell.AlertNotSent("the phone alert is off: tell is missing"), "not sent: the phone alert is off: tell is missing"],
   ["unconfirmed delivery", 178, new Error("confirmation timed out"), "delivery unconfirmed: confirmation timed out"],
 ] as const)("a handoff reports %s", async (_label, tab, error, prefix) => {
   process.env.BROWSER_HARNESS_AWAY = "1";
   mac(tab, { url: "https://shop.example/login", check: "box" });
-  spyOn(telegram, "sendTelegram").mockImplementation(async () => {
+  spyOn(tell, "sendAlert").mockImplementation(async () => {
     throw error;
   });
   const t = taken((a) => a.alerted !== undefined);
@@ -432,7 +428,7 @@ test("a user who clears the check while the alert to their phone is on its way e
   const m = mac(77, page);
   const sending = Promise.withResolvers<void>();
   const sent = Promise.withResolvers<void>();
-  spyOn(telegram, "sendTelegram").mockImplementation(() => {
+  spyOn(tell, "sendAlert").mockImplementation(() => {
     sending.resolve();
     return sent.promise;
   });
@@ -482,7 +478,7 @@ test("a call whose phone alert is still sending answers at its deadline without 
   mac(80, page);
   const sending = Promise.withResolvers<void>();
   const sent = Promise.withResolvers<void>();
-  spyOn(telegram, "sendTelegram").mockImplementation(() => {
+  spyOn(tell, "sendAlert").mockImplementation(() => {
     sending.resolve();
     return sent.promise;
   });
@@ -626,69 +622,21 @@ test("a background handoff alerts a user away from the Mac once before it return
   await tick();
 });
 
-// Akyl's phone app shows the handoff beside the alert (akyl in phone.ts),
-// as a card it keeps while calls wait on the handoff and ends with it.
-type Told = { path: string; body: Record<string, unknown> };
-function toldAkyl(): Told[] {
-  const told: Told[] = [];
-  spyOn(phone, "akyl").mockImplementation(async (path, body) => void told.push({ path, body }));
-  return told;
-}
-
-test("a user away from the Mac finds the handoff in Akyl's app too: one card, kept up while calls wait on it, ended once they are done", async () => {
+test("handoff sends the configured screen link once and finishes without a second service", async () => {
   process.env.BROWSER_HARNESS_AWAY = "1";
+  const viewer = "https://viewer.example.test/screen/";
+  writeFileSync(join(dir, "screen-viewer.json"), JSON.stringify(viewer));
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(88, page);
-  const told = toldAkyl();
-  let t = taken((a) => a.alerted !== undefined);
-  const first = handoff(88, "Clear the check", 1000);
-  await t;
-  const key = told[0]?.body.key;
-  const card = { key, reason: "botCheck", task: "Clear the check", app: "Safari", minutes: 5 };
-  expect(told).toMatchObject([{ path: "/handoff", body: card }]);
-  await tick();
-  expect(await first).toMatchObject({ done: false, alerted: "sent" });
-  // the agent calls again, and that call keeps the card up
-  t = taken(waits("Clear the check"));
-  const again = handoff(88, "Clear the check");
-  await t;
+  const requests = spyOn(globalThis, "fetch").mockRejectedValue(new Error("handoff must not call a second service"));
+  const sent = taken((a) => a.alerted !== undefined);
+  const result = handoff(88, "Clear the check");
+  await sent;
   page.check = undefined;
   await tick();
-  expect(await again).toMatchObject({ done: true, joined: true });
-  const kept = told.slice(0, -1);
-  expect(kept.length).toBeGreaterThanOrEqual(2);
-  expect(kept).toMatchObject(kept.map(() => ({ path: "/handoff", body: card })));
-  expect(told.at(-1)).toEqual({ path: "/handoff/end", body: { key, state: "done" } });
-  expect(m.texts).toHaveLength(1);
-});
-
-test("Akyl not running costs the phone alert nothing", async () => {
-  process.env.BROWSER_HARNESS_AWAY = "1";
-  const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(89, page);
-  spyOn(phone, "akyl").mockImplementation(() => Promise.reject(new Error("Unable to connect. Is the computer able to access the url?")));
-  const t = taken((a) => a.alerted !== undefined);
-  const handed = handoff(89, "Clear the check");
-  await t;
-  page.check = undefined;
-  await tick();
-  expect(await handed).toMatchObject({ done: true, alerted: "sent" });
-  expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
-});
-
-test("a site that blocks the browser after the alert ends Akyl's card as no longer needed", async () => {
-  process.env.BROWSER_HARNESS_AWAY = "1";
-  const page: Page = { url: "https://shop.example/login", check: "box" };
-  mac(90, page);
-  const told = toldAkyl();
-  const t = taken((a) => a.alerted !== undefined);
-  const handed = handoff(90, "Clear the check").then(() => "handed off", (e: Error) => e.message);
-  await t;
-  page.check = "block";
-  await tick();
-  expect(await handed).toContain("no one can clear it");
-  expect(told.map((x) => x.path)).toEqual(["/handoff", "/handoff/end"]);
-  expect(told[1]?.body).toEqual({ key: told[0]?.body.key, state: "cancelled" });
+  expect(await result).toMatchObject({ done: true, alerted: "sent" });
+  expect(m.texts).toEqual([{ line: expect.stringContaining(viewer), picture: true }]);
+  expect(requests).not.toHaveBeenCalled();
 });
 
 // On 10-19 an agent checking its background handoff by id was refused for
@@ -696,7 +644,6 @@ test("a site that blocks the browser after the alert ends Akyl's card as no long
 test("a background handoff checked by its id alone alerts a user who walked away since with the step it was started with", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(91, page);
-  const told = toldAkyl();
   let started: Background | undefined;
   void background(91).then((r) => (started = r));
   await tick();
@@ -708,7 +655,7 @@ test("a background handoff checked by its id alone alerts a user who walked away
   void HANDOFF_TOOLS.handoff.run({ tab: 91, background: true, id }).then((r) => (checked = r as Background));
   await t;
   expect(checked).toMatchObject({ done: false, joined: true, alerted: "sent" });
-  expect(told[0]).toMatchObject({ path: "/handoff", body: { task: "Clear the check", minutes: 30 } });
+  expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
   expect(m.notices).toEqual(["Clear the check"]);
   page.check = undefined;
   await tick();
