@@ -14,6 +14,10 @@ const server = Bun.serve({
     calls.push({ tool, args });
     if (tool === "open" && args.url === "https://example.test/chain") return Response.json({ ok: true, value: { id: 73 } });
     if (tool === "real_site" && args.tab === 73) return Response.json({ ok: true, value: null });
+    if (tool === "type" && args.ref === "#height") return Response.json({
+      ok: true,
+      value: { ok: true, kept: args.text === '5 ft 9"' },
+    });
     // type lists tabs first, to refuse a send from Slack's own page (input.ts).
     return Response.json({ ok: true, value: tool === "real_site" ? realSite : tool === "tabs" ? { tabs: [] } : "done" });
   },
@@ -252,6 +256,20 @@ test("type takes --snapshot '<json>' as its snapshot value and rejects stray pos
       expect(res.err).not.toBe("");
     }
     expect(calls).toEqual([]);
+  } finally {
+    realSite = "done";
+  }
+});
+
+test("both type forms keep a literal trailing inch mark after shell quoting", async () => {
+  calls.length = 0;
+  realSite = null;
+  try {
+    for (const words of [['5 ft 9"'], ["--text", '5 ft 9"']]) {
+      const reply = await safariOut(["type", "#height", ...words, "--tab", "430", "--json"]);
+      expect(JSON.parse(reply.out)).toMatchObject({ ok: true, kept: true });
+      expect({ err: reply.err, code: reply.code }).toEqual({ err: "", code: 0 });
+    }
   } finally {
     realSite = "done";
   }
