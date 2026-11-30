@@ -5,7 +5,7 @@
 //
 // mem-secret never prints a value: run hands the wanted variables to env,
 // whose output only this process reads, and batch takes new values on
-// stdin. Nothing here logs or returns a value.
+// stdin. Nothing here logs a value.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { link, mkdir, rm, writeFile } from "node:fs/promises";
@@ -33,6 +33,20 @@ export type Store = {
   // and age first). Throws why the store cannot be used.
   open(make: boolean): Promise<Opened>;
 };
+
+export async function secretValues(store: Store, names: string[]): Promise<Map<string, string>> {
+  const values = new Map<string, string>();
+  if (!names.length) return values;
+  const wanted = new Set(names);
+  const out = await store.call(["run", ...names, "--", "/usr/bin/env"]);
+  for (const line of out.split("\n")) {
+    const equal = line.indexOf("=");
+    if (equal < 0) continue;
+    const name = line.slice(0, equal);
+    if (wanted.has(name)) values.set(name, line.slice(equal + 1));
+  }
+  return values;
+}
 
 function memSecretPath(): string {
   const found = Bun.which("mem-secret", { PATH: process.env.PATH ?? "" });

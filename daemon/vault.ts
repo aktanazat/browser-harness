@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "tldts";
 import { tryLock } from "./flock.ts";
-import { memSecretStore } from "./mem-secret.ts";
+import { memSecretStore, secretValues } from "./mem-secret.ts";
 
 // otpauth: the login's verification-code key, an otpauth://totp/ URI.
 export type Login = { username: string; password: string; host: string; otpauth?: string };
@@ -163,18 +163,7 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
     return set;
   }
 
-  // The values the store keeps under vars.
-  async function values(vars: string[]): Promise<Map<string, string>> {
-    const env = new Map<string, string>();
-    if (!vars.length) return env;
-    const out = await store.call(["run", ...vars, "--", "/usr/bin/env"]);
-    const wanted = new Set(vars);
-    for (const line of out.split("\n")) {
-      const name = line.slice(0, line.indexOf("="));
-      if (wanted.has(name)) env.set(name, line.slice(name.length + 1));
-    }
-    return env;
-  }
+  const values = (vars: string[]) => secretValues(store, vars);
 
   async function batch(set: Record<string, string>, remove: string[] = []): Promise<void> {
     await store.call(["batch"], JSON.stringify({ version: 1, set, remove }));

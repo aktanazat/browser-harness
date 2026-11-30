@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { cardOf, memSecretCards } from "./card-vault.ts";
+import * as transport from "./mem-secret.ts";
 
 // The card vault as cards.ts reaches it: the real mem-secret, on scratch
 // stores under a scratch age key, so the user's own cards are never read or
@@ -30,6 +31,26 @@ afterAll(() => {
     else process.env[n] = before[n];
   }
   if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+test("card values keep equals signs and preserve an empty optional field", async () => {
+  const id = "ABCDEF012345";
+  const env = { LABEL: "Example=Test", EXP: "09/2039", BRAND: "Test Card", LAST4: "0000", NAME: "Fixture=Name", NUMBER: "0000000000000000", CSC: "000", ZIP: "" };
+  const call = spyOn(transport, "memSecretStore").mockReturnValue({
+    open: async () => ({ memSecret: "fixture", key: "fixture", names: [] }),
+    call: async ([command]) => {
+      if (command === "list") return `CARD_${id}_LABEL`;
+      if (command === "run") return Object.entries(env).map(([key, value]) => `CARD_${id}_${key}=${value}`).join("\n");
+      throw new Error(`unexpected fixture command ${command}`);
+    },
+  });
+  try {
+    const vault = memSecretCards();
+    expect(await vault.list()).toEqual([{ id, label: "Example=Test", exp: "09/39", brand: "Test Card", last4: "0000", name: "Fixture=Name" }]);
+    expect(await vault.read(id)).toMatchObject({ name: "Fixture=Name", zip: "" });
+  } finally {
+    call.mockRestore();
+  }
 });
 
 test.skipIf(!ready)("a kept card lists by what names it, reads back whole, and is gone once removed", async () => {

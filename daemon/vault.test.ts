@@ -146,7 +146,7 @@ test.skipIf(!ready)("saved logins match both www spellings and subdomains, but n
   expect(await vault.logins("goodwill.com")).toEqual([]);
 }, 30_000);
 
-async function withFixtureVault(run: (vault: ReturnType<typeof memSecretVault>) => Promise<void>): Promise<void> {
+async function withFixtureVault(run: (vault: ReturnType<typeof memSecretVault>, records: Record<string, string>) => Promise<void>): Promise<void> {
   const path = mkdtempSync(join(tmpdir(), "login-vault-"));
   const records: Record<string, string> = {};
   const store = spyOn(transport, "memSecretStore").mockReturnValue({
@@ -164,12 +164,23 @@ async function withFixtureVault(run: (vault: ReturnType<typeof memSecretVault>) 
     },
   });
   try {
-    await run(memSecretVault(path));
+    await run(memSecretVault(path), records);
   } finally {
     store.mockRestore();
     rmSync(path, { recursive: true, force: true });
   }
 }
+
+test("login values keep equals signs and distinguish explicit empty values from missing ones", () => withFixtureVault(async (vault, records) => {
+  const login = { host: "login.example.test", username: "account", password: "fixture=b==" };
+  await vault.keep([login]);
+  expect(await vault.logins(login.host)).toEqual([login]);
+  const key = Object.keys(records).find((name) => name.endsWith("_PASSWORD"))!;
+  records[key] = "";
+  expect(await vault.copies(login.username, "")).toEqual([login.host]);
+  delete records[key];
+  expect(await vault.copies(login.username, "")).toEqual([]);
+}));
 
 test.each([
   ["www.abc.xy", "www.abc.xy", "abc.xy"],
