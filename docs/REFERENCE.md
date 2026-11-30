@@ -858,16 +858,8 @@ tab, up to its timeout; then solve what is left.
   the button down for the second the check asks; 800 ms is enough for
   most, and the check's own words say when to release. Read the page
   after: one that lets go shows its progress fill stop.
-- Slide-and-fill puzzles (DataDome, "drag the piece into the slot"): the
-  harness's `do:"drag"` moves a fixed distance in one gesture and does not
-  fit a puzzle that needs measuring. Use `eval` mouse events on the
-  handle's element: `dispatchEvent` a `mousedown`, move in a stepped path
-  (`mousemove` every 5–15 px with a few milliseconds between), screenshot
-  while still holding to measure the remaining gap, finish the drag to that
-  offset, `mouseup` to release. Each failure usually serves a new puzzle, so
-  re-measure every round and read the result before repeating; after a few
-  misses a fresh navigation brings the solvable puzzle back. (Sites that
-  ignore scripted events need `real_input` instead.)
+- Slide-and-fill puzzles require dragging, which the harness does not
+  support. If the check remains, report that it blocked the action.
 - Image grids and counting (Arkose "count the rocks", "select every image
   with..."): `shot --annotate` or `eval {screenshot}` the check's frame,
   read the images at full size, click each answer with `click` on its ref,
@@ -2488,21 +2480,6 @@ be refilled.
   fails, the error is not safe to retry: read the field before repeating
   the action. Only a failure before any input reached the page reports
   that nothing was sent.
-- `do:"drag"` takes a source `ref` or top-viewport `x,y`, and a destination
-  `target` or `targetX,targetY`. Both endpoints must already be visible,
-  uncovered and in the same frame. It checks the document, geometry,
-  containing frames and native viewport again immediately before delivery.
-  It never scrolls during preparation. The native gesture releases the
-  button on success, failure and handled termination; there is no persistent
-  mouse-down mode. Read the result before repeating a drag.
-- `do:"paste"` takes plain fallback `text` plus optional `html` and `tsv`.
-  An optional `ref` focuses a visible editable without clearing it or moving
-  its caret. Password/code fields and secret sources are refused. The
-  combined payload is at most 4 MiB and travels through stdin, not argv.
-  Native paste preserves all clipboard items and representations, waits for
-  trusted page completion, then restores only while it still owns the
-  clipboard. A user's intervening copy wins. `delivered:true` does not prove
-  the editor accepted the content or formatting; inspect the editor.
 
 ## handoff
 

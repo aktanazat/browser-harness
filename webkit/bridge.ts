@@ -878,8 +878,8 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
     // What only Harness Browser has (bridge header).
     harness: {
       // Real input into the tab (webkit/host/Input.swift): action click,
-      // move, drag, key, type, paste or pasteDone with its params, or
-      // webarea for the page's area in the points input takes.
+      // move, key or type with its params, or webarea for the page's area
+      // in the points input takes.
       async input(tabId: number, action: string, params: Record<string, unknown> = {}) {
         const context = b.tab(tabId).context;
         if (action === "webarea") return b.host.call("webkit:webarea", { context });

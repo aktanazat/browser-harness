@@ -53,16 +53,15 @@ async function slackSend(tab: number, a: Record<string, unknown>): Promise<void>
   });
 }
 
-
 // Waits in the page, up to ms, until it has seen more than `after` marks and,
 // when focus is asked for, has keyboard focus. Returns the count and the
 // focus either way. Safari stops a hidden tab's timers, which would stall
 // the wait in the page, so it has a limit here as well.
-async function pageState(tab: number, want: InputStateOptions, frame = 0): Promise<InputState> {
+async function pageState(tab: number, want: InputStateOptions): Promise<InputState> {
   const { promise: late, reject } = Promise.withResolvers<never>();
   const timer = setTimeout(() => reject(new Error(`tab ${tab} stopped answering`)), want.ms + 3000);
   try {
-    const state = await Promise.race([rpc("input_state", { tab, frame, ...want }), late]);
+    const state = await Promise.race([rpc("input_state", { tab, frame: 0, ...want }), late]);
     if (!state || typeof state !== "object" || !("marks" in state) || typeof state.marks !== "number" || !Number.isSafeInteger(state.marks) || state.marks < 0
       || !("focus" in state) || typeof state.focus !== "boolean") throw new Error(`tab ${tab} did not report its input state`);
     return { marks: state.marks, focus: state.focus, ...("document" in state && typeof state.document === "string" ? { document: state.document } : {}) };
@@ -76,8 +75,8 @@ async function pageState(tab: number, want: InputStateOptions, frame = 0): Promi
 // screen and with nothing coming in front, through the daemon
 // (native_input, webkit/host/Input.swift). Its points are the page's
 // viewport as webarea gives it.
-async function native(tab: number, args: string[], timeout = 10000, stdin?: string, completion?: () => Promise<boolean>): Promise<unknown> {
-  if (!WEBKIT) return input(args, timeout, stdin, completion);
+async function native(tab: number, args: string[], timeout = 10000, stdin?: string): Promise<unknown> {
+  if (!WEBKIT) return input(args, timeout, stdin);
   const send = (action: string, params: Record<string, unknown> = {}) => rpc("native_input", { tab, action, params, ms: timeout });
   const [verb, ...rest] = args;
   const option = (name: string) => rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined;
@@ -88,34 +87,18 @@ async function native(tab: number, args: string[], timeout = 10000, stdin?: stri
       const hold = option("--hold");
       return send("click", { x: Number(rest[0]), y: Number(rest[1]), count: Number(option("--count") ?? 1), button: option("--button") ?? "left", ...(hold === undefined ? {} : { holdMs: Number(hold) }) });
     }
-    case "drag":
-      return send("drag", { x: Number(rest[0]), y: Number(rest[1]), toX: Number(rest[2]), toY: Number(rest[3]) });
     case "key":
       return send("key", { key: rest[0] });
     case "type": {
       const gap = option("--gap");
       return send("type", { text: stdin ?? "", ...(gap === undefined ? {} : { gapMs: Number(gap) }) });
     }
-    case "paste": {
-      // The user's clipboard comes back however the paste went (the app
-      // gives it back by itself 7 s on as well).
-      let complete = false;
-      let done: unknown;
-      try {
-        await send("paste", JSON.parse(stdin ?? "{}") as Record<string, unknown>);
-        complete = completion ? await completion().catch(() => false) : false;
-      } finally {
-        done = await send("pasteDone").catch((e: unknown) => ({ pasted: true, clipboardRestored: false, note: e instanceof Error ? e.message : String(e) }));
-      }
-      if (!complete) throw new Error("paste was sent but the page did not confirm processing its input; the outcome is unknown, so read the editor before repeating it");
-      return done;
-    }
     default:
       throw new Error(`Harness Browser takes no native ${verb}`);
   }
 }
 
-async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, completion?: () => Promise<boolean>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
+async function deliver(tab: number, args: string[], timeout?: number, stdin?: string, preflight?: () => Promise<void>, confirm?: (result: unknown) => Promise<void>): Promise<unknown> {
   const routeOrigin = deliveryState.getStore()?.routeOrigin;
   const admitted = await rpc("action_admit", { tab, ...(routeOrigin === undefined ? {} : { routeOrigin }) }) as { ok?: boolean; tab?: number; permit?: string; originChecked?: boolean };
   if (admitted?.ok !== true || admitted.tab !== tab || typeof admitted.permit !== "string" || (routeOrigin !== undefined && admitted.originChecked !== true)) {
@@ -132,7 +115,7 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
     }
   }
   try {
-    result = await native(tab, args, timeout, stdin, completion);
+    result = await native(tab, args, timeout, stdin);
     if (confirm) await confirm(result);
   } catch (e) {
     try {
@@ -163,25 +146,20 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
 // tab can come back. A page does not see keys that go into an embedded
 // frame, so that wait ends after half a second. Its failure is ignored: the
 // input is already sent, and an error would invite a retry that repeats it.
-async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, preflight?: () => Promise<void>, frame = 0, point?: Point): Promise<unknown> {
+async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, point?: Point): Promise<unknown> {
   const target: InputTarget | undefined = point ?? (args[0] === "key" && slackEnter(args[1]) ||
     args[0] === "type" && /[\r\n]/.test(stdin ?? "") ? true : undefined);
-  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target } }) }, frame);
+  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target } }) });
   if (keys && !before.focus) throw new Error("the page does not have keyboard focus, so no keys were sent; click a field with real_input first");
-  const completion = args[0] === "paste" ? async () => {
-    const after = await pageState(tab, { focus: false, after: before.marks, ms: 3000 }, frame);
-    return after.marks > before.marks;
-  } : undefined;
-  const check = target === undefined ? preflight : async () => {
-    await preflight?.();
+  const check = target === undefined ? undefined : async () => {
     if (!before.document) throw new HarnessError("stale_view", "the browser did not identify the native input document; read the page again", { effect: "none" });
-    const live = await pageState(tab, { focus: keys, after: -1, ms: 0, binding: { target, document: before.document } }, frame);
+    const live = await pageState(tab, { focus: keys, after: -1, ms: 0, binding: { target, document: before.document } });
     if (live.document !== before.document || keys && !live.focus) {
       throw new HarnessError("stale_view", "the native input target changed; read the page again", { effect: "none" });
     }
   };
-  const result = await deliver(tab, args, timeout, stdin, check, completion);
-  if (!completion) await pageState(tab, { focus: false, after: before.marks, ms: 500 }).catch(() => {});
+  const result = await deliver(tab, args, timeout, stdin, check);
+  await pageState(tab, { focus: false, after: before.marks, ms: 500 }).catch(() => {});
   return result;
 }
 
@@ -241,91 +219,9 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   const since = Date.now();
   await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button,
     ...(holdMs === undefined ? [] : ["--hold", String(holdMs)])], false,
-    undefined, undefined, undefined, 0, { x: cx, y: cy });
+    undefined, undefined, { x: cx, y: cy });
   await rpc("popup_intent", { tab, since }).catch(() => {});
   return at;
-}
-
-type NativeProbe = { document: string; innerWidth: number; innerHeight: number; from?: Point; to?: Point; focus?: string; inputFrame?: number };
-
-function isPoint(value: unknown): value is Point {
-  return !!value && typeof value === "object" && "x" in value && typeof value.x === "number" && Number.isFinite(value.x)
-    && "y" in value && typeof value.y === "number" && Number.isFinite(value.y);
-}
-
-async function nativeProbe(tab: number, a: Record<string, unknown>, expected?: NativeProbe): Promise<NativeProbe> {
-  const value = await rpc("native_preflight", {
-    tab, do: a.do,
-    ...(a.ref === undefined ? {} : { ref: a.ref }),
-    ...(a.x === undefined ? {} : { x: a.x, y: a.y }),
-    ...(a.target === undefined ? {} : { target: a.target }),
-    ...(a.targetX === undefined ? {} : { targetX: a.targetX, targetY: a.targetY }),
-    ...(expected === undefined ? {} : { expected }),
-  });
-  if (!value || typeof value !== "object" || !("document" in value) || typeof value.document !== "string"
-    || !("innerWidth" in value) || typeof value.innerWidth !== "number" || !Number.isFinite(value.innerWidth) || value.innerWidth <= 0
-    || !("innerHeight" in value) || typeof value.innerHeight !== "number" || !Number.isFinite(value.innerHeight) || value.innerHeight <= 0) {
-    throw new Error("the page did not confirm a safe native input target");
-  }
-  const probe: NativeProbe = {
-    ...value, document: value.document, innerWidth: value.innerWidth, innerHeight: value.innerHeight,
-    from: "from" in value && isPoint(value.from) ? value.from : undefined,
-    to: "to" in value && isPoint(value.to) ? value.to : undefined,
-    focus: "focus" in value && typeof value.focus === "string" ? value.focus : undefined,
-    inputFrame: "inputFrame" in value && typeof value.inputFrame === "number" && Number.isInteger(value.inputFrame) && value.inputFrame >= 0 ? value.inputFrame : undefined,
-  };
-  if (expected && (probe.document !== expected.document || probe.innerWidth !== expected.innerWidth || probe.innerHeight !== expected.innerHeight || probe.focus !== expected.focus || probe.inputFrame !== expected.inputFrame)) {
-    throw new HarnessError("stale_view", "the page changed before native input; read it again", { effect: "none" });
-  }
-  return probe;
-}
-
-async function dragAt(tab: number, a: Record<string, unknown>): Promise<object> {
-  const probe = await nativeProbe(tab, a);
-  const source = probe.from;
-  const destination = probe.to;
-  const visible = (point: Point | undefined): point is Point => !!point && Number.isFinite(point.x) && Number.isFinite(point.y) && point.x >= 0 && point.y >= 0 && point.x < probe.innerWidth && point.y < probe.innerHeight;
-  if (!visible(source) || !visible(destination)) throw new Error("both drag endpoints must be visible in the same page viewport");
-  const area = await native(tab, ["webarea"]) as Rect;
-  const scale = area.width / probe.innerWidth;
-  if (![area.x, area.y, area.width, area.height, scale].every(Number.isFinite) || scale <= 0 || Math.abs(area.height / scale - probe.innerHeight) > 2) {
-    throw new Error("Safari's front window no longer shows this page viewport, so no drag was sent");
-  }
-  const screen = (point: Point): Point => ({ x: Math.round(area.x + point.x * scale), y: Math.round(area.y + point.y * scale) });
-  const from = screen(source);
-  const to = screen(destination);
-  await post(tab, ["drag", String(from.x), String(from.y), String(to.x), String(to.y)], false, 10000, undefined, async () => {
-    const checked = await nativeProbe(tab, a, probe);
-    if (checked.from?.x !== probe.from?.x || checked.from?.y !== probe.from?.y || checked.to?.x !== probe.to?.x || checked.to?.y !== probe.to?.y) {
-      throw new HarnessError("stale_view", "a drag endpoint moved before input; read the page again", { effect: "none" });
-    }
-    const current = await native(tab, ["webarea"]) as Rect;
-    if (current.x !== area.x || current.y !== area.y || current.width !== area.width || current.height !== area.height) {
-      throw new HarnessError("stale_view", "Safari's viewport moved before the drag, so nothing was dragged", { effect: "none" });
-    }
-  });
-  return { ok: true, from, to, hint: "drag input was delivered; read the page to check its result before repeating it" };
-}
-
-async function pasteAt(tab: number, a: Record<string, unknown>): Promise<object> {
-  if (typeof a.text !== "string") throw new Error("paste needs plain text, with optional html and tsv representations");
-  if (a.html !== undefined && typeof a.html !== "string" || a.tsv !== undefined && typeof a.tsv !== "string") throw new Error("html and tsv must be strings");
-  if (a.secret !== undefined || a.from !== undefined || a.from_selector !== undefined || a.env !== undefined || [a.text, a.html, a.tsv].some((value) => typeof value === "string" && value.includes("{{code}}"))) {
-    throw new Error("paste does not fill secrets; use type or passwords for secret fields");
-  }
-  const payload = JSON.stringify({ text: a.text, ...(a.html === undefined ? {} : { html: a.html }), ...(a.tsv === undefined ? {} : { tsv: a.tsv }) });
-  if (Buffer.byteLength(payload, "utf8") > 4 * 1024 * 1024) throw new Error("paste representations exceed 4 MiB");
-  const probe = await nativeProbe(tab, a);
-  if (typeof probe.focus !== "string" || !probe.focus) throw new Error("the page did not confirm a focused editable paste target");
-  const result = await post(tab, ["paste"], true, 10000, payload, async () => { await nativeProbe(tab, a, probe); }, probe.inputFrame ?? 0);
-  if (!result || typeof result !== "object" || !("pasted" in result) || result.pasted !== true) {
-    throw new HarnessError("effect_unknown", "paste input was sent without a confirmed helper result; read the editor before repeating it");
-  }
-  return {
-    ok: true, delivered: true,
-    clipboardRestored: "clipboardRestored" in result && result.clipboardRestored === true,
-    hint: "paste input was delivered, not proof the editor accepted the text or rich formats; read the editor before repeating it",
-  };
 }
 
 // press_mark's answer once it has marked the element (pressMark in
@@ -405,7 +301,7 @@ async function pressBehind(tab: number, ref: unknown): Promise<string[] | null> 
         return await unpressed();
       }
       const result = await deliver(tab, ["press", marked.mark, String(bounds.left), String(bounds.top), String(bounds.width), String(bounds.height)],
-        undefined, undefined, undefined, undefined, async (reply) => {
+        undefined, undefined, undefined, async (reply) => {
           if (isNativePress(reply) && !reply.pressed) return;
           const done = await release(500);
           if (!isNativePress(reply) || !done || typeof done !== "object" || !("delivered" in done) || done.delivered !== true) {
@@ -546,8 +442,6 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     // Harness Browser's real mouse never brings anything in front.
     return { ok: true, at, ...(WEBKIT ? { background: true } : {}) };
   },
-  drag: (tab, a) => inFront(tab, VIA_RPC, () => dragAt(tab, a)),
-  paste: (tab, a) => inFront(tab, VIA_RPC, () => pasteAt(tab, a)),
   // Text at a field's ref is set through Safari's accessibility tree
   // (setBehind, setBoxes) and checked; elsewhere, or where the field did
   // not take it, real keys type it in front. send, a ref of the page's
@@ -641,29 +535,19 @@ export const INPUT_TOOLS: Record<string, Tool> = {
       holdMs: { type: "number", description: "0 to 10000: keep the button down this long (a press-and-hold human check)" },
     },
     unlisted: {
-      do: { type: "string", enum: ["click", "type", "key", "drag", "paste"], description: "native input action" },
       secret: TOOLS.type.params.secret,
-      x: X, y: Y, target: { description: "drag destination ref or selector" },
-      targetX: X, targetY: Y,
-      html: { type: "string", description: "HTML paste representation; text is the plain fallback" },
-      tsv: { type: "string", description: "tab-separated paste representation" },
+      x: X, y: Y,
       append: { type: "boolean", description: "keep the field's text" }, sender: CODE_SENDER, account: CODE_ACCOUNT,
       routeOrigin: { type: "string", description: "origin bound to a native input referral" },
     },
     required: ["tab", "do"],
     run: async (a) => {
       const act = typeof a.do === "string" ? REAL[a.do] : undefined;
-      if (!act) throw new Error("do must be click, type, key, drag, or paste");
+      if (!act) throw new Error("do must be click, type, or key");
       const point = a.x !== undefined || a.y !== undefined;
-      if (point && (!["click", "drag"].includes(String(a.do)) || a.ref !== undefined)) throw new Error("x and y need click or drag without ref");
+      if (point && (a.do !== "click" || a.ref !== undefined)) throw new Error("x and y need click without ref");
       if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw new Error("a point needs x and y, both finite numbers");
-      if ((a.do === "click" || a.do === "drag") && !point && a.ref === undefined) throw new Error(`${a.do} needs ref, or x and y`);
-      const targetPoint = a.targetX !== undefined || a.targetY !== undefined;
-      if (a.do === "drag") {
-        if (targetPoint && a.target !== undefined) throw new Error("drag needs either target or targetX/targetY, not both");
-        if (targetPoint && !(Number.isFinite(a.targetX) && Number.isFinite(a.targetY))) throw new Error("a drag destination needs finite targetX and targetY");
-        if (!targetPoint && a.target === undefined) throw new Error("drag needs target, or targetX and targetY");
-      } else if (targetPoint || a.target !== undefined) throw new Error("target and targetX/targetY are only for drag");
+      if (a.do === "click" && !point && a.ref === undefined) throw new Error("click needs ref, or x and y");
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
       const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;

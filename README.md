@@ -382,16 +382,6 @@ an old reference or waiting for a hidden control to appear. Account, invoice,
 year and page numbers remain part of that identity. Only explicit count words
 and whole cart/basket totals may change without another snapshot.
 
-`real_input` supports atomic drag-and-drop and formatted paste with plain
-text, HTML and TSV representations. Targets must be visible and uncovered.
-Paste restores the old clipboard only if the user has not copied something
-else. If an existing clipboard representation cannot be preserved, it sends no
-paste and leaves the clipboard unchanged. It refuses password, code, card and
-previously marked secret fields, and reports delivery, not editor acceptance.
-Safari's [post-drag pointer-event defect](https://bugs.webkit.org/show_bug.cgi?id=202287)
-can omit the next `pointerdown` after an HTML drag-and-drop. Native input
-does not send an extra click or invent a successful page result to hide it.
-
 
 Routines support durable pause/resume, cross-process overlap prevention and
 `--session <id>` continuation of saved browser work. They never silently
@@ -598,10 +588,6 @@ which `bun test` finds only through `daemon/safari-mode.test.ts`: it runs
 each alone in Safari's mode (`scripts/test-mode.ts`). Run one by its path,
 as `bun test ./daemon/input.safari.ts`.
 
-The native transport fixture runs its stand-in with Node, so it exercises
-Bun's child-process pipes without using Bun's readline implementation at
-both ends. The production helper remains Swift.
-
 `bun run check` runs live checks in Harness Browser, mostly against disposable local
 pages. Its sign-in form check uses a public HTTPS frame, because insecure pages
 must not accept saved logins. It closes its tabs after a complete run and its
@@ -614,13 +600,6 @@ with local synthetic pages and fictional secrets. It verifies protected pixels
 with on-device OCR, immutable receipts after output reuse, lossless overlapping
 pieces, a fresh view after takeover and access-wall classification. It
 closes its own tabs and server and prints the retained proof files.
-
-`bun scripts/check-native-interactions.ts` uses only its own local fixture
-page. It exercises real Safari click occlusion, snapshot recovery,
-conditional protected captures and native drag/paste. It restores the prior
-front tab, closes owned pages and removes its temporary capture bundles. CLI
-delivery does not prove editor acceptance; the native smoke reads the actual
-editor after delivery.
 
 the bounded local attack scenarios use disposable homes and synthetic data:
 `bun qa/attacks/identity.ts` and `bun qa/attacks/limits.ts`.

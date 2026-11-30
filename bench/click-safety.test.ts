@@ -225,31 +225,6 @@ const unavailableClicks: Row[] = [
   ],
 }));
 
-const secretPaste: Row[] = [
-  { name: "shown current password", autocomplete: "current-password" },
-  { name: "shown new password", autocomplete: "new-password" },
-  { name: "one-time code", autocomplete: "one-time-code" },
-  { name: "card number", autocomplete: "cc-number" },
-  { name: "card security code", autocomplete: "cc-csc" },
-  { name: "card expiry", autocomplete: "cc-exp" },
-  { name: "billing card expiry month", autocomplete: "billing cc-exp-month" },
-  { name: "card expiry year", autocomplete: "cc-exp-year" },
-].map(({ name, autocomplete }) => ({
-  name: `native paste preparation refuses a ${name} field before focusing it`,
-  page: targets,
-  steps: [
-    evaluate(`(() => {
-      const field = document.getElementById("keyboard");
-      document.body.prepend(field);
-      field.autocomplete = ${JSON.stringify(autocomplete)};
-      document.getElementById("descendant").focus();
-      return true;
-    })()`, true),
-    { op: "nativeProbe", args: [{ kind: "paste", ref: "#keyboard" }], answer: { error: expect.stringContaining("native paste refuses") } },
-    evaluate("document.activeElement.id", "descendant"),
-  ],
-}));
-
 benchRows("safe clicks in WebKit", [
   {
     name: "a matching target on the wrong origin receives neither a click nor text",
@@ -264,7 +239,6 @@ benchRows("safe clicks in WebKit", [
   ...coveredClicks,
   ...unavailableClicks,
   ...positionedClicks,
-  ...secretPaste,
   // On 10-23 a link in a list the page was still drawing had no area to
   // click; the agent went to its address instead. The page's own timer
   // shows the target 300 ms on, after the click's first look found none.
@@ -589,91 +563,6 @@ benchRows("safe clicks in WebKit", [
     steps: [
       { op: "click", args: ["Inline action"], answer: { value: { ok: true } } },
       evaluate("document.querySelector('iframe').contentDocument.getElementById('frame-action').dataset.clicks", "1"),
-    ],
-  },
-  {
-    name: "native drag preparation returns visible endpoints without scrolling or dispatching mouse events",
-    page: targets,
-    steps: [
-      { op: "nativeProbe", args: [{ kind: "drag", ref: "#descendant", targetX: 4, targetY: 4 }], answer: { value: { document: expect.any(String), innerWidth: 1280, innerHeight: 800, from: { x: expect.any(Number), y: expect.any(Number) }, to: { x: 4, y: 4 } } } },
-      state("safety.descendant", 0),
-      evaluate("({ x: scrollX, y: scrollY })", { x: 0, y: 0 }),
-    ],
-  },
-  {
-    name: "native drag preparation refuses an offscreen target rather than scrolling it into view",
-    page: targets,
-    steps: [
-      { op: "nativeProbe", args: [{ kind: "drag", ref: "#descendant", target: "#far" }], answer: { error: expect.stringContaining("visible") } },
-      state("({ source: safety.descendant, target: safety.far })", { source: 0, target: 0 }),
-      evaluate("({ x: scrollX, y: scrollY })", { x: 0, y: 0 }),
-    ],
-  },
-  {
-    name: "native drag preparation refuses a covered source without clicking through it",
-    page: targets,
-    steps: [
-      { op: "nativeProbe", args: [{ kind: "drag", ref: "#covered", target: "#descendant" }], answer: { error: expect.stringContaining("covered") } },
-      state("({ source: safety.covered, cover: safety.cover })", { source: 0, cover: 0 }),
-    ],
-  },
-  {
-    name: "native paste preparation focuses its editable without clearing text or moving the caret",
-    page: targets,
-    steps: [
-      evaluate(`(() => {
-        const field = document.getElementById("keyboard");
-        document.body.prepend(field);
-        field.value = "keep me";
-        field.setSelectionRange(3, 3);
-        return true;
-      })()`, true),
-      { op: "nativeProbe", args: [{ kind: "paste", ref: "#keyboard" }], answer: { value: { document: expect.any(String), focus: expect.any(String), from: { x: expect.any(Number), y: expect.any(Number) } } } },
-      evaluate("({ value: document.getElementById('keyboard').value, caret: document.getElementById('keyboard').selectionStart, focused: document.activeElement.id, scrollY })", { value: "keep me", caret: 3, focused: "keyboard", scrollY: 0 }),
-    ],
-  },
-  {
-    name: "native paste preparation refuses password fields before focusing them",
-    page: targets,
-    steps: [
-      evaluate("(() => { document.getElementById('keyboard').type = 'password'; return true; })()", true),
-      { op: "nativeProbe", args: [{ kind: "paste", ref: "#keyboard" }], answer: { error: expect.stringContaining("password") } },
-      evaluate("document.activeElement.id === 'keyboard'", false),
-    ],
-  },
-  {
-    name: "native paste preparation refuses a field previously filled as secret without stealing focus",
-    page: targets,
-    steps: [
-      evaluate("(() => { document.body.prepend(document.getElementById('keyboard')); return true; })()", true),
-      { op: "type", args: ["#keyboard", "fixture-only", { secret: true, noWaitAfter: true }], answer: { value: { ok: true, kept: true } } },
-      evaluate("(() => { document.getElementById('descendant').focus(); return true; })()", true),
-      { op: "nativeProbe", args: [{ kind: "paste", ref: "#keyboard" }], answer: { error: expect.stringContaining("secret fields") } },
-      evaluate("document.activeElement.id", "descendant"),
-    ],
-  },
-  {
-    name: "native paste preparation refuses an already focused one-time code field without a ref",
-    page: targets,
-    steps: [
-      evaluate(`(() => {
-        const field = document.getElementById("keyboard");
-        document.body.prepend(field);
-        field.autocomplete = "one-time-code";
-        field.focus();
-        return true;
-      })()`, true),
-      { op: "nativeProbe", args: [{ kind: "paste" }], answer: { error: expect.stringContaining("secret fields") } },
-      evaluate("document.activeElement.id", "keyboard"),
-    ],
-  },
-  {
-    name: "native paste revalidation refuses a changed document without stealing focus",
-    page: targets,
-    steps: [
-      evaluate("(() => { document.getElementById('descendant').focus(); return true; })()", true),
-      { op: "nativeProbe", args: [{ kind: "paste", ref: "#keyboard", expected: { document: "old-document", innerWidth: 1280, innerHeight: 800, focus: "old-field", from: { x: 1, y: 1 } } }], answer: { error: expect.stringContaining("document or viewport changed") } },
-      evaluate("document.activeElement.id", "descendant"),
     ],
   },
 ]);

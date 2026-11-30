@@ -80,16 +80,6 @@ extension Host {
       let at = try point(p, "x", "y")
       mouse(tab, .mouseMoved, at)
       done(["x": at.x, "y": at.y])
-    case "drag":
-      let from = try point(p, "x", "y")
-      let to = try point(p, "toX", "toY")
-      mouse(tab, .mouseMoved, from)
-      mouse(tab, .leftMouseDown, from)
-      drag(tab, from, to, step: 1) {
-        self.mouse(tab, .leftMouseUp, to)
-        self.mark(tab)
-        done(["from": ["x": from.x, "y": from.y], "to": ["x": to.x, "y": to.y]])
-      }
     case "key":
       let spec = try string(p, "key")
       try combo(tab, spec) {
@@ -104,44 +94,6 @@ extension Host {
         self.mark(tab)
         done(["typed": text.count])
       }
-    case "paste":
-      let text = try string(p, "text")
-      // The clipboard is the user's and one for the whole Mac: a paste
-      // still waiting gives it back before another takes it.
-      restorePaste()
-      let board = NSPasteboard.general
-      let saved = (board.pasteboardItems ?? []).map { item in
-        item.types.reduce(into: [NSPasteboard.PasteboardType: Data]()) { $0[$1] = item.data(forType: $1) }
-      }
-      board.clearContents()
-      let item = NSPasteboardItem()
-      item.setString(text, forType: .string)
-      if let html = p["html"] as? String { item.setString(html, forType: .html) }
-      if let tsv = p["tsv"] as? String { item.setString(tsv, forType: NSPasteboard.PasteboardType("public.utf8-tab-separated-values-text")) }
-      board.writeObjects([item])
-      let written = board.changeCount
-      pasteSerial += 1
-      let serial = pasteSerial
-      pendingPaste = (tab.id, serial, { () -> Bool in
-        guard board.changeCount == written else { return false }
-        board.clearContents()
-        let items = saved.map { types -> NSPasteboardItem in
-          let i = NSPasteboardItem()
-          for (type, data) in types { i.setData(data, forType: type) }
-          return i
-        }
-        return items.isEmpty || board.writeObjects(items)
-      })
-      // As scripts/input's paste: the clipboard comes back within 7 s
-      // whether or not pasteDone ever arrives.
-      later(7000) { if self.pendingPaste?.serial == serial { self.restorePaste() } }
-      try combo(tab, "cmd+v") {
-        self.mark(tab)
-        done(["awaitingCompletion": true])
-      }
-    case "pasteDone":
-      guard pendingPaste?.tab == tab.id else { throw CommandError("no paste is waiting in this tab; the clipboard was given back already") }
-      done(["pasted": true, "clipboardRestored": restorePaste()])
     default:
       throw CommandError("unknown input action \(action)")
     }
@@ -173,17 +125,6 @@ extension Host {
       self.mouse(tab, right ? .rightMouseUp : .leftMouseUp, at, clicks: n)
       guard n < count else { return next() }
       self.later(gapMs) { self.clicks(tab, at, right: right, hold: hold, n: n + 1, of: count, next) }
-    }
-  }
-
-  // Twenty steps from one point to the other with the button held, as
-  // sliders and drag handles expect.
-  private func drag(_ tab: Tab, _ from: NSPoint, _ to: NSPoint, step: Int, _ next: @escaping () -> Void) {
-    guard step <= 20 else { return next() }
-    let f = CGFloat(step) / 20
-    later(16) {
-      self.mouse(tab, .leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f))
-      self.drag(tab, from, to, step: step + 1, next)
     }
   }
 

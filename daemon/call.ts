@@ -115,11 +115,6 @@ async function runHere(tool: string, args: Record<string, unknown>, model: boole
   const checked = checkCall(CALLER_TOOLS, tool, args, model);
   const latest = checked.args.tab === "latest" ? await rpc("resolve_tab", { tab: "latest" }) : undefined;
   const call = latest && typeof latest === "object" && "tab" in latest ? { ...checked, args: { ...checked.args, tab: latest.tab } } : checked;
-  if (call.tool === "real_input" && call.args.do === "paste"
-    && (["secret", "from", "from_selector", "sender", "account"].some((key) => call.args[key] !== undefined)
-      || ["text", "html", "tsv"].some((key) => typeof call.args[key] === "string" && call.args[key].includes("{{code}}")))) {
-    throw new Error("paste cannot fill secrets or codes; use the existing secret type tools");
-  }
   const { secret: _secret, from: _from, from_selector: _fromSelector, sender: _sender, account: _account, ...rest } = call.args;
   const remote = process.env.BROWSER_HARNESS_REMOTE;
   const run = (a: Record<string, unknown>) => (remote ? remoteCall(remote, call.tool, a) : CALLER_TOOLS[call.tool].run(a));

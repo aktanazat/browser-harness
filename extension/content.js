@@ -2209,83 +2209,19 @@
     return { x, y, frame: frameToken };
   }
 
-  function assertFrameClickable(token, point, opts = {}) {
+  function assertFrameClickable(token, point) {
     const frame = deepQueryAll("iframe, frame").find((el) => childToken.get(el) === token);
     if (!frame) return { found: false };
     const blocked = clickBlocked(frame);
     if (blocked) return { found: true, blocker: blocked.error };
     let mapped = framePoint(frame, point);
     if (mapped.error) return { found: true, blocker: mapped.error };
-    if (opts.scroll !== false) {
-      reveal(frame, { ...mapped, width: 1, height: 1 });
-      mapped = framePoint(frame, point);
-      if (mapped.error) return { found: true, blocker: mapped.error };
-    }
+    reveal(frame, { ...mapped, width: 1, height: 1 });
+    mapped = framePoint(frame, point);
+    if (mapped.error) return { found: true, blocker: mapped.error };
     const hit = deepPoint(mapped.x, mapped.y);
     if (!hit || !insideTarget(frame, hit)) return { found: true, blocker: hit ? `that frame is covered by ${coveredBy(hit, frame)}` : "that frame has no visible target point; re-run snapshot" };
     return { found: true, ...mapped, frame: frameToken };
-  }
-
-  function nativeEndpoint(ref, x, y) {
-    if (ref !== undefined && ref !== null) {
-      if (x !== undefined || y !== undefined) return { error: "use a target ref or coordinates, not both" };
-      const el = resolve(ref, true);
-      if (!el) return missing(ref);
-      if (el.ownerDocument !== document) return { error: "native drag targets must be in the same frame; choose that frame explicitly" };
-      const point = clickPoint(el, false);
-      return point.error ? point : { x: point.x, y: point.y };
-    }
-    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { error: "native drag coordinates must be inside the current viewport" };
-    const hit = deepPoint(x, y);
-    if (!hit) return { error: "no visible target at those native drag coordinates" };
-    const blocked = clickBlocked(hit);
-    if (blocked) return blocked;
-    const covered = frameCover(document, x, y, false);
-    return covered || { x, y };
-  }
-
-  function nativePasteBlocked(el) {
-    if (!el) return "there is no focused editable field for native paste";
-    if (secretField(el)) return "native paste refuses secret fields, including passwords";
-    if (!(el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && TEXT_INPUTS.has(el.type)))) return "native paste needs a text field or editable region";
-    if (el.readOnly || el.getAttribute("aria-readonly") === "true") return "that field is read-only, so it cannot receive native paste";
-    return null;
-  }
-
-  function nativeProbe(request = {}) {
-    if (!request || typeof request !== "object" || !["drag", "paste"].includes(request.kind)) return { error: "native probe needs drag or paste" };
-    const state = { document: frameToken, innerWidth, innerHeight };
-    const expected = request.expected;
-    if (expected && (expected.document !== state.document || expected.innerWidth !== innerWidth || expected.innerHeight !== innerHeight)) return { error: "the native target document or viewport changed; read it again before dispatch" };
-    if (request.kind === "drag") {
-      const from = nativeEndpoint(request.ref, request.x, request.y);
-      if (from.error) return from;
-      const to = nativeEndpoint(request.target, request.targetX, request.targetY);
-      if (to.error) return to;
-      if (expected && (expected.from?.x !== from.x || expected.from?.y !== from.y || expected.to?.x !== to.x || expected.to?.y !== to.y)) return { error: "a native drag target moved; read it again before dispatch" };
-      if (innerWidth !== state.innerWidth || innerHeight !== state.innerHeight) return { error: "the native viewport changed while checking the drag; read it again before dispatch" };
-      return { ...state, from, to };
-    }
-    const explicit = request.ref !== undefined && request.ref !== null;
-    const el = explicit ? fieldOf(resolve(request.ref)) : focusedNow();
-    if (explicit && !el) return missing(request.ref);
-    const blocked = nativePasteBlocked(el);
-    if (blocked) return { error: blocked };
-    if (el.ownerDocument !== document) return { error: "native paste needs an editable field in this frame; choose that frame explicitly" };
-    const before = clickPoint(el, false);
-    if (before.error) return before;
-    if (!expected && explicit && focusedNow() !== el) el.focus({ preventScroll: true });
-    if (focusedNow() !== el) return { error: expected ? "the focused field changed; native paste was not dispatched" : "the page did not focus that editable field; native paste was not dispatched" };
-    const changed = nativePasteBlocked(el);
-    if (changed) return { error: changed };
-    const after = clickPoint(el, false);
-    if (after.error) return after;
-    const focus = ensureRef(el);
-    const from = { x: after.x, y: after.y };
-    if (expected && expected.focus !== focus) return { error: "the focused editable field was replaced; read it again before native paste" };
-    if (expected && (expected.from?.x !== from.x || expected.from?.y !== from.y)) return { error: "the native paste target moved; read it again before dispatch" };
-    if (innerWidth !== state.innerWidth || innerHeight !== state.innerHeight) return { error: "the native viewport changed while focusing the field; read it again before dispatch" };
-    return { ...state, focus, from };
   }
 
   function hover(ref) {
@@ -6229,7 +6165,6 @@
     draftEnter: (ref, opts) => draftAction(ref, opts, true),
     clickProbe,
     assertFrameClickable,
-    nativeProbe,
     type: (ref, text, opts) => typeText(ref, text, opts),
     typeApprovedSecret: (ref, text, origin, opts) => typeof origin === "string"
       ? typeText(ref, text, { ...opts, secret: true }, origin)
@@ -6409,7 +6344,7 @@
   // Ops that act on the element a ref names, and locate when a real click
   // follows it (the daemon's locate, for real_input): a ref whose control
   // changed is refused before any event (changedSince).
-  const ACTS = new Set(["click", "clickProbe", "nativeProbe", "type", "typeMark", "press", "pressMark", "select", "hover", "upload", "download"]);
+  const ACTS = new Set(["click", "clickProbe", "type", "typeMark", "press", "pressMark", "select", "hover", "upload", "download"]);
 
   // Runs an op with dialogs armed, and returns the dialogs it raised with
   // its result.

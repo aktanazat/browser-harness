@@ -3,7 +3,6 @@ import { bridge } from "./bridge.ts";
 import { invoke } from "./call.ts";
 import { CALLER_TOOLS } from "./caller.ts";
 import { connect } from "./fake-safari.ts";
-import * as imessage from "./imessage.ts";
 import { recent } from "./journal.ts";
 import { callTool as mcpCall } from "./mcp-tools.ts";
 import { watched } from "./mission.ts";
@@ -212,19 +211,4 @@ test("native typing and MCP cannot read the command's environment value", async 
 test("a text an agent types as a secret itself is cut from what its tab answers after", async () => {
   await callTool("type", { tab: 6004, ref: "1", text: CODE, secret: true });
   expect(await callTool("net", { tab: 6004 })).toEqual(CUT_NET);
-});
-
-test.each([
-  { text: "{{code}}" },
-  { text: "normal", html: "<p>{{code}}</p>" },
-  { text: "normal", tsv: "{{code}}\trow" },
-  { text: "normal", secret: "page", from: 6002 },
-  { text: "normal", from_selector: "#current-email" },
-])("rich paste cannot turn a secret source into ordinary clipboard text: %j", async (payload) => {
-  const codes = spyOn(imessage, "codeTexts");
-  const pasted = spyOn(CALLER_TOOLS.real_input, "run");
-  await expect(invoke("real_input", { tab: 6001, ref: "1", do: "paste", ...payload }, false)).rejects.toThrow("paste cannot fill secrets or codes");
-  expect(codes).not.toHaveBeenCalled();
-  expect(pasted).not.toHaveBeenCalled();
-  expect(fields).toEqual([]);
 });

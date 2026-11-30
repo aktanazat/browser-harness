@@ -70,10 +70,6 @@ final class Host: NSObject {
   var keyResults: [String: KeyWait] = [:]
   private var nextTab = 1
   private var nextWindow = 1
-  // The paste whose text is on the user's clipboard, and how to give his
-  // own back (Input.swift).
-  var pendingPaste: (tab: String, serial: Int, restore: () -> Bool)?
-  var pasteSerial = 0
   private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
 
   override init() {
@@ -227,7 +223,6 @@ final class Host: NSObject {
     byView[ObjectIdentifier(tab.web)] = nil
     observations[ObjectIdentifier(tab.web)] = nil
     keyResults[tab.id] = nil
-    if pendingPaste?.tab == tab.id { restorePaste() }
     if active[tab.clientWindow] == tab.id {
       active[tab.clientWindow] = order.last { tabs[$0]?.clientWindow == tab.clientWindow }
     }
@@ -258,15 +253,6 @@ final class Host: NSObject {
   }
 
   // MARK: handoff
-
-  // Gives the user his clipboard back from a paste, once; whether it was
-  // his still to give (he copied nothing since).
-  @discardableResult
-  func restorePaste() -> Bool {
-    guard let paste = pendingPaste else { return false }
-    pendingPaste = nil
-    return paste.restore()
-  }
 
   // Puts tab on the user's main display, in front, for him to act on. With
   // another tab shown already, this app is in front: the app to give back
