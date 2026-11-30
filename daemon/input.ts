@@ -16,7 +16,7 @@ import type { InputState, InputStateOptions, InputTarget } from "./input-state.t
 import { pageErrorsOf } from "./receipt.ts";
 import { rpc } from "./rpc.ts";
 import { qaAround, refuseSlackSend, slackEnter, type SlackAct } from "./slack-send.ts";
-import { CODE_ACCOUNT, CODE_SENDER, REF, SECRET_ENV, TAB, TOOLS, type TabInfo, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
+import { CLI_CODE_SOURCE, CODE_ACCOUNT, CODE_SENDER, REF, SECRET_ENV, TAB, TOOLS, type TabInfo, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -550,6 +550,7 @@ export const INPUT_TOOLS: Record<string, Tool> = {
     },
     unlisted: {
       do: { type: "string", enum: ["click", "type", "key", "drag", "paste"], description: "native input action" },
+      secret: CLI_CODE_SOURCE,
       x: X, y: Y, target: { description: "drag destination ref or selector" },
       targetX: X, targetY: Y,
       html: { type: "string", description: "HTML paste representation; text is the plain fallback" },

@@ -1394,10 +1394,10 @@ Put run-wide flags before the first command, for example
 To pass the literal word `then`, attach it to its flag (`--text=then`,
 `--option=then`, or `--ref=then`).
 
-`run` checks every step's tool, parameter names, and required arguments
-before doing anything. A bad later step leaves all earlier steps untouched;
-`tab` can still come from an earlier step. Once running, the first error
-skips the remaining steps except `close` and `keep`, so cleanup still runs. A step
+`run` checks tool names, arguments, and options before dispatching any step.
+Checks that need a live tab or page happen during the run. A step can
+inherit `tab` from an earlier step. The first failure, including a missed
+wait, skips the remaining steps except `close` and `keep`, so cleanup still runs. A step
 without `tab` uses the tab the run's latest `open` made, else the last tab a
 step named, else the run's own `tab` (`browser run --tab N`), unless the run
 closed it; a step naming a tab the run closed fails with `tab N was closed
