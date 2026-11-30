@@ -184,7 +184,7 @@ test("a model's plain map of a page of the kind a saved reader was written from 
   const urls = ["https://www.autotrader.com/cars/456"];
   const read = async (args: Record<string, unknown>) => ((await runAs(process.pid, () => callTool("map", { urls, ...args }, true))) as { pages: { value: unknown }[] }).pages[0].value;
   expect([await read({}), await read({ as: "text" })]).toMatchObject([
-    { reader: "cars", text: expect.stringContaining('"vin": "C3"') },
+    { reader: "cars", text: '[\n{"vin":"C3"}\n]' },
     { text: expect.stringContaining("the page's words") },
   ]);
 });

@@ -1960,16 +1960,26 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
 // place: on 11-29 agents named a reader in 4 of 393 maps and wrote their
 // own script in 220. Only a page whose text reads as content is: a reader
 // on a sign-in, error or empty page still returns an object. The data goes
-// as indented JSON in text, so it is judged, marked, fenced, cut and kept
-// as the text is. as: "text" reads the page's words; a reader that fails
-// or finds nothing leaves them.
+// in text, so it is judged, marked, fenced, cut and kept as the text is,
+// one row a line (rowsJson). as: "text" reads the page's words; a reader
+// that fails or finds nothing leaves them.
 async function readByReader<T extends { url: string; title: string; text: string }>(tab: number, page: T): Promise<(T & { reader: string; note: string }) | undefined> {
   const name = readerOfPage(page.url);
   if (!name || classifyPage({ url: page.url, title: page.title, text: page.text }).kind !== "content") return undefined;
   const reader = readerFor(page.url, name);
   const ran = (await evaluate({ tab, expression: reader.expression, page: reader.page }).catch(() => undefined)) as { result?: unknown } | undefined;
   if (ran?.result === undefined || ran.result === null) return undefined;
-  return { ...page, text: JSON.stringify(ran.result, null, 1), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
+  return { ...page, text: rowsJson(ran.result), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
+}
+
+// JSON with each field of an object, and each item of its lists, on a line
+// of its own: a line is one row to mark and cut by. On 11-29 eBay's 60
+// search rows took 30,329 characters indented and 25,936 so.
+function rowsJson(data: unknown): string {
+  const list = (items: unknown[]) => `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]`;
+  if (Array.isArray(data)) return list(data);
+  if (!data || typeof data !== "object") return JSON.stringify(data);
+  return `{\n${Object.entries(data).map(([key, value]) => `${JSON.stringify(key)}: ${Array.isArray(value) ? list(value) : JSON.stringify(value)}`).join(",\n")}\n}`;
 }
 
 // extract's fields (fields.ts): the rows of the table or card list that
