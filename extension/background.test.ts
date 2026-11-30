@@ -1285,6 +1285,22 @@ test("a stale ref, a cover's close controls, or a heal in an embedded frame name
   expect((await b.ask(tab, "click", ["f5:3"])).error).toBe('that target is covered by dialog "Offer"; its close controls are [f5:7] button "Close", [f5:8] link "No thanks"');
 });
 
+test("a stitched snapshot uses one line budget and keeps only the printed refs across a reload", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  const frame = b.frame(tab, 5, "https://example.net/embedded");
+  const token = frame.world.__safariHarnessFrame;
+  tab.doc.does = () => ({ snapshot: `[1] iframe "Embed" @@frame:${token}@@\n[2] button "End"`, nodes: 2, truncated: false, url: tab.doc.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } });
+  frame.does = (op, msg) => op === "snapshot"
+    ? { snapshot: '[f5:1] button "First child"\n[f5:2] button "Second child"', nodes: 2, truncated: false, url: frame.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } }
+    : msg.kept ? { ok: true } : { error: `stale ref ${msg.args?.[0]}; re-run snapshot` };
+  expect((await b.ask(tab, "snapshot", [{ maxNodes: 2 }])).value).toMatchObject({
+    snapshot: '[1] iframe "Embed"\n  [f5:1] button "First child"', nodes: 2, truncated: true,
+  });
+  expect((await b.ask(tab, "element", ["f5:1", "text"])).value).toEqual({ ok: true });
+  expect((await b.ask(tab, "element", ["f5:2", "text"])).error).toContain("stale ref f5:2");
+});
+
 test("a frame click its parent page refuses before any event says nothing was sent", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");
@@ -2610,6 +2626,28 @@ test("a screenshot refuses another tab's pixels when selection switches away and
   expect(answer.value).toBeUndefined();
   expect(answer.error).toBe("screenshot privacy: the protected tab changed during capture");
   expect(b.active()).toBe(tab.id);
+  expect(page.protected).toBe(false);
+  expect(page.annotated).toBe(false);
+  expect(b.tabListenerCounts()).toEqual(listeners);
+});
+
+test("a failed screenshot leaves a newer tab selection alone and removes protection", async () => {
+  const b = await start();
+  const before = b.open("https://example.com/before");
+  const target = b.open("https://example.com/shot");
+  const chosen = b.open("https://example.com/chosen");
+  const page = shotPage(target);
+  b.focus(before);
+  const listeners = b.tabListenerCounts();
+  b.captureWith(() => {
+    expect(b.active()).toBe(target.id);
+    b.focus(chosen);
+    return `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`;
+  });
+  const answer = await b.request("shot", [target.id, { live: true, annotate: true }]);
+  expect(answer.value).toBeUndefined();
+  expect(answer.error).toBe("screenshot privacy: the protected tab changed during capture");
+  expect(b.active()).toBe(chosen.id);
   expect(page.protected).toBe(false);
   expect(page.annotated).toBe(false);
   expect(b.tabListenerCounts()).toEqual(listeners);

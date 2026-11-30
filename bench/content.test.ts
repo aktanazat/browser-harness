@@ -1617,6 +1617,40 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a snapshot returns the already parsed portion of a loading page after one parser deadline",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: [`(() => {
+        document.body.innerHTML = "<main>First part of the report</main>";
+        Object.defineProperty(document, "readyState", { get: () => "loading" });
+        const startTimer = globalThis.setTimeout;
+        globalThis.setTimeout = (f, ms, ...args) => startTimer(f, ms === 5000 ? 20 : ms, ...args);
+        return true;
+      })()`], answer: { value: { result: true } } },
+      { op: "snapshot", timeout: 1000, answer: { value: { truncated: true, snapshot: expect.stringContaining("First part of the report"), hint: expect.stringContaining("still loading") } } },
+    ],
+  },
+  ...[true, false].map((scroll): Row => ({
+    name: `harvest obeys max on an already populated list with scroll ${scroll}`,
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<main><article>First sample</article><article>Second sample</article><article>Third sample</article></main>', true)` },
+      { op: "harvest", args: [{ selector: "main", item: "article", max: 1, scroll, ms: 3000 }], answer: {
+        value: { items: [{ text: "First sample" }], harvested: expect.stringContaining("stopped: at the limit") },
+      } },
+    ],
+  })),
+  {
+    name: "table row spans stop at the end of their own row groups",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<table><thead><tr><th>Region</th><th>Count</th></tr></thead><tbody><tr><td rowspan="0">North</td><td>1</td></tr><tr><td>2</td></tr></tbody><tbody><tr><td rowspan="5">South</td><td>3</td></tr></tbody><tbody><tr><td>West</td><td>4</td></tr></tbody></table>', true)` },
+      { op: "extract", args: [{ as: "table" }], answer: { value: { tables: [{
+        kind: "table", headers: ["Region", "Count"], rows: [["North", "1"], ["North", "2"], ["South", "3"], ["West", "4"]],
+      }] } } },
+    ],
+  },
+  {
     name: "a card list reads every card, one with an extra field too, each field in a column of its own by where it sits",
     page: "cards.html",
     steps: [{
