@@ -100,7 +100,8 @@ let runtimeShim = #"""
           if (msg && msg.__safariHarnessStart === 1) return window.webkit.messageHandlers.benchStart.postMessage({ url: location.href });
           if (!msg || msg.__safariHarnessReady !== 1) return Promise.resolve(undefined);
           window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrame), url: location.href });
-          return Promise.resolve({ dialogs: { accept: false, text: null }, tab: 1, window: 1, net: true });
+          const dialogs = location.hash === "#bench-borrowed" ? null : { accept: false, text: null };
+          return Promise.resolve({ dialogs, tab: 1, window: 1, net: true });
         },
         connect: (info) => ({ name: (info && info.name) || "", onMessage: event([]), onDisconnect: event([]), postMessage() {}, disconnect() {} }),
       },

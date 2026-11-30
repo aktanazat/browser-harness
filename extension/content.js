@@ -1398,32 +1398,20 @@
     });
   }
 
-  // Resolves true once test holds for a batch of changes the page makes,
-  // or false after ms. Safari stops a content script's timers in a hidden
-  // tab, so the limit also runs on an owned tab's ticks, and in any other
-  // hidden tab on a loop of messages, as withReceipt's watch does.
+  // Resolves true on a matching change, or false when the deadline passes.
   function whenPage(test, ms) {
     return new Promise((resolve) => {
       const until = Date.now() + ms;
-      const spin = document.hidden && !tickPort ? new MessageChannel() : null;
       const done = (held) => {
         clearTimeout(timer);
-        document.removeEventListener("__sh_tick", check);
-        spin?.port1.close();
+        off();
         observer.disconnect();
         resolve(held);
       };
       const check = () => { if (Date.now() >= until) done(false); };
       const observer = watchPage((records) => { if (records.length && test(records)) done(true); });
       const timer = setTimeout(() => done(false), ms);
-      document.addEventListener("__sh_tick", check);
-      if (spin) {
-        spin.port1.onmessage = () => {
-          check();
-          spin.port2.postMessage(null);
-        };
-        spin.port2.postMessage(null);
-      }
+      const off = watchDeadline(check);
     });
   }
 
@@ -2470,10 +2458,51 @@
   function takeTicks() {
     if (tickPort) return;
     tickPort = api.runtime.connect({ name: "ticks" });
-    tickPort.onMessage.addListener(() => document.dispatchEvent(new CustomEvent("__sh_tick")));
-    tickPort.onDisconnect.addListener(() => { tickPort = null; });
+    syncDeadlinePort();
+    tickPort.onMessage.addListener(() => {
+      document.dispatchEvent(new CustomEvent("__sh_tick"));
+      if (document.hidden) for (const watch of deadlineWatchers) watch();
+    });
+    tickPort.onDisconnect.addListener(() => { tickPort = null; syncDeadlinePort(); });
   }
   addEventListener("pageshow", (e) => { if (e.persisted && dialogPolicy) takeTicks(); }, { signal: life.signal });
+
+  const deadlineWatchers = new Set();
+  let deadlinePort = null;
+
+  function closeDeadlinePort() {
+    const port = deadlinePort;
+    deadlinePort = null;
+    port?.disconnect();
+  }
+
+  function syncDeadlinePort() {
+    if (tickPort || !document.hidden || deadlineWatchers.size === 0 || life.signal.aborted) {
+      closeDeadlinePort();
+      return;
+    }
+    if (deadlinePort) return;
+    let port;
+    try { port = api.runtime.connect({ name: "deadline" }); } catch { return; }
+    deadlinePort = port;
+    port.onMessage.addListener(() => {
+      if (deadlinePort === port) for (const watch of deadlineWatchers) watch();
+    });
+    port.onDisconnect.addListener(() => { if (deadlinePort === port) deadlinePort = null; });
+  }
+
+  function watchDeadline(watch) {
+    deadlineWatchers.add(watch);
+    syncDeadlinePort();
+    return () => {
+      deadlineWatchers.delete(watch);
+      if (deadlineWatchers.size === 0) closeDeadlinePort();
+    };
+  }
+  document.addEventListener("visibilitychange", syncDeadlinePort, { signal: life.signal });
+  addEventListener("pagehide", closeDeadlinePort, { signal: life.signal });
+  addEventListener("pageshow", (e) => { if (e.persisted) syncDeadlinePort(); }, { signal: life.signal });
+  life.signal.addEventListener("abort", () => { deadlineWatchers.clear(); closeDeadlinePort(); }, { once: true });
 
   // ---------- page fetch and downloads ----------
   // Requests from here carry the page's cookies, as the page's own would.
@@ -2678,7 +2707,8 @@
   let privateCapture = null;
   const capturePrivacyError = (message) => new Error(`screenshot privacy: ${message}`);
 
-  function privatePage(secrets, layer = null) {
+  function privatePage(secrets, phase, layer = null) {
+    const masking = phase !== "start";
     const viewport = { width: innerWidth, height: innerHeight, devicePixelRatio };
     if (!document.body) throw capturePrivacyError("the page has no document body yet: wait for it to load, then capture again");
     if (!viewport.width || !viewport.height) throw capturePrivacyError("the tab has no viewport (its window is minimized or off screen): show it with activate, or capture with shots {urls}");
@@ -2716,10 +2746,10 @@
       return style.display !== "none" && style.visibility === "visible" && Number(style.opacity) !== 0;
     };
     const inspect = (root, context) => {
-      roots.push({ root, context });
+      if (masking) roots.push({ root, context });
       for (const el of root.querySelectorAll("*")) {
         if (el === layer || layer?.contains(el)) continue;
-        if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
+        if (!masking && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
           // A choice holds the value the page set, never one typed, and
@@ -2731,13 +2761,12 @@
           const token = cardToken(el);
           const sensitive = !chosen && (secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
             (el.tagName === "INPUT" && /\d/.test(el.value) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el)))));
-          fields.push({ el, context, sensitive });
+          if (masking) fields.push({ el, context, sensitive });
           // The field stays covered; a value under 3 characters is not cut
           // from the page's words, as keepSecret keeps none.
           if (sensitive && el.value.length >= 3) texts.add(el.value);
         }
-        if (!shown(el)) continue;
-        if (/^(IFRAME|FRAME)$/.test(el.tagName)) {
+        if (/^(IFRAME|FRAME)$/.test(el.tagName) && shown(el)) {
           const r = el.getBoundingClientRect();
           const visible = clip({ x: context.x + r.left, y: context.y + r.top, width: r.width, height: r.height }, context.clip);
           let child;
@@ -2752,20 +2781,20 @@
             if (style.transform !== "none" || style.filter !== "none" || (style.zoom && style.zoom !== "1" && style.zoom !== "normal")) { transformed = true; break; }
           }
           if (!child?.body || transformed || Math.abs(r.width - el.offsetWidth) > 1 || Math.abs(r.height - el.offsetHeight) > 1) {
-            add(r, context, el);
+            if (masking) add(r, context, el);
             if (child?.body) inspectDocument(child, { x: 0, y: 0, clip: { x: 0, y: 0, width: 0, height: 0 } });
           } else {
             const x = context.x + r.left + el.clientLeft, y = context.y + r.top + el.clientTop;
             const inside = clip({ x, y, width: el.clientWidth, height: el.clientHeight }, visible);
             if (inside) inspectDocument(child, { x, y, clip: inside });
           }
-        } else if (/^(OBJECT|EMBED)$/.test(el.tagName)) {
+        } else if (masking && /^(OBJECT|EMBED)$/.test(el.tagName) && shown(el)) {
           add(el.getBoundingClientRect(), context, el);
         }
       }
     };
     const inspectDocument = (doc, context) => {
-      scrolls.push({ view: doc.defaultView, doc, x: doc.defaultView.scrollX, y: doc.defaultView.scrollY });
+      if (!masking) scrolls.push({ view: doc.defaultView, doc, x: doc.defaultView.scrollX, y: doc.defaultView.scrollY });
       inspect(doc, context);
     };
     inspectDocument(document, { x: 0, y: 0, clip: { x: 0, y: 0, width: innerWidth, height: innerHeight } });
@@ -2774,7 +2803,7 @@
     for (const { el, context, sensitive } of fields) {
       if (shown(el) && (sensitive || contains(el.value) || contains(el.placeholder))) add(el.getBoundingClientRect(), context, el);
     }
-    for (const { root, context } of roots) {
+    for (const { root, context } of known.length ? roots : []) {
       const doc = root.ownerDocument ?? root;
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
@@ -2915,7 +2944,7 @@
         privateCapture = { mark, scrolls: [], observers: [], layer: null, timer: null };
         return { ok: true };
       }
-      const state = privatePage(secrets);
+      const state = privatePage(secrets, phase);
       privateCapture = { mark, scrolls: state.scrolls, observers: [], layer: null, timer: null };
       privateCapture.timer = setTimeout(() => restorePrivateCapture(mark), 15000);
       return { ok: true, source: state.source, page: state.page };
@@ -2928,14 +2957,14 @@
       return { ok: true };
     }
     if (phase === "check") {
-      const state = privatePage(secrets, session.layer);
+      const state = privatePage(secrets, phase, session.layer);
       const signature = JSON.stringify({ regions: state.regions, source: state.source, page: state.page });
       if (!session.layer?.isConnected || session.dirty || session.observers.some((o) => o.takeRecords().length) || signature !== session.signature) throw capturePrivacyError("the page changed during capture; read it again");
       return { ok: true };
     }
     if (phase !== "prepare") throw capturePrivacyError("unknown protection request");
     clearPrivateMask(session);
-    const state = privatePage(secrets);
+    const state = privatePage(secrets, phase);
     const layer = document.createElement("div");
     session.layer = layer;
     layer.setAttribute("aria-hidden", "true");
@@ -5546,7 +5575,6 @@
       let open = true;
       let away = false;
       let timer = null;
-      const spin = document.hidden && !tickPort ? new MessageChannel() : null;
       const check = () => {
         const now = Date.now();
         if (now >= settleAt(start, last, false, RECEIPT_SPAN, first, back, stirred) && !(busy && now < asked + RECEIPT_SPAN.poll)) {
@@ -5581,8 +5609,7 @@
         if (!open) return;
         open = false;
         clearTimeout(timer);
-        spin?.port1.close();
-        document.removeEventListener("__sh_tick", check);
+        off();
         navigation.removeEventListener("navigate", onNav);
         tally(observer.takeRecords().filter(madeByPage));
         observer.disconnect();
@@ -5611,15 +5638,8 @@
           },
         });
       };
-      document.addEventListener("__sh_tick", check);
+      const off = watchDeadline(check);
       navigation.addEventListener("navigate", onNav);
-      if (spin) {
-        spin.port1.onmessage = () => {
-          check();
-          if (open) spin.port2.postMessage(null);
-        };
-        spin.port2.postMessage(null);
-      }
       wake = check;
       check();
     });
@@ -5877,7 +5897,7 @@
       const done = (answer) => {
         observer.disconnect();
         clearTimeout(timer);
-        document.removeEventListener("__sh_tick", tick);
+        off?.();
         navigation.removeEventListener("currententrychange", check);
         if (pendingWait === mine) pendingWait = null;
         resolve(answer);
@@ -5893,10 +5913,8 @@
       pendingWait = mine;
       // the address can change with no change to the page (pushState)
       if (want.url != null) navigation.addEventListener("currententrychange", check);
-      if (want.quiet) {
-        document.addEventListener("__sh_tick", tick);
-        if (!monitor) arm();
-      }
+      const off = want.quiet ? watchDeadline(tick) : null;
+      if (want.quiet && !monitor) arm();
       if (monitor) { observe(true); if (want.quiet) arm(); }
     });
   }
@@ -5999,20 +6017,18 @@
     return { found, searched: sources.length, unread };
   }
 
-  // Safari stops a content script's timers in a hidden tab, so a sleep there
-  // also ends on the ticks an owned tab gets (takeTicks). It lasts at most
-  // 25 s, inside eval's 30.
+  // The isolated deadline clock also covers hidden documents whose timers stop.
   function sleep(ms) {
     const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 0), 25000);
     return new Promise((resolve) => {
       const check = () => { if (Date.now() >= until) done(); };
       const done = () => {
         clearTimeout(timer);
-        document.removeEventListener("__sh_tick", check);
+        off();
         resolve();
       };
       const timer = setTimeout(done, until - Date.now());
-      document.addEventListener("__sh_tick", check);
+      const off = watchDeadline(check);
     });
   }
 
