@@ -134,13 +134,16 @@ func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left, 
 }
 
 // Moves to the point and clicks count times (2 is a double click), then puts
-// the pointer back where it was.
+// the pointer back where it was. --hold keeps the button down MS milliseconds
+// between down and up: a "press and hold" human check, which a plain click's
+// 40 ms does not satisfy.
 func click(_ args: [String]) {
-    guard args.count >= 2 else { fail("usage: input click X Y [--count N] [--button left|right]", 2) }
+    guard args.count >= 2 else { fail("usage: input click X Y [--count N] [--button left|right] [--hold MS]", 2) }
     let at = point(args[0], args[1])
     guard let count = Int64(option(args, "--count") ?? "1"), (1...3).contains(count) else { fail("--count must be 1, 2, or 3", 2) }
     let button = option(args, "--button") ?? "left"
     guard button == "left" || button == "right" else { fail("--button must be left or right", 2) }
+    guard let hold = Double(option(args, "--hold") ?? "40"), hold.isFinite, hold >= 0, hold <= 10_000 else { fail("--hold must be 0 to 10000 ms", 2) }
     requireAccess()
     requireOnScreen(at)
     let right = button == "right"
@@ -149,7 +152,7 @@ func click(_ args: [String]) {
     pause(50)
     for n in 1...count {
         mouse(right ? .rightMouseDown : .leftMouseDown, at, right ? .right : .left, clickState: n)
-        pause(40)
+        if hold > 0 { usleep(useconds_t(hold * 1000)) } else { pause(40) }
         mouse(right ? .rightMouseUp : .leftMouseUp, at, right ? .right : .left, clickState: n)
         pause(40)
     }
@@ -872,6 +875,6 @@ case "front": front()
 case "activate": activate(rest)
 case "window": window(rest)
 case "windows": windows()
-default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID | window N PID | windows", 2)
+default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] [--hold MS] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID | window N PID | windows", 2)
 }
 #endif

@@ -146,7 +146,7 @@ const ENABLE_MS = 5000;
 // has a prompt or panel in front of it, such as Touch ID or a passkey,
 // which only the user can answer. The point clicked is in global screen
 // points, negative on a display above or left of the main one.
-async function clickAt(tab: number, a: Record<string, unknown>, count: number, button: string): Promise<Point> {
+async function clickAt(tab: number, a: Record<string, unknown>, count: number, button: string, holdMs?: number): Promise<Point> {
   const point = a.ref === undefined;
   const what = point ? `${String(a.x)}, ${String(a.y)}` : String(a.ref);
   const locate = async () => ((await rpc("locate", point ? { tab, x: a.x, y: a.y } : { tab, ref: a.ref })) ?? {}) as Partial<Rect & { innerWidth: number; innerHeight: number; disabled: true }>;
@@ -183,7 +183,8 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   }
   const at = { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) };
   const since = Date.now();
-  await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button], false,
+  await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button,
+    ...(holdMs === undefined ? [] : ["--hold", String(holdMs)])], false,
     undefined, undefined, undefined, 0, { x: cx, y: cy });
   await rpc("popup_intent", { tab, since }).catch(() => {});
   return at;
@@ -439,15 +440,18 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     if (count !== 1 && count !== 2 && count !== 3) throw new Error("count must be 1, 2, or 3");
     const button = a.button ?? "left";
     if (button !== "left" && button !== "right") throw new Error("button must be left or right");
+    const holdMs = a.holdMs === undefined ? undefined : Number(a.holdMs);
+    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs > 10_000)) throw new Error("holdMs must be 0 to 10000 ms");
     // A press is one click of the left button on an element: two in a row
     // are two clicks, never a double click, the right button's menu opens
     // on screen over the user's app, and a point is for what the tree
-    // cannot press (a canvas).
-    if (count === 1 && button === "left" && a.ref !== undefined) {
+    // cannot press (a canvas). holdMs keeps the button down that long:
+    // a "press and hold" human check.
+    if (count === 1 && button === "left" && a.ref !== undefined && holdMs === undefined) {
       const errors = await pressBehind(tab, a.ref);
       if (errors) return { ok: true, background: true, ...pageErrorsOf(errors) };
     }
-    const at = await inFront(tab, VIA_RPC, () => clickAt(tab, a, count, button));
+    const at = await inFront(tab, VIA_RPC, () => clickAt(tab, a, count, button, holdMs));
     return { ok: true, at };
   },
   drag: (tab, a) => inFront(tab, VIA_RPC, () => dragAt(tab, a)),
@@ -542,7 +546,7 @@ export const INPUT_TOOLS: Record<string, Tool> = {
       from_selector: TOOLS.type.params.from_selector,
       key: { type: "string", description: "key name or combo" },
       count: { type: "number", description: "2 or 3: double or triple click" },
-      button: { type: "string", enum: ["left", "right"], description: "default left" },
+      holdMs: { type: "number", description: "0 to 10000: keep the button down this long (a press-and-hold human check)" },
     },
     unlisted: {
       do: { type: "string", enum: ["click", "type", "key", "drag", "paste"], description: "native input action" },
