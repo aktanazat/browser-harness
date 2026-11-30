@@ -1685,15 +1685,20 @@ the part you need.
   and `invalid "…"` when there is a visible error or the browser reports
   one. Use `--query 'required empty|invalid'` to find fields that need
   attention. An unnamed field can take its question's label or fieldset
-  legend. A split date can show names such as `California residency
-  start Month`; pass the displayed name or ref to `select`.
+  legend. A split date can show names such as `Date of Birth Month`; pass
+  the displayed name or ref to `select`. Material UI radio groups and
+  split dates show required state and the group's validation message
+  beside the affected question or empty field.
   When a section-derived name matches more than one control, use its ref.
 - A dropdown shows its value and option count, not each option. `select`
   with no option lists them; `select` with one picks it.
-  A dropdown the page draws itself, with no `<select>` behind it, opens on
-  `click`: snapshot again, and each option in the list it opens has a ref
-  to click. One named by a label elsewhere (`combobox "Sell in"`) gives
-  the choice it shows as its value, on the box's line: `{value="Dollars"}`.
+  For a combobox with a list of choices, try `select` with its name and
+  the option. It can filter and pick from an empty Material UI
+  Autocomplete in one call. For other lists that only appear as you type,
+  type the filter first. A dropdown without combobox semantics may need
+  a `click` and a fresh snapshot for the option's ref. One named by a
+  label elsewhere (`combobox "Sell in"`) gives the choice it shows as its
+  value on the box's line: `{value="Dollars"}`.
 - A checkbox or radio a label draws (the input cut to a pixel or drawn
   transparent inside the label) prints under that label with its state,
   `{checked}` and its value, so `query: "radio"` finds the whole group.
