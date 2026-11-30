@@ -68,14 +68,9 @@ TRANSITION="$DATA/deploy-transition.json"
 # 10-21 each build made a new one in /private/var/tmp and moved it to the
 # Trash: six of 217 MB in 3.5 hours.
 BUILD="$HOME/Library/Caches/browser-harness/DerivedData"
-# Until 11-27 this was Safari Harness: its data, logs, CLI, skill, MCP
-# server, omp hook and launchd labels went by safari. The first deploy of
-# Browser Harness moves them (migrate below); the old data and log folders
-# and the safari command stay as links to the new ones while a process
-# started before still uses them (retire below).
+# Old paths may still identify a live process or an installation needing upgrade.
 OLD="$HOME/.local/share/safari-harness"
 OLD_LOGS="$HOME/Library/Logs/safari-harness"
-OLD_DAEMON=at.aktan.safari-harness.daemon
 LADYBIRD_APP="/Applications/Ladybird Harness.app"
 # Each browser's daemon, as daemon/front.ts DAEMONS has it: its mode, launchd
 # label, address and log. Ladybird's runs once Ladybird Harness is installed.
@@ -85,8 +80,6 @@ daemons() {
   echo "safari at.aktan.browser-harness.daemon http://127.0.0.1:37334 daemon.log"
   [ ! -d "$LADYBIRD_APP" ] || echo "ladybird at.aktan.browser-harness.daemon.ladybird http://127.0.0.1:37336 daemon-ladybird.log"
 }
-# The port Ladybird's bridge dials: its daemon's ws port (DAEMONS).
-LADYBIRD_WS=37335
 # releases kept besides the current one, however old
 KEEP=5
 PATH="$PATH:/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
@@ -150,87 +143,45 @@ strays() {
     case "$copy" in "$APP" | "$APP"/*) ;; *) echo "$copy" ;; esac
   done
 }
-# mode: the browser the harness drives (daemon/front.ts), safari when unset
-mode() { jq -r '.mode // "safari"' "$DATA/browser.json" 2>/dev/null || echo safari; }
-
-# migrate: once, from Safari Harness, before anything is checked or built.
-# The data and logs move (a rename on one disk, so files the old daemon
-# holds open stay its own), the old paths become links to the new, and the
-# browser choice gains its mode beside the bundle old code reads. A folder
-# under the new name with no install in it (a test's task file, 11-27) goes
-# to the Trash; an install under both names stops the deploy.
-migrate() {
-  local from to
-  for from in "$OLD" "$OLD_LOGS"; do
-    to="${from%/*}/browser-harness"
-    [ -d "$from" ] && [ ! -L "$from" ] || continue
-    if [ -e "$to" ]; then
-      [ ! -e "$to/current" ] && [ ! -e "$to/releases" ] && [ ! -e "$to/daemon.log" ] || { echo "both $from and $to hold an install; move one aside, then deploy again" >&2; exit 1; }
-      trash "$to"
-    fi
-    mv "$from" "$to"
-    ln -s browser-harness "$from"
-    echo "migrate: $from moved to $to"
+require_current_layout() {
+  local path obsolete=""
+  for path in "$OLD" "$OLD_LOGS"; do
+    if [ -d "$path" ] && [ ! -L "$path" ]; then obsolete="$path"; break; fi
   done
-  if [ -f "$DATA/browser.json" ] && ! jq -e 'has("mode")' "$DATA/browser.json" >/dev/null 2>&1; then
-    jq '. + {mode: (if (.bundle // "") | startswith("org.ladybird.") then "ladybird" else "safari" end)}' "$DATA/browser.json" >"$DATA/browser.json.new"
-    mv "$DATA/browser.json.new" "$DATA/browser.json"
-    echo "migrate: browser mode $(mode)"
+  for path in "$JOBS"/at.aktan.safari-harness.*.plist "$JOBS"/dev.aktan.safari-harness.ladybird-bridge-*.plist; do
+    if [ -f "$path" ]; then obsolete="$path"; break; fi
+  done
+  if [ -f "$CURRENT/cli/safari.ts" ] || { [ -f "$CURRENT/daemon/front.ts" ] && ! grep -qs "DAEMONS" "$CURRENT/daemon/front.ts"; }; then
+    obsolete="$CURRENT"
   fi
-}
-
-# relabel: once current is the new release, Safari Harness's routine and
-# Ladybird bridge jobs run it under new labels, and saved routine prompts
-# name the browser tools and skill.
-relabel() {
-  local plist label port helper
-  for plist in "$JOBS"/at.aktan.safari-harness.routine.*.plist; do
-    [ -f "$plist" ] || continue
-    label="$(basename "$plist" .plist)"
-    label="${label/safari-harness/browser-harness}"
-    sed -e "s#safari-harness#browser-harness#g" -e "s#cli/safari\.ts#cli/browser.ts#g" "$plist" >"$JOBS/$label.plist"
-    launchctl bootout "gui/$(id -u)/$(basename "$plist" .plist)" 2>/dev/null || true
-    rm -f "$plist"
-    launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"
-    echo "migrate: routine ${label##*.} is $label now"
-  done
-  for plist in "$DATA"/routines/*.md; do
-    [ -f "$plist" ] && grep -qF -e "safari tools" -e "skill://safari" -e "safari guide" "$plist" || continue
-    sed -i '' -e "s#a scheduled Safari routine#a scheduled browser routine#" -e "s#the safari tools (read skill://safari first)#the browser tools (read skill://browser first)#" -e "s#safari guide#browser guide#g" "$plist"
-  done
-  for plist in "$JOBS"/dev.aktan.safari-harness.ladybird-bridge-*.plist; do
-    [ -f "$plist" ] || continue
-    label="$(basename "$plist" .plist)"
-    port="${label##*-}"
-    label="${label/safari-harness/browser-harness}"
-    sed "s#safari-harness#browser-harness#g" "$plist" >"$JOBS/$label.plist"
-    helper="$DATA/ladybird-attach-$port.sh"
-    [ ! -f "$helper" ] || sed -i '' "s#safari-harness#browser-harness#g" "$helper"
-    launchctl bootout "gui/$(id -u)/$(basename "$plist" .plist)" 2>/dev/null || true
-    rm -f "$plist"
-    launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"
-    # The bridge attaches to the Ladybird that runs, as when its app starts.
-    if pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; then launchctl kickstart "gui/$(id -u)/$label"; fi
-    echo "migrate: the Ladybird bridge for port $port is $label now"
+  if [ -n "$obsolete" ]; then
+    echo "older Browser Harness installation at $obsolete; upgrade through release 9c42a38 by running its own scripts/dev-install.sh from a separate checkout; no release changed" >&2
+    exit 1
+  fi
+  if [ -f "$JOBS/at.aktan.browser-harness.daemon.plist" ] && [ -z "$(job_mode at.aktan.browser-harness.daemon)" ]; then
+    echo "the Safari daemon job names no browser; run browser daemon install safari before deploying; no release changed" >&2
+    exit 1
+  fi
+  for path in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
+    [ -f "$path" ] || continue
+    if [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$path" 2>/dev/null)" = 37333 ]; then
+      echo "the Ladybird bridge still dials Safari; run ladybird/install-app.sh --bridge 37335 before deploying; no release changed" >&2
+      exit 1
+    fi
   done
 }
 
-# retire: the old paths go once no process started under them is left (an
-# agent session's MCP server runs from the data folder it started with,
-# and every agent session has one), and once Ladybird Harness no longer
-# names its bridge's helper there (ladybird/install-app.sh writes the new
-# path; the app is not changed while it runs).
+# Do not retire compatibility links while a process or the app still uses them.
 retire() {
   local procs link
   [ -L "$OLD" ] || [ -L "$HOME/.bun/bin/safari" ] || [ -L "$OLD_LOGS" ] || return 0
-  # Read whole before matching, so the match is not of grep's own command.
   procs="$(ps -axww -o command=)"
   if grep -qF -e "$OLD/" -e "$HOME/.bun/bin/safari" <<<"$procs"; then
-    echo "note: processes started before the rename still run from $OLD; it stays a link until they end"
+    echo "note: processes started before the rename still use $OLD; keeping the links"
     return 0
   fi
   if plutil -extract LSEnvironment.LADYBIRD_ATTACH_HELPER raw "$LADYBIRD_APP/Contents/Info.plist" 2>/dev/null | grep -qF "$OLD/"; then
-    echo "note: Ladybird Harness still starts its bridge through $OLD; it stays a link until ladybird/install-app.sh --bridge runs again"
+    echo "note: Ladybird Harness still uses $OLD; keeping the links until ladybird/install-app.sh --bridge runs again"
     return 0
   fi
   for link in "$OLD" "$OLD_LOGS" "$HOME/.bun/bin/safari"; do [ ! -L "$link" ] || rm "$link"; done
@@ -296,23 +247,36 @@ point() {
   touch "$RELEASES/$1"
 }
 
-# helpers DIR: the release's helpers (each scripts/X.swift built to
-# scripts/X), copied from the current release when all their sources are
-# the same, else built by the release's own `bun run helpers`
+# Build the selected release's runtime helpers or reuse matching binaries.
 helpers() {
-  local src same=true
-  for src in "$1"/scripts/*.swift; do
-    cmp -s "$src" "$CURRENT/scripts/${src##*/}" && [ -x "$CURRENT/scripts/$(basename "$src" .swift)" ] || same=false
+  local src name names declared same=true
+  if jq -e 'has("browserHarnessRuntimeHelpers")' "$1/package.json" >/dev/null; then
+    names="$(jq -er '.browserHarnessRuntimeHelpers[]' "$1/package.json")" || { echo "release declares no runtime Swift helpers" >&2; exit 1; }
+    declared=$'\n'"$names"$'\n'"$(jq -r '.browserHarnessDeveloperHelpers[]' "$1/package.json")"$'\n'
+    for src in "$1"/scripts/*.swift; do
+      [ -f "$src" ] || continue
+      name="$(basename "$src" .swift)"
+      if [[ "$declared" != *$'\n'"$name"$'\n'* ]]; then
+        echo "release has unlisted Swift helper scripts/$name.swift" >&2
+        exit 1
+      fi
+    done
+  else
+    # Older pinned releases built every Swift helper.
+    names="$(for src in "$1"/scripts/*.swift; do if [ -f "$src" ]; then basename "$src" .swift; fi; done)"
+  fi
+  for name in $names; do
+    cmp -s "$1/scripts/$name.swift" "$CURRENT/scripts/$name.swift" && [ -x "$CURRENT/scripts/$name" ] || same=false
   done
   if $same; then
-    for src in "$1"/scripts/*.swift; do cp -p "$CURRENT/scripts/$(basename "$src" .swift)" "${src%.swift}"; done
+    for name in $names; do cp -p "$CURRENT/scripts/$name" "$1/scripts/$name"; done
   elif ! (cd "$1" && bun run helpers) >"$1/.helpers.log" 2>&1; then
     tail -n 20 "$1/.helpers.log"
     echo "the helpers did not build" >&2
     exit 1
   fi
-  for src in "$1"/scripts/*.swift; do
-    [ -x "${src%.swift}" ] || echo "warning: scripts/$(basename "$src" .swift) was not built; add it to package.json's helpers" >&2
+  for name in $names; do
+    [ -x "$1/scripts/$name" ] || { echo "release helper scripts/$name was not built" >&2; exit 1; }
   done
 }
 
@@ -339,14 +303,7 @@ restart() {
     busy="$(curl -s --max-time 5 -X POST -H 'content-type: application/json' -d "$(jq -cn --arg r "$what $sha: $why" '{reason: $r}')" "$base/shutdown" | jq -r '.inFlight // 0' 2>/dev/null || true)"
     [ "${busy:-0}" = 0 ] || echo "$m daemon: finishing $busy call(s) in flight first"
   else
-    # a new launchd job: launchd stops the old daemon with SIGTERM, which
-    # also lets its calls in flight finish (main.ts). Safari Harness's
-    # daemon ran under another label, and goes first: two daemons cannot
-    # both take the ports.
-    if [ -f "$JOBS/$OLD_DAEMON.plist" ]; then
-      launchctl bootout "gui/$(id -u)/$OLD_DAEMON" 2>/dev/null || true
-      rm -f "$JOBS/$OLD_DAEMON.plist"
-    fi
+    # Replacing the job lets the old daemon drain on SIGTERM.
     bun "$CURRENT/cli/browser.ts" daemon install "$m" >/dev/null
   fi
   # up to a minute of calls in flight, then the start
@@ -406,63 +363,6 @@ fallback() {
   for label in "${stopped[@]:-}"; do [ -z "$label" ] || [ ! -f "$JOBS/$label.plist" ] || launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"; done
 }
 
-# split: once, the Mac's one daemon becomes one for each browser. When it
-# drove Ladybird, its tabs, windows, history, loads, journal and calls are
-# Ladybird's and move to Ladybird's daemon's port, so Safari's daemon never
-# takes a Ladybird tab id for a Safari tab of the user's. splitting says
-# whether this deploy splits; split_files lists each move as "from to".
-SPLIT_FILES=("$DATA/tabs-%s.json" "$DATA/spaces-%s.json" "$DATA/history-%s.json" "$DATA/history-%s.json.pictures" "$DATA/loads-%s.jsonl" "$LOGS/journal-%s.jsonl" "$LOGS/calls-%s.jsonl")
-splitting() {
-  [ -z "${BROWSER_HARNESS_HTTP:-}" ] && [ -f "$JOBS/at.aktan.browser-harness.daemon.plist" ] && [ -z "$(job_mode at.aktan.browser-harness.daemon)" ] && [ "$(mode)" = ladybird ]
-}
-split_files() {
-  local f
-  # shellcheck disable=SC2059
-  for f in "${SPLIT_FILES[@]}"; do printf '%s %s\n' "$(printf "$f" 37334)" "$(printf "$f" 37336)"; done
-}
-# split_check: before anything changes, a split whose destination is taken
-# stops the deploy; Safari's daemon must never start on Ladybird's state.
-split_check() {
-  local from to taken=""
-  splitting || return 0
-  while read -r from to; do
-    if [ -e "$from" ] && [ -e "$to" ]; then taken+=" $to"; fi
-  done < <(split_files)
-  [ -z "$taken" ] || { echo "the Ladybird daemon's state cannot move to port 37336, which already has:$taken; move those aside, then deploy again; nothing changed" >&2; exit 1; }
-}
-split() {
-  local safari=at.aktan.browser-harness.daemon from to i
-  splitting || return 0
-  launchctl bootout "gui/$(id -u)/$safari" 2>/dev/null || true
-  for i in $(seq 1 140); do launchctl print "gui/$(id -u)/$safari" >/dev/null 2>&1 || break; sleep 0.5; done
-  if launchctl print "gui/$(id -u)/$safari" >/dev/null 2>&1; then echo "split: the old daemon did not stop within 70 s; its state stays on port 37334 and no daemon was started" >&2; exit 1; fi
-  while read -r from to; do
-    if [ -e "$from" ]; then mv "$from" "$to"; fi
-  done < <(split_files)
-  echo "split: the Ladybird daemon's state moved to port 37336; Safari's daemon starts on 37334"
-}
-
-# rebridge LABEL: a Ladybird bridge job dials Ladybird's daemon. One that
-# dialed another port (the one daemon before 11-29) gets the label of that
-# port, and the helper Ladybird Harness runs as it starts, whose path its
-# Info.plist names, starts the new label. Sets BRIDGE to the job's label,
-# and BRIDGE_MOVED when the job was loaded again, which stops its bridge.
-rebridge() {
-  local old="$1" new helper
-  BRIDGE="$old" BRIDGE_MOVED=""
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$JOBS/$old.plist")" != "$LADYBIRD_WS" ] || return 0
-  new="dev.aktan.browser-harness.ladybird-bridge-$LADYBIRD_WS"
-  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:5 $LADYBIRD_WS" -c "Set :Label $new" "$JOBS/$old.plist"
-  launchctl bootout "gui/$(id -u)/$old" 2>/dev/null || true
-  if [ "$old" != "$new" ]; then mv "$JOBS/$old.plist" "$JOBS/$new.plist"; fi
-  for helper in "$DATA"/ladybird-attach-*.sh; do
-    [ ! -f "$helper" ] || sed -i '' "s#/$old\$#/$new#" "$helper"
-  done
-  launchctl bootstrap "gui/$(id -u)" "$JOBS/$new.plist"
-  BRIDGE="$new" BRIDGE_MOVED=1
-  echo "ladybird: the bridge ($new) dials the Ladybird daemon on $LADYBIRD_WS now"
-}
-
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -471,9 +371,8 @@ checkpoints=""
 retained=""
 journaled=""
 phase=""
+require_current_layout
 trap finish EXIT
-# Before anything makes the new data folder, which would stop the move.
-migrate
 mkdir -p "$RELEASES"
 before="$(readlink "$CURRENT" 2>/dev/null || true)"
 before_id="$(release_id "$before")"
@@ -604,8 +503,6 @@ if ! (cd "$REL" && bun -e '
   exit 1
 fi
 
-split_check
-
 # Refuse a manual downgrade before changing the app, links or daemon.
 # Checking the current writer as well as the files prevents a race with
 # its first version-2 write while the installer builds the app.
@@ -699,12 +596,9 @@ if [ -n "$found" ]; then
   [ -z "$left" ] || { echo "still registered, so Safari turns the extension off when it next starts:" >&2; sed 's/^/  /' <<<"$left" >&2; }
 fi
 
-# The one daemon's state splits before the switch (split), so the release
-# that starts goes live on its own ports, and its snapshot is the moved state.
 safari_was="$(health .extension.started "$SAFARI_BASE")"
 LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
 ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.started "$LADYBIRD_BASE")"
-split
 while read -r m label base log <&3; do
   c="$(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"
   checkpoints+="$base $c"$'\n'
@@ -716,10 +610,7 @@ if [ "$before_id" != "$sha" ]; then
 fi
 point "$sha"
 echo "current: release $sha"
-relabel
 [ "$(readlink "$HOME/.bun/bin/browser" || true)" = "$CURRENT/cli/browser.ts" ] || ln -sfn "$CURRENT/cli/browser.ts" "$HOME/.bun/bin/browser"
-# Agents started before the rename call safari until they end (retire).
-[ ! -L "$HOME/.bun/bin/safari" ] || [ "$(readlink "$HOME/.bun/bin/safari")" = "$CURRENT/cli/browser.ts" ] || ln -sfn "$CURRENT/cli/browser.ts" "$HOME/.bun/bin/safari"
 # The browser skill, which agents read before their first call, is
 # docs/skill-head.md and then the card (docs/GUIDE.md) word for word: the
 # two never drift, and agents need no `browser guide` call after reading it,
@@ -732,9 +623,7 @@ if [ -f "$CURRENT/docs/skill-head.md" ]; then
 fi
 # Safari Harness's skill would list beside it in new sessions.
 [ ! -d "$HOME/.agents/skills/safari" ] || { trash "$HOME/.agents/skills/safari"; echo "the safari skill is now the browser skill"; }
-# omp's MCP server for the harness is named browser, so agents see its tools
-# as mcp__browser_*. Sessions started before keep the safari server they
-# started, which runs from the old data folder until they end.
+# Give a remaining omp MCP entry its current name.
 if [ -f "$MCP" ] && jq -e '.mcpServers.safari' "$MCP" >/dev/null 2>&1; then
   cfg="$(realpath "$MCP")"
   new="$(mktemp "$cfg.XXXXXX")"
@@ -793,18 +682,14 @@ while read -r m label base log <&3; do
 done 3< <(daemons)
 rm -f "$DATA/deploying"
 
-# Each Ladybird bridge job dials Ladybird's daemon (rebridge) and runs
-# current's ladybird/bridge.ts, never the release ladybird/install-app.sh ran
-# from: a job naming a release kept running that release after every deploy
-# (11-28: b9564d6 still ran after 106e311 went live). Every job is rewritten
-# first; a job loaded again has its bridge stopped (it has no RunAtLoad), so
-# each bridge that needs this release starts before waiting on Safari.
+# Keep Ladybird jobs on current; jobs installed from a pinned release used
+# to keep running its bridge after each deploy.
 record_transition "browser bridges"
 bridges=()
 for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
   [ -f "$plist" ] || continue
-  rebridge "$(basename "$plist" .plist)"
-  label="$BRIDGE" plist="$JOBS/$BRIDGE.plist" moved="$BRIDGE_MOVED"
+  label="$(basename "$plist" .plist)"
+  moved=""
   if [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")" != "$CURRENT/ladybird/bridge.ts" ]; then
     /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $CURRENT/ladybird/bridge.ts" "$plist"
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true

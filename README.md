@@ -230,6 +230,12 @@ extension (`~/.omp/agent/extensions/browser-harness`, linked by the deploy)
 all run from `current`, so an edit in the checkout reaches no one until it
 is committed and deployed.
 
+An installation from before Browser Harness had a daemon for each browser
+must upgrade through release `9c42a38` first. Run `scripts/dev-install.sh`
+from a separate checkout of `9c42a38`, not from this checkout. That release
+moves old data and launch jobs. Newer installs and first-time installs do
+not need this step. The installer refuses the old layout without moving data.
+
 A deploy restarts only what changed. When the daemon's code differs from
 the running daemon's (`code` in `browser status --json`), the daemon stops
 taking calls, finishes the ones in flight, and exits; launchd starts the
@@ -635,11 +641,11 @@ and session state. The suites cover sign-in code detection, vault fills
 and changes against a synthetic vault, tab ownership and cleanup, and the actual MCP
 tool-list byte ceiling. Native conditional cases are unverified when skipped.
 
-After installation, `bun run check:hidden` opens and closes local pages
-through ten separate remote-style owners. A native observer checks new
-Safari window frames at creation, movement, display refresh and command
-boundaries, including windows on other Spaces. It rejects physical-display
-intersections, changes to existing window frames and leftover windows.
+To check hidden windows after installation, build the observer in your
+checkout with `xcrun swiftc -O scripts/window-watch.swift -o scripts/window-watch`,
+then run `bun run check:hidden`. The observer checks that new Safari windows
+stay off physical displays, existing windows do not move, and the test
+leaves no windows behind.
 
 The native transport fixture runs its stand-in with Node, so it exercises
 Bun's child-process pipes without using Bun's readline implementation at
@@ -676,10 +682,9 @@ content.js in each frame start.js reports in from, as background.js does in
 a tab agents work in (an `untouched` row leaves it out until an `adopt`
 step), and send the requests background.js sends. A row is one behavior: a
 page, the requests, and the answers they must get (`bench/bench.ts` has the
-fields), so a new behavior takes one page and one row. `scripts/bench
-extension`, built by `bun run helpers`, takes the same requests one JSON
-line at a time (its header lists them), for trying a page by hand. On a Mac
-without Apple's command line tools the rows are skipped, and the run prints
-why. The bench cannot show Safari's own messaging, frame stitching, a
-background tab's timers and painting, or real focus; those need Safari
-itself.
+fields), so a new behavior takes one page and one row. To try a page by hand,
+build with `xcrun swiftc -O scripts/bench.swift -o scripts/bench`, then run
+`scripts/bench extension`. It takes the same requests one JSON line at a
+time. On a Mac without Apple's command line tools, the tests explain why
+they are skipped. The bench cannot show Safari's own messaging, frame
+stitching, background timers and painting, or real focus.
