@@ -1,4 +1,5 @@
 import { afterAll, expect, jest, mock, spyOn, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -305,14 +306,22 @@ test("a native handoff reads only its tab and hides once when the page moves on"
   const notify = spyOn(front, "notify").mockImplementation(() => {});
   const a = agent();
   const tab = await open(a.pid, "https://handoff.example/draft");
-  const list = spyOn(s.ops, "tabs.list");
+  const handoff = new AsyncLocalStorage<true>();
+  const tabsList = s.ops["tabs.list"];
+  let listed = 0;
+  const list = spyOn(s.ops, "tabs.list").mockImplementation((args) => {
+    if (handoff.getStore()) listed++;
+    return tabsList(args);
+  });
   const show = spyOn(s.ops, "native.show");
   try {
-    const { id } = (await call(a.pid, "handoff_wait", { tab, why: "Read this fixture", ms: 0, background: true })) as { id: number };
-    const listed = list.mock.calls.length;
+    const { id } = await handoff.run(true, () => call(a.pid, "handoff_wait", { tab, why: "Read this fixture", ms: 0, background: true })) as { id: number };
+    const before = listed;
     s.tabs.get(tab)!.url = "https://handoff.example/complete";
-    await expect(call(a.pid, "handoff_wait", { tab, id, ms: 3500 })).resolves.toMatchObject({ done: true, url: "https://handoff.example/complete" });
-    expect(list.mock.calls).toHaveLength(listed);
+    const result = handoff.run(true, () => call(a.pid, "handoff_wait", { tab, id, ms: 3500 }));
+    await bridge.request("tabs.list", []);
+    await expect(result).resolves.toMatchObject({ done: true, url: "https://handoff.example/complete" });
+    expect(listed).toBe(before);
     expect(show.mock.calls.map(([[id, intent]]) => [id, intent])).toEqual([[tab, true], [tab, null], [tab, false]]);
   } finally {
     s.dismiss(tab);
