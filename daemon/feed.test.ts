@@ -36,6 +36,84 @@ test("net pages asks for the next page changing only the pager key", async () =>
   expect(fetched.map((url) => Object.fromEntries(new URL(url).searchParams))).toEqual([{ page: "3", brand: "nike", inStock: "1" }]);
 });
 
+test("net continues the selected filter, not a newer list sharing its endpoint", async () => {
+  const { deps, fetched } = shop("https://shop.example/api/items?page=1&brand=nike&inStock=1", "https://shop.example/api/items?page=2&brand=nike&inStock=1");
+  const base = await deps.entries(1);
+  base.push(
+    { ...base[0], url: "https://shop.example/api/items?page=1&brand=adidas&inStock=1", t: 3, body: reply(101) },
+    { ...base[1], url: "https://shop.example/api/items?page=2&brand=adidas&inStock=1", t: 4, body: reply(104) },
+  );
+  for (const body of [undefined, 0]) {
+    const result = await feedPages(1, { pages: 1, body }, deps);
+    expect(result).toMatchObject({ observedRows: 6, rows: [...rows(1), ...rows(4), ...rows(7 + 3 * (fetched.length - 1))] });
+    expect(Object.fromEntries(new URL(fetched.at(-1)!).searchParams)).toEqual({ page: "3", brand: "nike", inStock: "1" });
+  }
+});
+
+test("conflicting same-page responses leave the selected feed readable without continuing", async () => {
+  const { deps, fetched } = shop("https://shop.example/api/items?page=1&brand=nike", "https://shop.example/api/items?page=2&brand=nike");
+  const entries = await deps.entries(1);
+  entries.push({ ...entries[1], t: 3, body: reply(50) });
+  const result = await feedPages(1, { pages: 1, body: 0 }, deps);
+  expect(result).toMatchObject({ observedRows: 3, rows: rows(1), stopped: expect.stringContaining("could not verify") });
+  expect(result).not.toHaveProperty("continue");
+  expect(fetched).toEqual([]);
+});
+
+test("a filter that changes by one is not evidence of a pager", async () => {
+  const { deps, fetched } = shop("https://shop.example/api/items?category=3&page=1", "https://shop.example/api/items?category=4&page=1");
+  const result = await feedPages(1, { pages: 1, body: 0 }, deps);
+  expect(result).toMatchObject({ observedRows: 3, rows: rows(1), stopped: expect.any(String) });
+  expect(result).not.toHaveProperty("continue");
+  expect(fetched).toEqual([]);
+});
+
+test("a next page with a different final query does not return unrelated rows", async () => {
+  const { deps } = shop("https://shop.example/api/items?brand=nike&page=1", "https://shop.example/api/items?brand=nike&page=2");
+  deps.fetch = async () => ({ status: 200, url: "https://shop.example/api/items?brand=adidas&page=3", text: reply(101) });
+  const result = await feedPages(1, { pages: 1 }, deps);
+  expect(result).toMatchObject({ rows: [...rows(1), ...rows(4)], stopped: expect.stringContaining("different list") });
+  expect(result).not.toHaveProperty("continue");
+});
+
+test("an explicit next link can prove a continuation, but cannot change the filters", async () => {
+  const { deps, fetched } = shop("https://shop.example/api/items?brand=nike&page=1", "https://shop.example/api/items?brand=adidas&page=1");
+  const entries = await deps.entries(1);
+  for (const brand of ["adidas", "nike"]) {
+    entries[0].body = JSON.stringify({ items: rows(1), next: `?brand=${brand}&page=2` });
+    const result = await feedPages(1, { pages: 1, body: 0 }, deps);
+    if (brand === "adidas") {
+      expect(result).toMatchObject({ rows: rows(1), stopped: expect.any(String) });
+      expect(fetched).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ rows: [...rows(1), ...rows(7)], pages: 1 });
+      expect(fetched).toEqual(["https://shop.example/api/items?brand=nike&page=2"]);
+    }
+  }
+});
+
+test("a matching page number is insufficient if the nested filters changed", async () => {
+  const addr = (variables: object) => `https://shop.example/api/items?variables=${encodeURIComponent(JSON.stringify(variables))}`;
+  const { deps, fetched } = shop(addr({ page: 1, filters: { include: [] } }), addr({ page: 2, filters: {} }));
+  const result = await feedPages(1, { pages: 1, body: 0 }, deps);
+  expect(result).toMatchObject({ rows: rows(1), stopped: expect.any(String) });
+  expect(fetched).toEqual([]);
+});
+
+test.each([["pageIndex", 1, 2, 3], ["from", 0, 3, 6]] as const)("a %s pager keeps repeated filter values and accepts a request clock", async (key, one, two, next) => {
+  const t = 1_750_000_000_000;
+  const addr = (value: number, clock: number) => `https://shop.example/api/items?color=red&color=blue&${key}=${value}&cb=${clock}`;
+  const { deps, fetched } = shop(addr(one, t), addr(two, t + 2_000));
+  const entries = await deps.entries(1);
+  entries[0].t = t + 10;
+  entries[1].t = t + 2_010;
+  entries[0].ms = entries[1].ms = 10;
+  entries.push({ ...entries[0], url: addr(one, t + 4_000), t: t + 4_010, body: reply(50) });
+  const result = await feedPages(1, { pages: 1, body: 0 }, deps);
+  expect(result).toMatchObject({ rows: [...rows(1), ...rows(4), ...rows(7)] });
+  expect(fetched).toEqual([addr(next, t + 2_000)]);
+});
+
 test.each([
   ["an endpoint that marks what it lists as seen", "https://shop.example/api/items?page=1&markSeen=1", "https://shop.example/api/items?page=2&markSeen=1"],
   ["a signed address", "https://shop.example/api/items?page=1&sig=abc123", "https://shop.example/api/items?page=2&sig=abc123"],

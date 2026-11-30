@@ -7,12 +7,11 @@ import { jsonWall } from "./page-state.ts";
 // net {tab, pages}: the JSON list behind a page, read a page at a time the
 // way the page itself asks for its next one. The request is one the tab made
 // (net's log), the rows are the array whose texts the page shows, and the
-// pager is learned from two requests the page made to the same endpoint,
-// after a scroll when it made only one; a pager named by habit is a guess and
-// says so. Next pages go out from the page (its cookies and sign-in header),
-// one at a time, and stop at the first answer unlike the page's own.
+// pager is learned from consecutive requests for the selected list, after a
+// scroll when only one was seen. Next pages go out from the page with its
+// cookies and sign-in header, and stop at the first unexpected answer.
 
-export type NetEntry = { url: string; method?: string; kind?: string; status?: number; t: number; frame?: number; body?: string; error?: string };
+export type NetEntry = { url: string; method?: string; kind?: string; status?: number; t: number; ms?: number; frame?: number; body?: string; error?: string };
 export type Fetched = { status?: number; url?: string; type?: string | null; text?: string; truncated?: boolean; headers?: [string, string][]; note?: string };
 export type FeedDeps = {
   entries: (tab: number) => Promise<NetEntry[]>;
@@ -26,14 +25,14 @@ export type FeedDeps = {
 };
 
 type Row = Record<string, unknown>;
-type Reply = { url: string; body: unknown };
+type Reply = { url: string; body: unknown; entry?: NetEntry };
 export type RowsPath = { path: string[]; node?: true };
 export type Pager =
   | { kind: "page"; key: string; base: 0 | 1 }
   | { kind: "offset"; key: string }
   | { kind: "cursor"; key: string; from: string[]; link?: true }
   | { kind: "cursor"; key: string; lastRow: string[] };
-type Source = "watched" | "scrolled" | "guessed";
+type Source = "watched" | "scrolled" | "linked";
 type State = {
   owner: string;
   tab: number;
@@ -221,14 +220,55 @@ export function flatQuery(url: string): Map<string, unknown> {
   return flat;
 }
 
-// A key that changes with every request whatever page it asks for: a
-// cache-buster's time in seconds or milliseconds.
-const clock = (value: unknown) => /^\d{10}(?:\d{3})?$/.test(String(value)) && Math.abs(Number(String(value).padEnd(13, "0")) - Date.now()) < 365 * 86_400_000;
+const CACHE_CLOCK = /^(?:_|_t|_ts|cb|cachebuster|cache_buster)$/i;
 
-export function changedKeys(a: string, b: string): string[] {
+function closeToRequest(value: string, entry: NetEntry | undefined): boolean {
+  if (entry?.ms === undefined || !/^\d{10}(?:\d{3})?$/.test(value)) return false;
+  const ms = Number(value.padEnd(13, "0"));
+  return ms <= entry.t && ms >= entry.t - entry.ms - 999;
+}
+
+function volatileQueryValues(a: Pick<Reply, "url" | "entry">, b: Pick<Reply, "url" | "entry">): Set<string> {
+  const keys = new Set<string>();
+  const left = new URL(a.url).searchParams;
+  const right = new URL(b.url).searchParams;
+  for (const key of left.keys()) {
+    if (!CACHE_CLOCK.test(key)) continue;
+    const x = left.getAll(key);
+    const y = right.getAll(key);
+    if (x.length === 1 && y.length === 1 && closeToRequest(x[0]!, a.entry) && closeToRequest(y[0]!, b.entry)) keys.add(key);
+  }
+  return keys;
+}
+
+function changedKeys(a: string, b: string, volatile?: Set<string>): string[] {
   const x = flatQuery(a);
   const y = flatQuery(b);
-  return [...new Set([...x.keys(), ...y.keys()])].filter((key) => JSON.stringify(x.get(key)) !== JSON.stringify(y.get(key)) && !(clock(x.get(key)) && clock(y.get(key))));
+  return [...new Set([...x.keys(), ...y.keys()])].filter((key) => !volatile?.has(key) && !Bun.deepEquals(x.get(key), y.get(key)));
+}
+
+function singlePagerParam(url: string, key: string): boolean {
+  let matches = 0;
+  for (const p of paramsOf(new URL(url))) {
+    if (p.key === key || (key.startsWith(`${p.key}.`) && jsonParam(p.value) !== undefined)) matches++;
+    if (matches > 1) return false;
+  }
+  return true;
+}
+
+function sameQuery(a: string, b: string, volatile?: Set<string>): boolean {
+  const x = new URL(a);
+  const y = new URL(b);
+  x.searchParams.sort();
+  y.searchParams.sort();
+  const left = paramsOf(x);
+  const right = paramsOf(y);
+  return left.length === right.length && left.every(({ key, value }, i) => {
+    const other = right[i]!;
+    return key === other.key && (value === other.value ||
+      volatile?.has(key) ||
+      Bun.deepEquals(jsonParam(value) ?? value, jsonParam(other.value) ?? other.value));
+  });
 }
 
 // url with key set to value and every other byte of its query as it was.
@@ -366,8 +406,11 @@ function cursorSource(body: unknown, rows: RowsPath, key: string, value: string,
   const lastIndex = String((list?.length ?? 0) - 1);
   const last = found.find((path) => startsWith(path, rows.path) && path[rows.path.length] === lastIndex);
   if (last) return { kind: "cursor", key, lastRow: last.slice(rows.path.length + (rows.node ? 2 : 1)) };
-  const link = paths(body, (leaf) => typeof leaf === "string" && /^(?:https?:\/\/|\/|\?)/.test(leaf) && flatQuery(new URL(leaf, url).href).get(key) !== undefined && String(flatQuery(new URL(leaf, url).href).get(key)) === value)
-    .find((path) => !startsWith(path, rows.path));
+  const link = paths(body, (leaf) => {
+    if (typeof leaf !== "string" || !/^(?:https?:\/\/|\/|\?)/.test(leaf)) return false;
+    const ref = URL.parse(leaf, url);
+    return ref !== null && endpoint(ref.href) === endpoint(url) && sameQuery(withKey(url, key, value), ref.href);
+  }).find((path) => !startsWith(path, rows.path));
   return link ? { kind: "cursor", key, from: link, link: true } : undefined;
 }
 
@@ -375,52 +418,96 @@ function cursorSource(body: unknown, rows: RowsPath, key: string, value: string,
 // changed between them, a page number when it went up by one, an offset
 // when by the earlier reply's row count, and a cursor when the earlier
 // reply held its new value.
-export function learnPager(earlier: Reply, later: Reply, rows: RowsPath): Pager | undefined {
-  const keys = changedKeys(earlier.url, later.url);
-  if (keys.length !== 1) return undefined;
-  const key = keys[0]!;
+function learnPager(earlier: Reply, later: Reply, rows: RowsPath, key: string): Pager | undefined {
   const a = flatQuery(earlier.url).get(key);
   const b = flatQuery(later.url).get(key);
   const na = int(a);
   const nb = int(b);
   const count = rowsAt(earlier.body, rows)?.length ?? 0;
-  if (nb !== undefined) {
+  const name = key.split(".").at(-1) ?? "";
+  if (nb !== undefined && PAGE_KEYS.test(name)) {
     if (na !== undefined && nb - na === 1) return { kind: "page", key, base: na === 0 ? 0 : 1 };
-    if (na !== undefined && count > 1 && nb - na === count) return { kind: "offset", key };
-    if (a === undefined && count > 1 && nb === count) return { kind: "offset", key };
     if (a === undefined && (nb === 1 || nb === 2)) return { kind: "page", key, base: nb === 1 ? 0 : 1 };
   }
-  if (b === undefined || b === null || String(b) === "") return undefined;
+  if (nb !== undefined && OFFSET_KEYS.test(name)) {
+    if (na !== undefined && count > 0 && nb - na === count) return { kind: "offset", key };
+    if (a === undefined && count > 0 && nb === count) return { kind: "offset", key };
+  }
+  if (!CURSOR_KEYS.test(name) || (typeof b !== "string" && typeof b !== "number") || b === "") return undefined;
   return cursorSource(earlier.body, rows, key, String(b), earlier.url);
 }
 
-const PAGE_KEYS = /^(?:page|p|pg|pagenumber|page_number|pagenum|page_num)$/i;
-const OFFSET_KEYS = /^(?:offset|start|skip)$/i;
-const CURSOR_KEYS = /^(?:cursor|after|pagetoken|page_token|continuation|max_id)$/i;
-const REPLY_CURSOR = /^(?:next|nextcursor|next_cursor|endcursor|end_cursor|next_page_token|nextpagetoken|continuation|cursor)$/i;
-const REPLY_LINK = [["paging", "next"], ["links", "next"], ["next"], ["next_page_url"], ["nextPage"]];
+const PAGE_KEYS = /^(?:page|p|pg|pagenumber|page_number|pagenum|page_num|pageindex|pageno|currentpage)$/i;
+const OFFSET_KEYS = /^(?:offset|start|skip|from|startindex)$/i;
+const CURSOR_KEYS = /^(?:cursor|after|pagetoken|page_token|continuation|max_id|nexttoken|pagination_token|startcursor|next_page_token)$/i;
+const NEXT_LINKS = [["paging", "next"], ["links", "next"], ["next"], ["next_page_url"], ["nextPage"]];
 
-// A pager named by habit, for a page that showed no second request: a link
-// to the next page in the reply, a cursor key with a cursor in the reply,
-// or a page or offset key in the address.
-export function guessPager(last: Reply, rows: RowsPath): Pager | undefined {
-  for (const path of REPLY_LINK) {
-    const link = at(last.body, path);
-    if (typeof link !== "string" || !URL.canParse(link, last.url)) continue;
-    const href = new URL(link, last.url).href;
-    const keys = changedKeys(last.url, href);
-    if (keys.length === 1) return { kind: "cursor", key: keys[0]!, from: path, link: true };
+function linkedPager(seed: Reply, rows: RowsPath): Pager | undefined {
+  let found: { pager: Pager; value: string } | undefined;
+  for (const path of NEXT_LINKS) {
+    const raw = at(seed.body, path);
+    const next = typeof raw === "string" ? URL.parse(raw, seed.url) : undefined;
+    if (!next || endpoint(next.href) !== endpoint(seed.url)) continue;
+    const keys = changedKeys(seed.url, next.href);
+    if (keys.length !== 1) continue;
+    const key = keys[0]!;
+    if (!singlePagerParam(seed.url, key) || !singlePagerParam(next.href, key)) continue;
+    const name = key.split(".").at(-1) ?? "";
+    if (!PAGE_KEYS.test(name) && !OFFSET_KEYS.test(name) && !CURSOR_KEYS.test(name)) continue;
+    const pager = { kind: "cursor", key, from: path, link: true } as const;
+    const outcome = nextValue(pager, seed, rows);
+    if ("end" in outcome) continue;
+    const value = String(outcome.value);
+    if (found && (found.pager.key !== key || found.value !== value)) return undefined;
+    found = { pager, value };
   }
-  const keys = [...flatQuery(last.url).keys()];
-  const name = (key: string) => key.split(".").at(-1)!;
-  const cursorKey = keys.find((key) => CURSOR_KEYS.test(name(key)));
-  const cursorAt = paths(last.body, (leaf, key) => typeof leaf === "string" && leaf !== "" && REPLY_CURSOR.test(key)).find((path) => !startsWith(path, rows.path));
-  if (cursorKey && cursorAt) return { kind: "cursor", key: cursorKey, from: cursorAt };
-  const pageKey = keys.find((key) => PAGE_KEYS.test(name(key)));
-  if (pageKey) return { kind: "page", key: pageKey, base: int(flatQuery(last.url).get(pageKey)) === 0 ? 0 : 1 };
-  const offsetKey = keys.find((key) => OFFSET_KEYS.test(name(key)));
-  if (offsetKey) return { kind: "offset", key: offsetKey };
-  return undefined;
+  return found?.pager;
+}
+
+function learnedStep(earlier: Reply, later: Reply, rows: RowsPath, pager?: Pager): Pager | undefined {
+  const volatile = volatileQueryValues(earlier, later);
+  const keys = changedKeys(earlier.url, later.url, volatile);
+  if (keys.length !== 1) return undefined;
+  const key = keys[0]!;
+  if (!singlePagerParam(earlier.url, key) || !singlePagerParam(later.url, key)) return undefined;
+  pager ??= learnPager(earlier, later, rows, key);
+  if (!pager || pager.key !== key) return undefined;
+  const next = nextValue(pager, earlier, rows);
+  return "value" in next && sameQuery(withKey(earlier.url, pager.key, next.value), later.url, volatile) ? pager : undefined;
+}
+
+function observedSeries(seed: Reply, candidates: Reply[], rows: RowsPath) {
+  const ambiguous = { group: [seed], pager: undefined, ambiguous: true };
+  const group = [seed];
+  let pager: Pager | undefined;
+  const available = new Set(candidates);
+  for (const forward of [true, false]) {
+    for (;;) {
+      const near = forward ? group.at(-1)! : group[0]!;
+      let picked: { reply: Reply; step: Pager } | undefined;
+      for (const reply of available) {
+        if (sameQuery(near.url, reply.url, volatileQueryValues(near, reply))) {
+          if (near !== seed && !Bun.deepEquals(near.body, reply.body)) return ambiguous;
+          available.delete(reply);
+          continue;
+        }
+        const earlier = forward ? near : reply;
+        const later = forward ? reply : near;
+        const step = learnedStep(earlier, later, rows, pager);
+        if (!step && pager && learnedStep(earlier, later, rows)) return ambiguous;
+        if (!step) continue;
+        if (picked && (!sameQuery(reply.url, picked.reply.url, volatileQueryValues(reply, picked.reply)) ||
+            step.key !== picked.step.key || !Bun.deepEquals(reply.body, picked.reply.body))) return ambiguous;
+        picked = { reply, step };
+      }
+      if (!picked) break;
+      available.delete(picked.reply);
+      pager ??= picked.step;
+      if (forward) group.push(picked.reply);
+      else group.unshift(picked.reply);
+    }
+  }
+  return { group, pager, ambiguous: false };
 }
 
 // The value the pager's key takes for the page after last.
@@ -434,8 +521,12 @@ export function nextValue(pager: Pager, last: Reply, rows: RowsPath): { value: s
   }
   if (pager.kind === "offset") return { value: (int(now) ?? 0) + list.length };
   const raw = "lastRow" in pager ? at(list.at(-1), pager.lastRow) : at(last.body, pager.from);
-  const value = "link" in pager && typeof raw === "string" && URL.canParse(raw, last.url) ? flatQuery(new URL(raw, last.url).href).get(pager.key) : raw;
+  const next = "link" in pager && typeof raw === "string" ? URL.parse(raw, last.url) : undefined;
+  const value = "link" in pager ? (next ? flatQuery(next.href).get(pager.key) : undefined) : raw;
   if ((typeof value !== "string" && typeof value !== "number") || value === "") return { end: "the reply gives no next cursor" };
+  if (next && (endpoint(next.href) !== endpoint(last.url) || !singlePagerParam(next.href, pager.key) || !sameQuery(withKey(last.url, pager.key, value), next.href))) {
+    return { end: "the reply's next link points to a different list" };
+  }
   if (String(value) === String(now)) return { end: "the reply's next cursor is this page's" };
   return { value };
 }
@@ -499,7 +590,10 @@ async function readOn(state: State, want: number, deps: FeedDeps, started: numbe
       return { ...out, stopped: why };
     }
     const answered = URL.parse(got.url ?? url);
-    if (!answered || answered.origin + answered.pathname !== new URL(url).origin + new URL(url).pathname) return { ...out, stopped: `the next page was sent elsewhere (a sign-in?); ${SCROLL}` };
+    const expected = new URL(url);
+    if (!answered || answered.origin !== expected.origin || answered.pathname !== expected.pathname || answered.search !== expected.search) {
+      return { ...out, stopped: `the next page was sent elsewhere (a different list or sign-in); ${SCROLL}` };
+    }
     if (got.truncated) return { ...out, stopped: "the next page's reply ran past 1 MB" };
     let body: unknown;
     try { body = JSON.parse(got.text ?? ""); } catch { return { ...out, stopped: `the next page did not answer JSON (a sign-in or bot check?); ${SCROLL}` }; }
@@ -652,36 +746,38 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   }
 
   const point = endpoint(best.entry.url);
-  const replies = async (list: NetEntry[]): Promise<Reply[]> => {
-    const out: Reply[] = [];
-    for (const entry of list) {
-      const body = entry === best.entry ? best.body : await wholeBody(tab, entry, deps);
-      if (body !== undefined && rowsAt(body, best.rows)) out.push({ url: entry.url, body });
+  const seed = { url: best.entry.url, body: best.body, entry: best.entry };
+  const candidateReplies = new Map<string, Reply>();
+  const keyOf = (entry: NetEntry) => `${entry.t}\0${entry.url}`;
+  const tried = new Set([keyOf(best.entry)]);
+  const scoredBodies = new Map(scored.map(({ entry, body }) => [keyOf(entry), body]));
+  const replies = async (list: NetEntry[]) => {
+    const eligible = list.filter((entry) => !tried.has(keyOf(entry)) && basic(entry) && entry.status === best.entry.status &&
+      endpoint(entry.url) === point && feedRefusal(entry.url, pageUrl) === undefined &&
+      changedKeys(seed.url, entry.url, volatileQueryValues(seed, { url: entry.url, entry })).length <= 1);
+    for (const entry of eligible.slice(-MAX_BODIES)) {
+      const key = keyOf(entry);
+      tried.add(key);
+      const body = scoredBodies.get(key) ?? await wholeBody(tab, entry, deps);
+      if (body !== undefined && rowsAt(body, best.rows)) candidateReplies.set(key, { url: entry.url, body, entry });
     }
-    return out;
+    return observedSeries(seed, [...candidateReplies.values()], best.rows);
   };
-  const sameEndpoint = (list: NetEntry[]) => list.filter((e) => basic(e) && e.status === best.entry.status && endpoint(e.url) === point && feedRefusal(e.url, pageUrl) === undefined).slice(-6);
-  let group = await replies(sameEndpoint(entries));
-  let pager: Pager | undefined;
+  let series = await replies(entries);
   let source: Source = "watched";
-  if (group.length >= 2) pager = learnPager(group.at(-2)!, group.at(-1)!, best.rows);
   const notes: string[] = [];
-  if (!pager && group.length < 2) {
+  if (!series.pager && !series.ambiguous) {
     await deps.scroll(tab).catch((e: unknown) => notes.push(`the scroll to watch the page ask for its next page failed: ${message(e)}`));
-    const after = await deps.entries(tab);
-    const more = await replies(sameEndpoint(after).filter((e) => e.t > best.entry.t));
-    if (more.length) {
-      group = [...group, ...more];
-      pager = learnPager(group.at(-2)!, group.at(-1)!, best.rows);
-      source = "scrolled";
-    }
+    series = await replies(await deps.entries(tab));
+    if (series.pager) source = "scrolled";
   }
-  const last = group.at(-1) ?? { url: best.entry.url, body: best.body };
-  if (!pager) {
-    pager = guessPager(last, best.rows);
-    source = "guessed";
-    if (pager) notes.push("the page showed no second request to this endpoint, so the pager is guessed from its key's name; check the rows follow on");
+  const { group, ambiguous } = series;
+  let { pager } = series;
+  if (!pager && !ambiguous) {
+    pager = linkedPager(seed, best.rows);
+    if (pager) source = "linked";
   }
+  const last = group.at(-1)!;
   const lastRows = rowsAt(last.body, best.rows) ?? [];
   const state: State = {
     owner: ownerKey(),
@@ -702,7 +798,8 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   const observed = group.flatMap((reply) => fresh(rowsAt(reply.body, best.rows) ?? [], state));
   notes.unshift(`read from ${group.length} request${group.length === 1 ? "" : "s"} the page made and the next pages it asked for; the page shows ${best.shown} of the rows' texts`);
   if (!pager) {
-    return { ...(await answer(state, observed, { pages: 0, rows: [], stopped: `no pager found in the page's requests; ${SCROLL}` }, maxBytes, undefined, deps, notes)), feed: { request: point, rows: rowsName(best.rows) } };
+    const why = ambiguous ? "could not verify one continuation of the selected feed" : "no pager found in the selected feed";
+    return { ...(await answer(state, observed, { pages: 0, rows: [], stopped: `${why}; ${SCROLL}` }, maxBytes, undefined, deps, notes)), feed: { request: point, rows: rowsName(best.rows) } };
   }
   const paged = await readOn(state, want, deps, started);
   let handle: string | undefined;

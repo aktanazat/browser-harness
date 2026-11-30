@@ -2588,15 +2588,14 @@ pages (at most 20 a call), as rows. It picks, among the successful JSON GETs
 the top page made with fetch or XHR to its own site, the reply whose array
 of objects holds the most texts the page shows (an `edges[]` of `{node}`
 reads as its nodes); `body` (an index or url part) names one instead. The
-pager is learned by watching: two requests the page made to that address
-differ in one query key (a JSON value such as GraphQL's `variables` is read
-key by key), which is a page number when it went up by one, an offset when
-by the reply's row count, and a cursor when the earlier reply held its new
-value. A page that made one such request is scrolled once to make it ask for
-the next; with still none, a key named like a pager (page, offset, cursor,
-after, pageToken, max_id, a reply's next link) is used, and the answer's
-`pager.from` says `guessed`. The next pages go out from the page, with its
-cookies and the sign-in header its own requests carry, one a second, only
+pager is learned from the response you selected or the one that best
+matches the page. Related requests must keep the same filters and differ
+only in the pager value (and a conventional cache timestamp, if present).
+The page is scrolled once if there is no matching pair. A next-page link
+in the selected response can also prove a continuation if it keeps the same
+filters. With neither kind of proof, the answer includes only verified
+rows and says why it stopped. The next pages go out from the
+page, with its cookies and sign-in header, one a second, only
 the pager key changed. A request whose path or query may change something
 (mark, seen, read, ack, track, vote, like, follow, subscribe, confirm,
 delete, consume, redeem, logout, a GraphQL mutation), carries a signed or
