@@ -2232,8 +2232,8 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   }
 }
 
-// Hands the tab to the user for a step only they can take: a bot check, or a
-// passkey or Touch ID prompt. This is the daemon's half of handoff; the
+// Hands the tab to the user for a step only they can take: a passkey or
+// Touch ID prompt. This is the daemon's half of handoff; the
 // caller's (handoff.ts) texts the user's phone when they are away. A tab has
 // one handoff at a time, watched here once a second: the first call brings
 // the tab to the front and posts a notification that says why, and a later
@@ -3017,7 +3017,7 @@ async function saveFile(f: FilePayload, url: string, out: string | undefined, fo
   const asked = askedExtension(file, url);
   if (asked !== undefined && /^text\/html\b/i.test(f.type)) {
     const went = f.url && f.url !== url ? ` (it went to ${f.url})` : "";
-    if (await botCheck(f, url)) throw new Error(`${url || "the link"} answered a bot check${went}, not a .${asked} file; nothing was saved. Safari passes many checks by itself in a tab: open the site's front page, wait until it shows the site (handoff when the check asks for the user), then ask for the file again`);
+    if (await botCheck(f, url)) throw new Error(`${url || "the link"} answered a bot check${went}, not a .${asked} file; nothing was saved. Safari passes many checks by itself in a tab: open the site's front page, wait until it shows the site, solve the check if it stands (browser guide reference bot checks), then ask for the file again`);
     throw new Error(`${url || "the link"} answered a web page${went}, not a .${asked} file; nothing was saved. A sign-in page is the usual cause: download it with the tab of a page signed in to that site, or give out a name ending in .html to keep the page`);
   }
   if (file !== undefined) await mkdir(dirname(file), { recursive: true });

@@ -204,7 +204,7 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   in its own "web search" window: no agent's turn end or exit closes it,
   and a search loads there rather than opening a tab. It closes once no
   search has used it for 20 minutes, unless the browser shows it in front, as
-  when the user passes Google's human check in it. Google's results page
+  when a human check in it is being solved. Google's results page
   has a frame the extension cannot check for unsent forms, so that check
   is skipped for a tab still showing them.
 - A harness-owned tab whose open answers after its caller timed out enters
@@ -787,12 +787,14 @@ read the result before Next. Never sign him out.
   Touch ID. `done: true` on the shop's thank-you page means it went
   through. His yes still comes before the press.
 
-## Bot checks and steps only the user can do
+## Bot checks: you solve them
 
-The harness never solves a bot check: CAPTCHAs, "drag the puzzle piece",
-image grids, press-and-hold buttons, Cloudflare and Akamai walls. No
-screenshots read for the answer, no scripted clicks or drags inside the
-check, no solving services.
+When a page shows a bot check — a CAPTCHA, "drag the puzzle piece", an image
+grid, a press-and-hold button, a slider, a Cloudflare or Akamai wall, X's
+Arkose "count the rocks", a Google reCAPTCHA or hCaptcha checkbox — it is
+yours to solve, the same as any other step of the task. Do not hand it off
+and do not ask the user; solve it and go on. Screenshots may read for the
+answer.
 
 - `open`, `goto`, `snapshot`, and a `wait` that misses add
   `challenge: {kind, where}` when the tab shows one; `snapshot` prints it as
@@ -807,8 +809,8 @@ check, no solving services.
 - `open` and `goto` wait up to 8 s on Cloudflare's "Just a moment..." check
   and on a host firewall's WebShield splash ("Please wait while your request
   is being verified..."), which often let Safari through by themselves. If
-  one persists, wait for the page to change in the open tab, then use
-  another source or report that the page is unavailable.
+  one persists, solve it as below; a wall that is only slow to clear is not
+  a block.
 - `aws-waf` is reported only once AWS's puzzle is drawn, not for a page that
   merely loads AWS's scripts. Its silent wall, which Safari passes by
   itself, counts only in a web read's HTML (omp).
@@ -820,13 +822,58 @@ check, no solving services.
   fails at once with `blocked` and an error naming the check, when it
   showed, and where to go instead (`web_search` for a search). `fresh:
   true` loads it anyway, and a load the check is gone from clears it for
-  everyone.
+  everyone. When you can solve the check in a tab with `open {fresh:
+  true}`, do that: it clears the host for every agent.
 - `handoff {tab, why}` is for other steps only the user can take in the tab,
   such as a passkey or Touch ID prompt, a code read off his card, or consent.
-  Do not hand off bot checks.
 - To find a picture on a normal page, search Google Images in your own tab
   and read the results with `shot --annotate` and `extract`, or read the
   image's own address from a snapshot.
+
+### How to solve each kind, fastest first
+
+Many checks pass without work: a wall that never asked for anything
+(Cloudflare's "Just a moment...", WebShield) clears by itself while `open`
+waits; a reCAPTCHA or hCaptcha checkbox often ticks on one click. Before
+solving anything hard, `wait {gone: "<the check's words>"}` on the open
+tab, up to its timeout; then solve what is left.
+
+- reCAPTCHA, hCaptcha and other checkboxes (a "I'm not a robot" box, X's
+  press-and-hold "Verify you exist"): `real_input {do: "click", ref}` —
+  scripted clicks are ignored, real ones pass. Before clicking, and again
+  before retrying, read `textarea[name="g-recaptcha-response"]` (hCaptcha:
+  `textarea[name="h-captcha-response"]`) with `eval`: a populated token
+  means the box already solved and a further click would only un-tick it.
+  Re-snapshot the form afterwards; earlier refs go stale once the check
+  resolves. The token expires in about two minutes, so solve it last,
+  right before submit.
+- Slide-and-fill puzzles (DataDome, "drag the piece into the slot"): the
+  harness's `do:"drag"` moves a fixed distance in one gesture and does not
+  fit a puzzle that needs measuring. Use `eval` mouse events on the
+  handle's element: `dispatchEvent` a `mousedown`, move in a stepped path
+  (`mousemove` every 5–15 px with a few milliseconds between), screenshot
+  while still holding to measure the remaining gap, finish the drag to that
+  offset, `mouseup` to release. Each failure usually serves a new puzzle, so
+  re-measure every round and read the result before repeating; after a few
+  misses a fresh navigation brings the solvable puzzle back. (Sites that
+  ignore scripted events need `real_input` instead.)
+- Image grids and counting (Arkose "count the rocks", "select every image
+  with..."): `shot --annotate` or `eval {screenshot}` the check's frame,
+  read the images at full size, click each answer with `click` on its ref,
+  or `real_input` at its x/y where scripted clicks fail, and confirm. Zoomed
+  crops help when items overlap; screenshot again after each round, since
+  the page serves a new puzzle.
+- Cloudflare Turnstile drawn as a box in a page: a `real_input` click on
+  its box often passes it; a plain scripted `click` may only reload the
+  challenge.
+- Checks inside a cross-origin iframe come out white in clipped
+  screenshots: take a full-page `shot` and read it (the iframe's own
+  address in `snapshot`'s frames also opens in its own tab).
+- A `block` (`where: "block"`) answered the browser away and no one can
+  clear it: try `open {fresh: true}` once, then use another source or
+  report the page unavailable.
+- After solving, `wait` for the page behind the check before going on.
+  Repeated failures on one site are worth a note: `learn {site, fact}`.
 
 ## What you know about the user
 
@@ -2354,7 +2401,7 @@ application shares the site, and one's answers never go into another's.
   field's text (`append: true` keeps it) or where the caret is, `do: "key"`
   a key or combo (`Enter`, `Cmd+A`, `Shift+Tab`). Use it
   only when `click`, `type`, or `press` did nothing on a site that ignores
-  scripted events. Never use it inside a bot check (`browser guide reference bot checks`).
+  scripted events. Bot checks are where it matters most (`browser guide reference bot checks`).
   A single left click on a ref in a tab that is not in front is pressed
   through the browser's accessibility tree and answers `background: true`:
   nothing comes to the front, and the pointer stays put. The page gets a
@@ -2889,8 +2936,8 @@ plain sentence of at most 300 characters.
     usual 8 s on it, so a check that clears again is learned again.
   `learn {site}` shows what was learned, `learn {site, history: true}`
   lists each change, and `learn {site, checks: false}` (CLI `--checks
-  false`) forgets it. The harness never answers a check; this only
-  chooses when to load and how long to wait.
+  false`) forgets it. This only chooses when to load and how long to wait;
+  solving a check is the agent's, in a tab (`bot checks`).
 - Never a secret: a fact that looks like a password, a verification code,
   a card number, or a token is refused. Say where it comes from instead
   ("the code comes by text").
@@ -3294,7 +3341,7 @@ browser routine history tv
   counted.
 - A bot check or a sign-in page where the value should be alerts
   `<name> needs you: <site> shows a check` (or `a sign-in page`), at most
-  once a day. The run never solves it; once he clears it, the next run
+  once a day. The run solves it in a tab (`bot checks`), and the next run
   reads the value again.
 - `routine list` shows each watch's kind, last value and last run;
   `routine run <name>` runs it now.

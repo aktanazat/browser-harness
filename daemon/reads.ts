@@ -146,8 +146,8 @@ export function checked(url: string): { error: string; challenge: Challenge } | 
   const { who, when } = by(check);
   const { kind, where } = check.challenge;
   const error = where === "block"
-    ? `${site(host)} turned the browser away (${kind}) for ${who} ${when}, so it was not loaded again; the user cannot clear that either: skip it`
-    : `${site(host)} showed ${kind === "other" ? "a bot check" : `a ${kind} bot check`} to ${who} ${when}, so it was not loaded again: open it in a tab and wait a few seconds, since many checks clear on their own in a browser tab; if it remains, use another permitted source or report that the page is unavailable; fresh: true loads it anyway`;
+    ? `${site(host)} turned the browser away (${kind}) for ${who} ${when}, so it was not loaded again; no one can clear that: skip it`
+    : `${site(host)} showed ${kind === "other" ? "a bot check" : `a ${kind} bot check`} to ${who} ${when}, so it was not loaded again: open it in a tab (fresh: true loads it anyway) and wait a few seconds, since many checks clear on their own in a browser tab; one that still stands is yours to solve there (browser guide reference bot checks)`;
   return { error, challenge: check.challenge };
 }
 
@@ -164,7 +164,7 @@ export function walled(url: string): { error: string; challenge: Challenge } | u
   }
   const { kind, where } = wall.challenge;
   const error = where === "block"
-    ? `${host} turned this browser away (${kind}) ${ago(wall.at)}, so it was not loaded again; the user cannot clear that either: skip it`
-    : `${host} showed this browser ${kind === "other" ? "a bot check" : `a ${kind} bot check`} ${ago(wall.at)}, so it was not loaded again: that check does not clear by waiting; use another permitted source (web_search for a search) or report that the page is unavailable; fresh: true loads it anyway`;
+    ? `${host} turned this browser away (${kind}) ${ago(wall.at)}, so it was not loaded again; no one can clear that: skip it`
+    : `${host} showed this browser ${kind === "other" ? "a bot check" : `a ${kind} bot check`} ${ago(wall.at)}, so it was not loaded again: that check does not clear by waiting; solve it in a tab (browser guide reference bot checks) or use another permitted source (web_search for a search); fresh: true loads it anyway`;
   return { error, challenge: wall.challenge };
 }

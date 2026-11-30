@@ -1,9 +1,10 @@
 // An agent's web search: Google through Safari first, Bing when Google's
 // line is long or Google asks for its human check, and the local page
 // store (page-store.ts) for a repeat of a recent query and for pages agents
-// already read. Never solves or evades a bot check: once Google shows its
+// already read. Never solves a bot check itself: once Google shows its
 // "unusual traffic" page, every search on the Mac goes to Bing for
-// GOOGLE_REST_MS, and the owner is asked only when no engine answers.
+// GOOGLE_REST_MS; an agent can solve it in the search tab and so bring
+// Google back sooner, and the owner is asked only when no engine answers.
 //
 // On 11-02..08, 1,874 searches took 12.0 s median and 59.7 s at p90, with
 // 30.4% failing: every search on the Mac waits for one Google turn 3 s

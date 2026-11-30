@@ -14,8 +14,8 @@ Signed out, the global throws "not signed in to x.com in <browser>". If the brow
 - "Add an existing account" goes to /i/jf/onboarding/web?mode=login, which shows a choice of sign-in options before any username field. Snapshot it before you wait for a field.
 
 ## Bot checks
-- X can ask for an image puzzle on sign-in or sign-up: a count on the left to match against pictures on the right. If it persists after waiting in the tab, report that sign-in needs a human check rather than handing it off.
-- A Cloudflare check on /account/access may clear by itself. If it stays, use another permitted source or report the inaccessible page; never click in its box, real input included.
+- X can ask for an image puzzle on sign-in or sign-up: a count on the left to match against pictures on the right. It is yours to solve: read the images with a screenshot, click the matches, and confirm. Wait a few seconds first; it may also clear by itself.
+- A Cloudflare check on /account/access may clear by itself. If it stays, solve it in the tab (`browser guide reference bot checks`).
 
 ## In browser repl
 The `x` global (also `twitter`) reads X through the browser's session, from one background tab of its own, the way the X web app does. Reading marks nothing seen: notifications and messages keep their unread state. The paged reads (`getTimeline`, `search`, `getUserTweets`, `getBookmarks`) answer `nextCursor` for the next page; past the last page X repeats the cursor it was asked with, and that page comes back with no `nextCursor`.

@@ -32,8 +32,8 @@ const fields = (v: unknown): Fields => (v && typeof v === "object" && !Array.isA
 class Wall extends Error {
   constructor(readonly challenge: Challenge, tab: unknown) {
     super(challenge.where === "block"
-      ? `the site blocks this browser (${challenge.kind}); the user cannot clear that either`
-      : `the page shows a bot check (${challenge.kind}); wait for the page to clear in Safari, then retry with tab: ${String(tab)}; otherwise use another permitted source`);
+      ? `the site blocks this browser (${challenge.kind}); no one can clear that`
+      : `the page shows a bot check (${challenge.kind}); wait for it to clear in Safari or solve it (browser guide reference bot checks), then retry with tab: ${String(tab)}; otherwise use another permitted source`;
   }
 }
 

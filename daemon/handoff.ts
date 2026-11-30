@@ -1,5 +1,5 @@
 // handoff, the caller's half: gives the user the tab for a step only they
-// can take (a bot check, a passkey, Touch ID). The daemon holds the handoff
+// can take (a passkey, Touch ID). The daemon holds the handoff
 // (handoffWait in tools.ts): it brings the tab to the front with a
 // notification, watches the page, and gives back the tab and app the user
 // had in front once they are done. This half alerts their phone when they

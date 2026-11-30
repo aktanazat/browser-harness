@@ -43,8 +43,8 @@ export const MAP_WAIT_CHECK = Symbol("map wait check");
 // in October never opened the page (harness-audit), and on 10-23 the
 // Lancet's check that stood through map's 9 s let a tab opened later in.
 const CHECKED: Record<"page" | "block", string> = {
-  page: "a bot check stands in for the page; open it in a tab and wait a few seconds, since many checks clear on their own in a browser tab; if it remains, use another permitted source or report that the page is unavailable",
-  block: "the site turns the browser away; the user cannot clear that either",
+  page: "a bot check stands in for the page; open it in a tab and wait a few seconds, since many checks clear on their own in a browser tab; one that still stands is yours to solve there (browser guide reference bot checks)",
+  block: "the site turns the browser away; no one can clear that",
 };
 
 // A site's error page in place of the page (open's warning) is often only
