@@ -160,9 +160,29 @@ console.log(${call});`;
   return { saved, folder, path };
 }
 
-test("a read saved to the saved folder deletes the reads saved there over a week ago, and keeps the rest", async () => {
-  const { saved, path } = await saveWithOldFiles(`await save.saveAnswer("new")`);
-  expect(readdirSync(saved).sort()).toEqual([basename(path), "recent.txt"].sort());
+test("a batch of saved reads does no retention scans; the scheduled cleanup still expires old output", async () => {
+  const { saved, path } = await saveWithOldFiles(`await (async () => {
+    const fs = require("node:fs");
+    const paths = await Promise.all([save.saveAnswer("first"), save.saveAnswer("second"), save.saveAnswer("third")]);
+    const old = require("node:path").join(save.SAVED_DIR, "old.txt");
+    if (!fs.existsSync(old)) return JSON.stringify({ paths, expiredOnSave: true });
+    const stop = await save.startSavedCleanup();
+    const startupExpired = !fs.existsSync(old);
+    fs.writeFileSync(old, "expired after startup");
+    fs.utimesSync(old, 1, 1);
+    let contenderSkipped;
+    try {
+      const contender = await save.startSavedCleanup();
+      contenderSkipped = fs.existsSync(old);
+      await contender();
+    } finally { await stop(); }
+    const successor = await save.startSavedCleanup();
+    await successor();
+    return JSON.stringify({ paths, expiredOnSave: false, startupExpired, contenderSkipped, successorExpired: !fs.existsSync(old) });
+  })()`);
+  const result = JSON.parse(path) as { paths: string[]; expiredOnSave: boolean };
+  expect(result).toMatchObject({ expiredOnSave: false, startupExpired: true, contenderSkipped: true, successorExpired: true });
+  expect(readdirSync(saved).sort()).toEqual([...result.paths.map((item) => basename(item)), "recent.txt"].sort());
 });
 
 test("a read saved to a folder the caller named leaves that folder's old files alone", async () => {
