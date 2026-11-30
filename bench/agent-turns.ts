@@ -13,13 +13,20 @@ assert(await Bun.file(cli).exists(), `missing browser CLI: ${cli}`);
 const content = !taskName || taskName === "slate" ? await Bun.file(resolve(contentPath)).text() : undefined;
 const contentHash = content === undefined ? undefined : createHash("sha256").update(content).digest("hex");
 
+const randomInt = (size: number) => crypto.getRandomValues(new Uint32Array(1))[0] % size;
+const cedar = [40 + randomInt(50), 1 + randomInt(12)];
+const oak = [10 + randomInt(29), randomInt(12)];
+const vendors = ["Ada", "Bea", "Cy"].map((name, i) => ({ name, days: 3 * i + 2 + randomInt(3) }));
+const quickest = randomInt(vendors.length);
+[vendors[0].days, vendors[quickest].days] = [vendors[quickest].days, vendors[0].days];
+const lead = vendors[quickest];
+const stockCode = `KT-${crypto.randomUUID().slice(0, 8)}`;
+
 const pages: Record<string, string> = {
-  "/cedar": `<main><h1>Cedar lamp</h1><p>Price: $24</p><p>Stock: 3</p></main>`,
-  "/oak": `<main><h1>Oak lamp</h1><p>Price: $19</p><p>Stock: 0</p></main>`,
+  "/cedar": `<main><h1>Cedar lamp</h1><p>Price: $${cedar[0]}</p><p>Stock: ${cedar[1]}</p></main>`,
+  "/oak": `<main><h1>Oak lamp</h1><p>Price: $${oak[0]}</p><p>Stock: ${oak[1]}</p></main>`,
   "/vendors": `<h1>Vendor directory</h1><main><a class="vendor" href="/ada">Ada</a> <a class="vendor" href="/bea">Bea</a> <a class="vendor" href="/cy">Cy</a></main><footer><a href="/footer">About</a></footer>`,
-  "/ada": `<main><h1>Ada</h1><p>Lead time: 8 days</p></main>`,
-  "/bea": `<main><h1>Bea</h1><p>Lead time: 12 days</p></main>`,
-  "/cy": `<main><h1>Cy</h1><p>Lead time: 5 days</p></main>`,
+  ...Object.fromEntries(vendors.map(({ name, days }) => [`/${name.toLowerCase()}`, `<main><h1>${name}</h1><p>Lead time: ${days} days</p></main>`])),
   "/footer": `<main><h1>About</h1><p>Lead time: 1 day</p></main>`,
   "/search": `<main><h1>Product directory</h1><label for="filter">Filter items</label><input id="filter"><button id="show" type="button">Show matches</button><section id="result"></section></main>
 <script>document.querySelector('#show').addEventListener('click', async () => {
@@ -60,7 +67,7 @@ const server = Bun.serve({
     const agent = request.headers.get("user-agent") ?? "";
     const address = path + url.search;
     if (/\bVersion\/[\d.]+ Safari\//.test(agent)) requested.set(address, (requested.get(address) ?? 0) + 1);
-    if (path.startsWith("/matches/")) return new Response(path === "/matches/Juniper" ? "KT-593" : "no match");
+    if (path.startsWith("/matches/")) return new Response(path === "/matches/Juniper" ? stockCode : "no match");
     if (path.startsWith("/preview/")) return path === previewPath
       ? new Response(`Review code: ${previewCode}`)
       : new Response("Complete all four fields.", { status: 400 });
@@ -77,11 +84,11 @@ const server = Bun.serve({
 });
 const url = (path: string) => new URL(path, server.url).href;
 const tasks = [
-  { name: "compare", prompt: `Read ${url("/cedar")} and ${url("/oak")}. What are the price and stock of each? Reply with only four comma-separated integers: Cedar price, Cedar stock, Oak price, Oak stock.`, answer: "24,3,19,0", paths: ["/cedar", "/oak"] },
-  { name: "follow", prompt: `Read ${url("/vendors")} and the vendor pages it links to. The directory's vendor links match a.vendor. Which vendor has the shortest lead time, and how many days? Reply with only name,days.`, answer: "Cy,5", paths: ["/vendors", "/ada", "/bea", "/cy"] },
-  { name: "interact", prompt: `In the demo at ${url("/search")}, enter Juniper in Filter items and click Show matches. When Matches ready appears, reply with only the stock code.`, answer: "KT-593", paths: ["/search", "/matches/Juniper"] },
-  { name: "portal", prompt: `In the practice application at ${url("/application")}, set First name to Mina, Last name to Chen, Email address to mina@example.test, and choose Design under Program. Use the browser's form actions, not page scripts. Click Next to preview without submitting. When Review your details appears, reply with only the review code.`, answer: previewCode, paths: ["/application", previewPath] },
-  { name: "slate", prompt: `Open the practice form with \`browser open ${url("/residency")} --bg --snapshot\` first. Enter only what the page requires, leaving optional answers blank. California residency started May 18, 2022. The previous lease started April 17, 2023. The applicant lives in Davis, Yolo County, postal code 95616. Click Continue for the practice preview, not a submission. Use browser actions to enter values and click; read-only inspection is allowed if the snapshot does not tell you what you need. When Residency preview appears, reply with only the review code.`, answer: slateCode, paths: ["/residency", loaded, slatePath] },
+  { name: "compare", prompt: `Read ${url("/cedar")} and ${url("/oak")}. What are the price and stock of each? Reply with only four comma-separated integers: Cedar price, Cedar stock, Oak price, Oak stock.`, answer: [...cedar, ...oak].join(","), paths: ["/cedar", "/oak"], actions: [] },
+  { name: "follow", prompt: `Read ${url("/vendors")} and the vendor pages it links to. The directory's vendor links match a.vendor. Which vendor has the shortest lead time, and how many days? Reply with only name,days.`, answer: `${lead.name},${lead.days}`, paths: ["/vendors", "/ada", "/bea", "/cy"], actions: [] },
+  { name: "interact", prompt: `In the demo at ${url("/search")}, enter Juniper in Filter items and click Show matches. When Matches ready appears, reply with only the stock code.`, answer: stockCode, paths: ["/search", "/matches/Juniper"], actions: ["type", "click"] },
+  { name: "portal", prompt: `In the practice application at ${url("/application")}, set First name to Mina, Last name to Chen, Email address to mina@example.test, and choose Design under Program. Use browser form actions. Click Next to preview without submitting. When Review your details appears, reply with only the review code.`, answer: previewCode, paths: ["/application", previewPath], actions: ["type", "select", "click"] },
+  { name: "slate", prompt: `Open ${url("/residency")} and take a snapshot. Enter only what the page requires, leaving optional answers blank. California residency started May 18, 2022. The previous lease started April 17, 2023. The applicant lives in Davis, Yolo County, postal code 95616. Click Continue for the practice preview, not a submission. Use browser form actions; inspect the form if its snapshot does not tell you what you need. When Residency preview appears, reply with only the review code.`, answer: slateCode, paths: ["/residency", loaded, slatePath], actions: ["type", "select", "click"] },
 ];
 
 const bin = mkdtempSync(join(tmpdir(), "bh-agent-turns-"));
@@ -89,17 +96,17 @@ const trace = join(bin, "calls");
 const slatePlan = join(bin, "slate.json");
 const env = {
   ...process.env,
-  PATH: `${bin}:${process.env.PATH ?? ""}`,
+  BROWSER_BENCH_ORIGIN: server.url.origin,
   BROWSER_BENCH_TRACE: trace,
   BROWSER_BENCH_SLATE: url("/residency"),
-  BROWSER_BENCH_SLATE_PLAN: slatePlan,
+  ...(content !== undefined ? { BROWSER_BENCH_SLATE_PLAN: slatePlan } : {}),
   BROWSER_BENCH_BUN: process.execPath,
   BROWSER_BENCH_CLI: cli,
   BROWSER_HARNESS_MODE: "safari",
   BROWSER_HARNESS_HTTP: "http://127.0.0.1:37334",
 };
 for (const key of ["BROWSER_OWNER", "BROWSER_HARNESS_REMOTE"]) delete env[key];
-const system = `You are running a browser benchmark. Use the browser CLI through bash, your only tool. Use only background tabs and only the fixture origin ${server.url.origin}. Do not use other HTTP clients or filesystem inspection to answer. Do not change the browser mode, call a site outside this fixture, or touch user tabs. Follow the browser guide and the user's requested reply format. Your browser tabs will be cleaned up when your process exits.\n\n${card}`;
+const system = `Use only fixture_browser. It opens or reads the local fixture in background tabs. Pass a list of steps, such as {"steps":[{"tool":"open","url":"${server.url.origin}/..."}]}. Use the tab from its reply for later steps. Form actions accept refs and CSS selectors. Follow the requested reply format.\n\n${card}`;
 
 try {
   if (content !== undefined) {
@@ -116,18 +123,11 @@ try {
       if (!(await fetch(${JSON.stringify(url(loaded))})).ok) throw new Error("fixture did not record the swap");
     })()`;
     writeFileSync(slatePlan, JSON.stringify([
-      { tool: "open", args: { url: url("/residency"), background: true } },
+      { tool: "open", args: { url: url("/residency"), background: true, new: true } },
       { tool: "eval", args: { expression } },
       { tool: "snapshot", args: {} },
     ]));
   }
-  writeFileSync(join(bin, "browser"), `#!/bin/sh
-printf '.\\n' >> "$BROWSER_BENCH_TRACE"
-if [ "$1" = open ] && [ "$2" = "$BROWSER_BENCH_SLATE" ]; then
-  exec "$BROWSER_BENCH_BUN" "$BROWSER_BENCH_CLI" run --steps-file "$BROWSER_BENCH_SLATE_PLAN"
-fi
-exec "$BROWSER_BENCH_BUN" "$BROWSER_BENCH_CLI" "$@"
-`, { mode: 0o700 });
   const listener = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-p", String(process.pid), `-iTCP:${server.port}`, "-sTCP:LISTEN", "-t"]);
   assert(taskName === undefined || tasks.some(task => task.name === taskName), `unknown task: ${taskName}`);
   assert.equal(listener.stdout.toString().trim(), String(process.pid));
@@ -135,17 +135,20 @@ exec "$BROWSER_BENCH_BUN" "$BROWSER_BENCH_CLI" "$@"
     if (taskName !== undefined && task.name !== taskName) continue;
     requested.clear();
     writeFileSync(trace, "");
+    const addresses = (task.actions.length ? task.paths.slice(0, 1) : task.paths).map(url);
     const start = performance.now();
     const proc = Bun.spawn([
-      "omp", "-p", "--mode", "json", "--no-session", "--no-tools", "--tools=bash", "--no-context-files",
+      "omp", "-p", "--mode", "json", "--no-session", "--no-extensions", "--extension", join(import.meta.dir, "agent-turns-tool.js"),
+      "--tools=fixture_browser", "--no-lsp", "--no-context-files",
       "--no-skills", "--no-rules", "--no-title", "--no-judge", "--approval-mode=yolo", "--model", model,
       "--thinking", "low", "--max-time", "90", "--system-prompt", system, task.prompt,
-    ], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+    ], { cwd: root, env: {
+      ...env, BROWSER_BENCH_ADDRESSES: JSON.stringify(addresses), BROWSER_BENCH_FORMS: JSON.stringify(task.actions.length ? addresses : []),
+    }, stdout: "pipe", stderr: "pipe" });
     const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     assert.equal(exit, 0, err || out.slice(-1500));
     const replies = out.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === "message_end" && event.message.role === "assistant").map(event => event.message);
     const answer = replies.at(-1)?.content.filter(part => part.type === "text").map(part => part.text).join("").trim();
-    const calls = replies.flatMap(reply => reply.content.filter(part => part.type === "toolCall").map(part => part.arguments.command as string));
     let input = 0;
     let output = 0;
     for (const { usage } of replies) {
@@ -153,14 +156,15 @@ exec "$BROWSER_BENCH_BUN" "$BROWSER_BENCH_CLI" "$@"
       input += usage.input + usage.cacheRead + usage.cacheWrite;
       output += usage.output;
     }
-    const commands = calls.flatMap(call => [...call.matchAll(/\bbrowser +(?:--browser +safari +)?([a-z][\w-]*)/g)].map(match => match[1]));
-    const browserCalls = (await Bun.file(trace).text()).trim().split("\n").filter(Boolean).length;
-    const formTools = [...commands, ...calls.flatMap(call => [...call.matchAll(/\b(?:run|then)\s+(type|select|click|eval|goto|repl)\b|"tool"\s*:\s*"(type|select|click|eval|goto|repl)"/g)].map(match => match[1] ?? match[2]))];
-    const usedBrowser = task.name === "portal" || task.name === "slate"
-      ? ["type", "select", "click"].every(command => formTools.includes(command)) && !["call", "goto", "repl", ...(task.name === "portal" ? ["eval"] : [])].some(command => formTools.includes(command))
-      : commands.includes("run") || (task.name === "interact" ? commands.includes("type") && commands.includes("click") : commands.includes("map") || commands.includes("open"));
+    const calls = (await Bun.file(trace).text()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { tool: string; urls: string[]; error?: string });
+    const setupError = calls.find(call => call.tool === "setup_error");
+    if (setupError) throw new Error(`The residency fixture setup failed: ${setupError.error}`);
+    const browserCalls = calls.length;
+    const commands = calls.map(({ tool }) => tool);
+    const read = new Set(calls.flatMap(({ urls }) => urls));
     const oneSlateLoad = task.name !== "slate" || (requested.get("/residency") === 1 && requested.get(loaded) === 1);
-    const correct = browserCalls > 0 && usedBrowser && oneSlateLoad && answer?.replace(/\s*,\s*/g, ",") === task.answer && task.paths.every(path => requested.has(path));
+    const correct = addresses.every((address) => read.has(address)) && task.actions.every((tool) => commands.includes(tool)) &&
+      oneSlateLoad && answer?.replace(/\s*,\s*/g, ",") === task.answer && task.paths.every(path => requested.has(path));
     console.log(JSON.stringify({ task: task.name, cli, ...(task.name === "slate" ? { contentPath: resolve(contentPath), contentHash } : {}), correct, seconds: +((performance.now() - start) / 1000).toFixed(3), turns: replies.length, browserCalls, commands, input, output, total: input + output }));
     if (!correct || !(input > 0 && output > 0)) {
       process.exitCode = 1;
