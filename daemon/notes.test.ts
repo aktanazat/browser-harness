@@ -82,8 +82,11 @@ connect({
     else if (op === "relay" && args[1] === "tabInfo") value = { url: urls.get(Number(args[0])), title: "Page" };
     else if ((op === "relay" && args[1] === "eval") || op === "evalPage") {
       world = op === "evalPage" ? "page" : "content";
-      const code = op === "evalPage" ? String(args[1]) : (args[2] as string[])[0];
-      value = Promise.resolve().then(() => evaluate(Number(args[0]), code)).then((result) => ({ ok: true, result }));
+      const tab = Number(args[0]);
+      const [code, source] = op === "evalPage" ? [String(args[1]), args[4]] : args[2] as [string, string | true | undefined];
+      value = Promise.resolve().then(() => evaluate(tab, code)).then((result) => ({
+        ok: true, result, ...(source ? { source: { url: urls.get(tab), title: "Page" } } : {}),
+      }));
     }
     void Promise.resolve(value).then((v) => bridge.handleMessage(JSON.stringify({ id, value: v })));
   },
@@ -165,8 +168,9 @@ test("a reader saved for a site runs by name on its subdomains' pages, in the wo
 
 test("map, as a model calls it, runs a saved reader on each page", async () => {
   await learn({ site: "carfax.com", reader: "listings", expression: "['A1', 'B2']" });
-  const { pages } = (await runAs(process.pid, () => callTool("map", { urls: ["https://helix.carfax.com/results"], what: "eval", reader: "listings" }, true))) as { pages: { value: unknown }[] };
-  expect(pages.map((p) => p.value)).toEqual([{ ok: true, result: ["A1", "B2"] }]);
+  const urls = ["https://helix.carfax.com/results", "https://www.carfax.com/results"];
+  const { pages } = (await runAs(process.pid, () => callTool("map", { urls, what: "eval", reader: "listings" }, true))) as { pages: unknown[] };
+  expect(pages).toMatchObject(urls.map(url => ({ url, ok: true, value: { ok: true, result: ["A1", "B2"] } })));
 });
 
 const shipped = (file: string) => readFileSync(new URL(`./sites/readers/${file}`, import.meta.url), "utf8");

@@ -1,21 +1,25 @@
 Details: `browser guide <tool>`, `browser guide reference` (sections), `browser guide repl` (script API), `browser guide <site> [--query words]`, `browser <command> --help`.
 
+## First call
+- Read known addresses with one `browser map URL1 URL2` (1–20 pages). Narrow with `--query 'words'`. Add `--wait '{"selector":".results"}'` for late content. Never loop over `goto`, `map`, or `eval` in a shell.
+- Read a listing and its linked pages: `browser map URL --follow '{"match":"a.item"}'`. If the selector is known, do not read the listing separately.
+- Known field, button, and result? Start with one `browser run '[{"tool":"open","args":{"url":"URL","background":true}},{"tool":"type","args":{"ref":"Field label","text":"Value"}},{"tool":"click","args":{"ref":"Button label"}},{"tool":"wait","args":{"text":"Result ready","snapshot":true}}]'`. Steps use the opened tab. Use labels or selectors, not guessed refs. For values with quotes, use `browser run --steps-file PATH`. Stop at approval or sign-in.
+- Need refs first? `browser open URL --bg --snapshot`, then `browser click REF --tab N --snapshot` (bare ref number). `goto`, `type`, `press`, `select`, and `wait` take `--snapshot` too (`snapshot: true` in tool calls).
+- Use `repl` for loops and site APIs. Look for saved readers in site guides and notes before writing your own.
+
 ## Tabs
-- `open` returns a tab id; pass it as `tab` everywhere. `tab: "front"` is his front tab, only when he asks about his page. Never navigate, type in or close his tabs or windows.
-- Your tabs close at turn end and after 2 idle minutes; never end a task with `close`. `keep` only a page he still needs. A closed tab's id reopens the page under a new id: snapshot before acting.
+- Pass the tab id from `open` to later calls. `--tab front` is his own tab: use it only when he asks about his page. Never navigate, type in, or close his tabs or windows.
+- Tabs close at turn end or after 2 idle minutes; reply without `close`. `keep` only pages he still needs. A closed id may reopen the page; snapshot before acting.
 - Outside an agent (ssh, scripts; never inside omp) set one unique `BROWSER_OWNER=<key>` so tabs outlive each command.
-- Calls drive the default browser (`browser mode` prints it). Never run `browser mode <name>`: it switches every agent. One CLI call in the other browser: `--browser safari` (or `ladybird`); a whole shell: `export BROWSER_HARNESS_MODE=safari`. A tab id belongs to its browser: give the same choice on every call for it. MCP tools drive the default.
+- Use `--browser safari` or `--browser ladybird` on each call for that tab. Never run `browser mode <name>`: it switches every agent.
 - When a call says he paused or stopped you, do what it says. After Give back, snapshot before acting.
 
 ## Turns
-- Action plus read is one call: `snapshot: true` on `open`, `goto`, `click`, `type`, `press`, `select`, `wait`. Several steps: `run`; loops and site APIs: `repl`.
-- More than three pages of one kind: one `map` call (up to 20 addresses), never a loop of `goto` or a bash loop of `map` or `eval`.
-- Wait on the page, never the clock: `wait {text}` (words only the next page shows), `{selector}` or `{changed: true}`; re-call for long waits (110 s each).
-- From bash, a `map` or `repl` that may pass 25 s runs `async: true`; never poll it or loop on `status`, `doctor`, `guide`.
-- Read the whole output. Narrow with `query` or `root`. The shell guard removes simple display-only filters like `| head` so the full browser result and exit status reach you. It refuses filters the script uses if they could hide a failed call.
+- Wait for a page condition, not time: `browser wait --tab N --text 'New heading' --snapshot`, `--selector`, or `--changed`. Use words only the result shows.
+- Run `map` or `repl` calls that may pass 25 s with `async: true`. Never poll or loop on `status`, `doctor`, or `guide`.
+- Read the whole answer. Narrow with `--query` or `--root` rather than piping the answer through a filter.
 - A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.
 - Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.
-- A ref is the bare number: `browser click 15 --tab N` (zsh globs `[15]`).
 
 ## Failures
 - `effect: "possibly_effected"`: it may have happened. Never repeat blindly, least of all a send, purchase or submit: take a whole snapshot or extract (no query, root, selector, ref), check, follow `next`. A read-only `eval`/`fetch` retries with `read: true`.

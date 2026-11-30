@@ -186,8 +186,8 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser map <url>... [--what extract|snapshot|eval|fetch] [--save[=dir|file]]
                                              read up to 20 pages at once, each in a
                                              background tab that closes after
-                                             (--expression js or --file path, --read for a
-                                             script that only measures, --as table,
+                                             (--expression js, --file path, or --reader name
+                                             with --what eval; --read for code that only reads,
                                              --concurrency 4, --max-bytes N characters of
                                              each page shown (--save=<dir> keeps all),
                                              --wait '{"text":"Price"}' before each read,

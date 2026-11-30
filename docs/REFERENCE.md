@@ -14,15 +14,12 @@ through that daemon.
 
 Three ways in:
 
-- **omp tools (recommended).** In omp the tools appear as `browser` MCP tools
-  (`tabs`, `open`, `snapshot`, `click`, ...). The omp model does the thinking.
-- **CLI.** `browser <command>` runs one tool and prints JSON. Good for scripts and
-  quick checks. `browser --help` lists every command, and `browser help
-  <command>` or `browser <command> --help` prints only that command's
-  usage and parameters, which also work as flags (`click --ref 3`). Any
-  tool runs by name: `browser passwords --do logins --tab N`. A call's JSON
-  goes through `browser call <tool> '<json>'`; given as a command's word it
-  is refused. Pass `--json` when a program reads the output.
+- **omp tools.** When available, the `browser` MCP tools include `open`,
+  `map`, `run`, and `repl`.
+- **CLI.** `browser <command>` runs one tool. Pass `--json` for JSON.
+  `browser --help` lists the commands. `browser <command> --help` shows one
+  command and its flags. To give a call JSON arguments, use
+  `browser call <tool> '<json>'`, not `browser <tool> '<json>'`.
 - **CLI output.** Read a command's whole output; never pipe it through
   `head`, `sed`, or `cut`: narrow the read instead (`--query`, `--root`,
   `extract --selector`), or `--save` it and grep the file. `-q` (or
@@ -1367,6 +1364,9 @@ first line counts the pages read, those that loaded but hold no content
 (a sign-in, loading or other wall, by kind), and those that failed:
 `3 pages: 1 read, 2 not content (sign-in 1, loading 1), 0 failed`.
 
+- To read structured data with a named site reader, use `browser map URL1
+  URL2 --what eval --reader NAME`. Site guides list shipped readers; use
+  readers on pages of the kind they describe.
 - `maxBytes` sets how much of each page's text comes back (20,000
   characters unless set); a longer page's whole text goes to a file,
   which its `value.saved` names. With `save`, each page's file holds its
@@ -1483,13 +1483,10 @@ first line counts the pages read, those that loaded but hold no content
 - `fetch` asks for each address again with its page's cookies and returns
   the body as the server sends it; an answer of HTTP 400 or more fails.
 - CLI: `browser map <url>... [--what snapshot] [--wait '{"text":"Price"}'] [--follow '{"match":"a.item"}'] [--pages 5] [--save] [--fresh]`.
-- More than 3 pages of the same kind (search results, item pages, a
-  site's listings) go through `map`, never a `goto` loop, a bash loop of
-  `goto` and `eval`, or a bash loop of `map` calls. One call takes 20
-  addresses; for more, call it again with the next 20. A listing's pages
-  take one call with `follow`, not a map of the listing and another of
-  the addresses it showed. Never sleep between pages: give `wait`
-  instead.
+- Use one `map` for 1–20 addresses you already know, not an `open` or
+  `goto` loop. For more, send the next 20 together. If you know the listing's
+  link selector, `follow` reads the listing and its links in one call.
+  Use `wait` for content that is not ready yet.
 - When every page timed out because the extension stopped answering, the
   call fails with an error starting `extension stuck:`: map again once, a
   minute later.
