@@ -24,6 +24,7 @@ import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
+import { memSecretVault } from "../daemon/vault.ts";
 import { alertHealth } from "../daemon/phone.ts";
 import { ownerOf } from "../daemon/owner.ts";
 import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } from "../daemon/host.ts";
@@ -202,6 +203,8 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser window --size 390x844 --tab N      the same, as WIDTHxHEIGHT
   browser history-search [text] [--any a b c] search Safari browsing history; --any: any of several texts
   browser fill login [--user name] --tab N   a saved login; you never see it
+  browser password-change confirm|discard <id>
+                                             review a pending password change on this Mac
   browser call <tool> '<json args>'          any tool by name, as MCP calls it
   browser <tool> [--<param> value ...]       the same, with each parameter as a flag
                                              (browser passwords logins --tab N: a first word is do)
@@ -928,6 +931,24 @@ async function main() {
     });
     child.on("exit", (code) => process.exit(code ?? 0));
     return;
+  }
+  if (cmd === "password-change") {
+    const [action, id] = rest;
+    if (rest.length !== 2 || (action !== "confirm" && action !== "discard") || !/^[a-f0-9]{32}$/.test(id ?? "")) {
+      fail("usage: browser password-change confirm|discard <id>", 2);
+    }
+    if (!process.stdin.isTTY || !process.stdout.isTTY) fail("Confirm or discard a password change from an interactive terminal.");
+    const vault = memSecretVault();
+    const pending = await vault.proposedChange(id);
+    console.log(`Password change for ${JSON.stringify(pending.username)} at ${pending.site}.`);
+    console.log(`Form: ${pending.origin}. Saved logins affected: ${pending.hosts.join(", ")}.`);
+    const message = action === "confirm"
+      ? "Only continue if the site accepted the new password. Type confirm to replace the saved password:"
+      : "Only continue if the site did not accept the new password. Type discard to keep the saved password:";
+    if (prompt(message) !== action) return console.log("No change was made.");
+    if (action === "confirm") await vault.confirmChange(id);
+    else await vault.discardChange(id);
+    return console.log(action === "confirm" ? "The new password is now saved." : "The proposal was discarded. The saved password is unchanged.");
   }
 
   // doctor: this Mac's harness only, whatever host is the default; it exits

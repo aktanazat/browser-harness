@@ -355,7 +355,7 @@ test("a password change queued during takeover requires a fresh view before it w
   const effects: string[] = [];
   const change = spyOn(passwords, "change").mockImplementation(async () => {
     effects.push("vault and form update");
-    return { filled: ["new password"], username: "fixture-user", site: "password-change.example", saved: true, ifRefused: "" };
+    return { filled: ["new password"], username: "fixture-user", site: "password-change.example", stagedChange: "fixture-change", next: "Confirm after the site accepts the new password." };
   });
   try {
     expect((await press(page, "drive")).status).toBe(200);

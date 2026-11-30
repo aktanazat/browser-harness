@@ -6,6 +6,7 @@ const source = [
   between("  function fireMouse(", "  // What an action set in motion"),
   between("  function insideTarget(", "  // A cover's way out"),
   between("  function clickPoint(", "  // A control that asks for his passkey"),
+  between("  const slackHost =", "  function slackCode("),
   between("  function clickElement(", "  function clickProbe("),
 ].join("\n");
 
@@ -24,7 +25,7 @@ function coveredInput(type: string, wrapping: boolean, obstruction?: "other labe
     getComputedStyle: () => ({ overflowX: "visible", overflowY: "visible", position: "static" }),
   };
   const root = { localName: "html", ownerDocument: { defaultView } };
-  const doc = { documentElement: root, defaultView };
+  const doc = { documentElement: root, defaultView, location: { hostname: "example.test" } };
   const input = {
     localName: "input", tagName: "INPUT", type, checked: false, ownerDocument: doc,
     matches: (selector: string) => selector.includes(`input[type=${type}]`),

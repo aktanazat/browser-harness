@@ -194,6 +194,16 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "password change receipts distinguish acceptance, rejection, and a general reset heading",
+    page: "shown-password.html",
+    steps: [
+      { op: "eval", args: ["window.__safariHarnessProbe.change()"], answer: { value: { result: { changeReceipt: true, fresh: 2 } } } },
+      { op: "eval", args: ["(() => { document.body.innerText = 'Password reset'; return window.__safariHarnessProbe.change().outcome ?? null; })()"], answer: { value: { result: null } } },
+      { op: "eval", args: ["(() => { document.body.innerText = 'Password Change Completed'; return window.__safariHarnessProbe.change(); })()"], answer: { value: { result: { changeReceipt: true, fresh: 0, outcome: "accepted" } } } },
+      { op: "eval", args: ["(() => { document.body.innerText = 'Password could not be changed'; return window.__safariHarnessProbe.change().outcome; })()"], answer: { value: { result: "rejected" } } },
+    ],
+  },
+  {
     name: "a new password fills a reset form whose only marked field is the repeat, into the unmarked field before it too",
     page: "repeat-only.html",
     steps: [
