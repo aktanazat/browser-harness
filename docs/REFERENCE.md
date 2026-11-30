@@ -2637,6 +2637,11 @@ without it.
   browser and no engine: omp's reads of public pages and `web_fetch`'s
   plain reads (never a read in the browser, which may be signed in), best
   match first, each with how long ago it was read.
+- `type: "gmail"`, `"slack"` or `"github"` searches the owner's own
+  accounts: Gmail (account 0) and Slack (the workspace used last) through
+  the signed-in browser, GitHub issues and pull requests through his `gh`
+  login. Only an agent's `web_search` takes these; the search API for other
+  apps answers 400, and none of their results goes into the library.
 - MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
   of the `browser` server; deny their own web search to make it the only one.
 

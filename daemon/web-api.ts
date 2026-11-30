@@ -93,13 +93,17 @@ function searcher(): Promise<Searcher> {
   return searcherPromise;
 }
 
+// The types other apps may search: never the owner's own accounts
+// (sites/web-search.ts SIGNED_IN); an agent's web_search tool may.
 const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos", library: "library" };
+const AGENT_TYPES: Record<string, SearchType> = { ...TYPES, gmail: "gmail", slack: "slack", github: "github" };
 
 // The search type a request names, web when none.
-export function searchType(value: unknown): SearchType {
+export function searchType(value: unknown, agent = false): SearchType {
   if (value === undefined || value === null || value === "") return "web";
-  const type = typeof value === "string" ? TYPES[value] : undefined;
-  if (!type) throw new HarnessError("invalid_argument", `type must be web, news, images, videos or library, not ${JSON.stringify(value)}`);
+  const types = agent ? AGENT_TYPES : TYPES;
+  const type = typeof value === "string" && Object.hasOwn(types, value) ? types[value] : undefined;
+  if (!type) throw new HarnessError("invalid_argument", `type must be ${Object.keys(types).join(", ")}, not ${JSON.stringify(value)}`);
   return type;
 }
 
