@@ -161,6 +161,17 @@ test("change keeps a new password in the vault, then types the kept current one 
   expect(page.password).toBe(page.fresh);
 });
 
+test("a change form on the www spelling uses the login explicitly selected for that hostname", async () => {
+  const { vault } = memoryVault();
+  const alias = `www.${SITE}`;
+  const p = scratch({ ...vault, logins: (host) => vault.logins(host === alias ? SITE : host) });
+  const form = fakeTab(`https://${alias}/account/password`);
+
+  await p.change(7, USER, alias);
+
+  expect(form.current).toBe(SECRET);
+});
+
 // Apple Passwords keeps ten Google accounts for accounts.google.com
 // (10-23); a fill there that names none must not pick one.
 test("a fill where the vault keeps several logins fills none until a username is named, then that one", async () => {

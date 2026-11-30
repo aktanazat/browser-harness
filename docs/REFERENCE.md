@@ -756,12 +756,20 @@ Signing in, in this order:
    `type {tab, ref, text: "{{code}}"}`, which waits for the code, types it
    unseen, and says only where it came from (`browser guide reference
    type`). Never repeat a code in a reply.
+   A code with a website address must match that hostname. For other codes,
+   automatic lookup allows the `www.` spelling of the same host. If the
+   site sends from somewhere else, supply the exact number, mail address,
+   or mail domain from a trusted guide or confirmed by the user. A mail
+   domain does not authorize senders on its subdomains.
 
 Pick a verification method by its label (a phone option may call him), and
 read the result before Next. Never sign him out.
 
 - The site comes from the address of the page or frame holding the form and
-  must be https, so a login only ever reaches the site it was saved for.
+  must be HTTPS. A saved login matches that hostname, treating a leading
+  `www.` the same on save and lookup. Other subdomains do not share logins.
+  If the form uses a different sign-in host, save that exact address in
+  the password source before importing it.
   Never type a password from memory or chat.
 - On a site you sign into more than once, save the steps once with
   `learn {site, fact}` ("sign-in: email, Send code, the code comes by
@@ -2746,10 +2754,9 @@ makes the store, sealed to that key alone.
   cannot, it fails with nothing made or typed, naming why. It makes a
   strong password in Safari's shape (shorter, without hyphens, when the
   fields allow fewer than 20 characters), keeps it in the vault as the
-  password of the one login kept for the page's host (or the nearest of
-  its parent hosts), so the next `fill` has it, and types it into every
-  new-password field. An empty current-password field gets the password
-  the vault kept before. With several such logins it names them and keeps
+  password of the one login kept for the page's host, so `fill` can use it,
+  and types it into every new-password field. An empty current-password
+  field gets the old password. With several logins it names them and keeps
   nothing: pass `username`. With none it names what the vault keeps for
   the site and keeps nothing: pass `site`, the host the login is kept for
   (Paradox resets on another site), or the page's own host with

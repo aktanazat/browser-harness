@@ -17,14 +17,12 @@ import { createHmac } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { memSecretStore } from "./mem-secret.ts";
-import { site as siteOf } from "./receipt.ts";
 
 // otpauth: the login's verification-code key, an otpauth://totp/ URI.
 export type Login = { username: string; password: string; host: string; otpauth?: string };
 
 export type Vault = {
-  // The logins kept for host, else for the nearest of its parent hosts
-  // within its site that keeps any; none when none is kept.
+  // Matches the saved hostname, with the same www. normalization as keep.
   logins(host: string): Promise<Login[]>;
   // Keeps each login for its host, less a leading www., replacing the
   // password kept for the same username there. The first keep makes the
@@ -81,23 +79,13 @@ function hostOf(name: string): string {
 
 // Why the vault cannot keep login, or undefined when it can.
 export function refusal(login: Login): string | undefined {
-  if (!HOST.test(login.host.replace(/^www\./, ""))) return `the vault keeps no logins for ${login.host}`;
+  if (!HOST.test(credentialHost(login.host))) return `the vault keeps no logins for ${login.host}`;
   if (!login.username || !login.password) return "the vault keeps no empty username or password";
   if (/[\n\\]/.test(login.username + login.password)) return "the vault keeps no value with a line break or backslash";
   return undefined;
 }
 
-// host, then each parent of it down to its site: www.shopgoodwill.com, then
-// shopgoodwill.com.
-function hostsOf(host: string): string[] {
-  const site = siteOf(host);
-  const hosts = [host];
-  for (let h = host; h !== site && h.includes("."); ) {
-    h = h.slice(h.indexOf(".") + 1);
-    hosts.push(h);
-  }
-  return hosts;
-}
+export const credentialHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -129,7 +117,7 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
     for (const login of logins) {
       const why = refusal(login);
       if (why) throw new Error(why);
-      const v = names(login.host.replace(/^www\./, ""), login.username);
+      const v = names(credentialHost(login.host), login.username);
       set[v.username] = login.username;
       set[v.password] = login.password;
       if (login.otpauth !== undefined) set[v.otpauth] = login.otpauth;
@@ -173,24 +161,20 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
   }
 
   return {
-    async logins(host) {
-      const all = (await store.call(["list"])).split("\n").filter(Boolean);
-      for (const h of hostsOf(host)) {
-        const p = prefix(h);
-        const vars = all.filter((n) => n.startsWith(p));
-        if (!vars.length) continue;
-        const env = await values(vars);
-        const logins = vars.flatMap((n) => {
-          if (!n.endsWith("_USERNAME")) return [];
-          const key = n.slice(0, -"_USERNAME".length);
-          const username = env.get(n);
-          const password = env.get(`${key}_PASSWORD`);
-          const otpauth = env.get(`${key}_OTPAUTH`);
-          return username && password ? [{ username, password, host: h, ...(otpauth ? { otpauth } : {}) }] : [];
-        });
-        if (logins.length) return logins.sort((a, b) => a.username.localeCompare(b.username));
-      }
-      return [];
+    async logins(requested) {
+      const host = credentialHost(requested);
+      const p = prefix(host);
+      const vars = (await store.call(["list"])).split("\n").filter(n => n.startsWith(p));
+      if (!vars.length) return [];
+      const env = await values(vars);
+      return vars.flatMap((n) => {
+        if (!n.endsWith("_USERNAME")) return [];
+        const key = n.slice(0, -"_USERNAME".length);
+        const username = env.get(n);
+        const password = env.get(`${key}_PASSWORD`);
+        const otpauth = env.get(`${key}_OTPAUTH`);
+        return username && password ? [{ username, password, host, ...(otpauth ? { otpauth } : {}) }] : [];
+      }).sort((a, b) => a.username.localeCompare(b.username));
     },
 
     async copies(username, password) {

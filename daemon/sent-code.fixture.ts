@@ -52,7 +52,7 @@ function text(body: string, at = Date.now(), handle = 1) {
 }
 
 let fields: unknown[] = [];
-const SHOP = "https://www.shop.example/account/verify";
+const SHOP = "https://shop.example/account/verify";
 let page = SHOP;
 connect({
   send(data: string) {
@@ -184,8 +184,8 @@ const typedCode = (code: string) => [["1", code, { append: false, secret: true }
 
 // 01a0e50b: an agent typed an emailed code by hand, and type echoed it back.
 test("a code texted after the call starts is typed, not one from minutes before, and is nowhere in the answer, journal, or call log", async () => {
-  text(`Shop Example: ${OTHER} is your verification code.`, Date.now() - 2 * 60_000);
-  setTimeout(() => text(`Shop Example: ${CODE} is your verification code.`), 3_000);
+  text(`shop.example: ${OTHER} is your verification code.`, Date.now() - 2 * 60_000);
+  setTimeout(() => text(`shop.example: ${CODE} is your verification code.`), 3_000);
   expect(await waited(invoke("type", CALL, true))).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
@@ -197,7 +197,7 @@ test("a code texted after the call starts is typed, not one from minutes before,
 // 11-27: Shop's code came 63 s before the agent asked for it, and type
 // waited 30 s twice for a code already there.
 test("a code texted a little over a minute before the call is typed at once", async () => {
-  text(`Shop Example: ${CODE} is your verification code.`, Date.now() - 70_000);
+  text(`shop.example: ${CODE} is your verification code.`, Date.now() - 70_000);
   const start = Date.now();
   expect(await waited(invoke("type", CALL, true))).toMatchObject({ ok: true, source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
@@ -207,10 +207,10 @@ test("a code texted a little over a minute before the call is typed at once", as
 // A site that sends its code again sends a new one; until 11-11 type took
 // the one it had typed again, at once.
 test("a code typed before is passed over, and the one the site sends again is typed", async () => {
-  text(`Shop Example: ${OTHER} is your verification code.`, Date.now() - 20_000);
+  text(`shop.example: ${OTHER} is your verification code.`, Date.now() - 20_000);
   await waited(invoke("type", CALL, true));
   fields = [];
-  setTimeout(() => text(`Shop Example: ${CODE} is your verification code.`), 3_000);
+  setTimeout(() => text(`shop.example: ${CODE} is your verification code.`), 3_000);
   expect(await waited(invoke("type", CALL, true))).toMatchObject({ ok: true, source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
 });
@@ -219,27 +219,60 @@ test("a code typed before is passed over, and the one the site sends again is ty
 // (WebOTP), whichever page waits for a code.
 test("a texted code bound to another site is passed over for the page's own", async () => {
   setTimeout(() => text(`Other Example: ${OTHER} is your sign-in code.\n\n@other.example #${OTHER}`, Date.now(), 2), 1_000);
-  setTimeout(() => text(`Shop Example: ${CODE} is your verification code.`), 3_000);
+  setTimeout(() => text(`shop.example: ${CODE} is your verification code.`), 3_000);
   expect(await waited(invoke("type", CALL, true))).toMatchObject({ ok: true, source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
 });
 
-// Until the 11-11 review mail that named the domain counted from any sender.
+test("code mail from a neighboring host is not selected for this login", async () => {
+  page = "https://north.hosted.example/verify";
+  mailbox = [
+    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@north.hosted.example", subject: "Verification code", body: `Your code is ${CODE}.` },
+    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.hosted.example", subject: "Verification code", body: `Your code is ${OTHER}.` },
+  ];
+
+  expect(await waited(invoke("type", { ...CALL, secret: "mail" }, true))).toMatchObject({
+    ok: true, source: "mail from codes@north.hosted.example",
+  });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
+test("an explicit mail domain does not authorize its subdomains", async () => {
+  page = "https://north.hosted.example/verify";
+  mailbox = [
+    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@hosted.example", subject: "Verification code", body: `Your code is ${CODE}.` },
+    { thread: "19a0c3d4e5f60700", at: Date.now() + 3_000, email: "codes@south.hosted.example", subject: "Verification code", body: `Your code is ${OTHER}.` },
+  ];
+
+  expect(await waited(invoke("type", { ...CALL, secret: "mail", sender: "hosted.example" }, true))).toMatchObject({
+    ok: true, source: "mail from codes@hosted.example",
+  });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
 test("mail from a lookalike of the site's domain is passed over for the site's own, though newer and naming it", async () => {
   mailbox = [
-    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@mail.shop.example", subject: "Your Shop Example code", body: `Your verification code is ${CODE}.` },
+    { thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@shop.example", subject: "Your Shop Example code", body: `Your verification code is ${CODE}.` },
     { thread: "19a0c3d4e5f60700", at: Date.now() + 5_000, email: "codes@shop.example.evil.test", subject: "Your shop.example code", body: `Your verification code is ${OTHER}.` },
   ];
-  expect(await waited(invoke("type", { ...CALL, secret: "mail" }, true))).toMatchObject({ ok: true, source: "mail from codes@mail.shop.example" });
+  expect(await waited(invoke("type", { ...CALL, secret: "mail" }, true))).toMatchObject({ ok: true, source: "mail from codes@shop.example" });
   expect(fields).toEqual(typedCode(CODE));
   expect(gmailTabs.size).toBe(0);
+});
+
+test("mail from the saved hostname works on its www sign-in page", async () => {
+  page = "https://www.shop.example/account/verify";
+  mailbox = [{ thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "codes@shop.example", subject: "Verification code", body: `Your code is ${CODE}.` }];
+
+  expect(await waited(invoke("type", { ...CALL, secret: "mail" }, true))).toMatchObject({ ok: true, source: "mail from codes@shop.example" });
+  expect(fields).toEqual(typedCode(CODE));
 });
 
 // 11-11: a mailed code took five calls, the model read it, and secret page
 // typed the mail's ZIP code for it, as the code ended a sentence.
 test("a mailed code is typed in one call, not the mail's ZIP code, and its Gmail tab is closed", async () => {
-  mailbox = [{ thread: "19a0c3d4e5f60718", at: Date.now() + 4_000, email: "codes@mail.shop.example", subject: "Your Shop Example verification code", body: `Your verification code is ${CODE}. Shop Example, 100 Market St, Springfield 62701` }];
-  expect(await waited(invoke("type", CALL, true))).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "mail from codes@mail.shop.example" });
+  mailbox = [{ thread: "19a0c3d4e5f60718", at: Date.now() + 4_000, email: "codes@shop.example", subject: "Your Shop Example verification code", body: `Your verification code is ${CODE}. Shop Example, 100 Market St, Springfield 62701` }];
+  expect(await waited(invoke("type", CALL, true))).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "mail from codes@shop.example" });
   expect(fields).toEqual(typedCode(CODE));
   expect(gmailTabs.size).toBe(0);
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
@@ -261,7 +294,7 @@ test("a code that never comes types nothing after 30 s, and says where it looked
 // closes as the search ends: closed under it, its next call would open
 // another (kit.ts).
 test("a code texted while Gmail searches is typed, and no Gmail tab is left open", async () => {
-  searching = () => text(`Shop Example: ${CODE} is your verification code.`);
+  searching = () => text(`shop.example: ${CODE} is your verification code.`);
   expect(await waited(invoke("type", CALL, true))).toMatchObject({ ok: true, source: "text from 63641" });
   await waited(Bun.sleep(15_000));
   expect(fields).toEqual(typedCode(CODE));
@@ -316,7 +349,7 @@ test("a page anyone can make on a shared domain takes no code sent for another h
 // that took 25 s to open, and a wait for none ended then too.
 test("a wait ends as a code comes, or at 30 s, however long Gmail takes to open, and its tab closes once open", async () => {
   openMs = 25_000;
-  setTimeout(() => text(`Shop Example: ${CODE} is your verification code.`), 11_000);
+  setTimeout(() => text(`shop.example: ${CODE} is your verification code.`), 11_000);
   let start = Date.now();
   expect(await waited(invoke("type", CALL, true))).toMatchObject({ ok: true, source: "text from 63641" });
   expect(Date.now() - start).toBeLessThan(12_000);

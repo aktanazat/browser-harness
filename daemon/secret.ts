@@ -21,10 +21,10 @@ import { dirname, join } from "node:path";
 import { FILL_TOOLS } from "./fill.ts";
 import { nameIn } from "./guard.ts";
 import { CODE_POLL_MS, codeTexts, handleKey, type CodeText, type CodeTexts } from "./imessage.ts";
-import { site } from "./receipt.ts";
 import { rpc } from "./rpc.ts";
 import { codeSenders } from "./site-guides.ts";
 import type { GmailThreadSummary } from "./sites/google.ts";
+import { credentialHost } from "./vault.ts";
 
 const CODE = "{{code}}";
 
@@ -129,33 +129,10 @@ const LOOK_MS = 2_000;
 // the code.
 type Sent = { code: string; at: number; key: string; source: string };
 
-// The page's host and site (shop.example), and the name before the site's
-// domain ("shop") when that is 3 letters or more, a word a text can name it
-// by. A form, site, or script anyone can make on Google's domain is a site
-// of its own: in the 11-11 review a form on docs.google.com that asked for
-// "the code we sent" got his Google code.
-type Site = { host?: string; domain?: string; name?: string };
-const GOOGLE_USER_HOSTS = /^(?:docs|sites|script)\.google\.com$/;
-
-async function siteOf(tab: unknown): Promise<Site> {
+async function codeHost(tab: unknown): Promise<string | undefined> {
   const page = await rpc("info", { tab });
   const url = page && typeof page === "object" && "url" in page && typeof page.url === "string" ? URL.parse(page.url) : null;
-  if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) return {};
-  const host = url.hostname.toLowerCase();
-  if (GOOGLE_USER_HOSTS.test(host)) return { host, domain: host };
-  const domain = site(host);
-  const name = domain.split(".")[0];
-  return { host, domain, ...(name.length >= 3 && /[a-z]/.test(name) ? { name } : {}) };
-}
-
-// Whether text names the site: its domain, or its name as one to three
-// words ("Wells Fargo" for wellsfargo.com).
-function names(text: string, s: Site): boolean {
-  if (s.domain === undefined) return false;
-  if (new RegExp(`(?<![\\w-])${s.domain.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "i").test(text)) return true;
-  const name = s.name?.replaceAll("-", "");
-  const words = text.toLowerCase().split(/[^a-z\d]+/);
-  return name !== undefined && words.some((_, i) => [1, 2, 3].some((n) => words.slice(i, i + n).join("") === name));
+  return url && /^https?:$/.test(url.protocol) ? url.hostname : undefined;
 }
 
 // sender as a call gives it: the number or short code a code is texted
@@ -174,19 +151,12 @@ const byPhone = (sender: string) => !/[a-z@]/.test(sender);
 function fromSender(from: string, sender: string): boolean {
   const f = from.toLowerCase();
   if (byPhone(sender)) return handleKey(f) === handleKey(sender);
-  return sender.includes("@") ? f === sender : f.endsWith(`@${sender}`) || f.endsWith(`.${sender}`);
+  return sender.includes("@") ? f === sender : f.endsWith(`@${sender}`);
 }
 
-// What texts offer, sender's alone when given: codes in texts bound to the
-// page's host or one above it (WebOTP), or else naming its site, as most
-// name their brand ("Shop Example: 482915 is your code"), or from a number
-// the site's guide names; from sender, any unbound text. skipped notes the
-// rest. Until the 11-11 review a text that named no site was taken too, so
-// a code another site texted in the same minute went into the page that
-// asked. On 11-17 Bank of America's code, texted from 73981 without its
-// name, waited 30 s and was typed only on a second call with sender.
-function fromTexts(texts: CodeText[], s: Site, sender: string | undefined, typed: Set<string>, skipped: Set<string>): Sent[] {
-  const listed = s.host === undefined ? [] : codeSenders(s.host);
+function fromTexts(texts: CodeText[], host: string | undefined, sender: string | undefined, typed: Set<string>, skipped: Set<string>): Sent[] {
+  const listed = host === undefined ? [] : codeSenders(host);
+  const named = host === undefined ? undefined : new RegExp(`(?<![\\w.-])(?:www\\.)?${RegExp.escape(credentialHost(host))}(?![\\w-]|\\.\\w)`, "i");
   return texts.flatMap((t) => {
     const key = `text:${t.rowid}`;
     const source = `text from ${t.from}`;
@@ -195,12 +165,12 @@ function fromTexts(texts: CodeText[], s: Site, sender: string | undefined, typed
       skipped.add(`a code typed before (${source})`);
       return [];
     }
-    if (t.bound !== undefined && t.bound !== s.host && !s.host?.endsWith(`.${t.bound}`)) {
+    if (t.bound !== undefined && t.bound !== host) {
       skipped.add(`a code for ${t.bound} (${source})`);
       return [];
     }
-    if (t.bound === undefined && sender === undefined && !names(t.text, s) && !listed.some((n) => fromSender(t.handle, n))) {
-      skipped.add(`a code that does not name ${s.domain ?? "the page's site"} (${source})`);
+    if (t.bound === undefined && sender === undefined && !named?.test(t.text) && !listed.some((n) => fromSender(t.handle, n))) {
+      skipped.add(`a code that does not name ${host ?? "the page's site"} (${source})`);
       return [];
     }
     return [{ code: t.code, at: t.at, key, source }];
@@ -216,13 +186,14 @@ type MailWatch = { looked(): boolean; failed(): string | undefined; stop(): Prom
 // stop ends it, its Gmail tab closed. Gmail's kit loads only for a mailed
 // code: every CLI call and MCP server loads this file, and a static import
 // put sites/google.ts and sites/kit.ts in each (startup.test.ts).
-async function watchMail(s: Site, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
+async function watchMail(host: string | undefined, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
   const { gmail } = await import("./sites/google.ts");
   const { SiteKit } = await import("./sites/kit.ts");
   const kit = new SiteKit((tool, args) => rpc(tool, args));
   const mail = gmail(kit);
   const box = typeof account === "number" || typeof account === "string" ? account : 0;
-  const query = `from:${sender ?? s.domain}`;
+  const mailHost = host === undefined ? undefined : credentialHost(host);
+  const query = `from:${sender ?? mailHost}`;
   let looks = 0;
   let stopped = false;
   let failed: string | undefined;
@@ -239,8 +210,8 @@ async function watchMail(s: Site, sender: string | undefined, account: unknown, 
       return;
     }
     const domain = m.from.email.split("@")[1]?.toLowerCase() ?? "";
-    if (sender === undefined ? site(domain) !== s.domain : !fromSender(m.from.email, sender)) {
-      skipped.add(`${source}, not from ${sender ?? s.domain}`);
+    if (sender === undefined ? credentialHost(domain) !== mailHost : !fromSender(m.from.email, sender)) {
+      skipped.add(`${source}, not from ${sender ?? mailHost}`);
       return;
     }
     const codes = codesIn(`${thread.subject}\n${m.body}`);
@@ -295,7 +266,7 @@ async function watchMail(s: Site, sender: string | undefined, account: unknown, 
 // and by mail unless it is "sms" or sender is a number: the newest.
 async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | undefined): Promise<Sent> {
   const sender = senderOf(a.sender);
-  const s = await siteOf(a.tab);
+  const host = await codeHost(a.tab);
   const start = Date.now();
   const typed = typedKeys();
   const skipped = new Set<string>();
@@ -303,8 +274,8 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   const found: Sent[] = [];
   let texts: CodeTexts | undefined;
   const byMail = source === "mail" || (source === undefined && !(sender !== undefined && byPhone(sender)));
-  if (source === "mail" && s.domain === undefined && sender === undefined) throw new Error(`tab ${String(a.tab)} has no web address to match mail to; call type again with sender: the address or domain the code is mailed from`);
-  const mailable = byMail && (s.domain !== undefined || sender !== undefined);
+  if (source === "mail" && host === undefined && sender === undefined) throw new Error(`tab ${String(a.tab)} has no web address to match mail to; call type again with sender: the address or domain the code is mailed from`);
+  const mailable = byMail && (host !== undefined || sender !== undefined);
   if (source !== "mail") {
     try {
       texts = codeTexts({ since: start - BEFORE_MS });
@@ -317,14 +288,14 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   let mail: MailWatch | undefined;
   try {
     for (;;) {
-      if (texts) found.push(...fromTexts(texts.read(), s, sender, typed, skipped));
+      if (texts) found.push(...fromTexts(texts.read(), host, sender, typed, skipped));
       found.sort((x, y) => x.at - y.at);
       const best = found.at(-1);
       if (best) return best;
-      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(s, sender, a.account, start - BEFORE_MS, typed, skipped, found);
+      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(host, sender, a.account, start - BEFORE_MS, typed, skipped, found);
       const failed = mail?.failed();
       if (failed !== undefined && !texts) throw new Error(`Gmail could not be read: ${failed}${problems.length ? `; ${problems.join("; ")}` : ""}`);
-      if (Date.now() >= start + WAIT_MS) throw new Error(missed(s, sender, texts !== undefined, mail, skipped, problems));
+      if (Date.now() >= start + WAIT_MS) throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems));
       await Bun.sleep(CODE_POLL_MS);
     }
   } finally {
@@ -335,12 +306,12 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
 
 // What a wait that found no code says: where it looked, what it passed
 // over and why, and what to do, never a code.
-function missed(s: Site, sender: string | undefined, byText: boolean, mail: MailWatch | undefined, skipped: Set<string>, problems: string[]): string {
+function missed(host: string | undefined, sender: string | undefined, byText: boolean, mail: MailWatch | undefined, skipped: Set<string>, problems: string[]): string {
   const where = [...(byText ? ["by text"] : []), ...(mail ? ["in Gmail"] : [])].join(" or ");
   const unnamed = [...(byText ? ["texts without its name"] : []), ...(mail ? ["mails from another domain"] : [])].join(" or ");
   const failed = mail?.failed();
   return [
-    `no code ${s.domain ? `for ${s.domain} ` : ""}came ${where} in ${WAIT_MS / 1000} s`,
+    `no code ${host ? `for ${host} ` : ""}came ${where} in ${WAIT_MS / 1000} s`,
     ...(skipped.size ? [`passed over ${[...skipped].join("; ")}`] : []),
     ...(failed !== undefined ? [`Gmail could not be read: ${failed}`] : mail && !mail.looked() ? ['Gmail had not loaded by then; secret "mail" opens it at once'] : []),
     ...problems,
