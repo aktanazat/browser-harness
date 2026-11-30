@@ -3525,14 +3525,12 @@
     return el.type === "checkbox" || el.type === "radio" ? el.type : "text";
   }
 
-  // The frame's fields a draft can hold, each keyed the same at the draft,
-  // at the look after the click, and at refill, on this load or the next:
-  // its kind, its name (else id, else label), a checkbox's or radio's
-  // value, and its place among the frame's fields so keyed.
-  function draftFields() {
+  // Only controls owned by this form can contribute to its field keys.
+  function draftFields(step) {
     const seen = new Map();
     const fields = [];
-    for (const el of deepQueryAll("input, select, textarea")) {
+    for (const el of deepQueryAll("input, select, textarea", step.form ? document : step.scope)) {
+      if (!belongsToDraft(step, el)) continue;
       const kind = draftKind(el);
       if (!kind) continue;
       const by = el.getAttribute("name") ? ["name", el.getAttribute("name")] : el.getAttribute("id") ? ["id", el.getAttribute("id")] : ["label", accessibleName(el)];
@@ -3547,10 +3545,13 @@
 
   // A styled checkbox or radio hides its input behind its label.
   const draftShown = (el) => shown(el) || ((el.type === "checkbox" || el.type === "radio") && [...(el.labels ?? [])].some(shown));
-  const encloses = (box, el) => {
+  const belongsToDraft = (step, el) => (step.form && el.form === step.form) || (!el.form && encloses(step.scope, el));
+  function encloses(box, el) {
     for (let n = el; n; n = parentOf(n)) if (n === box) return true;
     return false;
-  };
+  }
+  const draftEditable = (el) => el.isConnected && !el.readOnly && !controlRestriction(el) &&
+    el.getAttribute("aria-readonly") !== "true" && draftShown(el) && !secretField(el) && secretKind(el) === null;
   const stepIn = (scope, form, final) => (scope && !scope.closest("[role=search]") ? { scope, form, final } : null);
 
   // Whether a click on el sends a form on: a form's submit button, or a
@@ -3590,20 +3591,42 @@
     return null;
   }
 
-  // Which form a draft is of, the same on the page's next load: its id when
-  // the page's author wrote it, its name, where it sends, else the page's
-  // path. Read from attributes: a field named id or action shadows the
-  // form's own property.
+  // A path alone cannot distinguish two forms on the same page.
   function formKey({ scope, form }) {
     const id = (form ?? scope).getAttribute("id") ?? "";
     if (STABLE_ID.test(id)) return id;
     let sends = "";
     try {
-      sends = form?.getAttribute("action") ? new URL(form.getAttribute("action"), document.baseURI).pathname : "";
+      const action = form?.getAttribute("action");
+      if (action) {
+        const target = new URL(action, document.baseURI);
+        sends = target.origin + target.pathname;
+      }
     } catch {
       // an action that is no address
     }
-    return form?.getAttribute("name") || sends || location.pathname;
+    const named = form?.getAttribute("name") || scope.getAttribute("aria-label") || sends;
+    if (named) return named;
+    const fields = draftFields({ scope, form }).map(({ key }) => key).sort();
+    return fields.length ? JSON.stringify(["anonymous", ...fields]) : null;
+  }
+
+  function draftScopes() {
+    const scopes = new Map();
+    const add = (step) => {
+      if (!step) return;
+      const key = formKey(step);
+      if (!key) return;
+      const prior = scopes.get(key);
+      if (!scopes.has(key)) scopes.set(key, step);
+      else if (prior?.scope !== step.scope) scopes.set(key, null);
+    };
+    for (const form of deepQueryAll("form")) add(stepIn(form, form, false));
+    for (const control of deepQueryAll(STEP_CONTROLS)) {
+      if (control.form || control.closest("form")) continue;
+      add(clickStep(control));
+    }
+    return scopes;
   }
 
   // Which page a draft is of: its path and query, and a route in its hash
@@ -3634,16 +3657,16 @@
     const target = ref === null ? focusedNow() : enter ? fieldOf(resolve(ref)) : resolve(ref, true);
     if (!target) return ref === null ? null : missing(ref);
     const step = enter ? enterStep(target) : clickStep(target);
-    if (!step) return null;
+    const form = step && formKey(step);
+    if (!form || draftScopes().get(form)?.scope !== step.scope) return null;
     const fields = [];
-    for (const { el, kind, key } of draftFields()) {
+    for (const { el, kind, key } of draftFields(step)) {
       if (fields.length === DRAFT_FIELDS_MAX) break;
-      if (!(step.form && el.form === step.form) && !encloses(step.scope, el)) continue;
-      if (el.disabled || el.readOnly || !draftShown(el) || secretField(el) || secretKind(el) !== null) continue;
+      if (!draftEditable(el)) continue;
       const kept = draftValue(el, kind);
       if (kept) fields.push({ key, ...fieldFacts(el), label: accessibleName(el).slice(0, 80), ...kept });
     }
-    return { final: step.final, form: formKey(step), page: draftPage(), origin: location.origin, fields };
+    return { final: step.final, form, page: draftPage(), origin: location.origin, fields };
   }
 
   // How this frame stands after a click sent a draft's form on (the
@@ -3651,17 +3674,21 @@
   // (keys) it shows and how many of those are empty now, whether it asks to
   // sign in, and in the top page its address, title, what its alerts and
   // status lines on show say, and its opening text. Never a field's value.
-  function draftFrame(keys) {
-    const want = new Set(Array.isArray(keys) ? keys : []);
+  function draftFrame(request) {
+    if (Array.isArray(request)) return null;
+    const want = new Set(Array.isArray(request?.keys) ? request.keys : []);
+    const scopes = draftScopes();
+    const step = scopes.get(request?.form);
     let present = 0;
     let empty = 0;
-    for (const { el, kind, key } of want.size ? draftFields() : []) {
-      if (!want.has(key) || el.disabled || !draftShown(el)) continue;
+    for (const { el, kind, key } of want.size && step ? draftFields(step) : []) {
+      if (!want.has(key) || !draftEditable(el)) continue;
       present++;
       if (kind === "radio" ? !el.checked : kind !== "checkbox" && !el.value) empty++;
     }
-    const facts = { origin: location.origin, page: draftPage(), present, empty, signIn: loginFields().password !== null };
-    if (!want.size || window !== window.top) return facts;
+    const facts = { origin: location.origin, page: draftPage(), scopedDraft: true, present, empty, signIn: loginFields().password !== null };
+    if (!request) return { ...facts, forms: unsecret([...scopes].filter(([, value]) => value !== null).map(([key]) => key)) };
+    if (window !== window.top) return facts;
     const alerts = deepQueryAll("[role=alert], [role=status], [aria-live=assertive], [aria-live=polite]").filter(shown).map((a) => textOf(a, 300)).filter(Boolean).join("\n");
     return { ...facts, url: location.href, title: document.title, alerts: unsecret(alerts), text: unsecret((document.body?.innerText ?? "").slice(0, 4000)) };
   }
@@ -3679,11 +3706,21 @@
   // nothing. Nothing is sent. The answer counts the fields that hold their
   // draft's value now and names by label those that do not, never a value.
   async function refill(drafts, page) {
-    const here = new Map(draftFields().map((f) => [f.key, f]));
-    const ours = (Array.isArray(drafts) ? drafts : []).filter((d) => d?.origin === location.origin && Array.isArray(d.fields));
-    if (!ours.length || page !== draftPage()) return { error: "the page moved since refill looked at it; nothing was refilled" };
-    const held = (d) => d.fields.filter((f) => here.has(f?.key)).length;
-    const draft = ours.reduce((best, d) => (held(d) > held(best) ? d : best));
+    if (page !== draftPage()) return { error: "the page moved since refill looked at it; nothing was refilled" };
+    const scopes = draftScopes();
+    const candidates = [];
+    for (const draft of Array.isArray(drafts) ? drafts : []) {
+      if (draft?.origin !== location.origin || !Array.isArray(draft.fields)) continue;
+      const step = scopes.get(draft.form);
+      if (!step) continue;
+      const here = new Map(draftFields(step).map((f) => [f.key, f]));
+      const held = draft.fields.filter((field) => here.has(field?.key)).length;
+      candidates.push({ draft, step, here, held });
+    }
+    if (!candidates.length) return { error: "the saved form could not be identified on this page; nothing was refilled" };
+    const { draft, step, here } = candidates.reduce((best, candidate) => candidate.held > best.held ? candidate : best);
+    const available = (el, kind) => page === draftPage() && step.scope.isConnected && formKey(step) === draft.form &&
+      belongsToDraft(step, el) && draftKind(el) === kind && draftEditable(el);
     const left = [];
     const absent = [];
     const set = [];
@@ -3696,8 +3733,8 @@
         continue;
       }
       const { el, kind } = found;
-      if (el.disabled || el.readOnly || secretField(el) || secretKind(el) !== null) {
-        left.push(label);
+      if (!available(el, kind)) {
+        (draftShown(el) ? left : absent).push(label);
         continue;
       }
       if (kind === "checkbox" || kind === "radio") {
@@ -3728,7 +3765,7 @@
         else left.push(label);
         continue;
       }
-      if (!(await focusField(el))) {
+      if (!(await focusField(el)) || !available(el, kind)) {
         left.push(label);
         continue;
       }
@@ -3738,7 +3775,7 @@
     if (set.length) await whenPage(() => false, RECEIPT_SPAN.min);
     const lost = [];
     for (const [el, kind, want, label] of set) {
-      const holds = el.isConnected && (kind === "checkbox" || kind === "radio" ? el.checked === want : kind === "select" ? choiceOf(el) === want : keeps(el.value, want));
+      const holds = available(el, kind) && (kind === "checkbox" || kind === "radio" ? el.checked === want : kind === "select" ? choiceOf(el) === want : keeps(el.value, want));
       if (holds) filled++;
       else lost.push(label);
     }

@@ -2332,9 +2332,10 @@ own choice, sets checkboxes and radios as they were, and sends nothing:
 read the form, then click Submit yourself. It answers `{ok, filled}`, with
 `left` naming by label the fields that hold other text or are locked,
 `missing` those the page no longer has, and `lost` those the page emptied
-again; never a value. Only a frame on the page the form was on, at the
-same path and query, gets its fields: on a job board every company's
-application shares the site, and one's answers never go into another's.
+again; never a value. The same form must be identifiable on the same
+page (including path and query). An ambiguous form or a control no longer
+shown is not filled. Drafts saved before form identity was recorded cannot
+be refilled.
 
 - Kept: the text, choices, checkboxes, and radios of the form's fields on
   show, enabled, and not read-only, 5,000 characters a field and 30,000 a

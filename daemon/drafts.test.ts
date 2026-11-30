@@ -65,7 +65,7 @@ const text = (name: string, value: string, facts: { type?: string; autocomplete?
 });
 const radio = (name: string, value: string) => ({ key: `${JSON.stringify(["radio", "name", name, value])}#0`, type: "radio", autocomplete: "", name, id: "", label: value, checked: true });
 const step = (fields: unknown[], final = false, origin = SITE, page = "/apply") => ({ final, form: "application", page, origin, fields });
-const look = (facts: Partial<Look>): Look => ({ frame: 0, origin: SITE, page: "/apply", present: 0, empty: 0, signIn: false, ...facts });
+const look = (facts: Partial<Look>): Look => ({ frame: 0, origin: SITE, page: "/apply", forms: ["application"], scopedDraft: true, present: 0, empty: 0, signIn: false, ...facts });
 const folder = () => join(home, "form-drafts");
 const sites = () => readdirSync(folder()).map((name) => JSON.parse(readFileSync(join(folder(), name), "utf8")) as { origin: string; drafts: Draft[] });
 const names = () => sites().flatMap((s) => s.drafts.map((d) => d.fields.map((f) => f.name)));
@@ -148,6 +148,20 @@ test("a draft goes back only to the page its form was on: another company's appl
   await expect(callTool("refill", { tab: TAB })).rejects.toThrow(`nothing to refill: no form on this page of ${BOARD} was saved in the last day`);
 });
 
+test("refill refuses when more than one frame shows the same saved form", async () => {
+  saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Sample")]));
+  looks = [look({ frame: 4 }), look({ frame: 5 })];
+  await expect(refill(TAB)).rejects.toThrow("nothing to refill");
+  expect(refills).toEqual([]);
+});
+
+test.each([true, false])("a final click does not delete its draft on an inconclusive same-page look (scoped: %s)", async (scopedDraft) => {
+  form = step([text("first_name", "Ada"), text("last_name", "Sample")], true);
+  looks = [look({ scopedDraft })];
+  await callTool("click", { tab: TAB, ref: "Submit" });
+  expect(names()).toEqual([["first_name", "last_name"]]);
+});
+
 test("a click on a form that keeps no draft looks at nothing and deletes nothing, and a last step that went through deletes its own form's draft alone", async () => {
   saveDraft(8, step([text("order", "A-1"), text("reason", "too big")], false, SITE, "/returns"));
   form = step([text("name", "Ada"), text("street", "1 Analytical Way")], true, SITE, "/checkout");
@@ -162,7 +176,7 @@ test("a click on a form that keeps no draft looks at nothing and deletes nothing
   form = step([text("name", "Ada"), text("street", "1 Analytical Way")], true, SITE, "/checkout");
   looks = [look({ url: `${SITE}/thanks`, title: "Order confirmed" })];
   await callTool("click", { tab: TAB, ref: "Place order" });
-  expect(asked).toEqual([[text("name", "").key, text("street", "").key]]);
+  expect(asked).toEqual([{ form: "application", keys: [text("name", "").key, text("street", "").key] }]);
   expect(names()).toEqual([["order", "reason"]]);
 });
 

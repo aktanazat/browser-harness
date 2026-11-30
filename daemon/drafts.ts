@@ -48,9 +48,9 @@ export type Draft = { origin: string; form: string; page: string; at: number; fi
 // the form and page as its draft has them, whether it was the form's last
 // step, and the keys of the draft's fields, for the look after it; or why
 // its draft was not kept.
-export type Sent = { origin: string; form: string; page: string; final: boolean; keys: string[] } | { unsaved: string };
+export type Sent = { origin: string; form: string; scope: string; page: string; final: boolean; keys: string[] } | { unsaved: string };
 // A frame as draftFrame in content.js saw it after the click.
-export type Look = { frame: number; origin: string; page?: string; present: number; empty: number; signIn: boolean; url?: string; title?: string; alerts?: string; text?: string };
+export type Look = { frame: number; origin: string; page?: string; forms?: string[]; scopedDraft?: boolean; present: number; empty: number; signIn: boolean; url?: string; title?: string; alerts?: string; text?: string };
 export type Outcome = "unseen" | "kept" | "emptied" | "signIn" | "error" | "sent";
 
 const short = (v: unknown, max = TEXT_MAX): v is string => typeof v === "string" && v.length <= max;
@@ -107,6 +107,7 @@ function secret(tab: number, f: DraftField): boolean {
 // The folder, asked each time: a test points dataFile elsewhere.
 const folder = () => dataFile("form-drafts");
 const hashOf = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+const scopedForm = (value: string) => hashOf(`scoped\0${value}`);
 const fileOf = (origin: string) => join(folder(), `${hashOf(origin)}.json`);
 
 function draftOf(v: unknown, origin: string): Draft | null {
@@ -219,7 +220,7 @@ function takenOf(v: unknown): { final: boolean; form: string; page: string; orig
 export function saveDraft(tab: number, answer: unknown, now = Date.now()): Sent | null {
   const taken = takenOf(answer);
   if (!taken) return null;
-  const form = hashOf(taken.form);
+  const form = scopedForm(taken.form);
   const page = hashOf(taken.page);
   const site = readSite(taken.origin, now);
   const prior = site.find((d) => d.form === form && d.page === page);
@@ -234,7 +235,7 @@ export function saveDraft(tab: number, answer: unknown, now = Date.now()): Sent 
   if (kept.filter((f) => f.type !== "checkbox").length < 2) return null;
   writeSite(taken.origin, [{ origin: taken.origin, form, page, at: now, fields: kept }, ...site.filter((d) => d !== prior)].slice(0, FORMS_MAX));
   sweepDrafts(now);
-  return { origin: taken.origin, form, page, final: taken.final, keys: kept.map((f) => f.key) };
+  return { origin: taken.origin, form, scope: taken.form, page, final: taken.final, keys: kept.map((f) => f.key) };
 }
 
 // Before a click on args[0], or an Enter (args [ref or null, "Enter"]),
@@ -255,7 +256,8 @@ function lookOf(v: unknown): Look | null {
   const l = v as Record<string, unknown>;
   if (typeof l.frame !== "number" || typeof l.origin !== "string" || typeof l.present !== "number" || typeof l.empty !== "number" || typeof l.signIn !== "boolean") return null;
   const optional = (s: unknown) => (typeof s === "string" ? s : undefined);
-  return { frame: l.frame, origin: l.origin, page: optional(l.page), present: l.present, empty: l.empty, signIn: l.signIn, url: optional(l.url), title: optional(l.title), alerts: optional(l.alerts), text: optional(l.text) };
+  const forms = Array.isArray(l.forms) ? l.forms.filter((scope): scope is string => short(scope)) : undefined;
+  return { frame: l.frame, origin: l.origin, page: optional(l.page), forms, scopedDraft: l.scopedDraft === true, present: l.present, empty: l.empty, signIn: l.signIn, url: optional(l.url), title: optional(l.title), alerts: optional(l.alerts), text: optional(l.text) };
 }
 
 const labels = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -270,9 +272,9 @@ const WENT_THROUGH = /\b(?:thank(?:s| you)|success(?:ful(?:ly)?)?|submitted|rece
 // hold their text; emptied when they are back on show empty, unless the
 // page says the form went through; signIn or error when the form left for
 // a sign-in or an error; sent when it left for anything else.
-export function outcome(looks: Look[], origin: string): Outcome {
+export function outcome(looks: Look[], origin: string, savedPage?: string): Outcome {
   const top = looks.find((l) => l.frame === 0);
-  if (!top) return "unseen";
+  if (!top || (savedPage !== undefined && !top.scopedDraft)) return "unseen";
   const mine = looks.filter((l) => l.origin === origin);
   const present = mine.reduce((n, l) => n + l.present, 0);
   const empty = mine.reduce((n, l) => n + l.empty, 0);
@@ -281,7 +283,9 @@ export function outcome(looks: Look[], origin: string): Outcome {
   const failed = page === "error" || FAILED.test(said);
   if (present > 0) return empty === 0 ? "kept" : !failed && WENT_THROUGH.test(said) ? "sent" : "emptied";
   if (page === "login_wall" || looks.some((l) => l.signIn)) return "signIn";
-  return failed ? "error" : "sent";
+  if (failed) return "error";
+  if (savedPage !== undefined && !WENT_THROUGH.test(said) && (!mine.length || mine.some((l) => l.page === undefined || hashOf(l.page) === savedPage))) return "unseen";
+  return "sent";
 }
 
 const BACK_ON_FORM = "once back on the form, refill puts back what its fields held before this click (kept a day)";
@@ -293,9 +297,9 @@ const BACK_ON_FORM = "once back on the form, refill puts back what its fields he
 export async function afterStep(tab: number, sent: Sent, result: unknown, look = true): Promise<unknown> {
   if ("unsaved" in sent) return beside(result, "note", `the form's fields were not saved before this click: ${sent.unsaved}`);
   if (!look) return result;
-  const answer = await bridge.request("probe", [tab, "draft", sent.keys], LOOK_MS).catch(() => []);
+  const answer = await bridge.request("probe", [tab, "draft", { form: sent.scope, keys: sent.keys }], LOOK_MS).catch(() => []);
   const looks = Array.isArray(answer) ? answer.map(lookOf).filter((l): l is Look => l !== null) : [];
-  switch (outcome(looks, sent.origin)) {
+  switch (outcome(looks, sent.origin, sent.page)) {
     case "emptied": {
       const mine = looks.filter((l) => l.origin === sent.origin);
       const empty = mine.reduce((n, l) => n + l.empty, 0);
@@ -328,10 +332,23 @@ export async function refill(tab: number, now = Date.now()): Promise<unknown> {
   sweepDrafts(now);
   const answer = await bridge.request("probe", [tab, "draft", null], LOOK_MS);
   const frames = Array.isArray(answer) ? answer.map(lookOf).filter((l): l is Look => l !== null) : [];
-  const pages = frames.flatMap(({ frame, origin, page }) => {
-    const at = page === undefined ? null : hashOf(page);
-    const drafts = readSite(origin, now).filter((d) => d.page === at);
-    return drafts.length > 0 ? [{ frame, page, drafts }] : [];
+  const seen = new Map<string, number>();
+  const candidates = frames.flatMap(({ frame, origin, page, forms }) => {
+    if (page === undefined || !forms?.length) return [];
+    const at = hashOf(page);
+    const scopes = new Map(forms.map((key) => [scopedForm(key), key]));
+    const drafts = readSite(origin, now).flatMap((draft) => {
+      const form = scopes.get(draft.form);
+      if (draft.page !== at || form === undefined) return [];
+      const key = JSON.stringify([origin, at, draft.form]);
+      seen.set(key, (seen.get(key) ?? 0) + 1);
+      return [{ key, draft: { ...draft, form } }];
+    });
+    return drafts.length ? [{ frame, page, drafts }] : [];
+  });
+  const pages = candidates.flatMap(({ frame, page, drafts }) => {
+    const unique = drafts.filter(({ key }) => seen.get(key) === 1).map(({ draft }) => draft);
+    return unique.length ? [{ frame, page, drafts: unique }] : [];
   });
   const top = frames.find((f) => f.frame === 0)?.origin;
   if (pages.length === 0) throw new HarnessError("invalid_argument", `nothing to refill: no form on this page${top ? ` of ${top}` : ""} was saved in the last day`, { retryable: false, next: "type the fields; a form's fields are saved only just before a click or an Enter sends it on (Submit, Next, Continue), and refill puts them back only on the page the form was on" });
