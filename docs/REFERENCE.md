@@ -317,6 +317,10 @@ repeating an uncertain action. `stale_view` means the user changed the
 tab; `effect_unknown` means an earlier action's result is not known.
 Privacy refusals do not authorize an unprotected screenshot.
 
+`eval_compile_refused` means the browser blocked compilation before any
+of the script ran. A runtime error cannot authorize repeating the script
+in a different browser context.
+
 `rate_limited` comes from a REPL site global whose site answered 429 (too
 many requests) or said its limit was used up. `detail` is `{host,
 resetAt}`, the reset in epoch ms, and the message gives it as a time and
@@ -1095,6 +1099,8 @@ Pass this to MCP `run`, or use `browser save_source --receipt RECEIPT_ID
 --reason "why this source matters"`. The receipt holds the original safe
 text, URL and read time, including whether the read was partial. It remains
 usable after its tab closes, but not after its caller ends or it expires.
+A newer read of the same address replaces the earlier receipt. The earlier
+receipt cannot save the newer text.
 The agent supplies only its reason, not replacement source text or scope.
 Save sources actually used or useful to the task, not every opened page.
 Receipts are short-lived bearer capabilities; do not share their ids. Process
@@ -3209,6 +3215,9 @@ a later code.
   Never send a file with Messages' own AppleScript: from outside
   ~/Library/Messages it arrives as an empty message marked delivered. It
   cannot start a group chat.
+
+The caller checks that the user actually approved. A draft ID identifies
+the exact draft; the harness does not independently record approval.
 
 A command timeout does not mean the message was not sent. After dispatch,
 the tool checks new outgoing rows for the exact text or file in the intended

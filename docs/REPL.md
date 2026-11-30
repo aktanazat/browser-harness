@@ -116,9 +116,9 @@ process-wide ownership.
 - With agent research saving enabled, eligible `snapshot` and `extract`
   results also contain `memoryReceipt`. Select useful sources with
   `await saveSource(read.memoryReceipt.id, "why this source matters")`.
-  This works after `closeTab(page)`, until the receipt expires or its
-  caller ends. Only the original safe read is saved; arbitrary evaluated
-  text is not accepted. Research stays separate from personal browsing.
+  This works after `closeTab(page)`, until the receipt expires, the caller
+  ends, or another read replaces it. An older receipt cannot save newer
+  text. Research stays separate from personal browsing.
   See `browser guide memory` for permissions and public-source limits.
 - `page.capture({path, fullPage, ref, annotate, tiles, tileHeight})` returns
   `{path, evidence, screens?, cut?}`. `evidence.path` names the immutable
@@ -212,8 +212,13 @@ action result is not safe to repeat until a fresh read shows what happened.
   truthy (30 s at most), and returns that.
 - Downloads: `const [d] = await Promise.all([page.waitForEvent('download'),
   page.locator('Export').click()]); await d.saveAs('report.csv')`.
+  The click must produce a download the browser can verify. Unrelated
+  files in the Downloads folder do not satisfy this wait.
 - New windows: start `page.waitForEvent('popup')` before the click that
-  opens one.
+  opens one. If the browser does not identify a popup from that page, the
+  wait times out instead of attaching another tab.
+  On a remote host without a caller identity, only the action's own popup
+  result can satisfy the wait.
 - `fetch(url, init)` sends the request from a session tab on that site, with
   its cookies, and returns a real `Response` (binary bodies included). A
   body past 50 MB is cut: `res.truncated` is true, and a `hint:` line gives
@@ -228,6 +233,8 @@ and Gmail's also name the account it goes out as (`from`). Only after the
 owner approves that draft, call again in a later call with the same
 arguments and `approved: "<draftId>"`; it sends once. `approved: true`, a
 changed argument, a reused id, or an id from the same run send nothing.
+The caller checks that the owner approved. The draft ID identifies the
+draft; it is not an independent record of approval.
 
 A run's output and error have secret-shaped values cut to
 `[REDACTED:<kind>]` (API keys of OpenAI, Anthropic, Slack, AWS, GitHub,

@@ -1,4 +1,4 @@
-export type FailureCode = "stale_view" | "effect_unknown" | "privacy" | "blocked" | "not_content" | "timeout" | "unavailable" | "aborted" | "invalid_argument" | "command_failed" | "stopped" | "waiting_for_human" | "rate_limited";
+export type FailureCode = "stale_view" | "effect_unknown" | "privacy" | "blocked" | "eval_compile_refused" | "not_content" | "timeout" | "unavailable" | "aborted" | "invalid_argument" | "command_failed" | "stopped" | "waiting_for_human" | "rate_limited";
 export type FailureEffect = "none" | "possibly_effected";
 export type Failure = { ok: false; code: FailureCode; retryable: boolean; effect: FailureEffect; message: string; next: string };
 type FailureOptions = { retryable?: boolean; effect?: FailureEffect; next?: string; recovery?: { kind: "present"; document: string; target: string; frame?: number }; detail?: { host: string; resetAt: number } };
@@ -8,6 +8,7 @@ const DEFAULTS: Record<FailureCode, { effect: FailureEffect; retryable: boolean;
   effect_unknown: { effect: "possibly_effected", retryable: false, next: "read a fresh snapshot and check what happened before repeating the action." },
   privacy: { effect: "none", retryable: false, next: "stop this read or capture; keep secret fields hidden and do not bypass the privacy guard." },
   blocked: { effect: "none", retryable: false, next: "report the block or use an authorized source; do not bypass access controls." },
+  eval_compile_refused: { effect: "none", retryable: false, next: "use snapshot or extract if scripts are blocked." },
   not_content: { effect: "none", retryable: false, next: "inspect the page state and use a source you are allowed to read." },
   timeout: { effect: "possibly_effected", retryable: true, next: "check whether the page or service is ready before trying again." },
   unavailable: { effect: "possibly_effected", retryable: true, next: "check the browser connection and service status before trying again." },

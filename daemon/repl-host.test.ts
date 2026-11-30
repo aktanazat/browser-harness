@@ -182,6 +182,46 @@ test("a named session's tab still answers in its next call after the command tha
   expect(second).toEqual({ output: "https://a.example/", started: false });
 }, 30_000);
 
+test("two concurrent first commands share the same named session bindings", async () => {
+  const source = "globalThis.count = (globalThis.count ?? 0) + 1";
+  const script = `import { runInSession } from ${JSON.stringify(HOST)};
+    await new Response(Bun.stdin.stream()).text();
+    console.log(JSON.stringify(await runInSession("racing", ${JSON.stringify(source)})));`;
+  const children = [0, 1].map(() => Bun.spawn([process.execPath, "-e", script], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
+  try {
+    for (const child of children) child.stdin.end();
+    const results = await Promise.all(children.map(async (child) => {
+      const [out, err, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect({ status, err }).toEqual({ status: 0, err: "" });
+      return JSON.parse(out) as { output: string; started: boolean };
+    }));
+    expect(results.map((r) => r.output).sort()).toEqual(["1", "2"]);
+    expect(results.filter((r) => r.started)).toHaveLength(1);
+    expect(await command(`runInSession("racing", "globalThis.count")`)).toEqual({ output: "2", started: false });
+    expect(readdirSync(join(state, "repl"))).not.toContain(".racing.lock");
+  } finally {
+    for (const child of children) child.kill();
+  }
+}, 30_000);
+
+test("a socket whose host answers invalid info is not removed or replaced", async () => {
+  const repl = join(state, "repl");
+  mkdirSync(repl, { recursive: true });
+  const sock = join(repl, "unresponsive.sock");
+  const stale = Bun.serve({ unix: sock, fetch: () => new Response("not ready", { status: 503 }) });
+  try {
+    await command("listSessions()");
+    expect(existsSync(sock)).toBe(true);
+    const script = `import { runInSession } from ${JSON.stringify(HOST)};
+      try { console.log(JSON.stringify(await runInSession("unresponsive", "1"))); }
+      catch (error) { console.log(JSON.stringify(String(error))); }`;
+    expect(JSON.parse(await run([process.execPath, "-e", script]))).toContain("did not answer /info");
+    expect(existsSync(sock)).toBe(true);
+  } finally {
+    stale.stop(true);
+  }
+}, 30_000);
+
 // SH-16 (11-06): a host started under release 25d2832 kept running it after
 // a deploy, its old site kits included, since each /run reset its idle end.
 // A host of another release, or one from before hosts said theirs, is

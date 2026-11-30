@@ -490,7 +490,7 @@ export class BrowserMemory {
       if (!oldest) break;
       this.candidates.delete(oldest[0]);
     }
-    const receipt: ResearchReceipt = { id: again?.[0] ?? randomUUID(), url: normalized.url, readAt, partial: input.partial || input.body.length > MAX_BODY, scope: "public", expiresAt: readAt + RECEIPT_MS };
+    const receipt: ResearchReceipt = { id: randomUUID(), url: normalized.url, readAt, partial: input.partial || input.body.length > MAX_BODY, scope: "public", expiresAt: readAt + RECEIPT_MS };
     this.candidates.set(receipt.id, { receipt, owner, generation, title: cleanText(input.title, 512), body });
     return { ...receipt };
   }

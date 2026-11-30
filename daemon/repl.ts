@@ -10,10 +10,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as nodePath from "node:path";
-import { homedir } from "node:os";
 import { inspect } from "node:util";
 import { invoke as defaultInvoke, type Invoke } from "./call.ts";
-import { failureOf, HarnessError, type Failure } from "./failures.ts";
+import { answeredError, failureOf, HarnessError, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { lineDiff } from "./tools.ts";
 import { addressedNote } from "./injection.ts";
@@ -85,8 +84,6 @@ type HarvestOptions = { selector?: string; item?: string; key?: string; expand?:
 type Snapshot = { tree: string; diff: string; pageState?: PageState; memoryReceipt?: ResearchReceipt; memoryWarning?: string };
 type PasteOptions = { html?: string; tsv?: string };
 
-const DOWNLOADS = nodePath.join(homedir(), "Downloads");
-
 // "[12]" and Aside-style "e12" name the ref "12", and "f1e3" the frame ref
 // "f1:3"; anything else passes as a selector or visible text, which the
 // page resolves the way actions do.
@@ -156,10 +153,6 @@ function rootedFs(cwd: string): typeof fsp {
 function rootedPath(cwd: string): typeof nodePath {
   return { ...nodePath, resolve: (...parts: string[]) => nodePath.resolve(cwd, ...parts) };
 }
-
-// The page's security policy refused to run code in its own world, in
-// WebKit's words or the daemon's (EVAL_BLOCKED in tools.ts, thrown).
-const EVAL_REFUSED = /unsafe-eval|Content Security Policy|Refused to evaluate|EvalError|Trusted ?Type|security policy blocks eval/i;
 
 function waitFor<T>(ms: number, what: string, arm: (w: Waiter<T> | null) => void): Promise<T> {
   const { promise, resolve, reject } = Promise.withResolvers<T>();
@@ -404,15 +397,17 @@ export class Page {
   // none of the page's own script variables.
   async evaluate(fn: unknown, arg?: unknown): Promise<unknown> {
     const expression = typeof fn === "function" ? `(${String(fn)})(${arg === undefined ? "" : JSON.stringify(arg)})` : String(fn);
-    // The refusal comes back as the page's error, or thrown by the daemon.
-    const r = (await this.call("eval", { expression, page: true }).catch((e: unknown) => {
-      if (e instanceof Error && EVAL_REFUSED.test(e.message)) return { error: e.message };
-      throw e;
-    })) as { result?: unknown; error?: string };
-    if (typeof r?.error !== "string") return r?.result ?? undefined;
-    if (!EVAL_REFUSED.test(r.error)) throw new Error(r.error);
-    const again = (await this.call("eval", { expression })) as { result?: unknown };
-    return again.result ?? undefined;
+    const run = async (page: boolean) => {
+      const reply = await this.call("eval", page ? { expression, page } : { expression }) as { result?: unknown; error?: string; failure?: unknown };
+      if (typeof reply?.error === "string") throw answeredError(reply.error, reply.failure);
+      return reply?.result ?? undefined;
+    };
+    try {
+      return await run(true);
+    } catch (e) {
+      if (!(e instanceof HarnessError) || e.code !== "eval_compile_refused" || e.effect !== "none") throw e;
+      return run(false);
+    }
   }
   async content(): Promise<string> {
     const r = (await this.call("eval", { expression: "document.documentElement.outerHTML" })) as { result: string };
@@ -1123,54 +1118,28 @@ export class ReplSession {
     return (await this.call("shot", { tab: page.id, annotate: true, out })) as CaptureResult;
   }
 
-  // What a click on target downloads, saved in ~/Downloads. A download the
-  // page's script makes is caught in the page; one the server sends back
-  // (a form post, a redirect) lands in ~/Downloads through Safari, so that
-  // folder is watched for a new finished file.
   async downloadFrom(page: Page, target: string): Promise<Download> {
-    const before = new Set(await fsp.readdir(DOWNLOADS).catch(() => []));
-    try {
-      const saved = (await this.call("download", { tab: page.id, ref: target })) as Saved;
-      return new Download(saved, this.cwd);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!/started no download the page could see/.test(msg)) throw e;
-    }
-    const start = Date.now();
-    const sizes = new Map<string, number>();
-    while (Date.now() - start < 60_000) {
-      await Bun.sleep(500);
-      for (const name of await fsp.readdir(DOWNLOADS).catch(() => [])) {
-        if (before.has(name) || name.endsWith(".download") || name.startsWith(".")) continue;
-        const path = nodePath.join(DOWNLOADS, name);
-        const size = (await fsp.stat(path)).size;
-        if (sizes.get(name) === size) return new Download({ path, name, size, type: "" }, this.cwd);
-        sizes.set(name, size);
-      }
-    }
-    throw new Error("the click started no download: nothing new arrived in ~/Downloads within 60 s");
+    const saved = (await this.call("download", { tab: page.id, ref: target })) as Saved;
+    return new Download(saved, this.cwd);
   }
 
-  // The next tab an action on page opens. The action's own report names it
-  // at once; a tab its script opens later shows up in the tab list.
+  // The action reports its own popup, or the daemon reports it from the opener.
   async waitForPopup(page: Page, ms: number): Promise<Page> {
-    const known = new Set((await this.#rows(true)).map((r) => r.id));
-    const reported = waitFor<Page>(ms, "popup", (w) => { page.popupWaiter = w; });
-    const listed = (async () => {
-      const start = Date.now();
-      while (Date.now() - start < ms && page.popupWaiter) {
-        await Bun.sleep(500);
-        const fresh = (await this.#rows(true)).find((r) => !known.has(r.id));
-        if (fresh && page.popupWaiter) {
-          const w = page.popupWaiter;
-          page.popupWaiter = null;
-          const p = this.adopt(fresh);
-          w.resolve(p);
-          return;
-        }
-      }
-    })();
-    listed.catch(() => {});
+    if (page.popupWaiter) throw new Error("this page already has a popup wait");
+    const since = Date.now();
+    const reported = waitFor<Page>(ms, "browser-reported popup", (w) => { page.popupWaiter = w; });
+    const armed = page.popupWaiter!;
+    void this.call("popup_wait", { tab: page.id, since, ms }).then((reply) => {
+      const [popup] = reply as { tab: number; url: string }[];
+      if (!popup || page.popupWaiter !== armed) return;
+      page.popupWaiter = null;
+      armed.resolve(this.adopt({ id: popup.tab, url: popup.url }));
+    }, (error: unknown) => {
+      if (page.popupWaiter !== armed) return;
+      if (error instanceof Error && error.message.startsWith("unknown tool popup_wait;")) return;
+      page.popupWaiter = null;
+      armed.reject(error instanceof Error ? error : new Error(String(error)));
+    });
     return reported;
   }
 
