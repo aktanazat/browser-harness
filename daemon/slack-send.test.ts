@@ -14,6 +14,7 @@ test.each([
   ["a click on the send button", { tool: "click" }, SEND],
   ["Enter in the message box", { tool: "press", key: "Enter" }, BOX],
   ["Cmd+Enter in the message box", { tool: "press", key: "Cmd+Enter" }, BOX],
+  ["Ctrl+Cmd+Return in the message box", { tool: "press", key: "Ctrl+Cmd+Return" }, BOX],
   ["text with a line break typed in the message box", { tool: "type", text: "done\n" }, BOX],
   ["a script that clicks the send button", { tool: "eval", code: `document.querySelector('[data-qa="texty_send_button"]').click()` }, null],
   ["a script that presses Enter in the message box", { tool: "eval", code: `document.querySelector('[data-qa=texty_input]').dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }))` }, null],

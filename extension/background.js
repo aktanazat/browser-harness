@@ -1302,6 +1302,13 @@ function pageCapture(kind, cmd) {
 // Slack, which takes blob:. Such a tag hands its value back through a
 // page global. A page that allows neither still refuses it.
 async function pageEval(src) {
+  if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname) &&
+      (src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src)))) {
+    return {
+      error: "Sending from Slack's page skips draft approval. Draft the message with the Slack client, then show the owner the draft.",
+      failure: { code: "blocked", effect: "none", next: "draft it with the Slack client and show the owner the draft" },
+    };
+  }
   const code = `return (${src})`;
   const refused = (e) => /unsafe-eval|Content Security Policy/i.test(String(e && e.message));
   async function asTag(e) {

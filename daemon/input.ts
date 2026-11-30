@@ -12,10 +12,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BROWSER, frontApp, inFront, input, type TabOps } from "./front.ts";
 import { HarnessError } from "./failures.ts";
-import type { InputState } from "./input-state.ts";
+import type { InputState, InputStateOptions, InputTarget } from "./input-state.ts";
 import { pageErrorsOf } from "./receipt.ts";
 import { rpc } from "./rpc.ts";
-import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
+import { qaAround, refuseSlackSend, slackEnter, type SlackAct } from "./slack-send.ts";
 import { CODE_ACCOUNT, CODE_SENDER, REF, SECRET_ENV, TAB, TOOLS, type TabInfo, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
 
@@ -50,14 +50,14 @@ async function slackSend(tab: number, a: Record<string, unknown>): Promise<void>
 // when focus is asked for, has keyboard focus. Returns the count and the
 // focus either way. Safari stops a hidden tab's timers, which would stall
 // the wait in the page, so it has a limit here as well.
-async function pageState(tab: number, want: { focus: boolean; after: number; ms: number }, frame = 0): Promise<InputState> {
+async function pageState(tab: number, want: InputStateOptions, frame = 0): Promise<InputState> {
   const { promise: late, reject } = Promise.withResolvers<never>();
   const timer = setTimeout(() => reject(new Error(`tab ${tab} stopped answering`)), want.ms + 3000);
   try {
     const state = await Promise.race([rpc("input_state", { tab, frame, ...want }), late]);
     if (!state || typeof state !== "object" || !("marks" in state) || typeof state.marks !== "number" || !Number.isSafeInteger(state.marks) || state.marks < 0
       || !("focus" in state) || typeof state.focus !== "boolean") throw new Error(`tab ${tab} did not report its input state`);
-    return { marks: state.marks, focus: state.focus };
+    return { marks: state.marks, focus: state.focus, ...("document" in state && typeof state.document === "string" ? { document: state.document } : {}) };
   } finally {
     clearTimeout(timer);
   }
@@ -107,14 +107,24 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
 // tab can come back. A page does not see keys that go into an embedded
 // frame, so that wait ends after half a second. Its failure is ignored: the
 // input is already sent, and an error would invite a retry that repeats it.
-async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, preflight?: () => Promise<void>, frame = 0): Promise<unknown> {
-  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0 }, frame);
+async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, preflight?: () => Promise<void>, frame = 0, point?: Point): Promise<unknown> {
+  const target: InputTarget | undefined = point ?? (args[0] === "key" && slackEnter(args[1]) ||
+    args[0] === "type" && /[\r\n]/.test(stdin ?? "") ? true : undefined);
+  const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target } }) }, frame);
   if (keys && !before.focus) throw new Error("the page does not have keyboard focus, so no keys were sent; click a field with real_input first");
   const completion = args[0] === "paste" ? async () => {
     const after = await pageState(tab, { focus: false, after: before.marks, ms: 3000 }, frame);
     return after.marks > before.marks;
   } : undefined;
-  const result = await deliver(tab, args, timeout, stdin, preflight, completion);
+  const check = target === undefined ? preflight : async () => {
+    await preflight?.();
+    if (!before.document) throw new HarnessError("stale_view", "the browser did not identify the native input document; read the page again", { effect: "none" });
+    const live = await pageState(tab, { focus: keys, after: -1, ms: 0, binding: { target, document: before.document } }, frame);
+    if (live.document !== before.document || keys && !live.focus) {
+      throw new HarnessError("stale_view", "the native input target changed; read the page again", { effect: "none" });
+    }
+  };
+  const result = await deliver(tab, args, timeout, stdin, check, completion);
   if (!completion) await pageState(tab, { focus: false, after: before.marks, ms: 500 }).catch(() => {});
   return result;
 }
@@ -173,7 +183,8 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   }
   const at = { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) };
   const since = Date.now();
-  await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button], false);
+  await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button], false,
+    undefined, undefined, undefined, 0, { x: cx, y: cy });
   await rpc("popup_intent", { tab, since }).catch(() => {});
   return at;
 }

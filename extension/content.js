@@ -950,6 +950,7 @@
     const el = resolve(ref);
     if (!el) return missing(ref);
     if (asksPasskey(el)) return refused(el, PASSKEY_ASK);
+    if (slackControl(el, "texty_send_button")) return slackRefused();
     if (picker(el) || (el.localName === "label" && picker(el.control))) return { picker: true };
     // A page may enable a control only while its window is in front, as
     // GitHub's OAuth Authorize button does (11-18): the real mouse goes there.
@@ -1798,6 +1799,22 @@
   // A click refused before its first event did nothing (failures.ts); one
   // on a link names where it goes, which goto opens instead.
   const UNSENT = { code: "stale_view", effect: "none" };
+
+  const slackHost = /(?:^|\.)slack\.com\.?$/i;
+  const slackEnter = /^(?:(?:cmd|meta|command|ctrl|control)\+)*(?:enter|return)$/i;
+  const slackRefused = () => ({
+    error: "Sending from Slack's page skips draft approval. Draft the message with the Slack client, then show the owner the draft.",
+    failure: { code: "blocked", effect: "none", next: "draft it with the Slack client and show the owner the draft" },
+  });
+
+  function slackControl(el, name) {
+    return el != null && slackHost.test(el.ownerDocument.location?.hostname ?? "") &&
+      el.closest(`[data-qa="${name}"]`) !== null;
+  }
+
+  function slackCode(src) {
+    return src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src));
+  }
   function refused(el, res) {
     const a = el.closest("a[href]");
     const doc = el.ownerDocument.URL.split("#")[0];
@@ -2119,6 +2136,7 @@
     if (asksPasskey(el)) return refused(el, PASSKEY_ASK);
     const point = clickPoint(el);
     if (point.error) return refused(el, point);
+    if (slackControl(point.hit, "texty_send_button") || slackControl(el, "texty_send_button")) return slackRefused();
     watchTarget(el);
     let checks = 0;
     const clicked = fireClick(point.hit, point.x, point.y, () => {
@@ -3017,9 +3035,12 @@
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
     if (!el.isContentEditable && el.localName !== "input" && el.localName !== "textarea") return { error: `that is a ${el.localName}, not a text field: click it, or choose its option with select`, failure: UNSENT };
+    const lineBreak = /[\r\n]/.test(text);
+    if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     if (el.matches(":disabled")) return { error: "that field is disabled, so the page would ignore text typed into it", failure: UNSENT };
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (!(await focusField(el))) return { ...untaken("the field"), failure: UNSENT };
+    if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     lastTyped = el;
     lookBeforeTyping(opts.secret ? null : text);
     const before = el.isContentEditable ? "" : String(el.value || "");
@@ -3084,6 +3105,7 @@
     const el = ref === null ? focusedNow() : fieldOf(resolve(ref));
     if (!el && ref !== null) return missing(ref);
     if (!el || !(el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && TEXT_INPUTS.has(el.type)))) return { field: false };
+    if (/[\r\n]/.test(text) && slackControl(el, "texty_input")) return slackRefused();
     if (el.matches(":disabled")) return { error: "that field is disabled, so the page would ignore text typed into it", failure: UNSENT };
     lookBeforeTyping(text);
     el.setAttribute("autocorrect", "off");
@@ -3820,6 +3842,8 @@
       while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
     }
     el ??= document.body;
+    if (slackEnter.test(spec.replace(/\s+/g, "")) &&
+        (slackControl(el, "texty_input") || slackControl(el, "texty_send_button"))) return slackRefused();
     if (el !== document.body && el !== document.documentElement) {
       const blocked = clickBlocked(el);
       if (blocked) return blocked;
@@ -5944,6 +5968,7 @@
     // the eval is named by its own; one the harness did not see is left as
     // it is.
     eval: (src) => {
+      if (slackHost.test(location.hostname) && slackCode(src)) return slackRefused();
       let run;
       try {
         // eslint-disable-next-line no-new-func
@@ -6127,6 +6152,7 @@
   function clickAt(x, y) {
     const el = deepPoint(x, y);
     if (!el) return { error: "no element at point" };
+    if (slackControl(el, "texty_send_button")) return slackRefused();
     watchTarget(el);
     fireClick(el, x, y);
     return { ok: true, tag: el.tagName };
@@ -6137,16 +6163,24 @@
     if (event.isTrusted && event.code === "F20") inputMarks++;
   }, { capture: true, signal: life.signal });
   if (inputMarks !== undefined) watchInputMarks();
-  function inputState({ focus, after, ms }) {
+  function inputState({ focus, after, ms, binding }) {
+    if (binding?.document !== undefined && binding.document !== frameToken) return { error: "the native input document changed; read the page again", failure: UNSENT };
     if (inputMarks === undefined) {
       inputMarks = 0;
       watchInputMarks();
     }
+    const answer = (focused) => {
+      if (!binding) return { marks: inputMarks, focus: focused };
+      const at = binding.target;
+      const el = at === true ? focusedNow() : deepPoint(at.x, at.y);
+      if (slackControl(el, "texty_send_button") || (at === true && slackControl(el, "texty_input"))) return slackRefused();
+      return { marks: inputMarks, focus: focused, document: frameToken };
+    };
     const end = Date.now() + ms;
     const { promise, resolve } = Promise.withResolvers();
     const check = () => {
       const focused = document.hasFocus();
-      if (inputMarks > after && (!focus || focused) || Date.now() >= end) resolve({ marks: inputMarks, focus: focused });
+      if (inputMarks > after && (!focus || focused) || Date.now() >= end) resolve(answer(focused));
       else setTimeout(check, 10);
     };
     check();

@@ -38,6 +38,13 @@ test.each([
   await expect(tool.run(initial)).rejects.toMatchObject({ code: "unavailable", effect: "none" });
 });
 
+test("native dispatch needs document support and refuses an old extension before sending input", async () => {
+  const tool = inputStateTool(async () => ({ marks: 0, focus: true }));
+  await expect(tool.run({ ...initial, binding: { target: true } })).rejects.toMatchObject({
+    code: "unavailable", effect: "none", retryable: false,
+  });
+});
+
 test("the content script reports focus and counts only trusted F20 keyups without dynamic JavaScript", async () => {
   const source = await Bun.file(new URL("../extension/content.js", import.meta.url)).text();
   const page = new EventTarget();
@@ -47,7 +54,7 @@ test("the content script reports focus and counts only trusted F20 keyups withou
   const window = {} as World;
   window.top = window;
   const globals = {
-    window, document, AbortController, Event, setTimeout,
+    window, document, location: new URL("https://fixture.invalid/"), AbortController, Event, setTimeout,
     addEventListener: (type: string, listener: (event: unknown) => void, options?: AddEventListenerOptions) => {
       page.addEventListener(type, (event) => listener(type === "keyup" ? (event as CustomEvent).detail : event), options);
     },
@@ -72,4 +79,33 @@ test("the content script reports focus and counts only trusted F20 keyups withou
   runInNewContext(source, globals);
   keyup("F20", true);
   expect(await read()).toMatchObject({ value: { marks: 2, focus: true } });
+});
+
+test("the current document refuses a protected Slack control without dispatching input", async () => {
+  const source = await Bun.file(new URL("../extension/content.js", import.meta.url)).text();
+  const location = new URL("https://app.slack.com/");
+  const document = Object.assign(new EventTarget(), { hasFocus: () => true, querySelectorAll: () => [], location });
+  const dispatched: string[] = [];
+  const activeElement = {
+    ownerDocument: document,
+    closest: (selector: string) => selector.includes("texty_input") ? activeElement : null,
+    dispatchEvent: (event: Event) => (dispatched.push(event.type), true),
+  };
+  Object.assign(document, { activeElement, body: activeElement });
+  type World = { top: World; __safariHarnessRun: (message: { id: string; op: string; args: unknown[] }) => Promise<unknown> };
+  const window = {} as World;
+  window.top = window;
+  runInNewContext(source, {
+    window, document, location, navigation: new EventTarget(), AbortController, Event, CustomEvent, KeyboardEvent: Event, setTimeout,
+    addEventListener: () => {}, removeEventListener: () => {},
+    browser: { runtime: { sendMessage: async () => null, onMessage: { addListener: () => {} } } },
+  });
+  const call = (op: string, ...args: unknown[]) => window.__safariHarnessRun({ id: "test", op, args });
+  const blocked = { failure: { code: "blocked", effect: "none" } };
+  expect(await call("press", null, "Enter", { noWaitAfter: true })).toMatchObject(blocked);
+  expect(dispatched).toEqual([]);
+  expect(await call("inputState", { focus: true, after: -1, ms: 0, binding: { target: true } })).toMatchObject(blocked);
+  expect(await call("inputState", { focus: true, after: -1, ms: 0, binding: { target: true, document: "old page" } })).toMatchObject({
+    failure: { code: "stale_view", effect: "none" },
+  });
 });
