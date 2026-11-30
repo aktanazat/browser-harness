@@ -1249,6 +1249,23 @@ test("inspect-only task controls block input and session requests without restri
   expect(s.effects.at(-1)).toEqual({ tab, ref: "allowed-again" });
 });
 
+test.each([
+  ["shot", {}],
+  ["shot", { fullPage: true, tiles: true }],
+  ["shot", { annotate: true }],
+  ["wait", { front: true, ms: 25 }],
+  ["net", { pages: 2 }],
+  ["net", { continue: "old-feed-page" }],
+  ["net", { do: "start" }],
+  ["console", { do: "start" }],
+] as const)("inspect-only blocks %s with options that can select, scroll, or instrument the page (%j)", async (tool, args) => {
+  const a = agent();
+  const tab = await open(a.pid, "https://inspect-control.example/");
+  expect((await press(pageOf(tab), "inspect_on")).status).toBe(200);
+  await expect(call(a.pid, tool, { tab, ...args })).rejects.toMatchObject({ code: "blocked", effect: "none" });
+  expect(await call(a.pid, "extract", { tab })).toHaveProperty("text", "Continue to the next page");
+});
+
 test("inspect-only is checked again at nested batch boundaries and cannot be disabled by page arguments", async () => {
   const a = agent();
   const tab = await open(a.pid, "https://inspect-batch.example/");

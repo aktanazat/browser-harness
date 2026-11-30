@@ -25,7 +25,7 @@ import { followTab } from "./continuity.ts";
 import { onRaised } from "./front.ts";
 import { removeCapture, verifyEvidence } from "./evidence.ts";
 import { failedValue, failureOf, HarnessError } from "./failures.ts";
-import { affectsPage } from "./lanes.ts";
+import { affectsPage, inspectionAllowed } from "./lanes.ts";
 import { captureSummaries, failureContextSummary, MissionHistory, type CaptureSummary, type FailureContext, type HistoryPicture } from "./mission-history.ts";
 import { note } from "./journal.ts";
 import { alive, currentOwner, watchOwner } from "./owner.ts";
@@ -494,16 +494,6 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
 const OBSERVATIONS: Record<string, true> = { snapshot: true, extract: true, shot: true };
 const PICTURE_ACTIONS: Record<string, true> = { open: true, click: true, type: true, press: true, select: true, goto: true, history: true, upload: true, eval: true, fetch: true, dialog: true, window: true, card_fill: true, refill: true, passwords: true };
 const OUTPUT_OPTIONS: Record<string, true> = { snapshot: true, save: true, out: true, timeoutMs: true, maxBytes: true, diff: true, noWaitAfter: true, ifChanged: true };
-const INSPECTION_READS = new Set("tabs info snapshot extract shot wait run element painted lookalikes net console browsing_history status doctor action_finish input_state".split(" "));
-
-function inspectionAllowed(tool: string, args: Record<string, unknown>): boolean {
-  if (INSPECTION_READS.has(tool)) return !(tool === "extract" && (args.expand === true || args.scroll === true));
-  if (tool === "dialog") return args.do === undefined || args.do === "read";
-  if (tool === "pdf") return args.do === "read";
-  if (tool === "memory") return args.do === undefined || args.do === "status" || args.do === "search" || args.do === "show";
-  return false;
-}
-
 
 function syncViews(agent: Agent): void {
   for (const [old, view] of agent.views) {
