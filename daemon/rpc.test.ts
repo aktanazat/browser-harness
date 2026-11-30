@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
 import { rpc } from "./rpc.ts";
 
@@ -23,6 +24,25 @@ const servers: { stop(): void }[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.stop();
   delete process.env.BROWSER_HARNESS_HTTP;
+});
+
+test("the kernel attributes terminal inventory to the exact loopback peer and server port", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req, current) {
+      const peer = current.requestIP(req)?.port ?? 0;
+      const port = current.port ?? 0;
+      const [socket, wrongPid, wrongServer] = await Promise.all([
+        ownsLocalSocket(process.pid, peer, port),
+        ownsLocalSocket(process.ppid, peer, port),
+        ownsLocalSocket(process.pid, peer, (port % 65535) + 1),
+      ]);
+      return Response.json({ socket, wrongPid, wrongServer });
+    },
+  });
+  servers.push(server);
+  expect(await (await fetch(server.url)).json()).toEqual({ socket: true, wrongPid: false, wrongServer: false });
 });
 
 test("a call a restarting daemon turned away goes through, once, when it is back", async () => {
