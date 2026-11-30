@@ -372,14 +372,14 @@ function waitAddress(value) {
 // Ladybird's bridge delivers as a user's, so a popup it opens is not blocked
 // (11-29: claude.ai's "Continue with Google" opened nothing). Safari takes
 // no such mark; its content script ignores the field.
-async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false, until) {
+async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false, until, frameToken) {
   const began = Date.now();
   const deadline = until ?? began + timeoutMs;
   const left = () => until === undefined ? Math.max(deadline - Date.now(), 500) : timeLeft(until);
   if (until !== undefined) timeLeft(until);
   const file = frameId === 0 && files.get(tabId);
   if (file) throw new Error(fileText(file));
-  const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }), ...(act && { act: true }) };
+  const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }), ...(act && { act: true }), ...(frameToken && { frameToken }) };
   let refused = false;
   if (op !== "memoryPage") keepAwake(tabId);
   // A wait the page navigated under is sent again to the new page, whose
@@ -405,7 +405,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       if (known) {
         sent = true;
         const res = await unlessHeld(tabId, frameId, known === "script", sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, known === "script"), began);
-        if (res !== undefined) return withFrom(res);
+        if (res !== undefined) return frameToken && res?.frameToken !== frameToken ? null : withFrom(res);
         sent = false;
         ways.get(tabId)?.delete(frameId);
       }
@@ -437,7 +437,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       learnWay(tabId, frameId, how);
       sent = true;
       const res = await sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, how === "script");
-      if (res !== undefined) return withFrom(res);
+      if (res !== undefined) return frameToken && res?.frameToken !== frameToken ? null : withFrom(res);
       break;
     } catch (e) {
       if (sent && e.timedOut && op === "eval") throw await ranPast(tabId, timeoutMs, args[0]);
@@ -1009,8 +1009,8 @@ const MARK = / @@frame:([a-z0-9]+)@@$/;
 // and one more snapshot, after their answers, places them. The fingerprints
 // a frame's snapshot answers with go into kept, not to the daemon (see
 // "refs across a load").
-async function snapshotFrame(tabId, args, until, frameId, received) {
-  const read = () => toTab(tabId, "snapshot", args, timeLeft(until), frameId, null, false, until);
+async function snapshotFrame(tabId, args, until, frameId, received, token) {
+  const read = () => toTab(tabId, "snapshot", args, timeLeft(until), frameId, null, false, until, token);
   let res = await read();
   if (res?.value?.unlinked && until - Date.now() > 150) {
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -1019,7 +1019,6 @@ async function snapshotFrame(tabId, args, until, frameId, received) {
   if (res && res.value) {
     const { url, fingerprints, refLines, last } = res.value;
     if (fingerprints) received.set(frameId, { url, last, fingerprints, refLines });
-    delete res.value.unlinked;
     delete res.value.fingerprints;
     delete res.value.refLines;
     delete res.value.last;
@@ -1032,22 +1031,25 @@ const FRAME_READ_INCOMPLETE = {
   reason: "some embedded frames could not be read",
   hint: "Try again once the page finishes loading.",
 };
+const FRAME_READ_HINT = "Some embedded frames could not be read. Try again once the page finishes loading.";
 
 // Puts each embedded frame's own snapshot under its <iframe> line, with
 // its refs prefixed by the frame's id. Frames nest, so this recurses.
 async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
   if (!snap.snapshot.includes(" @@frame:")) {
     if (received.has(frameId)) kept.set(frameId, received.get(frameId));
-    return snap;
+    const { unlinked, ...read } = snap;
+    return read;
   }
   const tokens = await frameTokens(tabId, until).catch(() => null);
   const out = [];
   let truncated = false;
   let unread = false;
+  const visited = new Set([frameId]);
   const limit = opts.maxNodes || 600;
   const alts = String(opts.query ?? "").replace(/^\(\?i\)/, "").toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
   const prints = (head) => !opts.query || alts.some((a) => head.toLowerCase().includes(a));
-  const collect = async (piece, owner, depth, available) => {
+  const collect = async (piece, owner, available) => {
     const lines = piece.snapshot ? piece.snapshot.split("\n") : [];
     const children = new Map();
     const pending = [];
@@ -1057,22 +1059,25 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
       const marker = MARK.exec(line);
       if (!marker) { ownedLines++; continue; }
       if (prints(line.slice(0, marker.index))) ownedLines++;
-      if (ownedLines >= available || depth >= 4) continue;
-      const childId = tokens?.get(marker[1]);
-      if (childId !== undefined) pending.push({ i, childId, possible: available - ownedLines });
+      if (ownedLines >= available) continue;
+      const token = marker[1];
+      const childId = tokens?.get(token);
+      if (childId === undefined || visited.has(childId)) continue;
+      visited.add(childId);
+      pending.push({ i, childId, token, possible: available - ownedLines });
     }
     let next = 0, used = 0;
     // One lookahead lets a healthy sibling finish while the current frame is held.
     const look = async () => {
       while (next < pending.length) {
-        const { i, childId, possible } = pending[next++];
+        const { i, childId, token, possible } = pending[next++];
         const room = possible - used;
         if (room <= 0) break;
         if (Date.now() >= until) { unread = true; break; }
         const childArgs = [{ ...opts, root: undefined, refPrefix: `f${childId}:`, maxNodes: room }];
-        const res = await snapshotFrame(tabId, childArgs, Math.min(until, Date.now() + CHILD_READ_MS), childId, received).catch(() => null);
-        if (typeof res?.value?.snapshot !== "string") { children.set(i, null); continue; }
-        const child = await collect(res.value, childId, depth + 1, room);
+        const res = await snapshotFrame(tabId, childArgs, Math.min(until, Date.now() + CHILD_READ_MS), childId, received, token).catch(() => null);
+        if (typeof res?.value?.snapshot !== "string") continue;
+        const child = await collect(res.value, childId, room);
         used += child.count;
         children.set(i, child);
       }
@@ -1105,12 +1110,13 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
       if (child) {
         const indent = opts.query ? "" : head.match(/^ */)[0] + "  ";
         append(child, prefix + indent);
-      } else if (!tokens || children.has(i)) unread = true;
+      } else unread = true;
     }
     if (visible) stored.fingerprints = visible;
   };
-  append(await collect(snap, frameId, 0, limit), "");
-  return { ...snap, snapshot: out.join("\n"), nodes: out.length, truncated, ...(unread && { hint: [snap.hint, "Some embedded frames could not be read. Try again once the page finishes loading."].filter(Boolean).join(" ") }) };
+  append(await collect(snap, frameId, limit), "");
+  const { unlinked, ...read } = snap;
+  return { ...read, snapshot: out.join("\n"), nodes: out.length, truncated, ...(unread && { hint: [read.hint, FRAME_READ_HINT].filter(Boolean).join(" ") }) };
 }
 
 const MISS = /^nothing on the page matches /;
@@ -1184,21 +1190,21 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
 // dialog it sat in (10-19). A frame's lines stand in for the notes of a
 // page that had none of its own. A frame is read plain: expand and scroll
 // gather the page alone.
-async function extractFrames(tabId, res, opts, until, tokens, depth = 0) {
+async function extractFrames(tabId, res, opts, until, tokens, visited = new Set()) {
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
   const { frames, ...own } = value;
-  if (depth >= 4) return { ...res, value: own };
   tokens ??= await frameTokens(tabId, until).catch(() => null);
   if (!tokens) return { ...res, value: { ...own, incomplete: own.incomplete ?? FRAME_READ_INCOMPLETE } };
   let unread = false;
   const parts = (await Promise.all(frames.map(async ({ token, name }) => {
     const frameId = tokens.get(token);
-    if (frameId === undefined) return null;
+    if (frameId === undefined || visited.has(frameId) || Date.now() >= until) { unread = true; return null; }
+    visited.add(frameId);
     const childUntil = Math.min(until, Date.now() + CHILD_READ_MS);
-    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil).catch(() => null);
+    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil, token).catch(() => null);
     if (!read?.value) { unread = true; return null; }
-    const inner = (await extractFrames(tabId, read, opts, until, tokens, depth + 1))?.value;
+    const inner = (await extractFrames(tabId, read, opts, until, tokens, visited))?.value;
     unread ||= !!inner?.incomplete;
     return inner?.text ? { name, inner } : null;
   }))).filter(Boolean);

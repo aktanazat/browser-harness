@@ -1,0 +1,17 @@
+<!doctype html>
+<title>Visible text order</title>
+<main>
+  <h1>Records</h1>
+  <section>
+    <p>First: <em>Orchard sample</em></p>
+    <span style="opacity:0">Orchard sample</span>
+    <p>Next record</p>
+    <p>Inline <span>left</span><span style="opacity:0">leak</span><span> right</span></p>
+    <ul><li>First item</li><li>Second item<span style="opacity:0">leak</span></li></ul>
+  </section>
+  <shadow-record></shadow-record>
+</main>
+<script>
+  document.querySelector('shadow-record').attachShadow({ mode: 'open' }).innerHTML =
+    '<section><p>Shadow: Spring sample</p><span style="opacity:0">Spring sample</span><p>Next shadow record</p></section>';
+</script>

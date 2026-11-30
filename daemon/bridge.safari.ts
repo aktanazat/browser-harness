@@ -274,6 +274,28 @@ test("a read in flight when the link drops is asked once more of the extension t
   expect(await read).toBe("the page");
 });
 
+test.each([
+  ["extract", [{ expand: true }]],
+  ["extract", [{ scroll: true }]],
+  ["locate", ["#below-fold"]],
+] as const)("a %s that can move the page is not replayed after disconnect (%j)", async (op, args) => {
+  const bridge = new Bridge();
+  const gone = holding(bridge);
+  bridge.attach(gone.sock);
+  const read = bridge.tab(7, "extract", [{}]);
+  const moved = bridge.tab(7, op, [...args]).catch((error: unknown) => error);
+  await settled();
+  bridge.detach(gone.sock, 1000, "");
+  const back = holding(bridge);
+  bridge.attach(back.sock);
+  await settled();
+  const requests = [...back.asked];
+  for (const ask of requests) back.answer(ask.id, "page text");
+  expect(await read).toBe("page text");
+  expect(requests).toHaveLength(1);
+  expect(await moved).toEqual(expect.objectContaining({ message: expect.stringContaining("disconnected before it answered") }));
+});
+
 // Until the extension hears it, it holds its answers to Bun's 16 MB default.
 test("a hello is answered with the most a message on the link may hold", () => {
   const bridge = new Bridge();

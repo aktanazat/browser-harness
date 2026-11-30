@@ -1368,6 +1368,11 @@ benchRows("content.js in WebKit", [
     page: "extract.html",
     steps: [{ op: "extract", answer: { value: { text: "Pricing\n\nPro costs $12 a month.\n\nCode: BENCH\n\nBilled yearly" } } }],
   },
+  {
+    name: "extract keeps visible duplicates beside their labels across inline, block, and shadow content",
+    page: "extract-duplicate-text.html",
+    steps: [{ op: "extract", answer: { value: { text: "Records\n\nFirst: Orchard sample\n\nNext record\n\nInline left right\n\nFirst item\nSecond item\n\nShadow: Spring sample\n\nNext shadow record" } } }],
+  },
   // On 10-29 default reads kept 3.8 to 21.7% of long pages, and the rest
   // was lost; the daemon saves it from the same read (tools.ts fit).
   {
