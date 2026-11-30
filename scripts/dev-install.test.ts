@@ -30,10 +30,13 @@ function release(id: string, format = 2, renamed = true, split = renamed): strin
   const path = join(releases, id);
   mkdirSync(join(path, "daemon"), { recursive: true });
   writeFileSync(join(path, "daemon/codehash.ts"), "");
+  writeFileSync(join(path, "daemon/main.ts"), 'import "./replay.ts";\n');
+  writeFileSync(join(path, "daemon/mcp.ts"), 'import "./replay.ts";\n');
+  writeFileSync(join(path, "daemon/replay.ts"), "export const result = true;\n");
   writeFileSync(join(path, "package.json"), JSON.stringify({ safariHarnessCheckpointFormat: format }));
   if (renamed) {
     mkdirSync(join(path, "cli"), { recursive: true });
-    writeFileSync(join(path, "cli/browser.ts"), "");
+    writeFileSync(join(path, "cli/browser.ts"), 'import "../daemon/replay.ts";\n');
   }
   if (split) writeFileSync(join(path, "daemon/front.ts"), "export const DAEMONS = {};\n");
   return path;
@@ -208,6 +211,7 @@ function buildTwice(): string[][] {
   writeFileSync(layer, `
 . "${env.BASH_ENV}"
 bun() {
+  if [ "$1" = -e ]; then "$REAL_BUN" "$@"; return; fi
   if [ "$1" = "$CHECKPOINTS" ] && [ "$2" = check ]; then "$REAL_BUN" "$@"; return; fi
   return 99
 }
@@ -387,6 +391,27 @@ function deployThrough(target: string, connected = true) {
   const log = existsSync(join(data, "deploys.log")) ? readFileSync(join(data, "deploys.log"), "utf8").trim().split("\n").at(-1) : undefined;
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), log };
 }
+
+test.each(["cli/browser.ts", "daemon/main.ts", "daemon/mcp.ts", "daemon/replay.ts"])("a syntax error in %s leaves the selected release and deployment history unchanged", entry => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  writeFileSync(join(releases, short(descendant), entry), "export const broken = (;\n");
+  const before = readlinkSync(current);
+  const deployed = deployThrough(descendant);
+  expect(deployed.code).toBe(1);
+  expect(deployed.err).toContain(entry);
+  expect(deployed.err).toContain("no release changed");
+  expect(readlinkSync(current)).toBe(before);
+  expect(deployed.log).toBeUndefined();
+  expect(existsSync(join(home, "checkpoint-accepted"))).toBe(false);
+});
+
+test("a release with loadable entry points replaces current and records the switch", () => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  const deployed = deployThrough(descendant);
+  expect(deployed).toMatchObject({ code: 0, err: "" });
+  expect(readlinkSync(current)).toBe(`releases/${short(descendant)}`);
+  expect(deployed.log).toEndWith(`${short(descendant)} ${short(installed)} deploy`);
+});
 
 test("a disconnected extension does not cause an unchanged signed app to be replaced", () => {
   git("update-ref", "refs/remotes/origin/master", descendant);
