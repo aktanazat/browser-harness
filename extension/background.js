@@ -1881,10 +1881,16 @@ async function emptyStorage(expectedOrigin) {
   if (origin !== expectedOrigin) return { origin };
   window.localStorage.clear();
   window.sessionStorage.clear();
-  for (const db of await window.indexedDB.databases()) window.indexedDB.deleteDatabase(db.name);
   for (const key of (await window.caches?.keys()) ?? []) await window.caches.delete(key);
   for (const r of (await window.navigator.serviceWorker?.getRegistrations()) ?? []) await r.unregister();
-  return { origin };
+  const databases = await Promise.all((await window.indexedDB.databases()).map(({ name }) => new Promise((finish) => {
+    if (typeof name !== "string") return finish("error");
+    const deletion = window.indexedDB.deleteDatabase(name);
+    deletion.addEventListener("success", () => finish("deleted"), { once: true });
+    deletion.addEventListener("blocked", () => finish("blocked"), { once: true });
+    deletion.addEventListener("error", () => finish("error"), { once: true });
+  })));
+  return { origin, databases };
 }
 
 // ---------- handlers ----------
@@ -2147,6 +2153,15 @@ async function handle(msg) {
       const [r] = await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: emptyStorage, args: [origin] });
       if (!r?.result) throw new Error("the page did not run the storage clear");
       if (r.result.origin !== origin) throw new Error("the tab is no longer on the requested origin");
+      let blocked = 0, failed = 0;
+      for (const outcome of r.result.databases) {
+        if (outcome === "blocked") blocked++;
+        else if (outcome !== "deleted") failed++;
+      }
+      if (blocked || failed) {
+        const next = blocked ? "; close the tab holding the database open before clearing again" : "";
+        throw new Error(`database removal was not confirmed (${blocked} blocked, ${failed} failed)${next}`);
+      }
       return r.result;
     }
     case "dialogs": {
