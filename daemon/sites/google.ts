@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { parseCsv } from "../csv.ts";
 import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
 import { BROWSER_NAME } from "../front.ts";
+import { HarnessError } from "../failures.ts";
 
 const OGS = "https://ogs.google.com";
 const MAIL = "https://mail.google.com";
@@ -80,7 +81,7 @@ function unescapeJs(s: string): string {
 // ---------- accounts ----------
 
 export type GoogleAccount = { index: number; email: string; name: string };
-export type GoogleAccounts = { list(): Promise<GoogleAccount[]> };
+export type GoogleAccounts = { list(): Promise<GoogleAccount[]>; invalidate(): void };
 
 // The signed-in accounts, from the account menu Google apps show (the
 // "widget" the avatar opens): the menu for index 0 names the account it is
@@ -119,6 +120,9 @@ export function googleAccounts(kit: SiteKit): GoogleAccounts {
         throw e;
       });
       return accounts;
+    },
+    invalidate() {
+      accounts = undefined;
     },
   };
 }
@@ -450,11 +454,42 @@ export function gmail(kit: SiteKit) {
     return hash.digest("hex");
   }
 
-  // Who a draft goes out as and, for a reply, to whom, named in the draft:
-  // without account a draft goes from the first signed-in account, and a
-  // reply's draft named no one (audit SH-29).
-  async function sender(n: number): Promise<string> {
-    return (await accounts.list()).find((a) => a.index === n)?.email ?? `Google account ${n}`;
+  async function sender(account: number | string | undefined): Promise<GoogleAccount> {
+    const n = await accountIndex(accounts, account);
+    const matches = (await accounts.list()).filter((a) => a.index === n && /^[^\s@]+@[^\s@]+$/.test(a.email));
+    if (matches.length !== 1) throw new NotSignedIn("Gmail", `could not identify the sender at account ${n}`);
+    return matches[0]!;
+  }
+
+  async function verifySender(tab: number, actor: GoogleAccount, editor = true): Promise<string> {
+    const expression = String.raw`(() => {
+      if (location.origin !== ${JSON.stringify(MAIL)} || location.pathname !== ${JSON.stringify(`/mail/u/${actor.index}/`)}) return null;
+      const globalsEmail = Array.isArray(window.GLOBALS) ? window.GLOBALS[10] : null;
+      const emails = new Set();
+      if (typeof globalsEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(globalsEmail)) emails.add(globalsEmail.toLowerCase());
+      for (const avatar of document.querySelectorAll('#gb a[href^="https://accounts.google.com/SignOutOptions"]')) {
+        const email = /\(([^()\s@]+@[^()\s@]+)\)\s*$/.exec(avatar.getAttribute("aria-label") ?? "")?.[1];
+        if (email) emails.add(email.toLowerCase());
+      }
+      const expected = ${JSON.stringify(actor.email.toLowerCase())};
+      if (emails.size !== 1 || !emails.has(expected)) return null;
+      if (${editor}) {
+        const from = new Set();
+        for (const field of document.querySelectorAll('input[name="from"], select[name="from"]')) {
+          const value = field.value.trim();
+          const email = /^(?:[^<>]*<)?([^\s<>@]+@[^\s<>@]+)>?$/.exec(value)?.[1];
+          if (email) from.add(email.toLowerCase());
+        }
+        if (from.size !== 1 || !from.has(expected)) return null;
+      }
+      return location.href;
+    })()`;
+    const answer = await kit.invoke("eval", { tab, expression, page: true, read: true });
+    if (answer && typeof answer === "object" && "result" in answer && typeof answer.result === "string") return answer.result;
+    accounts.invalidate();
+    throw new HarnessError("stale_view", "could not verify the approved Gmail sender on its tab; nothing was sent", {
+      next: "check the Gmail account and From address before approving again",
+    });
   }
   // Gmail's Reply goes to the thread's last message's Reply-To, or else its sender.
   async function replyTo(n: number, id: string): Promise<string> {
@@ -472,15 +507,16 @@ export function gmail(kit: SiteKit) {
 
   // A compose window prefilled in a new tab, ready once its Send button
   // shows: 5 s on 10-04, where waiting for quiet took 13 to 16 s.
-  async function composeTab(n: number, o: Compose): Promise<{ tab: number; url: string }> {
+  async function composeTab(actor: GoogleAccount, o: Compose): Promise<{ tab: number; url: string }> {
     const params = new URLSearchParams({ view: "cm", fs: "1" });
     for (const [key, value] of [["to", o.to], ["cc", o.cc], ["bcc", o.bcc], ["su", o.subject], ["body", o.body]] as const) {
       if (value) params.set(key, value);
     }
-    const url = `${MAIL}/mail/u/${n}/?${params}`;
+    const url = `${MAIL}/mail/u/${actor.index}/?${params}`;
     const t = (await kit.invoke("open", { url })) as { id: number };
     const { found } = (await kit.invoke("wait", { tab: t.id, selector: SEND, ms: 25000 })) as { found: boolean };
     if (!found) throw new Error("Gmail did not open the compose window; its tab is open for the owner");
+    await verifySender(t.id, actor);
     await attach(t.id, o.files ?? []);
     return { tab: t.id, url };
   }
@@ -489,20 +525,24 @@ export function gmail(kit: SiteKit) {
   // thread address loaded straight never settles (Gmail rewrites the id
   // and reloads), so the inbox opens first and the thread comes in by
   // hash. The bottom "Reply" link is the first .ams.
-  async function replyTab(n: number, id: string, o: { body?: string; files?: string[] }): Promise<{ tab: number; url: string }> {
+  async function replyTab(actor: GoogleAccount, id: string, o: { body?: string; files?: string[] }): Promise<{ tab: number; url: string }> {
     const box = 'div[role="textbox"][aria-label="Message Body"]';
-    const t = (await kit.invoke("open", { url: `${MAIL}/mail/u/${n}/#inbox` })) as { id: number };
+    const t = (await kit.invoke("open", { url: `${MAIL}/mail/u/${actor.index}/#inbox` })) as { id: number };
     await kit.invoke("wait", { tab: t.id, selector: "tr.zA, .TC", ms: 25000 });
+    await verifySender(t.id, actor, false);
     await kit.invoke("eval", { tab: t.id, expression: `location.hash = ${JSON.stringify(`#all/${id}`)}` });
     const reply = (await kit.invoke("wait", { tab: t.id, selector: ".ams", ms: 25000 })) as { found: boolean };
     if (!reply.found) throw new Error("Gmail did not open the thread; its tab is open for the owner");
     await kit.invoke("click", { tab: t.id, ref: ".ams" });
     const { found } = (await kit.invoke("wait", { tab: t.id, selector: box, ms: 15000 })) as { found: boolean };
     if (!found) throw new Error("Gmail did not open the reply box; the thread is open in the new tab");
+    const url = await verifySender(t.id, actor);
     if (o.body) await kit.invoke("type", { tab: t.id, ref: box, text: o.body });
-    await attach(t.id, o.files ?? []);
-    const url = (await kit.invoke("eval", { tab: t.id, expression: "location.href" })) as { result?: string };
-    return { tab: t.id, url: url.result ?? "" };
+    if (o.files?.length) {
+      if (o.body) await verifySender(t.id, actor);
+      await attach(t.id, o.files);
+    }
+    return { tab: t.id, url };
   }
 
   // Files attached in the compose window open in tab, each waited on until
@@ -519,7 +559,8 @@ export function gmail(kit: SiteKit) {
   // Send pressed in tab, then Gmail's "Message sent" awaited. The tab stays
   // open, as Gmail may still hold the message for its Undo window. A send
   // it does not see confirmed is never pressed again: it may be in Sent.
-  async function pressSend(tab: number): Promise<{ sent: true; tab: number }> {
+  async function pressSend(tab: number, actor: GoogleAccount): Promise<{ sent: true; tab: number }> {
+    await verifySender(tab, actor);
     await kit.invoke("click", { tab, ref: SEND });
     const { found } = (await kit.invoke("wait", { tab, text: "Message sent", ms: 20000 })) as { found: boolean };
     if (!found) throw new Error('Gmail did not show "Message sent"; look in Sent before sending again (the tab is open)');
@@ -597,32 +638,32 @@ export function gmail(kit: SiteKit) {
     // prefilled with it, files attached, in a new tab for the owner, who
     // alone presses Send.
     async openComposer(opts: Compose & { account?: number | string; approved?: string | boolean }) {
-      const n = await accountIndex(accounts, opts.account);
+      const actor = await sender(opts.account);
       return draftOrSend(kit, {
         site: "Gmail",
         action: "open a prefilled compose window (nothing is sent until the owner presses Send)",
-        from: await sender(n),
+        from: actor.email,
         to: opts.to,
         text: composeText(opts),
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: () => composeTab(n, opts),
+        send: () => composeTab(actor, opts),
       });
     },
 
     // A draft of a new message; approved, it sends it from Gmail's compose
     // window, files attached, and returns once Gmail shows "Message sent".
     async send(opts: Compose & { account?: number | string; to: string; approved?: string | boolean }) {
-      const n = await accountIndex(accounts, opts.account);
+      const actor = await sender(opts.account);
       return draftOrSend(kit, {
         site: "Gmail",
         action: "send this message",
-        from: await sender(n),
+        from: actor.email,
         to: opts.to,
         text: composeText(opts),
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: async () => pressSend((await composeTab(n, opts)).tab),
+        send: async () => pressSend((await composeTab(actor, opts)).tab, actor),
       });
     },
 
@@ -632,17 +673,17 @@ export function gmail(kit: SiteKit) {
     // Gmail marks it read; its draft reads it from the print view, which
     // does not.
     async openReplyComposer(account: number | string, threadId: string, opts: { body?: string; files?: string[]; approved?: string | boolean } = {}) {
-      const n = await accountIndex(accounts, account);
+      const actor = await sender(account);
       const id = legacyThreadId(threadId);
       return draftOrSend(kit, {
         site: "Gmail",
         action: `open a reply on thread ${id} (nothing is sent until the owner presses Send)`,
-        from: await sender(n),
-        to: await replyTo(n, id),
+        from: actor.email,
+        to: await replyTo(actor.index, id),
         text: `${opts.body ?? ""}${attached(opts.files)}`,
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: () => replyTab(n, id, opts),
+        send: () => replyTab(actor, id, opts),
       });
     },
 
@@ -651,17 +692,17 @@ export function gmail(kit: SiteKit) {
     // returns once Gmail shows "Message sent". Opening the thread marks it
     // read.
     async reply(account: number | string, threadId: string, opts: { body: string; files?: string[]; approved?: string | boolean }) {
-      const n = await accountIndex(accounts, account);
+      const actor = await sender(account);
       const id = legacyThreadId(threadId);
       return draftOrSend(kit, {
         site: "Gmail",
         action: `send a reply on thread ${id}`,
-        from: await sender(n),
-        to: await replyTo(n, id),
+        from: actor.email,
+        to: await replyTo(actor.index, id),
         text: `${opts.body}${attached(opts.files)}`,
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: async () => pressSend((await replyTab(n, id, opts)).tab),
+        send: async () => pressSend((await replyTab(actor, id, opts)).tab, actor),
       });
     },
   };
