@@ -1816,6 +1816,11 @@ thread's).
   left. A task allowed only to inspect pages cannot start one: they click
   and scroll.
 
+In inspect-only mode, use `snapshot`, plain `extract`, or `wait` without
+`front`. Pictures are unavailable because taking one can change the page
+or select a tab. Network and console reads remain available, but starting
+or stopping a recording and paging through a network feed are blocked.
+
 ### Tables and card lists as rows
 
 `extract` with `as: "table"` returns the page's data as rows instead of

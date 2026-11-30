@@ -56,6 +56,31 @@ export function affectsPage(tool: string, args: Record<string, unknown>): boolea
   return acts(tool, args) || Object.hasOwn(EXTRA_EFFECTS, tool) || tool === "cookies" && (args.do === "set" || args.do === "clear");
 }
 
+function gathersPage(tool: string, args: Record<string, unknown>): boolean {
+  return tool === "harvest" ||
+    (tool === "extract" && (args.expand === true || args.scroll === true)) ||
+    (tool === "net" && (args.pages !== undefined || args.continue !== undefined));
+}
+
+const INSPECTION_READS: Record<string, true> = {
+  tabs: true, info: true, snapshot: true, extract: true, run: true, element: true, painted: true, lookalikes: true,
+  browsing_history: true, status: true, doctor: true, action_finish: true, input_state: true,
+};
+
+export function inspectionAllowed(tool: string, args: Record<string, unknown>): boolean {
+  if (gathersPage(tool, args)) return false;
+  if (Object.hasOwn(INSPECTION_READS, tool)) return true;
+  switch (tool) {
+    case "wait": return !args.front;
+    case "dialog":
+    case "net":
+    case "console": return args.do === undefined || args.do === "read";
+    case "pdf": return args.do === "read";
+    case "memory": return args.do === undefined || args.do === "status" || args.do === "search" || args.do === "show";
+    default: return false;
+  }
+}
+
 type Holder = { tool: string; owner: number | undefined; since: number };
 type Turn = { tool: string; owner: number | undefined; go: () => void };
 type Lane = { holder: Holder; waiting: Turn[] };
@@ -123,8 +148,7 @@ export async function inLane<T>(tool: string, args: Record<string, unknown>, res
   // the page as they read it, and net's pages may scroll it to watch it ask
   // for its next page: they take its lane, as acting calls do, yet stay
   // reads for everything affectsPage decides.
-  const gathers = tool === "harvest" || (tool === "extract" && (args.expand === true || args.scroll === true)) || (tool === "net" && args.pages !== undefined);
-  if (!acts(tool, args) && !gathers) return run();
+  if (!acts(tool, args) && !gathersPage(tool, args)) return run();
   const tab = await resolve(args.tab).catch(() => undefined);
   if (tab === undefined) return run();
   const inherited = heldLanes.getStore() ?? [];
