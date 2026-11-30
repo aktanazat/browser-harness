@@ -134,6 +134,60 @@ test("a second copy of the extension is refused while the connected one answers,
   user.says({ op: "ticks", on: false });
 });
 
+test.each([false, true])("a waiting socket's tab events are isolated (takes over: %s)", async (takesOver) => {
+  jest.useFakeTimers();
+  try {
+    const bridge = new Bridge(50);
+    const active = extension(bridge, takesOver ? undefined : "active");
+    const candidate = extension(bridge, "candidate");
+    const changes: string[] = [];
+    bridge.onTab = (event) => { changes.push(event.kind); };
+    bridge.attach(active.sock);
+    bridge.attach(candidate.sock);
+    candidate.says({ op: "tab", kind: "replaced", from: 10, to: 11 });
+    candidate.says({ op: "tab", kind: "popup", tab: 12, opener: 11 });
+    candidate.says({ op: "tab", kind: "renumbered", tabs: { 10: 13 } });
+    expect(changes).toEqual([]);
+    if (takesOver) {
+      jest.advanceTimersByTime(50);
+      await active.closed;
+      expect(changes).toEqual(["renumbered"]);
+      active.says({ op: "tab", kind: "replaced", from: 13, to: 14 });
+      expect(changes).toEqual(["renumbered"]);
+      candidate.says({ op: "tab", kind: "popup", tab: 15, opener: 13 });
+      expect(changes).toEqual(["renumbered", "popup"]);
+    } else {
+      expect(await candidate.closed).toBe(4001);
+      expect(changes).toEqual([]);
+    }
+    expect(await bridge.request("tabs.list")).toBe(takesOver ? "candidate" : "active");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a request can only be answered by the socket that received it", async () => {
+  const bridge = new Bridge();
+  const request = Promise.withResolvers<string>();
+  const active: ExtSocket = {
+    send(data) {
+      const { id, op } = JSON.parse(data) as { id: string; op: string };
+      if (op === "ping") queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value: true }), active));
+      if (op === "tabs.list") request.resolve(id);
+    },
+    close() {},
+  };
+  const candidate = extension(bridge);
+  bridge.attach(active);
+  const result = bridge.request("tabs.list");
+  const id = await request.promise;
+  bridge.attach(candidate.sock);
+  candidate.says({ id, value: "wrong socket" });
+  bridge.handleMessage(JSON.stringify({ id, value: "active socket" }), active);
+  expect(await result).toBe("active socket");
+  expect(await candidate.closed).toBe(4001);
+});
+
 test("an extension that answers the ping with an error is still there, so a second copy is refused", async () => {
   const bridge = new Bridge(60000);
   const older: ExtSocket = {
