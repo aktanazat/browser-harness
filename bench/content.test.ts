@@ -41,6 +41,16 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
+    name: "an isolated eval reports the document before its script changes the title",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: ["(document.title = 'Original fixture', true)"] },
+      { op: "eval", args: ["(document.title = '404 - Not Found', 17)", false, true],
+        answer: { value: { result: 17, evalSource: { url: expect.stringContaining("blank.html"), title: "Original fixture" } } } },
+      { op: "tabInfo", answer: { value: { title: "404 - Not Found" } } },
+    ],
+  },
+  {
     name: "snapshot and lookalike reads do not walk sibling paths for fingerprints",
     page: "blank.html",
     steps: [

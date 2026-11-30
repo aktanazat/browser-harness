@@ -1596,6 +1596,29 @@ test("a frame click its parent page refuses before any event says nothing was se
   expect(frame.ran).toEqual(["clickProbe"]);
 });
 
+test("a complete challenge probe identifies the snapshot document set, but a partial probe does not", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  const frame = browser.frame(tab, 5, "https://example.com/embed");
+  tab.doc.does = () => ({ url: tab.doc.url, snapshot: "Fixture", nodes: 1, truncated: false });
+  for (const doc of [tab.doc, frame]) doc.world.__safariHarnessProbe = { challenge: () => ({
+    document: doc.world.__safariHarnessFrame, url: doc.url, title: "Fixture", text: "", markers: [], answered: [], frames: [],
+  }) };
+  const { value: snapshot } = await browser.ask(tab, "snapshot", [{ identifyDocument: true }]);
+  if (!snapshot || typeof snapshot !== "object" || !("documentId" in snapshot) || typeof snapshot.documentId !== "string") {
+    throw new Error("the fixture snapshot did not identify its document set");
+  }
+  const { documentId } = snapshot;
+  const probe = () => browser.request("probe", [tab.id, "challenge", { identifyDocument: true }]);
+  expect((await probe()).value).toMatchObject([{ frame: 0, documentId }, { frame: 5 }]);
+  frame.stuck = true;
+  const waiting = probe();
+  await browser.clock.advance(500);
+  const partial = (await waiting).value as object[];
+  expect(partial[0]).toMatchObject({ frame: 0, url: tab.doc.url });
+  expect(partial[0]).not.toHaveProperty("documentId");
+});
+
 test("a snapshot identifies the same browser document and withholds identity during a same-URL frame reload", async () => {
   const browser = await start();
   const tab = browser.open("https://example.com/report");

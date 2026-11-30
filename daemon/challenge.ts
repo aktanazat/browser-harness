@@ -173,8 +173,8 @@ function isFacts(f: unknown): f is Facts {
 
 // What every frame of the tab shows, top page first, or null when the top
 // page did not answer within 2 s (the tab is busy, loading, or gone).
-async function framesOf(tab: number): Promise<Facts[] | null> {
-  const frames = await bridge.request("probe", [tab, "challenge", PROBE], 2000).catch(() => []);
+async function framesOf(tab: number, identifyDocument = false): Promise<Facts[] | null> {
+  const frames = await bridge.request("probe", [tab, "challenge", identifyDocument ? { ...PROBE, identifyDocument } : PROBE], 2000).catch(() => []);
   const facts = Array.isArray(frames) ? frames.filter(isFacts) : [];
   // the extension lists the top page, frame 0, first
   return facts[0] && "frame" in facts[0] && facts[0].frame === 0 ? facts : null;
@@ -195,10 +195,12 @@ export async function challengeNamed(tab: number): Promise<{ challenge: Challeng
   return observed === undefined ? null : observed.found;
 }
 
-export async function observeChallenge(tab: number): Promise<{ top: Facts; found: { challenge: Challenge; signal: string } | undefined } | undefined> {
-  const frames = await framesOf(tab);
+export async function observeChallenge(tab: number, identifyDocument = false): Promise<{ top: Facts; documentId?: string; found: { challenge: Challenge; signal: string } | undefined } | undefined> {
+  const frames = await framesOf(tab, identifyDocument);
   const top = frames?.[0];
-  return top && frames ? { top, found: named(frames) } : undefined;
+  if (!top || !frames) return;
+  const documentId = identifyDocument && "documentId" in top && typeof top.documentId === "string" ? top.documentId : undefined;
+  return { top, documentId, found: named(frames) };
 }
 
 // Cloudflare's wall checks the browser by itself and lets one it trusts

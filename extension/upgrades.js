@@ -10,6 +10,10 @@ async function upgradeDocuments(tabId) {
 async function upgradeDocumentId(tabId) {
   const documents = await upgradeDocuments(tabId);
   if (!documents.some((result) => result.frameId === 0)) return undefined;
+  return documentDigest(documents);
+}
+
+async function documentDigest(documents) {
   const bytes = new TextEncoder().encode(JSON.stringify(documents.map((result) => [result.frameId, result.result.document])));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");

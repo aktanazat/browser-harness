@@ -173,6 +173,51 @@ test("Safari's latest answer to the memory settings decides the status: a late c
   });
 });
 
+const CHALLENGE_SCRIPT = `
+import { bridge } from ${JSON.stringify(new URL("./bridge.ts", import.meta.url).href)};
+import { connect } from ${JSON.stringify(new URL("./fake-safari.ts", import.meta.url).href)};
+import { browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
+import { callTool } from ${JSON.stringify(new URL("./tools.ts", import.meta.url).href)};
+import { stopBrowserMemory } from ${JSON.stringify(new URL("./browser-memory-runtime.ts", import.meta.url).href)};
+import { runAs } from ${JSON.stringify(new URL("./owner.ts", import.meta.url).href)};
+const mode = process.env.RESEARCH_FAILURE_FIXTURE;
+const source = { url: "https://example.com/research" + (mode === "scrubbed" ? "#token=synthetic-fixture" : ""), title: "Public report", body: "The sample reports battery recycling costs by year.", partial: false };
+browserMemory.configure({ researchEnabled: true, summarize: false });
+let probes = 0;
+connect({
+  send(data) {
+    const { id, op, args } = JSON.parse(data);
+    let value = [];
+    if (op === "probe") {
+      probes++;
+      const documentId = mode === "changed" ? "new-document" : mode === "unconfirmed" ? undefined : "original-document";
+      value = mode === "unanswered" && probes === 1 ? [] : [{ frame: 0, url: source.url, title: source.title, text: "", markers: [], answered: [], frames: [], documentId }];
+    }
+    if (op === "relay") {
+      value = { url: source.url, title: source.title, memorySource: source, ...(args[1] === "snapshot"
+        ? { snapshot: "Public report fixture", nodes: 1, truncated: false, documentId: "original-document" }
+        : { text: "Public report fixture", truncated: false }) };
+    }
+    queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
+  },
+  close() {},
+});
+const result = await runAs(process.pid, () => callTool(mode === "extract" ? "extract" : "snapshot", { tab: 1 }));
+console.log(JSON.stringify({ probes, receipt: !!result.memoryReceipt, candidateHidden: !("memorySource" in result) }));
+await stopBrowserMemory();
+`;
+
+test.each([
+  { mode: "stable", probes: 1, receipt: true },
+  { mode: "changed", probes: 2, receipt: false },
+  { mode: "unconfirmed", probes: 2, receipt: true },
+  { mode: "scrubbed", probes: 1, receipt: true },
+  { mode: "unanswered", probes: 2, receipt: true },
+  { mode: "extract", probes: 1, receipt: true },
+])("research memory confirms the challenge in the document it read: $mode", async ({ mode, probes, receipt }) => {
+  expect(await readFixture(mode, CHALLENGE_SCRIPT)).toEqual({ probes, receipt, candidateHidden: true });
+});
+
 const FOREGROUND_SCRIPT = `
 import { join } from "node:path";
 import { homedir } from "node:os";

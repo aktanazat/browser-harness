@@ -3449,7 +3449,7 @@
   // which of the markers show (a script or an iframe counts by being there),
   // which answer fields hold a token, and the addresses of the frames it
   // shows on the page.
-  function challengeFacts({ markers, answers, textMax }) {
+  function challengeFacts({ markers, answers, textMax, identifyDocument }) {
     const roots = [document, ...shadowRoots()];
     const all = (selector) => roots.flatMap((r) => [...r.querySelectorAll(selector)]);
     const onPage = (el) => {
@@ -3457,6 +3457,7 @@
       return r.width >= 30 && r.height >= 30 && r.bottom > 0 && r.right > 0 && shown(el);
     };
     return {
+      ...(identifyDocument === true ? { document: frameToken } : {}),
       origin: location.origin,
       url: location.href,
       title: document.title,
@@ -6206,7 +6207,7 @@
     // fetch notes the address of each such error, and the error that failed
     // the eval is named by its own; one the harness did not see is left as
     // it is.
-    eval: (src) => {
+    eval: (src, _mapSource, observeSource) => {
       if (slackHost.test(location.hostname) && slackCode(src)) return slackRefused();
       let run;
       try {
@@ -6238,6 +6239,7 @@
       // function in the code counts: one in a handler (onclick = () =>
       // location.reload()) runs later, if ever. An embedded frame's load
       // is no load of the tab act watches, so a frame's eval never says so.
+      const observed = observeSource === true ? { evalSource: { url: location.href, title: document.title } } : {};
       const top = window === window.top;
       const reload = src.search(/\blocation\s*\.\s*reload\s*\(/);
       let leaves = top && reload >= 0 && !/=>|\bfunction\b/.test(src.slice(0, reload));
@@ -6245,7 +6247,7 @@
       navigation.addEventListener("navigate", onNav);
       const answer = (v) => {
         navigation.removeEventListener("navigate", onNav);
-        return { ok: true, result: safeClone(v), ...(leaves ? { expect: "load" } : {}) };
+        return { ok: true, result: safeClone(v), ...observed, ...(leaves ? { expect: "load" } : {}) };
       };
       let result;
       try {

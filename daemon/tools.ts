@@ -31,7 +31,7 @@ import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type 
 import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { refill, withDraft, type DraftResume } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
-import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
+import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST, CLEAR_READ_CHALLENGE } from "./browser-memory-runtime.ts";
 import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, textNotKept, type Failure } from "./failures.ts";
 import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
 import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
@@ -1361,10 +1361,12 @@ async function showTab(tab: number): Promise<unknown> {
 // goto, and a missed wait do: the agent hands it to the user with handoff.
 // A result still coming has its probe sent beside it. A block it shows is
 // learned for the site (checks.ts).
-async function withChallenge<T extends { url?: string }>(result: T | Promise<T>, tab: number): Promise<T> {
-  const [r, found] = await Promise.all([result, challengeNamed(tab)]);
-  seenLater(tab, r.url, found);
-  return found ? { ...r, challenge: found.challenge } : r;
+async function withChallenge<T extends { url?: string; documentId?: string }>(result: Promise<T>, tab: number, identifyDocument: boolean) {
+  const [read, observed] = await Promise.all([result, observeChallenge(tab, identifyDocument)]);
+  seenLater(tab, read.url, observed === undefined ? null : observed.found);
+  if (observed?.found) return { ...read, challenge: observed.found.challenge };
+  if (observed?.documentId) return { ...read, [CLEAR_READ_CHALLENGE]: { documentId: observed.documentId, url: observed.top.url } };
+  return read;
 }
 
 // open and goto wait out a Cloudflare check that lets the browser through
@@ -1454,7 +1456,7 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   // content.js), and a second wait here doubled the time a blank page took
   // to answer.
   const identifyDocument = updates || (opts.root === undefined && opts.query === undefined && opts.interactive !== true);
-  const read = (root: string | undefined) => researchRead(tab, () => withChallenge(relay(tab, "snapshot", [{ root, query: opts.query, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab), !!(opts.diff || opts.interactive));
+  const read = (root: string | undefined) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: opts.query, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
   const { page, missed } = await narrowed("root", opts.root, read);
   const shielded = shieldSnapshot(page);
   // interactive keeps the lines with refs, a view of the page as a root or
@@ -1849,7 +1851,7 @@ const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own wo
 const EVAL_MS = 30000;
 const EVAL_MAX_MS = 300000;
 
-export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; timeoutMs?: number; source?: string | true }) {
+export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; timeoutMs?: number; source?: string | true; observeSource?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const limit = opts.timeoutMs === undefined ? EVAL_MS : num(opts.timeoutMs, "timeoutMs");
   if (limit < 1 || limit > EVAL_MAX_MS) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${EVAL_MAX_MS} (5 minutes); split longer work across calls`);
@@ -1866,7 +1868,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
   }
   // The extension gets eval's limit too, and answers first, as through
   // bridge.tab: code past it is told so, not that the request timed out.
-  const sourceArgs = opts.source === undefined ? [] : [opts.source];
+  const sourceArgs = opts.observeSource ? [opts.source ?? false, true] : opts.source === undefined ? [] : [opts.source];
   const inPage = (refused: string) => bridge.request("evalPage", [tab, code, Number(frame), limit, ...sourceArgs], limit + 2000).catch((e: unknown) => {
     throw e instanceof HarnessError && e.code === "eval_compile_refused" && e.effect === "none"
       ? new HarnessError("eval_compile_refused", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
@@ -1893,7 +1895,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
 
 // eval {reader} runs the script an agent saved for the tab's site, or a
 // site above it (learn), in the world it was saved for.
-async function runReader(tab: number | undefined, name: string, timeoutMs?: number, source?: string | true) {
+async function runReader(tab: number | undefined, name: string, timeoutMs?: number, source?: string | true, observeSource = false) {
   const id = await resolveTab(tab);
   const { url } = (await relay(id, "tabInfo")) as { url?: string };
   let reader;
@@ -1903,7 +1905,7 @@ async function runReader(tab: number | undefined, name: string, timeoutMs?: numb
     if (!(e instanceof Error)) throw e;
     throw new HarnessError("invalid_argument", e.message);
   }
-  return evaluate({ tab: id, expression: reader.expression, page: reader.page, timeoutMs, source });
+  return evaluate({ tab: id, expression: reader.expression, page: reader.page, timeoutMs, source, observeSource });
 }
 
 // extract's expand and scroll, and harvest, answer within ms of the relay
@@ -3655,17 +3657,14 @@ function cardSecrets(card: Record<string, unknown>): string[] {
   return [number, groups.join(" "), groups.join("-"), typeof card.csc === "string" ? card.csc : ""].filter((s) => s !== "");
 }
 
-// An eval's value is its code's, which says nothing of the page it ran
-// on, so a model's eval has the page's title and address judged as map's
-// are (readTab in map.ts), and only a wall or an error goes with the
-// answer. A page that navigated under the eval may not answer tabInfo;
-// the eval's answer stands.
-async function judgedEval(tab: unknown, result: unknown): Promise<unknown> {
-  if (!fromModel() || !result || typeof result !== "object" || Array.isArray(result)) return result;
-  const info = await relay(await resolveTab(tab), "tabInfo").catch(() => undefined) as { url?: unknown; title?: unknown } | undefined;
-  if (typeof info?.url !== "string" || typeof info.title !== "string" || !info.title) return result;
-  const pageState = classifyPage({ url: info.url, title: info.title, text: info.title });
-  return pageState.kind === "content" || pageState.kind === "unjudged" ? result : { ...result, url: info.url, pageState };
+function judgedEval(result: unknown): unknown {
+  if (!result || typeof result !== "object" || !("evalSource" in result)) return result;
+  const { evalSource, ...value } = result;
+  if (!evalSource || typeof evalSource !== "object" || !("url" in evalSource) || typeof evalSource.url !== "string"
+      || !("title" in evalSource) || typeof evalSource.title !== "string" || !evalSource.title) return value;
+  const { url, title } = evalSource;
+  const pageState = classifyPage({ url, title, text: title });
+  return pageState.kind === "content" || pageState.kind === "unjudged" ? value : { ...value, url, pageState };
 }
 
 // A model's third read of one kind of page in a task (scrapes.ts) is
@@ -4013,10 +4012,11 @@ export const TOOLS: Record<string, Tool> = {
       const timeoutMs = a.timeoutMs === undefined ? undefined : num(a.timeoutMs, "timeoutMs");
       const asked = MAP_EVAL_SOURCE in a ? a[MAP_EVAL_SOURCE] : undefined;
       const source = asked === true || typeof asked === "string" ? asked : undefined;
-      if (a.reader !== undefined) return judgedEval(a.tab, await runReader(a.tab as number | undefined, str(a.reader, "reader"), timeoutMs, source));
+      const observeSource = fromModel();
+      if (a.reader !== undefined) return judgedEval(await runReader(a.tab as number | undefined, str(a.reader, "reader"), timeoutMs, source, observeSource));
       const expression = a.file === undefined ? str(a.expression, "expression") : await codeFrom(a.file);
       await slackSend(await resolveTab(a.tab), { tool: "eval", code: expression }, a);
-      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, timeoutMs, source }).then((result) => judgedEval(a.tab, result));
+      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, timeoutMs, source, observeSource }).then(judgedEval);
     }),
   },
   fetch: {

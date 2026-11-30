@@ -551,9 +551,9 @@ export class BrowserMemory {
     return allowsResearch(this.policy().config, url);
   }
 
-  researchGeneration(): number {
+  researchGeneration(onlyResearch = false): number | undefined {
     this.ensureOpen();
-    return this.db.query<{ generation: number }, []>("SELECT generation FROM settings WHERE id=1").get()!.generation;
+    return this.db.query<{ generation: number }, [number]>("SELECT generation FROM settings WHERE id=1 AND (?=0 OR json_extract(value, '$.researchEnabled')=1)").get(Number(onlyResearch))?.generation;
   }
 
   holdResearch(input: { url: string; title: string; body: string; partial: boolean; readAt?: number }, owner: number, generation?: number): ResearchReceipt | null {
@@ -783,7 +783,7 @@ export const browserMemory = {
   eligible: (url: string) => memory().eligible(url),
   capture: (input: { url: string; title: string; body: string; visitedAt?: number }, generation?: number) => memory().capture(input, generation),
   researchEligible: (url: string) => memory().researchEligible(url),
-  researchGeneration: () => instance?.researchGeneration(),
+  researchGeneration: (onlyResearch = false) => instance?.researchGeneration(onlyResearch),
   holdResearch: (input: { url: string; title: string; body: string; partial: boolean; readAt?: number }, owner: number, generation: number) => memory().holdResearch(input, owner, generation),
   researchSource: (receipt: string, owner: number, reason: string) => memory().researchSource(receipt, owner, reason),
   saveResearch: (receipt: string, owner: number, reason: string, task?: ResearchTask) => memory().saveResearch(receipt, owner, reason, task),

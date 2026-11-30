@@ -10,18 +10,26 @@ import { callTool } from "./tools.ts";
 const BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const WEBKIT = "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".";
 const ran: string[] = [];
+const readOps: string[] = [];
+const reportingUrl = "https://first.example/article";
+const missingFrame = { url: "https://frame.example/missing", title: "404 - Not Found" };
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string; failure?: unknown } {
+  readOps.push(op === "relay" ? String(args[1]) : op);
+  if (op === "tabs.url") return { value: reportingUrl };
+  if (op === "relay" && args[1] === "tabInfo") return { value: { url: "https://later.example/missing", title: "404 - Not Found" } };
   if (op === "relay" && args[1] === "eval") {
     const code = Array.isArray(args[2]) ? String(args[2][0]) : "";
     if (code.includes("strict")) return { error: BLOCKED, failure: { code: "eval_compile_refused", effect: "none" } };
     ran.push("extension");
     if (code.includes("throw")) return { error: "TypeError: undefined is not an object" };
+    if (code.includes("fixture-meta")) return { value: { ok: true, result: "old document", ...(args[4] === 5 ? { evalSource: missingFrame } : {}) } };
     return { value: { ok: true, result: "extension" } };
   }
   if (op === "evalPage") {
     if (String(args[1]).includes("csp")) return { error: WEBKIT, failure: { code: "eval_compile_refused", effect: "none" } };
     ran.push("page");
     if (String(args[1]).includes("runtime")) return { error: "the script reports a Content Security Policy error" };
+    if (String(args[1]).includes("fixture-meta")) return { value: { ok: true, result: "old document", ...(args[2] === 5 ? { evalSource: missingFrame } : {}) } };
     return { value: { ok: true, result: "page" } };
   }
   return { value: { ok: true } };
@@ -63,4 +71,18 @@ test("a runtime error mentioning security policy does not claim the script never
 test("an error the code itself throws is reported, not run again in the page's world", async () => {
   await expect(run("throw 1")).rejects.toThrow("TypeError: undefined is not an object");
   expect(ran).toEqual(["extension"]);
+});
+
+test.each([false, true])("eval classifies only the document it read, page=%s", async (page) => {
+  readOps.length = 0;
+  const result = await callTool("eval", { tab: 7, expression: 'f5:"fixture-meta"', page, read: true }, true);
+  expect(result).toMatchObject({ result: "old document", url: missingFrame.url, pageState: { kind: "error" } });
+  expect(result).not.toHaveProperty("evalSource");
+  expect(readOps.filter((op) => op !== "tabs.url")).toEqual([page ? "evalPage" : "eval"]);
+});
+
+test("an older bridge with no eval identity leaves its result unclassified", async () => {
+  readOps.length = 0;
+  expect(await callTool("eval", { tab: 7, expression: '"fixture without source"', read: true }, true)).toEqual({ ok: true, result: "extension" });
+  expect(readOps.filter((op) => op !== "tabs.url")).toEqual(["eval"]);
 });
