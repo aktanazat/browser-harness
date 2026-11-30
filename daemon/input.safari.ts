@@ -395,13 +395,13 @@ test("x and y are a point of the tab's viewport in CSS px, as click takes them: 
   expect({ marked: m.asked.filter((a) => a.startsWith("pressMark")), clicks: run(m, "click") }).toEqual({ marked: [], clicks: [["click", "537", "913", "--count", "1", "--button", "left"]] });
 });
 
-test("a press the page refused for want of focus answers with its error and a next step: Safari in front and a real click, or the user", async () => {
+test("a press the page refused for want of focus answers with its error and a next step: Safari in front and a real click, or the site's password way in", async () => {
   const error = "unhandled rejection: The document is not focused.";
   mac({ errors: [error] });
   const { next, ...rest } = (await click(21)) as { next?: string };
-  expect({ rest, tools: ["activate", "real_input", "handoff"].filter((t) => new RegExp(`\\b${t}\\b`).test(next ?? "")) }).toEqual({
+  expect({ rest, tools: ["activate", "real_input", "passwords"].filter((t) => new RegExp(`\\b${t}\\b`).test(next ?? "")) }).toEqual({
     rest: { ok: true, background: true, delivered: true, pageErrors: [error] },
-    tools: ["activate", "real_input", "handoff"],
+    tools: ["activate", "real_input", "passwords"],
   });
 });
 
