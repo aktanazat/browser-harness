@@ -1,9 +1,6 @@
-// Files Safari saves to ~/Downloads while an agent's action runs on a tab
-// the harness opened. Safari gives its extensions no downloads API, so this
-// compares the folder's names before and after the action. It reports paths
-// and sizes, never contents. It never claims a name that was there when the
-// action began, nor the end of a download of the user's already under way.
-// Two agents acting at the same moment can each see the other's file.
+// Safari does not identify which tab started a file in Downloads.
+// Only an explicit download uses this observation. A new path is a
+// candidate, not proof that this tab saved it.
 
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";

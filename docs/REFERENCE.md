@@ -2234,15 +2234,9 @@ what an action reports).
   caused besides removing the cover is not in the click's effect. A
   model's click sent as real input (`learn {site, real: true}`) closes
   nothing.
-- `click` and `press` on a tab you opened report the files the browser saved to
-  `~/Downloads` while they ran, as `downloaded: [{path, bytes}]`. A
-  download still under way when the action ends is waited for up to 30 s;
-  one still going after that comes back as `downloading` with the path it
-  will have (`download` fails saying so). Only names new since the action
-  began count, so nothing the user downloads earlier or in his own tabs is
-  claimed; two agents acting at the same moment may each see the other's
-  file. A download that starts after the action's own short wait for the
-  page shows up in `~/Downloads` alone.
+- To retrieve a file from a page, use `download {tab, ref}` or
+  `download {tab, url}`. Routine clicks and key presses do not inspect
+  `~/Downloads`.
 - A click that sends a form on (its submit button, or a control whose
   words say Submit, Next, Continue, Send, Save, Pay and the like; not one
   that searches, filters, or sorts) first keeps what the form's fields
@@ -2335,7 +2329,7 @@ what an action reports).
 Enter in a one-line text field submits its form unless the page took the
 key (cancelled its keydown or keypress); elsewhere, a text area included,
 it goes only to the page. It reports what it caused as `click` does
-(`browser guide reference acting`), files it downloaded included. An Enter
+(`browser guide reference acting`). An Enter
 that submits a form keeps its fields first, as a click does (`refill`).
 
 ## refill
@@ -2752,15 +2746,6 @@ when the page needs clicks.
   it is `01-<name> (1)`, never replacing it. The first goes alone, then
   four at a time; the answer is `{folder, files}`, a failed one in its
   place as `{url, error}`.
-- `click` and `press` on a tab you opened report the files the browser saved to
-  `~/Downloads` while they ran, as `downloaded: [{path, bytes}]`. A
-  download still under way when the action ends is waited for up to 30 s;
-  one still going after that comes back as `downloading` with the path it
-  will have (`download` fails saying so). Only names new since the action
-  began count, so nothing the user downloads earlier or in his own tabs is
-  claimed; two agents acting at the same moment may each see the other's
-  file. A download that starts after the action's own short wait for the
-  page shows up in `~/Downloads` alone.
 
 ## pdf
 

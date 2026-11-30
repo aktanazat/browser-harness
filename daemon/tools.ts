@@ -3310,18 +3310,6 @@ async function agentTabsOn(url: string): Promise<number[]> {
 }
 const agentTabOn = async (url: string) => (await agentTabsOn(url))[0];
 
-// A click or key on a tab the harness opened reports the files Safari saved
-// to ~/Downloads while it ran (downloads.ts). The user's own tabs are never
-// watched, so none of his downloads is claimed.
-function watched(run: (a: Record<string, unknown> & { tab: number }) => Promise<unknown>) {
-  return async (a: Record<string, unknown> & { tab: number }) => {
-    if (!harnessTabs.has(a.tab)) return run(a);
-    const saved = await watchDownloads(DOWNLOADS);
-    const result = await run(a);
-    return { ...(result as object), ...(await saved()) };
-  };
-}
-
 // ---------- Files an address opens ----------
 // An address Safari saves as a file shows no page: a tab open made stays
 // blank, and goto's keeps the page it had (background.js openedOrFile).
@@ -4058,10 +4046,10 @@ export const TOOLS: Record<string, Tool> = {
     // the MCP client reads stays within its budget (mcp.test.ts)
     unlisted: { noWaitAfter: { type: "boolean", description: "with ref: answer once the click ran, without watching what it changed; a snapshot may show the page before the click's effect" }, dismiss: { type: "boolean", description: "close a covering dialog by its close control first" } },
     required: ["tab"],
-    run: action(watched(async (a) => {
+    run: action(async (a) => {
       await slackSend(a.tab, { tool: "click" }, a);
       return click(a as { tab: number; ref?: string; x?: number; y?: number; noWaitAfter?: boolean; dismiss?: boolean });
-    })),
+    }),
   },
   type: {
     desc: "Set ref's text; append keeps it. Never returns text. {{code}} fills unseen codes, texted or mailed; secret page reads from, scoped by from_selector.",
@@ -4078,10 +4066,10 @@ export const TOOLS: Record<string, Tool> = {
     params: { tab: TAB, ref: REF, key: { type: "string", description: "key name" }, snapshot: PAGE },
     unlisted: { noWaitAfter: { type: "boolean", description: "answer once the key was pressed, without watching what it changed; a snapshot may show the page before its effect" } },
     required: ["tab", "key"],
-    run: action(watched(async (a) => {
+    run: action(async (a) => {
       if (typeof a.key === "string") await slackSend(a.tab, { tool: "press", key: a.key }, a);
       return press(a as { tab: number; ref?: string; key: string; noWaitAfter?: boolean });
-    })),
+    }),
   },
   refill: {
     desc: "Put back form fields saved before a click or Enter sent the form on, after the page emptied them.",
