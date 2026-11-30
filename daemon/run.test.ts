@@ -7,7 +7,7 @@ import { runner } from "../bench/bench.ts";
 import { CALLER_TOOLS } from "./caller.ts";
 import { checkStep } from "./guard.ts";
 import { HarnessError } from "./failures.ts";
-import { runSteps, TOOLS } from "./tools.ts";
+import { formatResult, runSteps, TOOLS } from "./tools.ts";
 
 // A run's steps against a stand-in for its tools that records each call:
 // open makes tabs 5, 6, ...; click is refused before any event, as one on a
@@ -206,6 +206,25 @@ test("an error inside the page data returned by eval does not stop a run", async
     { tool: "extract" },
   ], (tool, args) => tool === "eval" ? Promise.resolve(value) : t.call(tool, args));
   expect(result).toMatchObject({ notRun: 0, steps: [{ value }, { tool: "extract" }] });
+});
+
+test("a failed inline read stops the run without losing the action's receipt", async () => {
+  const t = tools();
+  const receipt = { ok: true, effect: { added: 2 }, pageFailure: {
+    ok: false, code: "timeout", effect: "none", retryable: true, message: "snapshot did not answer", next: "read the page again",
+  } };
+  const result = await runSteps([
+    { tool: "click", args: { tab: 7, ref: "#save", snapshot: true } },
+    { tool: "click", args: { ref: "#next" } },
+    { tool: "keep" },
+  ], (tool, args) => args.ref === "#save" ? Promise.resolve(receipt) : t.call(tool, args));
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { tool: "click", value: receipt, failure: { code: "timeout", effect: "possibly_effected", retryable: false } },
+    { tool: "keep" },
+  ] });
+  expect(t.calls).toEqual([["keep", { tab: 7 }]]);
+  expect(formatResult(result)).toContain('\"added\": 2');
+  expect(formatResult(result)).toContain("page read failed: snapshot did not answer");
 });
 
 // Exercise the run's real requests in WebKit, not a fake that repeats the

@@ -155,6 +155,25 @@ test("a missing trusted document identity never authorizes a delta or unchanged 
   expect(next).toMatchObject({ snapshot: safari.page.snapshot, update: { kind: "full", baseRevision: null, reason: "identity-unavailable" } });
 });
 
+test("automatic model snapshots without document identity always return full text", async () => {
+  const safari = snapshotSafari(inventory().join("\n"));
+  delete safari.page.documentId;
+  const readModel = () => runAs(process.pid, () => callTool("snapshot", { tab: 7044 }, true), "snapshot-no-identity", true);
+  expect(await readModel()).toMatchObject({ snapshot: safari.page.snapshot });
+  const repeated = await readModel();
+  expect(repeated).toMatchObject({ snapshot: safari.page.snapshot });
+  expect(repeated).not.toHaveProperty("changes");
+});
+
+test("a known navigation invalidates the model's snapshot baseline", async () => {
+  const safari = snapshotSafari(inventory().join("\n"));
+  const readModel = () => runAs(process.pid, () => callTool("snapshot", { tab: 7045 }, true), "snapshot-navigated", true);
+  expect(await readModel()).toMatchObject({ snapshot: safari.page.snapshot });
+  expect(await readModel()).toMatchObject({ changes: "unchanged" });
+  await navigate(7045, safari.page.url);
+  expect(await readModel()).toMatchObject({ snapshot: safari.page.snapshot });
+});
+
 test.each([
   { name: "root", options: { root: "section" } },
   { name: "query", options: { query: "Product 8:" } },

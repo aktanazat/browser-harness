@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { effectOf, keepRequest, NO_EFFECT, type RawReceipt, site, urlMatch } from "./receipt.ts";
-import { callTool } from "./tools.ts";
+import { callTool, formatResult } from "./tools.ts";
 
 // An action's receipt (receipt.ts, withReceipt in content.js) and the waits
 // that read the page (waitFor in content.js). The page's half runs here
@@ -417,6 +417,25 @@ test("a click answers with its effect, or with where it led and nothing more", a
   expect(led).toMatchObject({ ok: true, navigated: { url: "https://shop.example.com/done" } });
   expect(led).not.toHaveProperty("effect");
   expect(led).not.toHaveProperty("receipt");
+});
+
+test("a click that ran keeps its action receipt if its follow-up snapshot fails", async () => {
+  let clicks = 0;
+  safari({
+    click: () => {
+      clicks++;
+      return { ok: true, receipt: { ...QUIET, added: 2 } };
+    },
+    snapshot: () => { throw new Error("the page stopped answering snapshots"); },
+  });
+  const result = await callTool("click", { tab: 7, ref: "Continue", snapshot: true });
+  expect(formatResult(result)).toContain("page read failed: the page stopped answering snapshots");
+  expect(result).toMatchObject({
+    ok: true,
+    effect: { added: 2 },
+    pageFailure: { effect: "none", message: "the page stopped answering snapshots" },
+  });
+  expect(clicks).toBe(1);
 });
 
 test("a wait on several texts asks the page for all it wants and says which it saw", async () => {
