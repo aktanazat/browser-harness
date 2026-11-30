@@ -2770,10 +2770,12 @@ when the page needs clicks.
   cookies, for a PDF the browser downloads rather than shows), or the PDF the
   tab shows. A path or a url needs no tab: `browser pdf read file.pdf`,
   `browser pdf read https://…/paper.pdf`, or `browser pdf --do read --url …`.
-  A PDF whose pages are pictures (a scan) has no text layer: its read
-  answers `text: ""` and a note saying so, with the saved file's path. A
-  bot check in place of the file is named as one, before a sign-in page is
-  blamed.
+  An unnamed download is deleted after extracting text or on error.
+  A scan has no text layer, so a downloaded scan returns its `path` in a
+  private temporary directory. The system may clear that directory.
+  Give `out` on a URL or tab read to save the downloaded copy where you
+  choose, including scans. A verification page in place of the PDF is
+  reported as such rather than as a missing login.
 
 ## cookies
 

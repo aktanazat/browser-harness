@@ -68,6 +68,7 @@ const PAGED = "https://shop.example/c?page=";
 // An address Safari saves as a file (a CSV), and one whose load never
 // begins in a tab that shows a page.
 const FILE = "https://files.example/prices.csv";
+const BROKEN_FILE = "https://files.example/broken.csv";
 const PRICES = "item,price\nlamp,40\n";
 const ARCHIVE = "https://files.example/scans.zip";
 const fetchedFiles: string[] = [];
@@ -174,7 +175,7 @@ function answer(op: string, args: unknown[]): { value?: unknown; error?: string 
   if (op === "tabs.open") {
     const url = String(args[0]);
     const title = load(url);
-    const file = url === FILE ? { file: "download", fileType: "text/csv", fileBytes: PRICES.length } : url === ARCHIVE ? { file: "download", fileType: "application/zip", fileBytes: 300 * 2 ** 20 } : undefined;
+    const file = url === FILE || url === BROKEN_FILE ? { file: "download", fileType: "text/csv", fileBytes: PRICES.length } : url === ARCHIVE ? { file: "download", fileType: "application/zip", fileBytes: 300 * 2 ** 20 } : undefined;
     const at = REDIRECTS[url] ?? { url, title };
     const tab = file ? { id: ++nextTab, windowId: args[2], url: "", title: "" } : { id: ++nextTab, windowId: args[2], ...at };
     tabs.set(tab.id, tab);
@@ -194,13 +195,13 @@ function answer(op: string, args: unknown[]): { value?: unknown; error?: string 
     if (!tab) return { error: "no tab" };
     if (url === UNLOADED) return { value: tab };
     const title = load(url);
-    if (url === FILE) return { value: { ...tab, url, file: "download", fileType: "text/csv", fileBytes: PRICES.length } };
+    if (url === FILE || url === BROKEN_FILE) return { value: { ...tab, url, file: "download", fileType: "text/csv", fileBytes: PRICES.length } };
     Object.assign(tab, REDIRECTS[url] ?? { url, title });
     return { value: tab };
   }
   if (op === "fetchFile") {
     fetchedFiles.push(String(args[0]));
-    if (String(args[0]) === REFUSED || String(args[0]) === LOCKED) return { error: "download failed: HTTP 403" };
+    if (String(args[0]) === REFUSED || String(args[0]) === LOCKED || String(args[0]) === BROKEN_FILE) return { error: "download failed: HTTP 403" };
     return { value: { name: "", type: "text/csv", size: PRICES.length, disposition: "attachment; filename=prices.csv", url: String(args[0]), status: 200, data: Buffer.from(PRICES).toString("base64") } };
   }
   if (op === "tabs.close") {
@@ -486,6 +487,30 @@ test("an address Safari saves as a file is read in the call that loads it, by op
   const mine = opened.slice(before);
   expect(mine).toHaveLength(2);
   expect(mine.filter((t) => !closed.includes(t))).toEqual([]);
+});
+
+test("failed file conversion closes only a new temporary tab and preserves the original error", async () => {
+  const before = opened.length;
+  try {
+    await expect(callTool("open", { url: BROKEN_FILE, background: true }, false)).rejects.toThrow("HTTP 403");
+    const temporary = opened.at(-1)!;
+    expect(tabs.has(temporary)).toBe(false);
+    expect(closed.filter((tab) => tab === temporary)).toHaveLength(1);
+
+    await expect(callTool("open", { url: BROKEN_FILE, background: true, keep: true }, false)).rejects.toThrow("HTTP 403");
+    const kept = opened.at(-1)!;
+    expect(tabs.has(kept)).toBe(true);
+    const { id } = await callTool("open", { url: "https://fixture.invalid/original", background: true }, false) as { id: number };
+    await expect(callTool("goto", { tab: id, url: BROKEN_FILE }, false)).rejects.toThrow("HTTP 403");
+    expect(tabs.has(id)).toBe(true);
+
+    stuck = "";
+    const saved = await callTool("open", { url: FILE, background: true }, false);
+    expect(saved).toMatchObject({ id: opened.at(-1), text: PRICES, note: expect.stringContaining("did not close") });
+  } finally {
+    stuck = undefined;
+    for (const id of opened.slice(before)) if (tabs.has(id)) await callTool("close", { tab: id }, false);
+  }
 });
 
 // The link carries a fetched file whole, as base64: a 16.5 MB answer

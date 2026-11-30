@@ -47,7 +47,7 @@ import { onSearchEngine, searchPage } from "./search-tabs.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { writeFile, mkdtemp, mkdir, readFile, stat } from "node:fs/promises";
+import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
@@ -3340,10 +3340,27 @@ const TEXT_TYPE = /^(?:text\/|application\/(?:json|xml|javascript|x-ndjson|[\w.+
 async function fileOpened(t: TabInfo, close: boolean): Promise<unknown> {
   const url = t.url ?? "";
   const fetched = t.fileBytes === undefined ? t.file === "pdf" || TEXT_TYPE.test(t.fileType ?? "") : t.fileBytes <= FILE_READ_MAX;
-  const read = fetched ? await fileRead(t.file, url) : { url, ...(t.fileType ? { type: t.fileType } : {}), ...(t.fileBytes === undefined ? {} : { bytes: t.fileBytes }) };
+  let closed = false;
+  let read: object;
+  try {
+    read = fetched ? await fileRead(t.file, url) : { url, ...(t.fileType ? { type: t.fileType } : {}), ...(t.fileBytes === undefined ? {} : { bytes: t.fileBytes }) };
+  } finally {
+    // A file conversion may overlap a keep request.
+    const tab = followTab(t.id);
+    if (close && harnessTabs.has(tab)) {
+      try {
+        const result = await closeTab(tab, "as its address was a file");
+        if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
+          throw new Error(`the browser did not close temporary tab ${tab}`);
+        }
+        closed = true;
+      } catch {
+        note("temporary file tab could not close", { tab });
+      }
+    }
+  }
   const what = fetched ? "the address is a file, read here" : `the address is a file${t.fileBytes === undefined ? "" : ` of ${t.fileBytes} bytes`}, not fetched here: save it with download {url: "${url}"}`;
-  if (!close) return beside({ id: t.id, ...read, file: t.file }, "note", `${what}; tab ${t.id} still shows the page it had`);
-  await closeTab(t.id, "as its address was a file");
+  if (!closed) return beside({ id: followTab(t.id), ...read, file: t.file }, "note", `${what}; this call did not close the tab`);
   return beside({ ...read, file: t.file }, "note", `${what}; the blank tab it opened closed`);
 }
 
@@ -3365,15 +3382,27 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
     // An address Safari downloads opens no page to read it from (K13,
     // SR-7): it comes through download, which refuses a sign-in page in
     // its place or fetches it again through a signed-in tab.
-    if (opts.url !== undefined) {
-      const url = str(opts.url, "url");
-      const saved = await download({ url, out: await scratchFile("safari-pdf-", "page.pdf") });
-      return { url, ...(await pdfRead(saved.path, opts.maxBytes, saved.note, true)) };
+    const tab = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
+    const url = tab === undefined ? str(opts.url, "url") : ((await listTabs()).find((t) => t.id === tab)?.url) ?? "";
+    const asked = absoluteOut(opts.out);
+    const out = asked ?? await scratchFile("safari-pdf-", "page.pdf");
+    let keep = asked !== undefined;
+    try {
+      const saved = await download(tab === undefined ? { url, out } : { tab, out });
+      const read = await pdfRead(saved.path, opts.maxBytes, saved.note);
+      const scan = read.text === "" && !read.truncated;
+      keep ||= scan;
+      const result: Awaited<ReturnType<typeof pdfRead>> & { url: string; path?: string } = { url, ...read, ...(keep ? { path: saved.path } : {}) };
+      if (!scan) return result;
+      const where = `the file is at ${saved.path},${asked === undefined ? " in a temporary folder; download {url, out} saves it where you choose" : " as requested"}`;
+      return { ...result, note: read.note ? `${read.note}; ${where}` : where };
+    } finally {
+      if (!keep) {
+        await rm(dirname(out), { recursive: true, force: true }).catch(() => {
+          note("temporary PDF folder could not be removed", { path: dirname(out) });
+        });
+      }
     }
-    const tab = await resolveTab(opts.tab);
-    const url = ((await listTabs()).find((t) => t.id === tab)?.url) ?? "";
-    const saved = await download({ tab, out: await scratchFile("safari-pdf-", "page.pdf") });
-    return { url, ...(await pdfRead(saved.path, opts.maxBytes, saved.note, true)) };
   }
   if (opts.do !== undefined && opts.do !== "save") throw new Error("do must be save or read");
   const asked = absoluteOut(opts.out);
@@ -3401,11 +3430,11 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
 // A PDF whose pages are pictures (a scan) has no text layer, and its text
 // read as blank lines and page breaks alone: on 11-14 and 11-15 four reads
 // of 3 to 160 pages answered only those, and nothing said why (RSI#926,
-// #1169, #1296, #1307). fetched: the harness saved it, at path.
-async function pdfRead(path: string, maxBytes: number | undefined, note?: string, fetched = false) {
+// #1169, #1296, #1307).
+async function pdfRead(path: string, maxBytes: number | undefined, note?: string): Promise<Awaited<ReturnType<typeof pdfText>> & { note?: string }> {
   const read = await pdfText(path, maxBytes);
-  if (read.text.trim() !== "") return note === undefined ? read : { note, ...read };
-  const none = `its ${read.pages} pages have no text layer (they are pictures of pages, as a scan's are), so there is no text to read${fetched ? `; the file is at ${path}, and download {url, out} saves it where you choose` : ""}`;
+  if (read.truncated || read.text.trim() !== "") return note === undefined ? read : { note, ...read };
+  const none = `its ${read.pages} pages have no text layer (they are pictures of pages, as a scan's are), so there is no text to read`;
   return { note: note === undefined ? none : `${note}; ${none}`, ...read, text: "" };
 }
 
