@@ -5,6 +5,8 @@
 // checked without Safari.
 
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { pairNonce, pairingProof } from "../daemon/bridge-pairing.ts";
 
 const SOURCE = `${await Bun.file(new URL("./upgrades.js", import.meta.url)).text()}\n${await Bun.file(new URL("./background.js", import.meta.url)).text()}`;
 const START = await Bun.file(new URL("./start.js", import.meta.url)).text();
@@ -474,6 +476,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   // What background.js tells the daemon unasked.
   const told: { op: string; [key: string]: unknown }[] = [];
   const sockets: Socket[] = [];
+  const fixtureKey = randomBytes(32);
   class Socket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -481,28 +484,54 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     onopen = () => {};
     onmessage = (_ev: { data: string }) => {};
     onclose = (_ev: { code: number }) => {};
-    constructor() { sockets.push(this); }
+    private readonly accepted = Promise.withResolvers<void>();
+    private readonly clientNonce: string;
+    private readonly serverNonce = pairNonce();
+    constructor(url: string) {
+      this.clientNonce = new URL(url).searchParams.get("pair") ?? "";
+      sockets.push(this);
+    }
+    async accept() {
+      this.readyState = Socket.OPEN;
+      this.onopen();
+      this.onmessage({ data: JSON.stringify({
+        op: "pair", nonce: this.serverNonce,
+        proof: pairingProof(fixtureKey, "daemon", "ladybird", this.clientNonce, this.serverNonce),
+      }) });
+      await this.accepted.promise;
+    }
     send(data: string) {
-      const m = JSON.parse(data) as { id?: string; op: string; value?: unknown; error?: string; failure?: unknown };
-      if (m.id !== undefined) waiting.get(m.id)?.({ value: m.value, error: m.error, ...(m.failure === undefined ? {} : { failure: m.failure }) });
+      const m = JSON.parse(data) as { id?: string; op: string; proof?: string; value?: unknown; error?: string; failure?: unknown };
+      if (m.op === "pair") {
+        if (m.proof !== pairingProof(fixtureKey, "browser", "ladybird", this.clientNonce, this.serverNonce)) {
+          this.accepted.reject(new Error("background did not prove the installed key"));
+          return;
+        }
+        this.onmessage({ data: JSON.stringify({ op: "paired" }) });
+        this.accepted.resolve();
+      } else if (m.id !== undefined) waiting.get(m.id)?.({ value: m.value, error: m.error, ...(m.failure === undefined ? {} : { failure: m.failure }) });
       else told.push(m);
     }
-    close() {}
+    close(code = 1006) {
+      this.readyState = 3;
+      this.onclose({ code });
+      this.accepted.reject(new Error(`background refused the fixture connection (${code})`));
+    }
   }
 
-  new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", SOURCE)(
+  new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", "getBridgeKey", SOURCE)(
     browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
     RasterCanvas, RasterReader, async (url: string) => {
       fetched.push(url);
       return served.has(url) ? { ok: true, url, headers: served.get(url) } : { blob: async () => new Blob([Buffer.from(url.split(",")[1], "base64")]) };
     },
     async (blob: Blob) => ({ ...rasterOf(Buffer.from(await blob.arrayBuffer())), close() {} }),
+    () => fixtureKey,
   );
   await settle();
-  const [open] = sockets;
+  let open = sockets[0];
   if (!open) throw new Error("background.js opened no socket to the daemon");
-  open.readyState = Socket.OPEN;
-  open.onopen();
+  await open.accept();
 
   let nextTab = 10;
   let nextWindow = 100;
@@ -712,9 +741,13 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     },
     // The daemon goes away, and comes back.
     drop() { open.readyState = 3; },
-    reconnect() {
-      open.readyState = Socket.OPEN;
-      open.onopen();
+    async reconnect() {
+      browser.alarms.onAlarm.fire({ name: "sh-keepalive" });
+      await settle();
+      const next = sockets.at(-1);
+      if (!next || next === open) throw new Error("background.js did not reopen the socket");
+      open = next;
+      await open.accept();
     },
     // The keepalive alarm wakes the extension, which connects unless it is.
     wake() { browser.alarms.onAlarm.fire({ name: "sh-keepalive" }); },
@@ -1917,7 +1950,7 @@ test("a reloaded extension tells the daemon each tab's new id, and again each ti
   await b.reloaded();
   await b.clock.advance(0);
   b.drop();
-  b.reconnect();
+  await b.reconnect();
   await b.clock.advance(0);
   const renumbered = { op: "tab", kind: "renumbered", tabs: { 3: tab.id, 4: untouched.id } };
   expect(b.told.filter((m) => m.kind === "renumbered")).toEqual([renumbered, renumbered]);
@@ -1934,14 +1967,14 @@ test("a daemon reconnect confirms unchanged owned tabs but never personal, close
   await b.clock.advance(0);
   b.told.length = 0;
   b.drop();
-  b.reconnect();
+  await b.reconnect();
   await b.clock.advance(0);
   expect(b.told.filter(m => m.kind === "renumbered")).toEqual([{ op: "tab", kind: "renumbered", tabs: { [owned.id]: owned.id } }]);
   await b.reloaded();
   await b.clock.advance(0);
   b.told.length = 0;
   b.drop();
-  b.reconnect();
+  await b.reconnect();
   await b.clock.advance(0);
   expect(b.told.filter(m => m.kind === "renumbered")).toEqual([]);
 });
@@ -1993,7 +2026,7 @@ test("a page that answers the reload's id read late still gets its new id to the
   expect(b.told.filter((m) => m.kind === "renumbered").at(-1)).toEqual({ op: "tab", kind: "renumbered", tabs: { 4: slow.id } });
   b.told.length = 0;
   b.drop();
-  b.reconnect();
+  await b.reconnect();
   await b.clock.advance(0);
   expect(b.told.filter((m) => m.kind === "renumbered")).toEqual([{ op: "tab", kind: "renumbered", tabs: { 3: quick.id, 4: slow.id } }]);
 });
@@ -2008,9 +2041,8 @@ test("an old socket closing after its replacement opened leaves the replacement 
   await b.clock.advance(0);
   const [old, now] = b.sockets;
   if (!old || !now) throw new Error("the alarm opened no second socket");
-  now.readyState = 1;
-  now.onopen();
-  old.onclose();
+  await now.accept();
+  old.onclose({ code: 1006 });
   await b.clock.advance(60_000);
   expect(b.sockets.length).toBe(2);
 });
@@ -3440,7 +3472,7 @@ test("forget resynchronization does not immediately recapture the page and disco
   await b.clock.advance(2000);
   expect(b.told.filter((event) => event.op === "memory")).toEqual([]);
   b.disconnect();
-  b.reconnect();
+  await b.reconnect();
   b.focus(tab);
   b.update(tab, { status: "complete" });
   await b.clock.advance(2000);

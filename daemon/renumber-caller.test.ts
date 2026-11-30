@@ -35,13 +35,14 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
   return { error: `no ${dom} here` };
 }
 
-const probes = [Bun.serve({ port: 0, fetch: () => new Response() }), Bun.serve({ port: 0, fetch: () => new Response() })];
+const probes = [Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })];
 const [wsPort, httpPort] = probes.map((s) => s.port);
 await Promise.all(probes.map((s) => s.stop(true)));
-const home = mkdtempSync(join(tmpdir(), "renumber-caller-"));
+const home = mkdtempSync(join(tmpdir().startsWith("/private/var/tmp/") ? tmpdir() : "/private/var/tmp", "renumber-caller-"));
+const fixtureToken = crypto.randomUUID();
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
   // its journal and its lists of tabs and windows go in the scratch HOME
-  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },
+  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort), BROWSER_HARNESS_FIXTURE_TOKEN: fixtureToken },
   stdout: "pipe",
   stderr: "inherit",
 });
@@ -78,7 +79,7 @@ function logs(what: string, count = 1): Promise<void> {
 // The extension's socket, once it is open at both ends and the daemon has
 // taken it: its nth connection.
 async function extension(nth: number): Promise<WebSocket> {
-  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/`, { headers: { origin: "safari-web-extension://stand-in" } });
+  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: { "x-browser-harness-fixture": fixtureToken } });
   const opened = Promise.withResolvers<unknown>();
   ws.onopen = opened.resolve;
   ws.onmessage = (e) => {

@@ -22,6 +22,7 @@ import { realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
+import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, type TurnPreparation } from "./tools.ts";
 import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
@@ -51,6 +52,9 @@ if (fixtureToken !== undefined &&
       !realpathSync(homedir()).startsWith("/private/var/tmp/"))) {
   throw new Error("fixture daemon requires a scratch HOME under /private/var/tmp and two separate non-installed ports");
 }
+let pairKeyAvailable = fixtureToken === undefined && readBridgeKey() !== undefined;
+let pairRejected = false;
+const pairingWarnings = new Set<number>();
 
 // Every line of the log (launchd's StandardOutPath) says when.
 for (const level of ["log", "warn", "error"] as const) {
@@ -95,10 +99,11 @@ try {
 startBrowserMemory();
 
 type SocketScope =
-  | { kind: "extension"; refused?: "automation" | "other browser" }
+  | { kind: "extension"; state: "ready" | "unpaired" }
+  | { kind: "extension"; state: "refused"; reason: "automation" | "other browser" }
+  | { kind: "extension"; state: "challenge"; client: string; server: string; key: Buffer; timer?: ReturnType<typeof setTimeout> }
   | { kind: "browser"; connId: number }
   | { kind: "page"; tabId: number; connId: number };
-
 let connSeq = 0;
 
 function safeParse(s: string): Record<string, unknown> | null {
@@ -112,9 +117,8 @@ function safeParse(s: string): Record<string, unknown> | null {
 
 // Web pages can reach localhost too: a plain http page's own script POSTed to
 // /rpc and opened a tab. Browsers put the page's Origin on every POST and every
-// WebSocket handshake. The CLI, the MCP server and CDP tools send none. The
-// extension sends its safari-web-extension:// origin, and only it may take the
-// extension socket, because attaching drops the current one.
+// WebSocket handshake. The CLI, the MCP server and CDP tools send none.
+// An extension origin admits it to pairing, never to browser work by itself.
 type Caller = "extension" | "local";
 function allowed(req: Request, url: URL, caller: Caller): boolean {
   const origin = req.headers.get("origin");
@@ -131,6 +135,21 @@ function refuse(req: Request, url: URL): Response {
   return new Response("forbidden", { status: 403 });
 }
 
+function notePairingFailure(code: number) {
+  if (!pairingWarnings.has(code)) {
+    pairingWarnings.add(code);
+    console.warn(`[browser-harness] ${MODE} extension: ${code === BRIDGE_PAIR_CLOSE ? BRIDGE_PAIR_REPAIR : "bridge pairing timed out"}`);
+  }
+  if (code === BRIDGE_PAIR_CLOSE && !bridge.connected) pairRejected = true;
+}
+
+function refusePairing(ws: Bun.ServerWebSocket<SocketScope>, timedOut = false) {
+  ws.data = { kind: "extension", state: "unpaired" };
+  const code = timedOut ? BRIDGE_PAIR_TIMEOUT : BRIDGE_PAIR_CLOSE;
+  notePairingFailure(code);
+  ws.close(code, timedOut ? "bridge pairing timed out" : BRIDGE_PAIR_REPAIR);
+}
+
 // Both servers bind 127.0.0.1: Bun's default is every interface, which let
 // anyone on the same network drive Safari. Remote use goes over ssh (host.ts).
 const server = Bun.serve<SocketScope>({
@@ -141,7 +160,7 @@ const server = Bun.serve<SocketScope>({
     if (url.pathname === "/fixture") {
       if (fixtureToken === undefined || !allowed(req, url, "local") ||
           req.headers.get("x-browser-harness-fixture") !== fixtureToken) return refuse(req, url);
-      return srv.upgrade(req, { data: { kind: "extension" } }) ? undefined : new Response("upgrade failed", { status: 400 });
+      return srv.upgrade(req, { data: { kind: "extension", state: "ready" } }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     if (!allowed(req, url, callerOf(url.pathname))) return refuse(req, url);
     if (url.pathname.startsWith("/devtools/")) {
@@ -156,7 +175,14 @@ const server = Bun.serve<SocketScope>({
       if (fixtureToken !== undefined) return refuse(req, url);
       const refused = !drivenExtension(req.headers.get("origin") ?? "") ? "other browser" as const
         : await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
-      return srv.upgrade(req, { data: { kind: "extension", refused } }) ? undefined : new Response("upgrade failed", { status: 400 });
+      const client = url.searchParams.get("pair");
+      const eligible = !refused && isPairNonce(client);
+      const key = eligible ? readBridgeKey() : undefined;
+      if (eligible) pairKeyAvailable = key !== undefined;
+      const data: SocketScope = refused ? { kind: "extension", state: "refused", reason: refused }
+        : key && client !== null ? { kind: "extension", state: "challenge", client, server: pairNonce(), key }
+        : { kind: "extension", state: "unpaired" };
+      return srv.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
     return new Response("not found", { status: 404 });
   },
@@ -168,20 +194,46 @@ const server = Bun.serve<SocketScope>({
     maxPayloadLength: MESSAGE_MAX,
     backpressureLimit: MESSAGE_MAX,
     open(ws) {
-      if (ws.data.kind === "extension") bridge.attach(ws, ws.data.refused);
+      const scope = ws.data;
+      if (scope.kind !== "extension") return;
+      if (scope.state === "ready") return bridge.attach(ws);
+      if (scope.state === "refused") return bridge.attach(ws, scope.reason);
+      if (scope.state !== "challenge") return refusePairing(ws);
+      scope.timer = setTimeout(() => refusePairing(ws, true), BRIDGE_PAIR_WAIT_MS);
+      ws.send(JSON.stringify({
+        op: "pair", nonce: scope.server,
+        proof: pairingProof(scope.key, "daemon", MODE, scope.client, scope.server),
+      }));
     },
     message(ws, raw) {
       const text = String(raw);
-      if (ws.data.kind === "extension") {
-        bridge.handleMessage(text, ws);
+      const scope = ws.data;
+      if (scope.kind === "extension") {
+        if (scope.state === "ready") return bridge.handleMessage(text, ws);
+        if (scope.state !== "challenge") return;
+        clearTimeout(scope.timer);
+        const message = safeParse(text);
+        if (message?.op !== "pair" || !pairMatches(message.proof, pairingProof(scope.key, "browser", MODE, scope.client, scope.server))) {
+          return refusePairing(ws);
+        }
+        pairRejected = false;
+        pairingWarnings.clear();
+        ws.data = { kind: "extension", state: "ready" };
+        ws.send(JSON.stringify({ op: "paired" }));
+        bridge.attach(ws);
         return;
       }
       const msg = safeParse(text);
-      if (msg) handleCdp((obj) => ws.send(JSON.stringify(obj)), msg as CdpMsg, ws.data);
+      if (msg) handleCdp((obj) => ws.send(JSON.stringify(obj)), msg as CdpMsg, scope);
     },
     close(ws, code, reason) {
-      if (ws.data.kind === "extension") bridge.detach(ws, code, reason);
-      else stopConnPumps(ws.data.connId);
+      const scope = ws.data;
+      if (scope.kind !== "extension") stopConnPumps(scope.connId);
+      else if (scope.state === "ready") bridge.detach(ws, code, reason);
+      else if (scope.state === "challenge") {
+        clearTimeout(scope.timer);
+        if (code === BRIDGE_PAIR_CLOSE || code === BRIDGE_PAIR_TIMEOUT) notePairingFailure(code);
+      }
     },
   },
 });
@@ -228,6 +280,7 @@ const rpcServer = Bun.serve({
         // in a row, its drops by why (bridge.ts); an older daemon sends null
         // while not connected
         extension: bridge.health(),
+        bridgePairing: fixtureToken !== undefined ? "fixture" : bridge.connected ? "paired" : !pairKeyAvailable || pairRejected ? "mismatch" : "waiting",
         latency: bridge.latency(),
         tools: Object.keys(TOOLS),
         journal: recent(),

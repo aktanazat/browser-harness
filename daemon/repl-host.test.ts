@@ -46,15 +46,16 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
   return { error: `no ${op} here` };
 }
 
-const probes = [Bun.serve({ port: 0, fetch: () => new Response() }), Bun.serve({ port: 0, fetch: () => new Response() })];
+const probes = [Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })];
 const [wsPort, httpPort] = probes.map((s) => s.port);
 await Promise.all(probes.map((s) => s.stop(true)));
 // A unix socket's path must fit in 104 bytes, so the scratch HOME is short.
-const home = mkdtempSync("/tmp/repl-host-");
+const home = mkdtempSync("/private/var/tmp/bh-r-");
+const fixtureToken = crypto.randomUUID();
 const state = join(home, ".local/share/browser-harness");
 mkdirSync(state, { recursive: true });
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
-  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },
+  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort), BROWSER_HARNESS_FIXTURE_TOKEN: fixtureToken },
   stdout: "pipe",
   stderr: "inherit",
 });
@@ -118,7 +119,7 @@ function logs(what: string): Promise<void> {
 }
 
 await logs("extension+cdp ws");
-const extension = new WebSocket(`ws://127.0.0.1:${wsPort}/`, { headers: { origin: "safari-web-extension://stand-in" } });
+const extension = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: { "x-browser-harness-fixture": fixtureToken } });
 extension.onopen = () => extension.send(JSON.stringify({ op: "hello", role: "extension", windowPlacement: true }));
 extension.onmessage = (e) => {
   const { id, op, args } = JSON.parse(String(e.data)) as { id?: string; op: string; args?: unknown[] };
