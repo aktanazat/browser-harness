@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import * as transport from "./mem-secret.ts";
 import { memSecretVault, totp } from "./vault.ts";
 
 // The vault as the daemon reaches it: the real mem-secret, on scratch
@@ -136,14 +137,50 @@ test.skipIf(!ready)("health of a store not made yet fails when mem-secret cannot
 
 // A login kept for one host must never be typed on another that only looks
 // like it: shop.goodwill.com is not shop-goodwill.com.
-test.skipIf(!ready)("a login kept for a site is found at its www and other hosts, and never at a host that only looks like it", async () => {
+test.skipIf(!ready)("saved logins match both www spellings and subdomains, but not neighboring sites", async () => {
   const vault = scratchVault();
   await vault.keep([{ host: "www.shop-goodwill.com", username: "me@example.com", password: "pass=word one" }]);
   expect(await vault.logins("shop-goodwill.com")).toEqual([{ username: "me@example.com", password: "pass=word one", host: "shop-goodwill.com" }]);
-  expect(await vault.logins("buyer.shop-goodwill.com")).toMatchObject([{ host: "shop-goodwill.com" }]);
+  expect(await vault.logins("buyer.shop-goodwill.com")).toEqual(await vault.logins("shop-goodwill.com"));
   expect(await vault.logins("shop.goodwill.com")).toEqual([]);
   expect(await vault.logins("goodwill.com")).toEqual([]);
 }, 30_000);
+
+test.each([
+  ["www.abc.xy", "www.abc.xy", "abc.xy"],
+  ["bankofamerica.com", "secure.bankofamerica.com", "bankofamerica.com"],
+  ["github.io", "north.github.io", null],
+  ["north.github.io", "south.github.io", null],
+  ["tenant.workers.dev", "login.tenant.workers.dev", "tenant.workers.dev"],
+  ["workers.dev", "login.tenant.workers.dev", null],
+  ["www.github.io", "www.github.io", "www.github.io"],
+  ["www.github.io", "elsewhere.github.io", null],
+  ["google.com", "docs.google.com", null],
+  ["google.com", "accounts.google.com", "google.com"],
+  ["microsoft.com", "forms.microsoft.com", null],
+  ["office.com", "forms.office.com", null],
+])("a login saved for %s is scoped correctly when %s asks", async (saved, requested, expected) => {
+  const records: Record<string, string> = {};
+  const store = spyOn(transport, "memSecretStore").mockReturnValue({
+    open: async () => ({ memSecret: "fixture", key: "fixture", names: Object.keys(records) }),
+    call: async ([command], stdin) => {
+      if (command === "list") return Object.keys(records).join("\n");
+      if (command === "run") return Object.entries(records).map(([key, value]) => `${key}=${value}`).join("\n");
+      if (command === "batch" && stdin !== undefined) {
+        Object.assign(records, JSON.parse(stdin).set);
+        return "";
+      }
+      throw new Error(`unexpected fixture command ${command}`);
+    },
+  });
+  try {
+    const vault = memSecretVault("fixture");
+    await vault.keep([{ host: saved, username: "fixture@example.test", password: "fixture password" }]);
+    expect((await vault.logins(requested)).map(login => login.host)).toEqual(expected === null ? [] : [expected]);
+  } finally {
+    store.mockRestore();
+  }
+});
 
 // Apple Passwords keeps ten Google accounts for accounts.google.com (10-23).
 test.skipIf(!ready)("logins kept for several usernames on one host are all found, and keeping one again replaces only its password", async () => {

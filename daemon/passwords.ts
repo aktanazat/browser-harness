@@ -13,7 +13,7 @@ import { HarnessError } from "./failures.ts";
 import { filledOf, type Navigated } from "./navigated.ts";
 import { qrCodes } from "./pdf.ts";
 import { keepSecret } from "./redact.ts";
-import { memSecretVault, totp, type Vault } from "./vault.ts";
+import { credentialHost, memSecretVault, totp, type Vault } from "./vault.ts";
 
 // "Sep 28, 8:40 PM": a time in the Mac's own time zone.
 export function localTime(at = new Date()): string {
@@ -118,12 +118,7 @@ export class Passwords {
     return { site, usernames: (await this.vault.logins(site)).map((l) => l.username) };
   }
 
-  // The login a change on host means, the host the vault keeps it for, and
-  // its current password: the one kept for the site entry names, else for
-  // host or the nearest of its parent hosts (vault.ts); the one named, else
-  // the only one. Several are not guessed at: the call names them and
-  // keeps nothing. None is a new login only when the caller names both its
-  // site and its username.
+  // An explicit host selects the saved account; otherwise use the form's host.
   private async changedLogin(host: string, username: string | undefined, entry: string | undefined): Promise<{ login: string; site: string; current?: string }> {
     const site = entry === undefined ? host : httpsHost(`https://${entry}`);
     const kept = await this.vault.logins(site);
@@ -221,7 +216,7 @@ export class Passwords {
     const { login, site, current: old } = await this.changedLogin(own, username, entry);
     let current: string | null = null;
     if (form.current === "empty") {
-      if (entry !== undefined && site !== own) throw new Error("the form asks for the current password, which is filled only on the site it is saved for; call change without site");
+      if (entry !== undefined && credentialHost(site) !== credentialHost(own)) throw new Error("the form asks for the current password, which is filled only on the site it is saved for; call change without site");
       if (old === undefined) throw new Error(`the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`);
       current = old;
     }
