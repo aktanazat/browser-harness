@@ -545,7 +545,7 @@ test.each([
 test.each([" Zoë 李𐐷\ne\u0301\tline two\r\n", ""])("the native input transport keeps %j exact on stdin and out of process arguments", async (text) => {
   mkdirSync(join(notes, "daemon"));
   mkdirSync(join(notes, "scripts"));
-  for (const file of ["front.ts", "failures.ts"]) copyFileSync(join(import.meta.dir, file), join(notes, "daemon", file));
+  for (const file of ["front.ts", "failures.ts", "browser-modes.ts"]) copyFileSync(join(import.meta.dir, file), join(notes, "daemon", file));
   writeFileSync(join(notes, "scripts", "input"), `#!${process.execPath}\nconst args = process.argv.slice(2);\nconst text = await Bun.stdin.text();\nconsole.log(JSON.stringify({ args, text }));\n`, { mode: 0o700 });
   writeFileSync(join(notes, "transport.ts"), 'import { input } from "./daemon/front.ts";\nconst text = await Bun.stdin.text();\nconsole.log(JSON.stringify(await input(["type"], undefined, text)));\n');
   const proc = Bun.spawn([process.execPath, join(notes, "transport.ts")], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -570,7 +570,7 @@ test.each([" Zoë 李𐐷\ne\u0301\tline two\r\n", ""])("the native input transp
 test("a helper stopped for taking too long says so in plain words", async () => {
   mkdirSync(join(notes, "daemon"));
   mkdirSync(join(notes, "scripts"));
-  for (const file of ["front.ts", "failures.ts"]) copyFileSync(join(import.meta.dir, file), join(notes, "daemon", file));
+  for (const file of ["front.ts", "failures.ts", "browser-modes.ts"]) copyFileSync(join(import.meta.dir, file), join(notes, "daemon", file));
   writeFileSync(join(notes, "scripts", "input"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
   const copy = (await import(join(notes, "daemon", "front.ts"))) as typeof front;
   await expect(copy.input(["activate", front.BROWSER], 300)).rejects.toThrow("input activate failed: the helper did not answer within 0.3 s and was stopped");
