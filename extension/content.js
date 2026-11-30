@@ -5949,7 +5949,7 @@
   // A page whose security policy forbids eval refuses to build the code. The
   // daemon then runs it in the page's own world (evaluate in tools.ts),
   // where it may be allowed, and says this if it is refused there too.
-  const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot, extract, or data";
+  const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 
   // ---------- form fields ----------
   // What a form field is, and which secret it holds, for form drafts.

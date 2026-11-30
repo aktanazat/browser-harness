@@ -4,7 +4,7 @@ hosts: claude.ai
 ---
 # Claude
 
-claude.ai blocks page scripts, so `repl` evaluate fails; use snapshot, extract, or data.
+Claude can block `repl` evaluation. Use `snapshot` or `extract`.
 
 ## Settings
 - claude.ai/settings/billing lands on /new with a "Settings" dialog over a chat. Extract reads the chat behind it, so snapshot the dialog instead.

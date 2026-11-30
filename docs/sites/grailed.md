@@ -15,10 +15,9 @@ Public listings. Notes from hunts on 10-16 and 10-23.
 ## Listings
 - A listing page has no h1: wait on its text `"Seller Description"`, not a heading.
 - The site's API (`/api/listings/<id>`) answered 429 to a script, and a plain HTTP read 403 (10-23): read the listing pages instead.
-- Many listing pages: one `map` call with their addresses (up to 20, 6 at a time), never a `goto` loop with sleeps; a bash loop of goto, eval, and sleep took 2.5 s a listing.
+- Many listings: read their addresses in one `map` call instead of opening them in a loop. See the `map` reference for its limits.
 - Full-size images: a photo address without its `?w=` query is the original (1800x2400 on 10-23).
 
 ## Readers
-Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `search` on a /shop page: `heading` and `rows` (url, title, designer, size, price, age, full-size image).
 - `listing` on a /listings/ page: title, designers, price, sold (with when and for how much), size, condition, description, seller, location, shipping, price drops, listed date, and full-size images.

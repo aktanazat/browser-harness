@@ -16,15 +16,15 @@ Wait for the next page's words, not `quiet`: Mercor keeps a long-poll open (coil
 - Country: clicking the combobox re-renders it under a new ref; snapshot before typing in it.
 
 ## Okta setup
-- "Provision access" opens a c-mercor.okta.com reset-password tab. With an old Okta session in the browser it lands on /login/signout and shows "400 Bad Request" every time; run cookies clear on https://c-mercor.okta.com, then click Provision access again.
-- The login is new to Apple Passwords: run passwords change with site c-mercor.okta.com and the account's email as username, then click Reset Password.
+- "Provision access" opens an Okta setup tab. If an existing Okta session leads to a sign-out error, ask the user to resolve it. Do not clear their cookies.
+- Get the user's approval before starting or submitting a password reset.
 - "Set up security methods" is required next. "Security Key or Biometric Authenticator" makes a Touch ID passkey: hand off so he picks it and presses Set up (only the user can approve). Done lands on /app/UserHome.
 - The Okta step turns done only when Provision access is clicked again after the account is active: Mercor then reads the Okta user as active and moves to Payment setup.
 
 ## Tax form and payments
-- The W-9 does not keep what was typed once the tab closes. Fill it in a tab the user will finish (keep), leave the SSN to him, and let him press "Agree and sign".
-- Background check: "Start verification" with United States emails a Certn invite (no-reply@certn.co, "Background Screening Request From Mercor"); its apply link opens the Certn form.
-- Payments: pick United States, then Stripe, then "Continue to Stripe". Stripe's email step needs real_input on Continue and may show an hCaptcha that clears itself, then texts a code (type with {{code}}). Stripe's form sits in a frame: click its buttons with real_input. A user with a Stripe Link account gets "Continue with Link", which pre-fills identity and payout bank; check the address there, it can be old. Stripe then asks for the full SSN, and "Agree and submit" warns that verification is still running; Submit anyway, and Mercor reads "Payments connected".
+- The W-9 does not keep its entries after the tab closes. Leave the tab open for the user to enter the SSN and choose "Agree and sign".
+- "Start verification" for the United States sends a Certn invite. Get the user's approval before requesting it.
+- Payment setup hands off to Stripe. An existing Stripe Link account can prefill an old address or bank account. Leave bank selection, the SSN, and "Agree and submit" to the user. Do not submit through a verification warning.
 - ID verification is Persona: "Start verification" shows a QR code for the phone camera (App Clip, ID photo and selfie). Only the user can do it.
 - The interview step ("Brief Introduction", about 4 minutes, camera and mic) can render blank on first load; reload it. Its page runs camera and mic checks before "Start interview". Only the user can record it, and the step can show not done again after it was done; the job's `interviewSatisfied` (below) says which.
 - The sidebar counts "N of 13 steps done".
@@ -41,7 +41,7 @@ const job = (await api.get("/jobs/<job id>")).data;
 If the module number no longer gives a client, find the current one with `sh.scripts("aws.api.mercor.com")` (outside `page: true`) or read the requests the page makes with `net --url aws.api.mercor.com`. Do this once in a named `repl` session, not anew in every call.
 
 - GET `/jobs/<job>`: the offer and its steps (`idVerification`, `interviewSatisfied`); `/jobs/<job>/id-verification/status`: Persona's own state (`session_status`); `/jobs/<job>/background-check`; `/v2/work-authorization`; `/geo/countries`. The profile is POST `/users` (GET answers 405).
-- Accept: PATCH `/jobs/<job>/offer-acceptance` with `{acknowledge_offer_contingent_of_bgc: true}`. It checks the interview before the region: "You must complete an interview before accepting this offer" first, then the region.
+- An offer can require an interview or be unavailable in the user's region. Show the terms and any restriction to the user. Do not accept the offer without their approval.
 - After Persona finishes, `id-verification/status` reads completed while the job's `idVerification` still reads "required"; that field did not block acceptance. Do not poll it waiting for a change.
 
 ## Offer not available in your region

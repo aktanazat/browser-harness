@@ -391,8 +391,8 @@ the one sharing a word (`maxChars` names `maxBytes`); several such
 parameters fail together, each with its closest (`unknown parameters for
 select: optoin (did you mean option?), color (params: …)`). The `repl`
 tool's parameters are checked the same way. `snapshot {url}` and `extract
-{url}` say to open the page first, and `scroll {to}` scrolls to the top or
-bottom. The CLI
+{url}` say to open the page first. Use `extract {tab, scroll: true}` to
+gather a list that draws more items as it scrolls. The CLI
 takes tools the same way (`browser
 browsing-history`, `browser real-input`), and the first word after a tool
 that takes `do` is its `do` (`browser passwords status`). A CLI flag no
@@ -754,8 +754,8 @@ Signing in, in this order:
 2. Saved logins come through the `passwords` tool (`browser guide
    passwords`), which never shows the password: the copy kept on this
    Mac, with no Touch ID. Apple Passwords is never asked for one.
-3. A site that offers a passkey or Touch ID sign-in: click its passkey
-   button, then `handoff` (`browser guide handoff`) so the user can touch the sensor.
+3. A site that offers a passkey or Touch ID sign-in: `handoff` before
+   its button is pressed, and let the user start and complete it.
 4. A code the site sends, by text or by mail: ask the site to send it, then
    `type {tab, ref, text: "{{code}}"}`, which waits for the code, types it
    unseen, and says only where it came from (`browser guide reference
@@ -1452,10 +1452,8 @@ first line counts the pages read, those that loaded but hold no content
 (a sign-in, loading or other wall, by kind), and those that failed:
 `3 pages: 1 read, 2 not content (sign-in 1, loading 1), 0 failed`.
 
-- A page a site reader reads (see Readers under `learn`) answers with the
-  reader's data, `{url, title, reader, data, note}`, in place of its text;
-  `as: "text"` reads its words. A reader that fails or finds nothing
-  leaves the text. `--what eval --reader NAME` runs a reader by name.
+- The default `extract` read uses a matching site reader when there is one.
+  See [Readers](#readers) for the reply fields and how to run a reader by name.
 - `maxBytes` sets how much of each page's text comes back (20,000
   characters unless set); a longer page's whole text goes to a file,
   which its `value.saved` names. With `save`, each page's file holds its
@@ -2980,17 +2978,17 @@ carfax.com --reader listings --expression "<js>"`), with `page: true` when
 it reads the page's own script variables.
 
 - A model's plain `extract` (no `selector`, `query`, `as`, `fields`,
-  `expand`, `scroll` or `save`), and each page of its `map`, of a page a
-  reader reads answers with the reader's data, `{url, title, reader, data,
-  note}`; `as: "text"` reads the page's words. The page's reader is the one
-  shipped reader whose page pattern its path matches, or the one saved
-  reader whose `source` is a page of its kind (one origin and path, ids
-  aside), at the nearest site with one; two that fit leave the text. A
-  reader that fails or finds nothing leaves the text too.
+  `expand`, `scroll` or `save`) and the default extract on each `map` page
+  use a matching reader. The reply puts its JSON in `text`, alongside
+  `url`, `title`, `reader` and `note`. There is no `data` field. The
+  usual marking and size limits apply; `as: "text"` reads the page's own words.
+- The reader is the shipped one whose path matches, or the saved one
+  whose `source` fits that kind of page, at the nearest site with a match.
+  If two fit, or a reader fails or finds nothing, the reply keeps the
+  page's text.
 - `eval {tab, reader: "listings"}` (CLI `browser eval --tab N --reader
-  listings`) runs the reader saved for the tab's site, or for a site above
-  it, in the world it was saved for. `map {urls, what: "eval", reader}`
-  runs it on each page.
+  listings`) runs a named reader and returns its value under `result`.
+  `map {urls, what: "eval", reader}` runs it on each page.
 - Your first `open`, `goto`, or `snapshot` on the site names its readers
   in `notes`.
 - A name is a letter, then up to 39 letters, digits, `-`, or `_`; a script

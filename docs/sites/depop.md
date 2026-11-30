@@ -19,5 +19,4 @@ Public listings; search and item pages read without signing in. Notes from one h
 - From a www.depop.com tab, `fetch` of an item page's HTML returns the same chunks, so details for many items come from one `repl` script without opening a page each: about 1,400 listings ran at well under 1 s each on 10-16.
 
 ## Readers
-Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `item` on a /products/ page: title, brand, status, sizes, description, seller, location, price (with shipping, fees, total), and the P0.jpg images.

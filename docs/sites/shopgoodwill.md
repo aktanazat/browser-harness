@@ -18,7 +18,6 @@ Public auctions; search and item pages read without signing in. Notes from one h
 - Full-size images: a list image address ends `_<date>t<k>.jpeg` (236x315); drop the `t` and make it `.jpg` (`…_1019t1.jpeg` → `…_10191.jpg`, 1280x960 on 10-23). Addresses in the page use backslashes: make them `/`.
 
 ## Readers
-Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `search` on a listing page: `status` is `ready` or `empty`, `total` is
   zero only when the page explicitly reports no results, `showing` is
   the result count text when present, and `rows` contain valid item ids,
