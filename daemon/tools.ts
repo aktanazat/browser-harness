@@ -123,6 +123,13 @@ export async function tabUrl(tab: number): Promise<string | undefined> {
   return url;
 }
 
+async function tabDetails(tab: number): Promise<TabInfo | undefined> {
+  const row = await bridge.request("tabs.url", [tab, true], 5000).catch((error: unknown) => error instanceof Error && error.message.startsWith("that tab is gone") ? null : undefined);
+  if (row === null) return undefined;
+  if (row && typeof row === "object" && "id" in row && row.id === tab) return row as TabInfo;
+  return (await listTabs()).find((t) => t.id === tab);
+}
+
 // A page tool's tab: the id open returned, "front", the tab the user has
 // in front, named on purpose, or "latest", the calling agent's tab it
 // opened or named last (used), as run's description words its default:
@@ -2292,7 +2299,7 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     const words = (opts.text !== undefined || opts.any !== undefined) && opts.selector === undefined && opts.gone === undefined && opts.url === undefined && opts.quiet !== true && opts.changed !== true;
     const missed = opts.after === undefined ? NEVER_SHOWN : "none of those words appeared after the preceding action; meanwhile says what changed while waiting";
     // what the tab shows, each read left out when it has no answer by the end
-    const [now, shown, blank] = await Promise.all([by(listTabs(), end).then((tabs) => tabs?.find((t) => t.id === tab)), by(challengeNamed(tab), end), drew ? by(relay(tab, "eval", [DRAWN]), end).then((a) => (a && typeof a === "object" && "result" in a && a.result === false ? SHOWS_NOTHING : undefined)) : blankHint(tab, end)]);
+    const [now, shown, blank] = await Promise.all([by(tabDetails(tab), end), by(challengeNamed(tab), end), drew ? by(relay(tab, "eval", [DRAWN]), end).then((a) => (a && typeof a === "object" && "result" in a && a.result === false ? SHOWS_NOTHING : undefined)) : blankHint(tab, end)]);
     seenLater(tab, now?.url, shown);
     const challenge = shown?.challenge;
     const hints = [hint, words ? missed : undefined, opts.changed === true ? NOTHING_NEW : undefined, blank].filter((h) => h !== undefined);
@@ -2363,8 +2370,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
   try {
     // A look for until's text takes up to a second; a page that cannot
     // answer (it is loading) does not show it yet.
-    const [tabs, found, before] = await Promise.all([listTabs(), challengeOf(tab), until !== undefined && wait({ tab, text: until, ms: 1000 }).then((r) => r.found === true, () => false)]);
-    const first = tabs.find((t) => t.id === tab);
+    const [first, found, before] = await Promise.all([tabDetails(tab), challengeOf(tab), until !== undefined && wait({ tab, text: until, ms: 1000 }).then((r) => r.found === true, () => false)]);
     if (!first) throw gone();
     if (found?.where === "block") throw new Error(blocked(found));
     if (before) throw new Error(`the page already shows "${until}": give until text it shows only once the user is done`);
@@ -2378,7 +2384,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
       tab = followTab(tab);
       if (challenge?.where === "block") throw new Error(blocked(challenge));
       if (challenge === undefined) {
-        const now = (await listTabs()).find((t) => t.id === tab);
+        const now = await tabDetails(tab);
         if (!now) throw gone();
         h.now = { url: now.url, title: now.title };
         h.done = true;
@@ -3174,7 +3180,7 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
   }
   const tab = await resolveTab(opts.tab);
   if (opts.url !== undefined || opts.ref === undefined) {
-    const url = opts.url === undefined ? ((await listTabs()).find((t) => t.id === tab)?.url ?? "") : str(opts.url, "url");
+    const url = opts.url === undefined ? (await tabDetails(tab))?.url ?? "" : str(opts.url, "url");
     // A page that navigates while it fetches answers where it went instead.
     const inPage = await relay(tab, "fetchFile", [url, ""], 120000).catch(() => null);
     const f = isFile(inPage) ? inPage : await (bridge.request("fetchFile", [url], 120000) as Promise<FilePayload>).catch((e: unknown) => fetchedOnSite(url, e, tab));
@@ -3279,7 +3285,9 @@ async function linkOf(tab: number, ref: string): Promise<string | undefined> {
   const fact = await relay(tab, "element", [ref, "attr", "href"]).catch(() => undefined);
   const href = fact && typeof fact === "object" && "value" in fact ? fact.value : undefined;
   if (typeof href !== "string" || href === "") return undefined;
-  const page = (await listTabs().catch((): TabInfo[] => [])).find((t) => t.id === tab)?.url;
+  const absolute = URL.parse(href);
+  if (absolute) return absolute.href;
+  const page = (await tabDetails(tab).catch(() => undefined))?.url;
   return URL.parse(href, page)?.href;
 }
 
@@ -3383,12 +3391,12 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
     // SR-7): it comes through download, which refuses a sign-in page in
     // its place or fetches it again through a signed-in tab.
     const tab = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
-    const url = tab === undefined ? str(opts.url, "url") : ((await listTabs()).find((t) => t.id === tab)?.url) ?? "";
+    const url = tab === undefined ? str(opts.url, "url") : (await tabDetails(tab))?.url ?? "";
     const asked = absoluteOut(opts.out);
     const out = asked ?? await scratchFile("safari-pdf-", "page.pdf");
     let keep = asked !== undefined;
     try {
-      const saved = await download(tab === undefined ? { url, out } : { tab, out });
+      const saved = await download({ tab, url, out });
       const read = await pdfRead(saved.path, opts.maxBytes, saved.note);
       const scan = read.text === "" && !read.truncated;
       keep ||= scan;
@@ -3692,8 +3700,8 @@ function action(run: (a: Record<string, unknown> & { tab: number }) => Promise<u
 // (slack-send.ts): the element's data-qa is read only on a Slack tab, for a
 // click, Return, or text with a line break.
 async function slackSend(tab: number, act: SlackAct, a: Record<string, unknown>): Promise<void> {
-  const url = await tabUrl(tab);
-  await refuseSlackSend(url, act, async () => {
+  const host = URL.parse(await tabUrl(tab) ?? "")?.hostname;
+  await refuseSlackSend(host, act, async () => {
     if (a.ref !== undefined && a.ref !== null) {
       const fact = await relay(tab, "element", [String(a.ref), "attr", "data-qa"]);
       return fact && typeof fact === "object" && "value" in fact && typeof fact.value === "string" ? fact.value : null;
@@ -3713,7 +3721,7 @@ function saving(kind: SaveKind, run: (a: Record<string, unknown>) => Promise<unk
     if (a.save === undefined || a.save === false) return run(a);
     const target = targetOf(a.save, "file");
     const tab = await resolveTab(a.tab);
-    return saveOutput(kind, await run({ ...withLimit(kind, a), tab }), target, async () => (await listTabs()).find((t) => t.id === tab)?.url ?? "", partialRead(a));
+    return saveOutput(kind, await run({ ...withLimit(kind, a), tab }), target, async () => (await tabDetails(tab))?.url ?? "", partialRead(a));
   };
 }
 
@@ -4023,7 +4031,7 @@ export const TOOLS: Record<string, Tool> = {
       const url = str(a.url, "url");
       unwalled(url, a.fresh);
       const visit = await paced(url);
-      const was = url.includes("#") ? (await listTabs()).find((t) => t.id === a.tab)?.url : undefined;
+      const was = url.includes("#") ? (await tabDetails(a.tab))?.url : undefined;
       const t = await navigate(a.tab, url);
       const result = t.file ? await fileOpened(t, false) : withNotes(flagged(await afterWall(t, a.tab, visit)));
       return was !== undefined && withoutHash(was) === withoutHash(t.url ?? url) ? beside(result, "note", "only the #part of the address changed, so Safari moved within the page it had and did not load it again; history {do: \"reload\"} loads it again") : result;
@@ -4390,6 +4398,13 @@ export const TOOLS: Record<string, Tool> = {
     hidden: true,
     run: async (a) => ({ tab: await resolveTab(a.tab) }),
   },
+  tab_host: {
+    desc: "Host of a tab, or null if it is gone or has no host.",
+    params: { tab: TAB },
+    required: ["tab"],
+    hidden: true,
+    run: async (a) => URL.parse(await tabUrl(await resolveTab(a.tab)) ?? "")?.hostname || null,
+  },
   // The site marked for real input (learn {site, real: true}; notes.ts)
   // that a tab's page is on, or null: the caller asks before it sends a
   // model's click or type on a ref (call.ts). The tabs are listed only once
@@ -4418,7 +4433,7 @@ export const TOOLS: Record<string, Tool> = {
     hidden: true,
     run: async (a) => {
       const tab = num(a.tab, "tab");
-      const windowId = (await listTabs()).find((t) => t.id === tab)?.windowId;
+      const windowId = (await tabDetails(tab))?.windowId;
       if (windowId === undefined || !windowOwners().has(windowId)) return false;
       await bridge.request("tabs.select", [tab]);
       return true;
@@ -5007,7 +5022,7 @@ async function revived(tool: string, args: Record<string, unknown>): Promise<unk
   } catch (e) {
     const mine = harnessTabs.get(tab);
     if (!Object.hasOwn(ASKED_AGAIN, tool) || !mine || mine.acted || !(e instanceof Error) || !HELD.test(e.message)) throw e;
-    const url = (await listTabs()).find((t) => t.id === tab)?.url;
+    const url = (await tabDetails(tab))?.url;
     if (!url?.startsWith("http")) throw e;
     await missionCall("goto", { tab, url }, async () => {
       const t = await navigate(tab, url);

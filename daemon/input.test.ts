@@ -118,6 +118,7 @@ function mac(page: Page = {}): Mac {
       const { id, op, args } = JSON.parse(data);
       const answer = (value: unknown) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
       if (op === "tabs.list") return answer(tabs.map((t) => ({ ...t, ...(t.windowId === 1 && t.active ? { front: true } : {}), ...(t.windowId === frontWindow && t.active ? { shown: true } : {}) })));
+      if (op === "tabs.url") return answer(tabs.find((t) => t.id === args[0])?.url ?? null);
       if (op === "windows.frame") return answer({ left: 17, top: 49, width: 1247, height: 870, state: "normal" });
       m.asked.push(`${op === "relay" ? args[1] : op} ${args[0]}`);
       if (op === "tabs.select") return (show(args[0]), answer({ ok: true }));

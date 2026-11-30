@@ -36,8 +36,16 @@ async function slackSend(tab: number, a: Record<string, unknown>): Promise<void>
     : a.do === "type" && typeof a.text === "string" ? { tool: "type", text: a.send === undefined ? a.text : `${a.text}\n` }
     : undefined;
   if (act === undefined) return;
-  const url = (await VIA_RPC.tabs()).find((t) => t.id === tab)?.url;
-  await refuseSlackSend(url, act, async () => {
+  let host: string | undefined;
+  try {
+    const value = await rpc("tab_host", { tab });
+    if (typeof value === "string") host = value;
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith("unknown tool tab_host;")) throw error;
+    const url = rowsOf(await rpc("tabs", { all: true })).find((row) => row.id === tab)?.url;
+    host = URL.parse(url ?? "")?.hostname;
+  }
+  await refuseSlackSend(host, act, async () => {
     if (a.ref !== undefined && a.do !== "key") return (await rpc("element", { tab, ref: a.ref, what: "attr", name: "data-qa" })) as string | null;
     const at = a.do === "click" ? `document.elementFromPoint(${Number(a.x)}, ${Number(a.y)})` : "document.activeElement";
     const r = (await rpc("eval", { tab, expression: qaAround(at), read: true })) as { result?: unknown };

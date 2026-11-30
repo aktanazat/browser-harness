@@ -8,7 +8,7 @@ const CHANNEL = "https://app.slack.com/client/T07MNHAAG73/C0CFLHVL5ML";
 const SEND = "texty_send_button";
 const BOX = "texty_input";
 
-const refused = (url: string, act: SlackAct, qa: string | null) => refuseSlackSend(url, act, async () => qa).then(() => false, (e: unknown) => e instanceof HarnessError && e.code === "blocked");
+const refused = (url: string, act: SlackAct, qa: string | null) => refuseSlackSend(new URL(url).hostname, act, async () => qa).then(() => false, (e: unknown) => e instanceof HarnessError && e.code === "blocked");
 
 test.each([
   ["a click on the send button", { tool: "click" }, SEND],
