@@ -1799,7 +1799,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
   // bridge.tab: code past it is told so, not that the request timed out.
   const sourceArgs = opts.source === undefined ? [] : [opts.source];
   const inPage = (refused: string) => bridge.request("evalPage", [tab, code, Number(frame), limit, ...sourceArgs], limit + 2000).catch((e: unknown) => {
-    throw e instanceof HarnessError && e.code === "blocked" && e.effect === "none"
+    throw e instanceof HarnessError && e.code === "blocked" && e.effect === "none" && e.next === undefined
       ? new HarnessError("blocked", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
   });
   const answer = opts.page ? inPage(PAGE_EVAL_BLOCKED) : bridge.tab(tab, "eval", [code, ...sourceArgs], limit, Number(frame)).catch((e: unknown) => {

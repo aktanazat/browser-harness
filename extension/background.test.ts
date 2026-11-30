@@ -1261,6 +1261,16 @@ test("a page-world eval answers its value, and past its limit blames the code on
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
 });
 
+test("page-world evaluation enforces the current document's draft-approval rule", async () => {
+  const b = await start();
+  const ordinary = b.open("https://fixture.invalid/");
+  const protectedPage = b.open("https://app.slack.com/");
+  const code = "'texty_send_button'";
+  expect(await b.request("evalPage", [ordinary.id, code, 0, 30_000])).toMatchObject({ value: { result: "texty_send_button" } });
+  expect(await b.request("evalPage", [protectedPage.id, code, 0, 30_000])).toMatchObject({ failure: { code: "blocked", effect: "none" } });
+  expect(await b.request("evalPage", [protectedPage.id, "1 + 1", 0, 30_000])).toMatchObject({ value: { result: 2 } });
+});
+
 test("a stale ref, a cover's close controls, or a heal in an embedded frame name the ref as the agent sent it, with the frame's prefix", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");

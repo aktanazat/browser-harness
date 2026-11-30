@@ -19,8 +19,9 @@
 
 import { HarnessError } from "./failures.ts";
 
-const SLACK = /(?:^|\.)slack\.com$/;
-const ENTER = /^(?:(?:cmd|meta|command|ctrl|control)\+)?(?:enter|return)$/i;
+const SLACK = /(?:^|\.)slack\.com\.?$/i;
+const ENTER = /^(?:(?:cmd|meta|command|ctrl|control)\+)*(?:enter|return)$/i;
+export const slackEnter = (key: string) => ENTER.test(key.replace(/\s+/g, ""));
 
 const REFUSED = "a message sent from Slack's own page skips the draft the owner approves; send it with the slack global in browser repl (client.postMessage, upload or update), whose draft he sees first";
 
@@ -47,7 +48,7 @@ export async function refuseSlackSend(url: string | undefined, act: SlackAct, qa
     if (act.code.includes("texty_send_button") || (act.code.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(act.code))) throw blocked();
     return;
   }
-  if (act.tool === "press" && !ENTER.test(act.key.replace(/\s+/g, ""))) return;
+  if (act.tool === "press" && !slackEnter(act.key)) return;
   if (act.tool === "type" && !/[\r\n]/.test(act.text)) return;
   const on = await qa();
   if (on === (act.tool === "click" ? "texty_send_button" : "texty_input")) throw blocked();

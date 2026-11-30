@@ -55,6 +55,7 @@ type Page = {
   boxes?: number;
   sendButton?: string;
   nativeFailure?: string;
+  documentChanged?: boolean;
   probes?: Record<string, unknown>[];
   probeError?: string;
   blocksEval?: boolean;
@@ -152,7 +153,10 @@ function mac(page: Page = {}): Mac {
         if (page.blocksEval) return queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: "EVAL_BLOCKED" })));
         throw new Error("unexpected eval in the native input fixture");
       }
-      if (dom === "inputState") return answer({ marks, focus: true });
+      if (dom === "inputState") {
+        const binding = args[2][0].binding;
+        return answer({ marks, focus: true, ...(binding ? { document: binding.document && page.documentChanged ? "replacement" : "original" } : {}) });
+      }
       if (dom === "click") return answer({ ok: true, receipt: { ...QUIET, ...page.clicked?.shift() } });
       if (dom === "type") return answer({ ok: true, kept: true });
       queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: `no ${op} here` })));
@@ -653,6 +657,15 @@ test.each([
   await expect(INPUT_TOOLS.real_input.run({ tab: 21, ...args })).rejects.toMatchObject({ code: "stale_view", effect: "none" });
   expect(m.asked.some((op) => /^(pressMark|typeMark|inputState) 21$/.test(op))).toBe(true);
   expect(m.helper.filter((command) => ["press", "setvalue", "click", "key", "type"].includes(command[0]))).toEqual([]);
+});
+
+test.each([
+  { do: "click", x: 140, y: 60 },
+  { do: "key", key: "Enter" },
+])("native $do leaves the replacement document alone after admission", async (args) => {
+  const m = mac({ documentChanged: true });
+  await expect(INPUT_TOOLS.real_input.run({ tab: 21, ...args })).rejects.toMatchObject({ code: "stale_view", effect: "none" });
+  expect(run(m, args.do)).toEqual([]);
 });
 
 test("an unknown native helper result never falls back or retries, and another attempt needs a fresh observation", async () => {
