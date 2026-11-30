@@ -107,7 +107,7 @@ function fresh(owner?: number): Agent {
 
 const agents = new Map<number, Agent>();
 const nobody = fresh();
-const isHistoryTool = (name: string): boolean => Object.hasOwn(TOOLS, name) || name === "real_input";
+const isHistoryTool = (name: string): boolean => Object.hasOwn(TOOLS, name);
 let history = new MissionHistory(isHistoryTool);
 let historyError: string | undefined;
 const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; delegated: boolean; nested: boolean; tab?: number }>();
@@ -355,10 +355,21 @@ export async function missionCall<T>(tool: string, args: Record<string, unknown>
   if (context.agent.owner !== undefined && !completesNative(context.agent, tool, args)) await admit(context.agent, context.call);
   const needsTab = affectsPage(tool, args) || wholeView(tool, args);
   const tab = needsTab && args.tab !== undefined && args.tab !== null ? await resolveTab(args.tab) : undefined;
+  if (tool === "real_input" && args.routeOrigin !== undefined && tab !== args.tab) {
+    throw new HarnessError("stale_view", "the native input tab was replaced; read the page again", { effect: "none" });
+  }
   const pinned = tab === undefined ? args : { ...args, tab };
   if (tab !== undefined) context.tab = tab;
   if (context.agent.owner !== undefined && !completesNative(context.agent, tool, pinned)) await admit(context.agent, context.call);
   return execute(context.agent, tool, pinned, () => run(pinned), true, () => context.nested);
+}
+
+export function requireNativeInputTurn(tab: number): void {
+  const agent = scope.getStore()?.agent;
+  if (followTab(tab) !== tab || agent?.views.get(tab)?.stale) throw new HarnessError("stale_view", "the native input tab changed; read the page again", { effect: "none" });
+  if (agent?.stopped !== undefined || agent?.ended !== undefined) throw new HarnessError("stopped", STOPPED, { effect: "none" });
+  if (agent?.hold !== undefined) throw new HarnessError("waiting_for_human", PAUSED, { effect: "none" });
+  if (agent?.inspectionOnly) throw new HarnessError("blocked", "the task switched to inspect-only; no more native input was sent", { effect: "none" });
 }
 
 // A gather (extract with expand or scroll, harvest) clicks and scrolls its
@@ -526,11 +537,12 @@ function fingerprint(tool: string, args: Record<string, unknown>): string {
   return createHmac("sha256", KEY).update(tool).update(stable).digest("hex");
 }
 
-function invalidate(agent: Agent, tab: number, retry?: string): void {
+function invalidate(agent: Agent, tab: number, retry?: string | true): void {
   tab = followTab(tab);
   const view: View = agent.views.get(tab) ?? { revision: 0, stale: false, retries: new Set<string>() };
   view.revision = ++agent.revision;
   if (retry === undefined) view.stale = true;
+  else if (retry === true) view.all = true;
   else if (view.retries.size < KEPT) view.retries.add(retry);
   else view.all = true;
   agent.views.set(tab, view);
@@ -639,7 +651,7 @@ async function withCode(tool: string, args: Record<string, unknown>): Promise<Re
 }
 
 // An uncertain action holds its tab, and a site-wide one its site too.
-function holdUncertain(agent: Agent, tab: number, key: string, site: string | undefined, origin: string | undefined): void {
+function holdUncertain(agent: Agent, tab: number, key: string | true, site: string | undefined, origin: string | undefined): void {
   invalidate(agent, tab, key);
   if (site === undefined || origin === undefined) return;
   if (agent.sites.size >= KEPT) agent.sites.delete(agent.sites.keys().next().value!);
@@ -650,6 +662,7 @@ async function execute<T>(agent: Agent, tool: string, args: Record<string, unkno
   const rawTab = tabOf(args.tab).tab;
   const origin = Object.hasOwn(SITE_WIDE, tool) && affectsPage(tool, args) ? await siteOf(tool, args, rawTab === undefined ? undefined : followTab(rawTab)) : undefined;
   const { tab, effectful, key, site } = checkAction(agent, tool, await withCode(tool, args), origin);
+  const picture = Object.hasOwn(PICTURE_ACTIONS, tool) || (tool === "real_input" && args.do === "type");
   const revision = agent.revision;
   try {
     const value = await run();
@@ -665,19 +678,19 @@ async function execute<T>(agent: Agent, tool: string, args: Record<string, unkno
     }
     if (!delegated() && dispatched && effectful && tab !== undefined && key !== undefined && value && typeof value === "object" && "ok" in value && value.ok === false) {
       const failure = failureOf(value, { effectful: true });
-      if (failure.effect === "possibly_effected") holdUncertain(agent, tab, key, site, origin);
+      if (failure.effect === "possibly_effected") holdUncertain(agent, tab, tool === "real_input" ? true : key, site, origin);
     }
     const pictureTab = tab ?? (tool === "open" && value && typeof value === "object" && "id" in value ? tabOf(value.id).tab : undefined);
-    if (!delegated() && dispatched && (effectful || tool === "open") && pictureTab !== undefined && Object.hasOwn(PICTURE_ACTIONS, tool)) {
+    if (!delegated() && dispatched && (effectful || tool === "open") && pictureTab !== undefined && picture) {
       const call = scope.getStore()?.call;
       if (call) await pictureAfter(agent, call, pictureTab, !!(value && typeof value === "object" && "ok" in value && value.ok === false && failureOf(value, { effectful: true }).effect === "possibly_effected"));
     }
     return value;
   } catch (e) {
     if (!delegated() && effectful && tab !== undefined && key !== undefined && failureOf(e, { effectful: dispatched }).effect === "possibly_effected") {
-      holdUncertain(agent, tab, key, site, origin);
+      holdUncertain(agent, tab, tool === "real_input" ? true : key, site, origin);
       const call = scope.getStore()?.call;
-      if (dispatched && call && Object.hasOwn(PICTURE_ACTIONS, tool)) await pictureAfter(agent, call, tab, true);
+      if (dispatched && call && picture) await pictureAfter(agent, call, tab, true);
     }
     throw e;
   }

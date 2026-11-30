@@ -3195,6 +3195,7 @@
     const lineBreak = /[\r\n]/.test(text);
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     lookBeforeTyping(text);
+    const wasFocused = document.hasFocus() && focusedNow() === el;
     el.setAttribute("autocorrect", "off");
     el.focus();
     const afterFocus = typingRefusal(el);
@@ -3208,7 +3209,8 @@
     boxes.forEach((b, i) => b.classList.add(`${mark}_${i}`));
     realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now() });
     for (const old of realFields.keys()) if (realFields.size > 16) realFields.delete(old);
-    return { mark, width: outerWidth, height: outerHeight, boxes: boxes.length, multiline: el.localName !== "input", plain: !el.isContentEditable };
+    return { mark, width: outerWidth, height: outerHeight, boxes: boxes.length, multiline: el.localName !== "input",
+      plain: !el.isContentEditable, focused: wasFocused && document.hasFocus() && focusedNow() === el };
   }
 
   // Takes the mark off and answers whether the field holds text (after
@@ -3217,10 +3219,14 @@
   // after a Return: whether the page took the text out of the field, as a
   // chat does once it has sent it, given a second to. A mark this frame
   // does not hold is another frame's, which relayOp then asks.
-  async function typeField(ref, mark, text, sent) {
+  async function typeField(ref, mark, text, sent, focusOnly) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
     const { el, before, boxes, since } = field;
+    if (focusOnly) {
+      const focused = focusedNow();
+      return { focused: document.hasFocus() && el.isConnected && (el.contains(focused) || boxes.includes(focused)) };
+    }
     el.classList.remove(mark);
     boxes.forEach((b, i) => b.classList.remove(`${mark}_${i}`));
     const flat = (t) => t.replace(/\s+/g, " ").trim();
@@ -6413,6 +6419,7 @@
     }
     const answer = (focused) => {
       if (!binding) return { marks: inputMarks, focus: focused };
+      if (binding.target === false) return { marks: inputMarks, focus: focused, document: frameToken };
       const at = binding.target;
       const el = at === true ? focusedNow() : deepPoint(at.x, at.y);
       if (slackControl(el, "texty_send_button") || (at === true && slackControl(el, "texty_input"))) return slackRefused();
