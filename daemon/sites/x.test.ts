@@ -29,14 +29,51 @@ const bottom = (value: string) => ({ content: { entryType: "TimelineTimelineCurs
 const post = { content: { entryType: "TimelineTimelineItem", itemContent: { tweet_results: { result: { rest_id: "1", legacy: { full_text: "saved" } } } } } };
 const answer = (...entries: object[]) => ({ data: { bookmark_timeline_v2: { timeline: { instructions: [{ type: "TimelineAddEntries", entries }] } } } });
 
-// On 10-19 the page past the last bookmark came back with no posts and the
-// cursor it was asked with, so a loop paging until there was no cursor
-// would have asked for that page forever.
-test.each([
-  ["the page past the last one, which X answers with the cursor it was asked with", answer(bottom("C1")), undefined],
-  ["a page of posts", answer(post, bottom("C2")), "C2"],
-])("getBookmarks gives the next page's cursor only while there is one: %s", async (_, body, next) => {
-  expect((await site(body).getBookmarks({ cursor: "C1" })).nextCursor).toBe(next);
+test("a bookmarks page that repeats its own cursor has no continuation", async () => {
+  const argsSeen: (string | undefined)[] = [];
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const { variables } = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]);
+    argsSeen.push(variables.cursor);
+    return { result: { status: 200, body: variables.cursor ? answer(bottom("C1")) : answer(post, bottom("C1")) } };
+  };
+  const { getBookmarks } = x(new SiteKit(send));
+  const first = await getBookmarks();
+  expect(first.tweets.map(t => t.id)).toEqual(["1"]);
+  expect(first.nextCursor).toBeDefined();
+  const last = await getBookmarks({ cursor: first.nextCursor });
+  expect(last.tweets).toEqual([]);
+  expect(last.nextCursor).toBeUndefined();
+  expect(argsSeen).toEqual([undefined, "C1"]);
+});
+
+test("X resumes within an overfilled timeline and refuses when the consumed posts changed", async () => {
+  const item = (id: string) => ({ content: { ...post.content, itemContent: { tweet_results: { result: { rest_id: id, legacy: { full_text: id } } } } } });
+  let initial = [item("1"), item("2"), item("3"), item("4")];
+  const requests: { count: number; cursor?: string }[] = [];
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const variables = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]).variables;
+    requests.push(variables);
+    return { result: { status: 200, body: variables.cursor ? answer(item("5")) : answer(...initial, bottom("NEXT")) } };
+  };
+  const { getTimeline: read, getBookmarks } = x(new SiteKit(send));
+  const first = await read({ count: 2 });
+  expect(first.tweets.map(t => t.id)).toEqual(["1", "2"]);
+  expect(first.nextCursor).toBeDefined();
+  const second = await read({ count: 1, cursor: first.nextCursor });
+  const third = await read({ count: 5, cursor: second.nextCursor });
+  const last = await read({ count: 2, cursor: third.nextCursor });
+  expect([second, third, last].map(p => p.tweets.map(t => t.id))).toEqual([["3"], ["4"], ["5"]]);
+  await expect(getBookmarks({ cursor: third.nextCursor })).rejects.toThrow(/start the read again/);
+  expect(requests.map(({ count, cursor }) => [count, cursor ?? null])).toEqual([[2, null], [2, null], [2, null], [2, "NEXT"]]);
+  expect(last.nextCursor).toBeUndefined();
+  initial = [item("9"), ...initial.slice(1)];
+  await expect(read({ count: 1, cursor: first.nextCursor })).rejects.toThrow(/start the read again/);
 });
 
 // Each agent's x global is its own session's, and X counts them as one

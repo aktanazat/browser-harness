@@ -5,7 +5,7 @@
 // answers them as signed out: nothing lands in the owner's search or watch
 // history. The player endpoint, which the watch page uses, is never called.
 
-import type { SiteKit } from "./kit.ts";
+import { pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.youtube.com";
 // The kit's tab opens on the lightest page that still carries the app and
@@ -502,26 +502,30 @@ export function youtube(kit: SiteKit) {
     async getComments(idOrUrl: string, opts: { limit?: number; continuation?: string } = {}): Promise<Comments> {
       const id = videoId(idOrUrl);
       const limit = opts.limit ?? 20;
-      let token = opts.continuation;
-      if (token === undefined) {
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+      const source = `YouTube:comments:${id}`;
+      let start = pagePoint(opts.continuation, source);
+      if (start.cursor === undefined) {
         const res = await next(id);
         const rows = arr(at(res, "contents", "twoColumnWatchNextResults", "results", "results", "contents"));
         const section = obj(rows.map((r) => obj(at(r, "itemSectionRenderer"))).find((s) => s?.sectionIdentifier === "comment-item-section"));
-        token = str(at(section, "contents", 0, "continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token"));
+        const token = str(at(section, "contents", 0, "continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token"));
         if (!token) {
           const note = text(at(section, "contents", 0, "messageRenderer", "text"));
           throw new Error(`YouTube video ${id} has no comments to read${note ? `: ${note}` : ""}`);
         }
+        start = { cursor: token, offset: 0 };
       }
       const out: Comments = { videoId: id, comments: [] };
-      while (out.comments.length < limit && token) {
-        const page = commentsPage(id, await innertube(kit, "next", { continuation: token }, COMMENTS_DROP));
-        out.comments.push(...page.comments);
-        token = page.continuation;
-        if (page.comments.length === 0) break;
+      while (out.comments.length < limit && start.cursor) {
+        const page = commentsPage(id, await innertube(kit, "next", { continuation: start.cursor }, COMMENTS_DROP));
+        const taken = takeSitePage(page.comments, start, limit - out.comments.length, page.continuation, source);
+        out.comments.push(...taken.items);
+        if (taken.continuation) out.continuation = taken.continuation;
+        else delete out.continuation;
+        if (taken.items.length === 0) break;
+        start = pagePoint(taken.continuation, source);
       }
-      out.comments = out.comments.slice(0, limit);
-      if (token) out.continuation = token;
       return out;
     },
   };

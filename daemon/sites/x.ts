@@ -10,7 +10,7 @@
 // seen: the web app posts those cursors separately, and we never do.
 
 import { HarnessError, rateLimited } from "../failures.ts";
-import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
+import { draftOrSend, NotSignedIn, pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://x.com";
 const SITE = "x.com";
@@ -335,15 +335,15 @@ export function x(kit: SiteKit) {
     return user(raw);
   };
 
-  async function page(name: string, hint: string, variables: Record<string, unknown>, count: number): Promise<Timeline> {
-    const t = timeline(await graphql(name, hint, variables));
-    // The home feed ignores count; trim to what was asked and keep the server's cursor.
-    if (t.tweets.length > count) t.tweets = t.tweets.slice(0, count);
-    // Past the last page X answers no posts and the cursor it was asked
-    // with, so a loop that pages until there is no cursor would ask for that
-    // page forever (10-19, bookmarks): there is no next page.
-    if (t.nextCursor === variables.cursor) delete t.nextCursor;
-    return t;
+  async function page(name: string, hint: string, variables: Record<string, unknown> & { count: number; cursor?: string }): Promise<Timeline> {
+    const { count, cursor, ...filters } = variables;
+    if (!Number.isSafeInteger(count) || count < 1) throw new Error("count must be a positive integer");
+    const source = `X:${name}:${JSON.stringify(filters)}`;
+    const start = pagePoint(cursor, source);
+    start.count ??= count;
+    const t = timeline(await graphql(name, hint, { ...filters, count: start.count, ...(start.cursor ? { cursor: start.cursor } : {}) }));
+    const page = takeSitePage(t.tweets, start, count, t.nextCursor, source);
+    return { tweets: page.items, users: t.users, ...(page.continuation ? { nextCursor: page.continuation } : {}) };
   }
 
   return {
@@ -363,25 +363,25 @@ export function x(kit: SiteKit) {
     // The Following feed, newest first.
     getTimeline(opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
       const count = opts.count ?? 20;
-      return page("HomeLatestTimeline", "HomeTimeline", { count, ...(opts.cursor ? { cursor: opts.cursor } : {}), includePromotedContent: false, latestControlAvailable: true, requestContext: "launch" }, count);
+      return page("HomeLatestTimeline", "HomeTimeline", { count, cursor: opts.cursor, includePromotedContent: false, latestControlAvailable: true, requestContext: "launch" });
     },
 
     // product: Top, Latest, People, Photos, or Videos. People answers in users.
     search(query: string, opts: { count?: number; cursor?: string; product?: "Top" | "Latest" | "People" | "Photos" | "Videos" } = {}): Promise<Timeline> {
       const count = opts.count ?? 20;
-      return page("SearchTimeline", "Search", { rawQuery: query, count, ...(opts.cursor ? { cursor: opts.cursor } : {}), querySource: "typed_query", product: opts.product ?? "Latest" }, count);
+      return page("SearchTimeline", "Search", { rawQuery: query, count, cursor: opts.cursor, querySource: "typed_query", product: opts.product ?? "Latest" });
     },
 
     async getUserTweets(handle: string, opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
       const h = handleOf(handle);
       const userId = /^\d+$/.test(h) ? h : (await userByHandle(h)).id;
       const count = opts.count ?? 20;
-      return page("UserTweets", "Profile", { userId, count, ...(opts.cursor ? { cursor: opts.cursor } : {}), includePromotedContent: false, withQuickPromoteEligibilityTweetFields: false, withVoice: true }, count);
+      return page("UserTweets", "Profile", { userId, count, cursor: opts.cursor, includePromotedContent: false, withQuickPromoteEligibilityTweetFields: false, withVoice: true });
     },
 
     getBookmarks(opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
       const count = opts.count ?? 20;
-      return page("Bookmarks", "Bookmarks", { count, ...(opts.cursor ? { cursor: opts.cursor } : {}), includePromotedContent: false }, count);
+      return page("Bookmarks", "Bookmarks", { count, cursor: opts.cursor, includePromotedContent: false });
     },
 
     // The inbox as the messages page first loads it; reading it does not
