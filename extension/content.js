@@ -1698,11 +1698,17 @@
   function withOutcome(act) {
     let nav = null;
     let submit = null;
+    let formData;
+    const onFormData = (e) => { formData = e.formData; };
     let clicked = null;
     let clickedLink = null;
     let popped = false;
     const onNav = (e) => { nav ??= e; };
-    const onSubmit = (e) => { submit ??= e; };
+    const onSubmit = (e) => {
+      if (submit) return;
+      submit = e;
+      EventTarget.prototype.addEventListener.call(e.target, "formdata", onFormData);
+    };
     const onClick = (e) => {
       if (clicked) return;
       clicked = e;
@@ -1719,6 +1725,7 @@
     } finally {
       navigation.removeEventListener("navigate", onNav);
       removeEventListener("submit", onSubmit, true);
+      if (submit) EventTarget.prototype.removeEventListener.call(submit.target, "formdata", onFormData);
       removeEventListener("click", onClick, true);
       document.removeEventListener("__sh_popup", onPopup);
     }
@@ -1728,8 +1735,7 @@
       : submit ? submitOutcome(submit)
       : clicked ? linkOutcome(clicked, clickedLink)
       : null;
-    // The window.open said so already, and a link's click says so itself.
-    if (expect === "tab" && !popped && !clickedLink) announceTab();
+    if (expect === "tab" && !popped && submit) announceTab(submitAddress(submit, formData));
     return expect ? { ...res, expect } : res;
   }
 
@@ -1739,8 +1745,32 @@
 
   function submitOutcome(e) {
     if (e.defaultPrevented) return "script";
-    const target = e.submitter?.getAttribute("formtarget") ?? e.target.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
+    const target = e.submitter?.getAttribute("formtarget") ?? Element.prototype.getAttribute.call(e.target, "target") ?? document.querySelector("base[target]")?.target ?? "";
     return opensTab(target) ? "tab" : "load";
+  }
+
+  function submitAddress(e, data) {
+    const form = e.target;
+    const submitter = e.submitter;
+    const method = (submitter?.getAttribute("formmethod") ?? Element.prototype.getAttribute.call(form, "method") ?? "get").toLowerCase();
+    if (method === "dialog") return null;
+    let url;
+    try {
+      const action = submitter?.hasAttribute("formaction")
+        ? submitter.formAction
+        : Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get.call(form);
+      url = new URL(action);
+    } catch {
+      return null;
+    }
+    if (method !== "post") {
+      if (!data || document.characterSet !== "UTF-8") return null;
+      const lineEndings = (s) => s.replace(/\r\n|\r|\n/g, "\r\n");
+      const query = new URLSearchParams();
+      for (const [key, value] of data) query.append(lineEndings(key), lineEndings(typeof value === "string" ? value : value.name));
+      url.search = query.toString();
+    }
+    return url.href;
   }
 
   function linkOutcome(e, a) {
@@ -2493,17 +2523,17 @@
   }, { signal: life.signal });
   // Safari gives a tab a page opens no opener, so the page says one is coming.
   let tabSaid = 0;
-  const announceTab = () => {
+  const announceTab = (url) => {
     tabSaid = Date.now();
-    api.runtime.sendMessage({ __safariHarnessPopup: 1 }).catch(() => {});
+    api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
   };
-  document.addEventListener("__sh_popup", announceTab, { signal: life.signal });
+  document.addEventListener("__sh_popup", (e) => announceTab(typeof e.detail === "string" ? e.detail : undefined), { signal: life.signal });
   // A click on a link that opens another tab says so too, a real one
   // included: on 10-24 real_input's answer named no tab its link opened.
   // Read once the click is done, when the page has had its say.
   addEventListener("click", (e) => {
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
-    if (link) setTimeout(() => { if (linkOutcome(e, link) === "tab") announceTab(); });
+    if (link) setTimeout(() => { if (linkOutcome(e, link) === "tab") announceTab(link.href); });
   }, { capture: true, signal: life.signal });
   function catchDownloads(on) {
     document.dispatchEvent(new CustomEvent("__sh_download_catch", { detail: on ? "1" : "0" }));
