@@ -1162,6 +1162,15 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a strict receipt does not match visible text after its earlier look was lost",
+    page: "no-op-submit.html",
+    steps: [
+      { op: "wait", args: [null, { look: "my-send" }] },
+      { op: "wait", args: [null, { look: "another-read" }] },
+      { op: "wait", args: [null, { text: "Case Information", after: "my-send", requireLook: true }], answer: { value: { found: false } } },
+    ],
+  },
+  {
     name: "a wait for text answers found once the page's timer has added it",
     page: "wait.html",
     steps: [

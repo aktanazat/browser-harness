@@ -5808,6 +5808,7 @@
     // A run takes this look before its action, not after its receipt:
     // text that arrived during the action still counts (EOIR, 09-30).
     const after = want.after != null && actLook?.token === want.after ? actLook.lines : null;
+    if (want.requireLook && after === null) return { found: false };
     if (window !== window.top && (want.url != null || want.quiet)) return { found: false };
     const start = Date.now();
     let last = start;
