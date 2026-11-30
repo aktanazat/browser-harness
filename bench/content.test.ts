@@ -29,7 +29,55 @@ const COUNT_NAMES = `(() => {
 // content.js as it answers in Safari's WebKit, one page per behavior in
 // bench/fixtures. Refs count from 1 in each fresh page; a comment on a
 // setup snapshot names the refs the steps after it use.
+
+const COUNT_PSEUDOS = `(() => {
+  const read = window.getComputedStyle;
+  window.__pseudos = 0;
+  window.getComputedStyle = (el, pseudo) => {
+    if (pseudo) window.__pseudos++;
+    return read(el, pseudo);
+  };
+  return true;
+})()`;
 benchRows("content.js in WebKit", [
+  {
+    name: "capture scans generated text only when there is a secret and it needs a mask",
+    page: "type.html",
+    steps: [
+      { op: "eval", args: [COUNT_PSEUDOS] },
+      { op: "capturePrivacy", args: ["plain", "start"], answer: { value: { ok: true } } },
+      { op: "capturePrivacy", args: ["plain", "prepare"], answer: { value: { masked: 0 } } },
+      { op: "capturePrivacy", args: ["plain", "check"], answer: { value: { ok: true } } },
+      { op: "eval", args: ["window.__pseudos"], answer: { value: { result: 0 } } },
+      { op: "capturePrivacy", args: ["plain", "restore"], answer: { value: { ok: true } } },
+      { pageEval: `document.title = 'fixture-word'; document.body.insertAdjacentHTML('beforeend', '<input type="password" value="fixture-word"><i id="pseudo"></i><style>#pseudo::before{content:"fixture-word"}</style>'); true`, answer: { value: null } },
+      { op: "capturePrivacy", args: ["private", "start"], answer: { value: { source: { title: "..." } } } },
+      { op: "eval", args: ["window.__pseudos"], answer: { value: { result: 0 } } },
+      { op: "capturePrivacy", args: ["private", "prepare"], answer: { value: { masked: 2, regions: [{ x: 0, y: 0, width: expect.any(Number), height: expect.any(Number) }, expect.any(Object)] } } },
+      { op: "capturePrivacy", args: ["private", "check"], answer: { value: { ok: true } } },
+      { op: "eval", args: ["window.__pseudos > 0"], answer: { value: { result: true } } },
+      { op: "capturePrivacy", args: ["private", "restore"], answer: { value: { ok: true } } },
+    ],
+  },
+  {
+    name: "a hidden borrowed receipt uses one bounded clock subscription without running page timers",
+    page: "type.html#bench-borrowed",
+    steps: [
+      { op: "eval", args: [`(() => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        window.__watchProof = { channels: 0, opened: [], closed: 0, pageTicks: 0 };
+        document.addEventListener("__sh_tick", () => window.__watchProof.pageTicks++);
+        window.MessageChannel = new Proxy(MessageChannel, { construct(target, args) { window.__watchProof.channels++; return Reflect.construct(target, args); } });
+        browser.runtime.connect = ({ name }) => {
+          window.__watchProof.opened.push(name);
+          return { onMessage: { addListener: () => {} }, onDisconnect: { addListener: () => {} }, disconnect() { window.__watchProof.closed++; } };
+        };
+        return true;
+      })()`] },
+      { op: "type", args: ["input", "Fixture name"], answer: { value: { ok: true } } },
+      { op: "eval", args: ["window.__watchProof"], answer: { value: { result: { channels: 0, opened: ["deadline"], closed: 1, pageTicks: 0 } } } },
+    ],
+  },
   {
     name: "a snapshot leaves out text hidden by display, visibility, or opacity, but keeps text fading in",
     page: "hidden.html",

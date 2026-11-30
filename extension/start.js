@@ -12,11 +12,14 @@
   // the world its first run left (11-11).
   const again = window.__safariHarnessStart === true;
   window.__safariHarnessStart = true;
+  window.__safariHarnessStartListeners?.abort();
+  const { signal } = window.__safariHarnessStartListeners = new AbortController();
   const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
 
   // Reports the frame in as its page loads, and again when Safari puts the
   // page back from its back-forward cache with no copy of content.js in it.
   const report = () => api.runtime.sendMessage({ __safariHarnessStart: 1 }).then((r) => r, () => null).then((r) => {
+    if (signal.aborted) return;
     // The tab's and window's ids, by which the extension finds this tab
     // again after it reloads (adopt in background.js).
     if (r) {
@@ -36,20 +39,18 @@
   // A second run reports nothing, as content.js's guard had a copy do: its
   // answer would put the tab's new ids in place of the old ones adopt (in
   // background.js) reads to map each old id to its new one.
-  if (!again) report();
-  addEventListener("pageshow", (e) => { if (e.persisted && !window.__safariHarnessInjected) report(); });
+  if (!again || window.__safariHarnessTab === undefined || window.__safariHarnessWindow === undefined) report();
+  addEventListener("pageshow", (e) => { if (e.persisted && !window.__safariHarnessInjected) report(); }, { signal });
 
-  if (!again) {
-    window.__safariHarnessEdited = false;
-    const edited = (event) => { if (event.isTrusted) window.__safariHarnessEdited = true; };
-    addEventListener("input", edited, true);
-    addEventListener("change", edited, true);
-  }
+  if (!again) window.__safariHarnessEdited = false;
+  const edited = (event) => { if (event.isTrusted) window.__safariHarnessEdited = true; };
+  addEventListener("input", edited, { capture: true, signal });
+  addEventListener("change", edited, { capture: true, signal });
 
   const announce = (url) => {
-    if (!window.__safariHarnessInjected) api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
+    if (!signal.aborted && !window.__safariHarnessInjected) api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
   };
-  document.addEventListener("__sh_popup", (e) => announce(typeof e.detail === "string" ? e.detail : undefined));
+  document.addEventListener("__sh_popup", (e) => announce(typeof e.detail === "string" ? e.detail : undefined), { signal });
   addEventListener("click", (e) => {
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     if (!link || link.hasAttribute("download")) return;
@@ -58,5 +59,5 @@
       const target = link.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
       if (!e.defaultPrevented && /^https?:$/.test(new URL(link.href, location.href).protocol) && target !== "" && !["_self", "_top", "_parent"].includes(target.toLowerCase())) announce(link.href);
     });
-  }, true);
+  }, { capture: true, signal });
 })();

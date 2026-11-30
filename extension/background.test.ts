@@ -149,6 +149,7 @@ type Tab = { id: number; doc: Doc; window?: number; frames?: Map<number, Doc>; i
 async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }, kept = new Map<string, unknown>()) {
   const clock = new Clock();
   const trips: string[] = [];
+  const windowReads = { all: 0, last: 0 };
   const tabs = new Map<number, Tab>();
   // The tab in front of each window, and the window focused last.
   const actives = new Map<number, number>();
@@ -273,9 +274,11 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     };
     const page = { addEventListener: () => {}, dispatchEvent: () => true };
     new Function("window", "browser", "document", "addEventListener", START)(doc.world, { runtime: { sendMessage } }, page,
-      (type: string, listener: (event: { isTrusted: boolean }) => void) => {
-        if (type === "input") doc.input.addListener(listener);
-        if (type === "change") doc.change.addListener(listener);
+      (type: string, listener: (event: { isTrusted: boolean }) => void, options?: { signal?: AbortSignal }) => {
+        const event = type === "input" ? doc.input : type === "change" ? doc.change : null;
+        if (!event) return;
+        event.addListener(listener);
+        options?.signal?.addEventListener("abort", () => event.removeListener(listener), { once: true });
       });
     return Promise.resolve(reply);
   }
@@ -452,8 +455,12 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         return { id, ...sizes.get(id), ...positions.get(id), state: "normal" };
       },
       get: async (id: number) => ({ id, focused: id === focused, ...(reported.get(id) ?? sizes.get(id)), ...positions.get(id), state: "normal" }),
-      getAll: async () => (windowsStalled ? never() : [...new Set([...tabs.values()].map((t) => t.window ?? 1))].map((id) => ({ id, ...sizes.get(id) }))),
+      getAll: async () => {
+        windowReads.all++;
+        return windowsStalled ? never() : [...new Set([...tabs.values()].map((t) => t.window ?? 1))].map((id) => ({ id, ...sizes.get(id) }));
+      },
       getLastFocused: async () => {
+        windowReads.last++;
         const held = focusRead;
         focusRead = undefined;
         if (held) { held.entered(); await held.wait; }
@@ -516,12 +523,20 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   return {
     clock,
     trips,
+    windowReads,
     nextResize(callback: (windowId: number) => void) { afterResize = callback; },
     told,
     localReads,
     jar,
     fetched,
     sockets,
+    tickPort(tab: Tab, name: "ticks" | "deadline") {
+      const received: number[] = [];
+      const onDisconnect = hook();
+      browser.runtime.onConnect.fire({ name, sender: { tab }, onDisconnect, postMessage: (value: number) => received.push(value) });
+      return { received, close() { onDisconnect.fire(); } };
+    },
+    pulse() { open.onmessage({ data: JSON.stringify({ op: "tick" }) }); },
     // Safari takes ms to make each tab or window the harness asks for.
     slowMakes(ms: number) {
       makeMs = ms;
@@ -716,6 +731,23 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     reloadsAsked,
   };
 }
+
+test("only the borrowed deadlines that are still open receive daemon clock pulses", async () => {
+  const b = await start();
+  const tab = b.bare("https://fixture.invalid/borrowed");
+  const ownedTicks = b.tickPort(tab, "ticks");
+  const first = b.tickPort(tab, "deadline");
+  const second = b.tickPort(tab, "deadline");
+  const subscriptions = () => b.told.filter((m) => m.op === "ticks").map((m) => m.on);
+  expect(subscriptions()).toEqual([true]);
+  b.pulse();
+  first.close();
+  b.pulse();
+  expect([ownedTicks.received, first.received, second.received]).toEqual([[], [1], [1, 1]]);
+  expect(subscriptions()).toEqual([true]);
+  second.close();
+  expect(subscriptions()).toEqual([true, false]);
+});
 
 test("a page that answered once takes each next request in one trip", async () => {
   const b = await start();
@@ -1343,6 +1375,57 @@ test("a stitched snapshot uses one line budget and keeps only the printed refs a
   });
   expect((await b.ask(tab, "element", ["f5:1", "text"])).value).toEqual({ ok: true });
   expect((await b.ask(tab, "element", ["f5:2", "text"])).error).toContain("stale ref f5:2");
+});
+
+test.each(["snapshot", "extract"] as const)("%s reads healthy siblings before a held frame exhausts the shared deadline", async (op) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/top");
+  const first = b.frame(tab, 5, "https://fixture.invalid/held");
+  const second = b.frame(tab, 6, "https://fixture.invalid/healthy");
+  const third = b.frame(tab, 7, "https://fixture.invalid/last");
+  const frames = [first, second, third];
+  first.does = action => action === op ? never() : { url: first.url };
+  tab.doc.does = () => op === "snapshot"
+    ? { snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: 3, truncated: false }
+    : { text: "Top", truncated: false, frames: frames.map((doc, i) => ({ token: doc.world.__safariHarnessFrame, name: String(i) })) };
+  for (const [label, doc] of [["Second", second], ["Third", third]] as const) {
+    doc.does = () => op === "snapshot" ? { snapshot: label, nodes: 1, truncated: false } : { text: label, truncated: false };
+  }
+  const answer = b.request("relay", [tab.id, op, [{}], 400, 0]);
+  await b.clock.advance(0);
+  expect([first, second, third].map(doc => doc.ran.filter(action => action === op).length)).toEqual([1, 1, 1]);
+  let done: Answer | undefined;
+  void answer.then(value => { done = value; });
+  await b.clock.advance(400);
+  expect(done).toMatchObject({ value: op === "snapshot"
+    ? { snapshot: 'iframe "0"\niframe "1"\n  Second\niframe "2"\n  Third', truncated: false, hint: expect.stringContaining("embedded frames could not be read") }
+    : { text: "Top\n\n1:\nSecond\n\n2:\nThird", truncated: false, incomplete: { reason: "some embedded frames could not be read" } } });
+  expect([first, second, third].map(doc => doc.ran.filter(action => action === op).length)).toEqual([1, 1, 1]);
+});
+
+test("a frame that fills the snapshot limit stops reads after one speculative sibling", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/top");
+  const frames = Array.from({ length: 10 }, (_, i) => b.frame(tab, i + 1, `https://fixture.invalid/frame/${i}`));
+  tab.doc.does = () => ({ snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: frames.length, truncated: false });
+  for (const frame of frames) frame.does = (_op, message) => {
+    const n = (message.args?.[0] as { maxNodes: number }).maxNodes;
+    return { snapshot: Array.from({ length: n }, (_, i) => `Child ${i}`).join("\n"), nodes: n, truncated: true };
+  };
+  expect((await b.ask(tab, "snapshot", [{ maxNodes: 12 }])).value).toMatchObject({
+    nodes: 12, truncated: true, snapshot: ['iframe "0"', ...Array.from({ length: 11 }, (_, i) => `  Child ${i}`)].join("\n"),
+  });
+  expect(frames.map(doc => doc.ran.includes("snapshot"))).toEqual([true, true, false, false, false, false, false, false, false, false]);
+});
+
+test("an eval that never reached a held page does not blame the script", async () => {
+  const b = await start();
+  const tab = b.bare("https://fixture.invalid/held");
+  tab.doc.held = true;
+  const answer = b.request("relay", [tab.id, "eval", ["1"], 400, 0]);
+  await b.clock.advance(400);
+  expect((await answer).error).toMatch(/the page did not answer .*a dialog open on it/);
+  expect(b.trips).not.toContain("message eval");
 });
 
 test("a frame click its parent page refuses before any event says nothing was sent", async () => {
@@ -2471,9 +2554,12 @@ test("a tab list names his front tab, not the agent window Safari shows, while S
   const agents = b.open("https://example.com/", true, windowId);
   b.focus(agents);
   b.stallStorage();
+  b.windowReads.all = 0;
+  b.windowReads.last = 0;
   const listed = b.request("tabs.list", []);
   await b.clock.advance(2500);
   const { value } = await listed;
+  expect(b.windowReads).toEqual({ all: 1, last: 1 });
   expect((value as { active: boolean }[]).filter((t) => t.active)).toEqual([
     { id: his.id, url: "https://example.org/", title: "", active: true, windowId: 1, front: true },
     { id: agents.id, url: "https://example.com/", title: "", active: true, windowId, shown: true },
@@ -3471,4 +3557,27 @@ test("forgetting while a research read is pending prevents the old source from r
     url: tab.doc.url, title: "Research", body: "A previously read public source must not survive forgetting.", partial: false,
   } });
   expect((await reading).value).not.toHaveProperty("memorySource");
+});
+
+test("a same-world extension reload handles a restored page and a popup once without losing its old IDs", async () => {
+  const page = new EventTarget();
+  const document = new EventTarget();
+  const world: Record<string, unknown> = {};
+  const messages: unknown[] = [];
+  const startScript = new Function("window", "browser", "document", "addEventListener", START);
+  const run = () => startScript(world, { runtime: { sendMessage: async (m: unknown) => { messages.push(m); return { tab: 7, window: 3 }; } } },
+    document, page.addEventListener.bind(page));
+  run();
+  await settle();
+  expect([world.__safariHarnessTab, world.__safariHarnessWindow]).toEqual([7, 3]);
+  run();
+  await settle();
+  expect([world.__safariHarnessTab, world.__safariHarnessWindow, messages.length]).toEqual([7, 3, 1]);
+  page.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+  document.dispatchEvent(new CustomEvent("__sh_popup", { detail: "https://fixture.invalid/popup" }));
+  expect(messages).toEqual([
+    { __safariHarnessStart: 1 },
+    { __safariHarnessStart: 1 },
+    { __safariHarnessPopup: 1, url: "https://fixture.invalid/popup" },
+  ]);
 });

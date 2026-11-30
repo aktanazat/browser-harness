@@ -65,7 +65,7 @@ function connect() {
       messageMax = DEFAULT_MESSAGE_MAX;
       log("connected to daemon on", port);
       send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true });
-      if (awake.size > 0) send({ op: "ticks", on: true });
+      if (needsTicks()) send({ op: "ticks", on: true });
       if (adopted) adopted.then(sendIds, () => {});
       else void sendIds({ tabs: {} });
     };
@@ -273,6 +273,18 @@ function bounded(step, phase, until) {
     if (ms >= SLOW_MS) send({ op: "note", kind: "slow-phase", phase, ms });
   });
 }
+
+function timeLeft(until) {
+  const left = until - Date.now();
+  if (left <= 0) throw new Error("the page request reached its time limit");
+  return left;
+}
+
+async function beforeDeadline(until, phase, start) {
+  if (until === undefined) return start();
+  timeLeft(until);
+  return bounded(start(), phase, until);
+}
 // dims, a point taller at a time while another window has its size: the
 // daemon learns a new agent window's number by its size (place.ts
 // windowNumberOf). On 11-11 a window left from the morning had
@@ -327,10 +339,11 @@ function waitAddress(value) {
 // Ladybird's bridge delivers as a user's, so a popup it opens is not blocked
 // (11-29: claude.ai's "Continue with Google" opened nothing). Safari takes
 // no such mark; its content script ignores the field.
-async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false) {
+async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false, until) {
   const began = Date.now();
-  const deadline = began + timeoutMs;
-  const left = () => Math.max(deadline - Date.now(), 500);
+  const deadline = until ?? began + timeoutMs;
+  const left = () => until === undefined ? Math.max(deadline - Date.now(), 500) : timeLeft(until);
+  if (until !== undefined) timeLeft(until);
   const file = frameId === 0 && files.get(tabId);
   if (file) throw new Error(fileText(file));
   const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }), ...(act && { act: true }) };
@@ -351,7 +364,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
     await waitReady(tabId, Math.min(15000, deadline - Date.now() - 1000));
     let sent = false;
     try {
-      await unlessSilent(tabId, frameId);
+      await unlessSilent(tabId, frameId, until);
       // A document known to answer takes the request at once: one trip, not
       // a ping and then the request. One that takes nothing did not run it,
       // and is asked as below.
@@ -365,7 +378,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       }
       // Copies of the script going into the tab's frames (as an agent comes
       // to the tab, or a new page in it reports in) go in, or give up, first.
-      await entering.get(tabId);
+      await beforeDeadline(until, "frame script", () => entering.get(tabId));
       // A page may hold no copy of the script that answers: one left behind
       // when the extension reloaded answers nothing, and Safari skips
       // injecting some pages (after a redirect). Put a fresh copy in. An
@@ -373,12 +386,12 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       // loads anew or the frame reports in: through 10-16, 3,599 of 3,603
       // copies put in embedded frames (ads, trackers) answered nothing,
       // each a line in the log.
-      let how = await reach(tabId, frameId, Math.min(PING_MS, left()), began);
+      let how = await reach(tabId, frameId, Math.min(PING_MS, left()), began, until);
       if (!how) {
-        if (frameId === 0 && failedPage(await api.tabs.get(tabId))) break;
+        if (frameId === 0 && failedPage(await beforeDeadline(until, "tab details", () => api.tabs.get(tabId)))) break;
         if (shutFrames.get(tabId)?.has(frameId)) break;
-        refused = await ensureContent(tabId, frameId, Math.min(PING_MS, left()), true);
-        how = refused ? null : await reach(tabId, frameId, Math.min(PING_MS, left()), began);
+        refused = await ensureContent(tabId, frameId, Math.min(PING_MS, left()), true, until);
+        how = refused ? null : await reach(tabId, frameId, Math.min(PING_MS, left()), began, until);
         if (!refused && (frameId === 0 || how)) send({ op: "note", kind: "reinject", tab: tabId, frame: frameId, answered: how !== null, ...(how === "script" ? { through: "script" } : {}) });
         if (!how) {
           if (frameId !== 0) {
@@ -394,7 +407,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       if (res !== undefined) return withFrom(res);
       break;
     } catch (e) {
-      if (e.timedOut && op === "eval") throw await ranPast(tabId, timeoutMs, args[0]);
+      if (sent && e.timedOut && op === "eval") throw await ranPast(tabId, timeoutMs, args[0]);
       if (!e.navigated) throw e;
       if (sent) moved = true;
       if (sent && gathers(op, args)) throw await wentOn(tabId, deadline);
@@ -404,8 +417,8 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       if (Date.now() >= deadline) throw new Error("the page kept navigating; read it again once it settles");
     }
   }
-  const t = await api.tabs.get(tabId);
-  if (frameId !== 0 && !(await hasFrame(tabId, frameId))) throw new Error(`that ref's frame is gone; the tab is now at ${t.url}; snapshot again`);
+  const t = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  if (frameId !== 0 && !(await beforeDeadline(until, "frame discovery", () => hasFrame(tabId, frameId)))) throw new Error(`that ref's frame is gone; the tab is now at ${t.url}; snapshot again`);
   if (failedPage(t)) throw unopened(t.url);
   // Safari puts no script in a blank tab, and a reload leaves it blank: a
   // popup opened with no address was told to reload, and its agent read,
@@ -559,9 +572,9 @@ async function hasFrame(tabId, frameId) {
 // How a copy of the script that answers is reached in the frame: by
 // message, through executeScript (a page open since before a reload), or
 // not at all (null). since: when the request began, for its error.
-async function reach(tabId, frameId, ms, since) {
-  if (await ping(tabId, frameId, ms, false, since)) return "message";
-  return (await ping(tabId, frameId, ms, true, since)) ? "script" : null;
+async function reach(tabId, frameId, ms, since, until) {
+  if (await ping(tabId, frameId, ms, false, since, until)) return "message";
+  return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until)) ? "script" : null;
 }
 
 // Whether that copy answers, asked the one way: false at once when none
@@ -570,7 +583,7 @@ async function reach(tabId, frameId, ms, since) {
 // since the request began (since), or since an earlier one did while it
 // stayed silent. On 10-14 a page a print sheet held was said to have not
 // answered "within 5 s" after 43.7 s (AkylUsage).
-async function ping(tabId, frameId, ms, script, since = Date.now()) {
+async function ping(tabId, frameId, ms, script, since = Date.now(), until) {
   try {
     const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script);
     const answered = !!res && res.value === true;
@@ -583,34 +596,34 @@ async function ping(tabId, frameId, ms, script, since = Date.now()) {
     const from = Math.min(since, was?.from ?? since);
     if (!silent.has(tabId)) silent.set(tabId, new Map());
     silent.get(tabId).set(frameId, { from, at: Date.now() });
-    const { url } = await api.tabs.get(tabId);
-    throw new Error(`the page at ${url || "about:blank"} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
+    const tab = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId)).catch(() => null);
+    throw new Error(`the page${tab ? ` at ${tab.url || "about:blank"}` : ""} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
   }
 }
 
 // A frame silent within SILENT_MS is asked once, for QUICK_MS, before a
 // request goes to it, and the request fails then if it still is.
-async function unlessSilent(tabId, frameId) {
+async function unlessSilent(tabId, frameId, until) {
   const was = silent.get(tabId)?.get(frameId);
   if (!was) return;
   if (Date.now() - was.at >= SILENT_MS) {
     silent.get(tabId).delete(frameId);
     return;
   }
-  await ping(tabId, frameId, QUICK_MS, ways.get(tabId)?.get(frameId) === "script", was.from);
+  await ping(tabId, frameId, until === undefined ? QUICK_MS : Math.min(QUICK_MS, timeLeft(until)), ways.get(tabId)?.get(frameId) === "script", was.from, until);
 }
 
 // Run an action and report what it caused: a new page in this tab
 // (`navigated`) or a new tab (`newTab`), each once readable. A new tab that
 // jumps in front while the agent works in a background tab is sent behind
 // the user's tab again. Its waits end by the action's time limit.
-async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null) {
-  const deadline = Date.now() + timeoutMs;
-  const preflight = await upgradeFrameClick(tabId, op, args, deadline, frameId, kept);
+async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
+  const deadline = until ?? Date.now() + timeoutMs;
+  const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, op, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
-  const source = await api.tabs.get(tabId);
-  const [front] = await api.tabs.query({ active: true, windowId: source.windowId });
+  const source = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  const [front] = await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId }));
   let opened = null;
   let navigated = false;
   let wake = () => {};
@@ -632,7 +645,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
   acting.set(tabId, claim);
   api.tabs.onUpdated.addListener(onUpdated);
   try {
-    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(op));
+    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(op), until);
     if (res && res.error) return res;
     // an action answers an object; anything else is passed on as it came
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;
@@ -784,7 +797,7 @@ async function openedPage(tabId, until, previousTitle) {
 // the claim at the top of content.js). The copy is marked this load's. A
 // page stuck loading may never run it, so this gives up after ms. Answers
 // whether Safari keeps the extension out of the frame.
-async function ensureContent(tabId, frameId = 0, ms = PING_MS, takeOver = false) {
+async function ensureContent(tabId, frameId = 0, ms = PING_MS, takeOver = false, until) {
   const target = { tabId, frameIds: [frameId] };
   const release = api.scripting.executeScript({
     target,
@@ -795,7 +808,7 @@ async function ensureContent(tabId, frameId = 0, ms = PING_MS, takeOver = false)
     args: [LOAD, takeOver],
   });
   const inject = release
-    .then(() => api.scripting.executeScript({ target, files: ["content.js"] }))
+    .then(() => until !== undefined && Date.now() >= until ? undefined : api.scripting.executeScript({ target, files: ["content.js"] }))
     .then(() => false, (e) => {
       send({ op: "note", kind: "inject failed", tab: tabId, frame: frameId, error: String(e) });
       return /does not have access/.test(String(e));
@@ -914,9 +927,9 @@ function frameOf(args) {
 }
 
 // Frame id -> the token its content script printed into its parent's snapshot.
-async function frameTokens(tabId) {
-  await contentIn(tabId);
-  const results = await api.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => window.__safariHarnessFrame || null });
+async function frameTokens(tabId, until) {
+  await beforeDeadline(until, "frame scripts", () => contentIn(tabId));
+  const results = await beforeDeadline(until, "frame discovery", () => api.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => window.__safariHarnessFrame || null }));
   const byToken = new Map();
   for (const r of results) if (r.frameId !== 0 && typeof r.result === "string") byToken.set(r.result, r.frameId);
   return byToken;
@@ -930,15 +943,16 @@ const MARK = / @@frame:([a-z0-9]+)@@$/;
 // and one more snapshot, after their answers, places them. The fingerprints
 // a frame's snapshot answers with go into kept, not to the daemon (see
 // "refs across a load").
-async function snapshotFrame(tabId, args, timeoutMs, frameId, kept) {
-  let res = await toTab(tabId, "snapshot", args, timeoutMs, frameId);
-  if (res && res.value && res.value.unlinked) {
+async function snapshotFrame(tabId, args, until, frameId, received) {
+  const read = () => toTab(tabId, "snapshot", args, timeLeft(until), frameId, null, false, until);
+  let res = await read();
+  if (res?.value?.unlinked && until - Date.now() > 150) {
     await new Promise((resolve) => setTimeout(resolve, 150));
-    res = await toTab(tabId, "snapshot", args, timeoutMs, frameId);
+    res = await read();
   }
   if (res && res.value) {
     const { url, fingerprints, refLines, last } = res.value;
-    if (fingerprints) kept.set(frameId, { url, last, fingerprints, refLines });
+    if (fingerprints) received.set(frameId, { url, last, fingerprints, refLines });
     delete res.value.unlinked;
     delete res.value.fingerprints;
     delete res.value.refLines;
@@ -947,25 +961,69 @@ async function snapshotFrame(tabId, args, timeoutMs, frameId, kept) {
   return res;
 }
 
+const CHILD_READ_MS = 10000;
+const FRAME_READ_INCOMPLETE = {
+  reason: "some embedded frames could not be read",
+  hint: "Try again once the page finishes loading.",
+};
+
 // Puts each embedded frame's own snapshot under its <iframe> line, with
 // its refs prefixed by the frame's id. Frames nest, so this recurses.
-async function stitchFrames(tabId, snap, opts, frameId, kept) {
-  if (!snap.snapshot.includes(" @@frame:")) return snap;
-  const tokens = await frameTokens(tabId);
+async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
+  if (!snap.snapshot.includes(" @@frame:")) {
+    if (received.has(frameId)) kept.set(frameId, received.get(frameId));
+    return snap;
+  }
+  const tokens = await frameTokens(tabId, until).catch(() => null);
   const out = [];
   let truncated = false;
+  let unread = false;
   const limit = opts.maxNodes || 600;
   const alts = String(opts.query ?? "").replace(/^\(\?i\)/, "").toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
-  const append = async (piece, owner, depth, prefix) => {
+  const prints = (head) => !opts.query || alts.some((a) => head.toLowerCase().includes(a));
+  const collect = async (piece, owner, depth, available) => {
+    const lines = piece.snapshot ? piece.snapshot.split("\n") : [];
+    const children = new Map();
+    const pending = [];
+    let ownedLines = 0;
+    for (const [i, line] of lines.entries()) {
+      if (ownedLines >= available) break;
+      const marker = MARK.exec(line);
+      if (!marker) { ownedLines++; continue; }
+      if (prints(line.slice(0, marker.index))) ownedLines++;
+      if (ownedLines >= available || depth >= 4) continue;
+      const childId = tokens?.get(marker[1]);
+      if (childId !== undefined) pending.push({ i, childId, possible: available - ownedLines });
+    }
+    let next = 0, used = 0;
+    // One lookahead lets a healthy sibling finish while the current frame is held.
+    const look = async () => {
+      while (next < pending.length) {
+        const { i, childId, possible } = pending[next++];
+        const room = possible - used;
+        if (room <= 0) break;
+        if (Date.now() >= until) { unread = true; break; }
+        const childArgs = [{ ...opts, root: undefined, refPrefix: `f${childId}:`, maxNodes: room }];
+        const res = await snapshotFrame(tabId, childArgs, Math.min(until, Date.now() + CHILD_READ_MS), childId, received).catch(() => null);
+        if (typeof res?.value?.snapshot !== "string") { children.set(i, null); continue; }
+        const child = await collect(res.value, childId, depth + 1, room);
+        used += child.count;
+        children.set(i, child);
+      }
+    };
+    if (pending.length) await Promise.all([look(), look()]);
+    return { piece, owner, lines, children, count: Math.min(available, ownedLines + used) };
+  };
+  const append = ({ piece, owner, lines, children }, prefix) => {
     truncated ||= piece.truncated;
-    const stored = kept.get(owner);
+    const stored = received.get(owner);
+    if (stored) kept.set(owner, stored);
     const visible = stored?.refLines ? {} : null;
     const emit = (line, index) => {
       out.push(prefix + line);
       const ref = stored?.refLines?.[index];
       if (ref !== undefined) visible[ref] = stored.fingerprints[ref];
     };
-    const lines = piece.snapshot ? piece.snapshot.split("\n") : [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (out.length >= limit) {
@@ -975,24 +1033,18 @@ async function stitchFrames(tabId, snap, opts, frameId, kept) {
       const marker = MARK.exec(line);
       if (!marker) { emit(line, i); continue; }
       const head = line.slice(0, marker.index);
-      if (!opts.query || alts.some((a) => head.toLowerCase().includes(a))) emit(head, i);
-      const childId = tokens.get(marker[1]);
-      if (childId === undefined || depth >= 4) continue;
+      if (prints(head)) emit(head, i);
       if (out.length >= limit) { truncated = true; continue; }
-      try {
-        const res = await snapshotFrame(tabId, [{ ...opts, root: undefined, refPrefix: `f${childId}:`, maxNodes: limit - out.length }], 10000, childId, kept);
-        if (typeof res?.value?.snapshot === "string") {
-          const indent = opts.query ? "" : head.match(/^ */)[0] + "  ";
-          await append(res.value, childId, depth + 1, prefix + indent);
-        }
-      } catch (e) {
-        log("frame snapshot failed", childId, String(e));
-      }
+      const child = children.get(i);
+      if (child) {
+        const indent = opts.query ? "" : head.match(/^ */)[0] + "  ";
+        append(child, prefix + indent);
+      } else if (!tokens || children.has(i)) unread = true;
     }
     if (visible) stored.fingerprints = visible;
   };
-  await append(snap, frameId, 0, "");
-  return { ...snap, snapshot: out.join("\n"), nodes: out.length, truncated };
+  append(await collect(snap, frameId, 0, limit), "");
+  return { ...snap, snapshot: out.join("\n"), nodes: out.length, truncated, ...(unread && { hint: [snap.hint, "Some embedded frames could not be read. Try again once the page finishes loading."].filter(Boolean).join(" ") }) };
 }
 
 const MISS = /^nothing on the page matches /;
@@ -1007,44 +1059,48 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     frameWaits.get(tabId)?.get(domArgs[0])?.stop();
     return { value: { ok: true } };
   }
+  const deadline = Date.now() + timeoutMs;
+  const read = async (op, args, id = 0, kept = null) => toTab(tabId, op, args, timeLeft(deadline), id, kept, false, deadline);
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
   if (domOp === "tabIntent") {
-    const top = await toTab(tabId, domOp, args, timeoutMs);
+    const top = await read(domOp, args);
     if (top?.value === true) return top;
-    const tokens = await frameTokens(tabId).catch(() => new Map());
+    const tokens = await frameTokens(tabId, deadline).catch(() => new Map());
     if (tokens.size === 0) return top;
-    const frames = await Promise.all([...tokens.values()].map((id) => toTab(tabId, domOp, args, timeoutMs, id).catch(() => null)));
+    const frames = await Promise.all([...tokens.values()].map((id) => read(domOp, args, id).catch(() => null)));
     return { value: frames.some((result) => result?.value === true) };
   }
   if (domOp === "snapshot") {
     const identify = args?.[0]?.identifyDocument === true;
-    const beforeDocument = identify ? await upgradeDocumentId(tabId) : undefined;
-    const kept = new Map();
-    const res = await snapshotFrame(tabId, args, timeoutMs, frameId, kept);
+    const identifyDocument = () => beforeDeadline(deadline, "document identity", () => upgradeDocumentId(tabId)).catch(() => undefined);
+    const beforeDocument = identify ? await identifyDocument() : undefined;
+    const received = new Map();
+    const res = await snapshotFrame(tabId, args, deadline, frameId, received);
     if (!res || !res.value || typeof res.value.snapshot !== "string") return res;
-    const value = await stitchFrames(tabId, res.value, (args && args[0]) || {}, frameId, kept);
+    const kept = new Map();
+    const value = await stitchFrames(tabId, res.value, (args && args[0]) || {}, frameId, received, kept, deadline);
     if (identify) {
-      const afterDocument = await upgradeDocumentId(tabId);
+      const afterDocument = await identifyDocument();
       if (beforeDocument && beforeDocument === afterDocument) value.documentId = afterDocument;
     }
     for (const stored of kept.values()) delete stored.refLines;
     snapshotRefs.set(tabId, kept);
     return { value };
   }
-  const deadline = Date.now() + timeoutMs;
-  const send = (id, ms = timeoutMs, kept = null) => READS.has(domOp) ? toTab(tabId, domOp, args, ms, id, kept) : act(tabId, domOp, args, ms, id, kept);
+  const send = async (id, kept = null) => READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline);
   let res = await send(frameId);
   // a ref from a snapshot taken before the page loaded anew (refs across a load)
   const again = keptFor(tabId, frameId, res);
-  if (again) res = await send(frameId, deadline - Date.now(), again);
+  if (again) res = await send(frameId, again);
   if (frameId === 0 && res && typeof res.error === "string" && MISS.test(res.error)) {
-    const tokens = await frameTokens(tabId).catch(() => new Map());
+    const tokens = await frameTokens(tabId, deadline).catch(() => new Map());
     for (const id of tokens.values()) {
+      if (Date.now() >= deadline) break;
       const r = await send(id).catch(() => null);
       if (r && !(typeof r.error === "string" && MISS.test(r.error))) return prefixed(r, id);
     }
   }
-  if (domOp === "extract") res = await extractFrames(tabId, res, (args && args[0]) || {});
+  if (domOp === "extract") res = await extractFrames(tabId, res, (args && args[0]) || {}, deadline);
   return frame || frameId === 0 ? res : prefixed(res, frameId);
 }
 
@@ -1054,21 +1110,26 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
 // dialog it sat in (10-19). A frame's lines stand in for the notes of a
 // page that had none of its own. A frame is read plain: expand and scroll
 // gather the page alone.
-async function extractFrames(tabId, res, opts, tokens = null, depth = 0) {
+async function extractFrames(tabId, res, opts, until, tokens, depth = 0) {
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
   const { frames, ...own } = value;
   if (depth >= 4) return { ...res, value: own };
-  tokens ??= await frameTokens(tabId).catch(() => new Map());
-  const parts = [];
-  for (const { token, name } of frames) {
+  tokens ??= await frameTokens(tabId, until).catch(() => null);
+  if (!tokens) return { ...res, value: { ...own, incomplete: own.incomplete ?? FRAME_READ_INCOMPLETE } };
+  let unread = false;
+  const parts = (await Promise.all(frames.map(async ({ token, name }) => {
     const frameId = tokens.get(token);
-    if (frameId === undefined) continue;
-    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], 10000, frameId).catch(() => null);
-    const inner = (await extractFrames(tabId, read, opts, tokens, depth + 1))?.value;
-    if (inner && inner.text) parts.push({ name, inner });
-  }
-  if (!parts.length) return { ...res, value: own };
+    if (frameId === undefined) return null;
+    const childUntil = Math.min(until, Date.now() + CHILD_READ_MS);
+    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil).catch(() => null);
+    if (!read?.value) { unread = true; return null; }
+    const inner = (await extractFrames(tabId, read, opts, until, tokens, depth + 1))?.value;
+    unread ||= !!inner?.incomplete;
+    return inner?.text ? { name, inner } : null;
+  }))).filter(Boolean);
+  const incomplete = own.incomplete ?? (unread ? FRAME_READ_INCOMPLETE : undefined);
+  if (!parts.length) return { ...res, value: incomplete ? { ...own, incomplete } : own };
   const { note, hint, total: _, ...rest } = own;
   const pieces = [...(own.text ? [{ text: own.text, total: own.total ?? own.text.length }] : []), ...parts.map((p) => ({ text: `${p.name}:\n${p.inner.text}`, total: p.name.length + 2 + (p.inner.total ?? p.inner.text.length) }))];
   const total = pieces.reduce((n, p) => n + p.total, 2 * (pieces.length - 1));
@@ -1079,8 +1140,9 @@ async function extractFrames(tabId, res, opts, tokens = null, depth = 0) {
     value: {
       ...rest,
       text: pieces.map((p) => p.text).join("\n\n").slice(0, Math.max(limit, opts.whole || 0)),
-      truncated: total > limit,
-      ...(total > limit ? { total } : {}),
+      truncated: own.truncated || total > limit,
+      ...(total > limit && !unread ? { total } : {}),
+      ...(incomplete && { incomplete }),
       ...(notes.length ? { note: notes.join("; ") } : {}),
       ...(own.text && hint ? { hint } : {}),
     },
@@ -1977,7 +2039,7 @@ async function handle(msg) {
       // Past LIST_MS the tabs go without either, each partial with the phase
       // Safari did not answer (see LIST_MS).
       const until = Date.now() + LIST_MS;
-      const fronts = await Promise.all([frontWindow(false, until), frontWindow(true, until)]).then(([focused, shown]) => ({ focused, shown }), (e) => {
+      const fronts = await frontWindows(until).catch((e) => {
         if (!e.phase) throw e;
         return { partial: e.phase };
       });
@@ -2537,7 +2599,7 @@ async function inFront(tabId) {
   if (!t.active) return false;
   // a front Safari cannot tell in time counts as his: the tab stays
   const until = Date.now() + LIST_MS;
-  return Promise.all([frontWindow(false, until), frontWindow(true, until)]).then(([his, shown]) => t.windowId === his || t.windowId === shown, (e) => {
+  return frontWindows(until).then(({ focused, shown }) => t.windowId === focused || t.windowId === shown, (e) => {
     if (!e.phase) throw e;
     return true;
   });
@@ -2793,9 +2855,7 @@ api.windows.onRemoved.addListener((id) => {
   }).catch(() => {});
 });
 
-// The window focused last: with agents, whichever it is; without, the one
-// the user had in front last, leaving agent windows out.
-async function frontWindow(agents, until = Date.now() + LIST_MS) {
+async function frontWindows(until) {
   // Right after a reload, the lists hold the old ids until adopt maps them.
   if (adopted) await bounded(adopted.catch(() => {}), "adopt", until);
   const [, open, last] = await Promise.all([
@@ -2808,7 +2868,13 @@ async function frontWindow(agents, until = Date.now() + LIST_MS) {
   ]);
   const { focusOrder, agentWindows } = windowLists;
   const ids = new Set(open.map((w) => w.id));
-  return [...focusOrder, last, ...ids].find((id) => ids.has(id) && (agents || !agentWindows.includes(id)));
+  let shown;
+  for (const id of [...focusOrder, last, ...ids]) {
+    if (!ids.has(id)) continue;
+    shown ??= id;
+    if (!agentWindows.includes(id)) return { focused: id, shown };
+  }
+  return { shown };
 }
 
 const keptTabKey = (tab) => `kept:${tab}`;
@@ -3207,13 +3273,16 @@ api.tabs.onRemoved.addListener((id) => {
 // four a second.
 const AWAKE_MS = 60000;
 const awake = new Map(); // tabId -> when its ticks stop
+const deadlinePorts = new Set();
+const needsTicks = () => awake.size > 0 || deadlinePorts.size > 0;
 
 function keepAwake(tabId) {
   drive(tabId);
   ownsTab(tabId).then((owned) => {
     if (!owned) return;
-    if (awake.size === 0) send({ op: "ticks", on: true });
+    const waking = !needsTicks();
     awake.set(tabId, Date.now() + AWAKE_MS);
+    if (waking) send({ op: "ticks", on: true });
   }, () => {});
 }
 
@@ -3222,7 +3291,17 @@ function keepAwake(tabId) {
 const tickPorts = new Map(); // tabId -> Set of ports, one per frame
 api.runtime.onConnect.addListener((port) => {
   const id = port.sender && port.sender.tab && port.sender.tab.id;
-  if (port.name !== "ticks" || id === undefined) return;
+  if (id === undefined) return;
+  if (port.name === "deadline") {
+    const waking = !needsTicks();
+    deadlinePorts.add(port);
+    port.onDisconnect.addListener(() => {
+      if (deadlinePorts.delete(port) && !needsTicks()) send({ op: "ticks", on: false });
+    });
+    if (waking) send({ op: "ticks", on: true });
+    return;
+  }
+  if (port.name !== "ticks") return;
   if (!tickPorts.has(id)) tickPorts.set(id, new Set());
   tickPorts.get(id).add(port);
   port.onDisconnect.addListener(() => {
@@ -3238,7 +3317,8 @@ function tick() {
     if (until < now) awake.delete(id);
     else for (const port of tickPorts.get(id) || []) port.postMessage(1);
   }
-  if (awake.size === 0) send({ op: "ticks", on: false });
+  for (const port of deadlinePorts) port.postMessage(1);
+  if (!needsTicks()) send({ op: "ticks", on: false });
 }
 
 // Resolves when the tab is ready, or after ms regardless.
