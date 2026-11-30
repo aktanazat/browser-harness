@@ -38,11 +38,10 @@ export const qaAround = (at: string) => `${at}?.closest("[data-qa]")?.getAttribu
 
 const blocked = () => new HarnessError("blocked", REFUSED, { effect: "none", next: "draft it with the slack global and show the owner the draft" });
 
-// Refuses act when it would send a Slack message from the page at url.
+// Refuses act when it would send a Slack message from a page on host.
 // qa answers the data-qa attribute of the element act lands on: the ref's,
 // the point's, or for a key without a ref, the focused element's.
-export async function refuseSlackSend(url: string | undefined, act: SlackAct, qa: () => Promise<string | null | undefined>): Promise<void> {
-  const host = url !== undefined && URL.canParse(url) ? new URL(url).hostname : undefined;
+export async function refuseSlackSend(host: string | undefined, act: SlackAct, qa: () => Promise<string | null | undefined>): Promise<void> {
   if (host === undefined || !SLACK.test(host)) return;
   if (act.tool === "eval") {
     if (act.code.includes("texty_send_button") || (act.code.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(act.code))) throw blocked();

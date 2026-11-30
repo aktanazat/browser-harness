@@ -652,25 +652,7 @@
     return undefined;
   }
 
-  // Up to depth steps from the element toward the top of its document or
-  // shadow root: a stable id ends the path, else each step is the tag and
-  // its place among its siblings of that tag.
-  function cssPath(el, depth) {
-    const steps = [];
-    for (let e = el; e && steps.length < depth; e = e.parentElement) {
-      if (STABLE_ID.test(e.id)) {
-        steps.unshift(`#${CSS.escape(e.id)}`);
-        break;
-      }
-      let k = 1;
-      for (let s = e.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === e.localName) k++;
-      steps.unshift(`${CSS.escape(e.localName)}:nth-of-type(${k})`);
-    }
-    return steps.join(">");
-  }
-
-  // An element as the matcher sees it; near and path are read only for
-  // lookalikes (matchFingerprint).
+  // Nearby text is needed only when matching lookalikes.
   function candidateOf(el, name = accessibleName(el)) {
     const tag = el.localName;
     return {
@@ -678,7 +660,6 @@
       name,
       tag,
       get near() { return nearText(el); },
-      get path() { return cssPath(el, 4); },
     };
   }
 
@@ -706,29 +687,26 @@
     return census.roots.flatMap((r) => [...r.querySelectorAll(CSS.escape(tag))]);
   }
 
-  // Each element of the tag, with its place among those that look the same
-  // (lookalikeKey) and how many of those there are.
-  function placesOf(tag) {
-    let places = census.tags.get(tag);
-    if (!places) {
-      const counts = new Map();
-      places = new Map();
+  function tagCensus(tag) {
+    let known = census.tags.get(tag);
+    if (!known) {
+      known = { keys: new Map(), counts: new Map() };
       for (const el of tagged(tag)) {
         const key = lookalikeKey(candidateOf(el));
-        const index = counts.get(key) ?? 0;
-        counts.set(key, index + 1);
-        places.set(el, { key, index, counts });
+        known.keys.set(el, key);
+        known.counts.set(key, (known.counts.get(key) ?? 0) + 1);
       }
-      census.tags.set(tag, places);
+      census.tags.set(tag, known);
     }
-    return places;
+    return known;
   }
 
   function fingerprintOf(el) {
     return withCensus(() => {
-      const { role, name, tag, near, path } = candidateOf(el);
-      const at = placesOf(tag).get(el);
-      return { role, name, tag, near, path, index: at ? at.index : 0, count: at ? at.counts.get(at.key) : 1, record: recordOf(el) };
+      const { role, name, tag, near } = candidateOf(el);
+      const { keys, counts } = tagCensus(tag);
+      // Existing readers and saved recordings still accept these two legacy fields.
+      return { role, name, tag, near, path: "", index: 0, count: counts.get(keys.get(el)) ?? 1, record: recordOf(el) };
     });
   }
 
@@ -813,7 +791,7 @@
       for (const el of tagged(fp.tag)) {
         // Saved playbooks use the field's own name, not a snapshot's question label.
         const c = candidateOf(el, accessibleName(el, false));
-        if (lookalikeKey(c) === want) out.push({ ref: ensureRef(el), role: c.role, name: c.name, tag: c.tag, near: c.near, path: c.path });
+        if (lookalikeKey(c) === want) out.push({ ref: ensureRef(el), role: c.role, name: c.name, tag: c.tag, near: c.near, path: "" });
       }
       return out;
     });

@@ -41,6 +41,25 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
+    name: "snapshot and lookalike reads do not walk sibling paths for fingerprints",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: [`(() => {
+        document.body.innerHTML = '<div id="controls"><button>Red</button><button>Blue</button><button>Green</button></div>';
+        const sibling = Object.getOwnPropertyDescriptor(Element.prototype, "previousElementSibling");
+        window.__fingerprintSiblingReads = 0;
+        Object.defineProperty(Element.prototype, "previousElementSibling", {
+          ...sibling,
+          get() { window.__fingerprintSiblingReads++; return sibling.get.call(this); }
+        });
+        return true;
+      })()`], answer: { value: { ok: true, result: true } } },
+      { op: "snapshot", answer: { value: { snapshot: '[1] button "Red"\n[2] button "Blue"\n[3] button "Green"' } } },
+      { op: "lookalikes", args: [{ role: "button", name: "Green", tag: "button" }], answer: { value: [expect.objectContaining({ ref: "3", name: "Green" })] } },
+      { op: "eval", args: ["window.__fingerprintSiblingReads"], answer: { value: { ok: true, result: 0 } } },
+    ],
+  },
+  {
     name: "the page receipt leaves out native sends that did not start",
     page: "type.html",
     steps: [

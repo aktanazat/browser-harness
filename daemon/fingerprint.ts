@@ -1,10 +1,6 @@
-// Fingerprints: how the harness finds an element again after the page drew
-// it anew. content.js takes one of each element it gives a ref, and a
-// playbook one of each step's target: what the element is (role, accessible
-// name, tag), the opening text of its row or box (near), a short CSS path,
-// and which it was among the elements that looked the same (index of
-// count). A ref whose element a framework re-render replaced then heals to
-// its replacement, and a replay finds each step's target on a fresh page.
+// A stale ref or saved playbook matches role, label, tag, nearby text and
+// uniqueness. Older saved recordings also carry path and index, which
+// cannot establish identity after a reorder.
 
 export type Fingerprint = { role: string; name: string; tag: string; near: string; path: string; index: number; count: number };
 
