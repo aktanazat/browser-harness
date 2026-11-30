@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const PARTS: Record<string, (file: string) => boolean> = {
-  daemon: (f) => !f.endsWith(".test.ts"),
+  daemon: (f) => !/\.(?:test|fixture)\.ts$/.test(f) && f !== "challenge-corpus.json" && f !== "fake-safari.ts",
   docs: () => true,
   scripts: (f) => f.endsWith(".swift"),
 };
