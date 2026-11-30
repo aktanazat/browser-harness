@@ -3359,6 +3359,20 @@
     return { fresh: before ? [before, ...marked] : marked, current };
   }
 
+  function changeOutcome() {
+    let outcome;
+    for (const line of (document.body?.innerText ?? "").split("\n")) {
+      const text = line.trim().replace(/\s+/g, " ");
+      const accepted = /^(?:(?:your|the) (?:new )?)?password (?:change complet(?:e|ed)|(?:has been |was )?(?:changed|updated)(?: successfully)?|(?:has been |was )reset(?: successfully)?|reset successfully)[.!]?$/i.test(text);
+      const rejected = /^(?:password (?:change|reset|update) failed|(?:your |the )?password could not be (?:changed|reset|updated))[.!]?$/i.test(text);
+      if (!accepted && !rejected) continue;
+      const next = accepted ? "accepted" : "rejected";
+      if (outcome && outcome !== next) return undefined;
+      outcome = next;
+    }
+    return outcome;
+  }
+
   // What the daemon needs to make a password this form takes: how many new
   // fields, the shortest length they allow, their passwordrules, and
   // whether the current password is still to be typed. Never a value.
@@ -3366,10 +3380,13 @@
     const { fresh, current } = changeFields();
     const limits = fresh.map((el) => el.maxLength).filter((n) => n > 0);
     const rules = fresh.map((el) => el.getAttribute("passwordrules")).find(Boolean);
+    const outcome = changeOutcome();
     return {
       origin: location.origin,
       document: frameToken,
       fresh: fresh.length,
+      changeReceipt: true,
+      ...(outcome ? { outcome } : {}),
       ...(limits.length ? { maxLength: Math.min(...limits) } : {}),
       ...(rules ? { rules } : {}),
       ...(current ? { current: current.value ? "filled" : "empty" } : {}),

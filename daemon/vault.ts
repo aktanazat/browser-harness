@@ -22,7 +22,11 @@ import { memSecretStore } from "./mem-secret.ts";
 // otpauth: the login's verification-code key, an otpauth://totp/ URI.
 export type Login = { username: string; password: string; host: string; otpauth?: string };
 
-export type ChangeAccount = { site: string; origin: string; username: string; hosts: string[] };
+export type ChangeOutcome = "accepted" | "rejected";
+export type ChangeAccount = {
+  site: string; origin: string; username: string; hosts: string[];
+  agent?: { owner: number; task?: string; tab: number; frame: number; document: string; before?: ChangeOutcome };
+};
 type Proposal = ChangeAccount & { password: string; previous: string | null };
 const CHANGE = "PASSWORD_CHANGE_";
 
@@ -50,6 +54,8 @@ export type Vault = {
   copies(username: string, password: string): Promise<string[]>;
   stage(id: string, account: ChangeAccount, previous: string | undefined, password: string): Promise<void>;
   discardChange(id: string): Promise<void>;
+  proposedChange(id: string): Promise<ChangeAccount>;
+  confirmChange(id: string): Promise<void>;
 };
 
 // What a rebuild would undo of the logins kept: those it would drop, and
@@ -140,8 +146,6 @@ export function totp(uri: string, now = Date.now()): string {
 
 export function memSecretVault(dir = LOGINS_DIR): Vault & {
   rebuild(logins: Login[], options?: { replace?: boolean }): Promise<void>;
-  proposedChange(id: string): Promise<ChangeAccount>;
-  confirmChange(id: string): Promise<void>;
 } {
   const store = memSecretStore(dir, "vault");
 
@@ -276,8 +280,8 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
     }),
 
     async proposedChange(id) {
-      const { site, origin, username, hosts } = await readChange(id, (await store.call(["list"])).split("\n"));
-      return { site, origin, username, hosts };
+      const { site, origin, username, hosts, agent } = await readChange(id, (await store.call(["list"])).split("\n"));
+      return { site, origin, username, hosts, ...(agent ? { agent } : {}) };
     },
 
     confirmChange: (id) => write(async (kept) => {

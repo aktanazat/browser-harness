@@ -2818,14 +2818,15 @@ makes the store, sealed to that key alone.
   the password then has one character from each required set, an
   uppercase letter and a digit where allowed, and 20 characters where
   the lengths allow. Submit the form and verify the site accepted it.
-  The result's `stagedChange` identifies the proposal without revealing
-  either password. Once the site accepts it, run
-  `browser password-change confirm <id>` in an interactive terminal on
-  the Mac holding the vault. If the site rejects it or you abandon the
-  form, use `browser password-change discard <id>`. If the site outcome
-  is unclear, leave the proposal pending and check the site first.
-  Ordinary `fill` continues to use the previous saved password until
-  confirmation.
+  The result's `proposal` lets the same task call `passwords {do:
+  "confirm", tab, proposal}` after a new success message on the same
+  page or `do: "discard"` after a new refusal. A redirect alone is not
+  confirmation. Until then `fill` uses the previous password.
+  If the form navigated to another page, the result is unrecognized,
+  or the daemon restarted, the user can
+  review it in a local terminal with `browser password-change confirm <id>`
+  or `browser password-change discard <id>`, using `stagedChange` as the
+  ID. Confirm only after verifying the site accepted it.
 - `passwords {do: "setup-code", tab}` turns on an authenticator-app
   code on an https page: with the site's QR code in view, it reads the
   code's key off a screenshot inside the daemon and keeps it in the vault

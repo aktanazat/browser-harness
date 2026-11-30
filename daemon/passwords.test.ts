@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { failureOf, HarnessError } from "./failures.ts";
+import { runAs } from "./owner.ts";
 import { Passwords } from "./passwords.ts";
 import { tabSecrets } from "./redact.ts";
-import type { ChangeAccount, Vault } from "./vault.ts";
+import type { ChangeAccount, ChangeOutcome, Vault } from "./vault.ts";
 
 // Passwords stay in the vault and the document, not in tool replies.
 
@@ -42,6 +43,18 @@ function memoryVault(logins: Record<string, Kept[]> = { [SITE]: [{ username: USE
     copies: async (username, password) => [...kept].flatMap(([host, logins]) => (logins.some((l) => l.username === username && l.password === password) ? [host] : [])).sort(),
     stage: async (id, account, _previous, password) => { proposals.set(id, { ...account, password }); },
     discardChange: async (id) => { proposals.delete(id); },
+    proposedChange: async (id) => {
+      const pending = proposals.get(id);
+      if (!pending) throw new Error("no pending password change");
+      const { password: _, ...account } = pending;
+      return account;
+    },
+    confirmChange: async (id) => {
+      const pending = proposals.get(id);
+      if (!pending) throw new Error("no pending password change");
+      await vault.keep(pending.hosts.map((host) => ({ host, username: pending.username, password: pending.password })));
+      proposals.delete(id);
+    },
   };
   return { kept, vault, proposals };
 }
@@ -59,7 +72,7 @@ const scratch = (vault = memoryVault().vault) => new Passwords({ vault });
 // holds the form, for the site that frame is on. A form that submits itself
 // once filled takes the page away before it can answer, so the extension
 // answers where the page went instead (act in background.js).
-function fakeTab(url: string, form: { frame: number; url: string; document?: string; maxLength?: number; rules?: string; current?: "none"; methods?: string[] } = { frame: 0, url }, navigated?: { url: string; title: string }) {
+function fakeTab(url: string, form: { frame: number; url: string; document?: string; maxLength?: number; rules?: string; current?: "none"; methods?: string[]; fresh?: number; outcome?: ChangeOutcome } = { frame: 0, url }, navigated?: { url: string; title: string }) {
   const page: { username?: string; password?: string; code?: string; current?: string; fresh?: string } = {};
   connect({
     send(data: string) {
@@ -67,7 +80,7 @@ function fakeTab(url: string, form: { frame: number; url: string; document?: str
       const answer = (reply: { value: unknown } | { error: string }) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, ...reply })));
       if (outer === "probe") {
         const holds = args[1] === "login" ? { username: true, password: true }
-          : args[1] === "change" ? { fresh: 2, ...(form.current === "none" ? {} : { current: "empty" }), ...(form.maxLength ? { maxLength: form.maxLength } : {}), ...(form.rules ? { rules: form.rules } : {}) }
+          : args[1] === "change" ? { fresh: form.fresh ?? 2, changeReceipt: true, outcome: form.outcome, ...(form.current === "none" ? {} : { current: "empty" }), ...(form.maxLength ? { maxLength: form.maxLength } : {}), ...(form.rules ? { rules: form.rules } : {}) }
           : form.methods ? { found: false, methods: form.methods } : { found: true };
         const frames = [{ frame: 0, origin: new URL(url).origin }, { frame: form.frame, origin: new URL(form.url).origin, document: form.document ?? "fixture-document", ...holds }];
         return answer({ value: form.frame ? frames : [frames[1]] });
@@ -158,6 +171,65 @@ test("typing a proposed password does not replace the login before the site acce
   expect(await bridge.tab(7, "extract")).toEqual({ text: "... ..." });
   await scratch(vault).fill(7);
   expect(page.password).toBe(SECRET);
+});
+
+test("the original task can save a proposal after the original page shows fresh acceptance", async () => {
+  const { vault, kept } = memoryVault();
+  const p = scratch(vault);
+  const reset = `https://${SITE}/reset`;
+  const page = fakeTab(reset);
+  const as = <T>(fn: () => T, task = "original") => runAs(723, fn, task);
+  const pending = await as(() => p.change(7));
+  const proposal = pending.proposal!;
+  expect(proposal).toBeString();
+
+  await expect(as(() => p.finishChange(7, pending.stagedChange, "accepted"))).rejects.toMatchObject({ code: "blocked" });
+  fakeTab(reset, { frame: 0, url: reset, outcome: "accepted" });
+  await expect(as(() => p.finishChange(7, proposal, "accepted"))).rejects.toMatchObject({ code: "not_content" });
+  const other = "https://different.example.test/result";
+  fakeTab(other, { frame: 0, url: other, fresh: 0, outcome: "accepted" });
+  await expect(as(() => p.finishChange(7, proposal, "accepted"))).rejects.toMatchObject({ code: "not_content" });
+  const unrelated = `https://${SITE}/notices`;
+  fakeTab(unrelated, { frame: 0, url: unrelated, fresh: 0, document: "notices-document", outcome: "accepted" });
+  await expect(as(() => p.finishChange(7, proposal, "accepted"))).rejects.toMatchObject({ code: "not_content" });
+  fakeTab(reset, { frame: 0, url: reset, fresh: 0 });
+  await expect(as(() => p.finishChange(7, proposal, "accepted"))).rejects.toMatchObject({ code: "not_content" });
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
+
+  fakeTab(reset, { frame: 0, url: reset, fresh: 0, outcome: "accepted" });
+  await expect(as(() => p.finishChange(7, proposal, "accepted"), "another task")).rejects.toMatchObject({ code: "blocked" });
+  await expect(runAs(724, () => p.finishChange(7, proposal, "accepted"), "original")).rejects.toMatchObject({ code: "blocked" });
+  await expect(as(() => p.finishChange(8, proposal, "accepted"))).rejects.toMatchObject({ code: "blocked" });
+  expect(await as(() => p.finishChange(7, proposal, "accepted"))).toEqual({ confirmed: true });
+  expect(kept.get(SITE)?.[0].password).toBe(page.fresh);
+});
+
+test("a site rejection discards the proposal without replacing the saved login", async () => {
+  const { vault, kept, proposals } = memoryVault();
+  const p = scratch(vault);
+  const url = `https://${SITE}/reset`;
+  fakeTab(url);
+  await runAs(723, async () => {
+    const pending = await p.change(7);
+    fakeTab(url, { frame: 0, url, document: "stale-document", outcome: "rejected" });
+    await expect(p.finishChange(7, pending.proposal!, "rejected")).rejects.toMatchObject({ code: "not_content" });
+    fakeTab(url, { frame: 0, url, outcome: "rejected" });
+    await expect(p.finishChange(7, pending.proposal!, "accepted")).rejects.toMatchObject({ code: "not_content" });
+    expect(await p.finishChange(7, pending.proposal!, "rejected")).toEqual({ discarded: true });
+  }, "original");
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
+  expect(proposals.size).toBe(0);
+});
+
+test("a success message visible before typing is not proof of a new change", async () => {
+  const p = scratch();
+  const url = `https://${SITE}/reset`;
+  fakeTab(url, { frame: 0, url, outcome: "accepted" });
+  await runAs(723, async () => {
+    const pending = await p.change(7);
+    fakeTab(url, { frame: 0, url, fresh: 0, outcome: "accepted" });
+    await expect(p.finishChange(7, pending.proposal!, "accepted")).rejects.toMatchObject({ code: "not_content" });
+  }, "original");
 });
 
 test("a change form on the www spelling uses the login explicitly selected for that hostname", async () => {
