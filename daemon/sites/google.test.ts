@@ -120,10 +120,12 @@ function replyBrowser() {
     recipients: { to: ["team@example.test"], cc: ["copy@example.test"], bcc: ["blind@example.test"] },
     afterType: undefined as (() => void) | undefined,
     fileReady: true,
+    freshReceipt: true,
     writes: [] as string[],
     closed: [] as number[],
   };
   let nextTab = 1;
+  const looks = new Map<string, number>();
   const pages = new Map<number, { url: URL; reply: boolean; button: ReturnType<typeof node>; body: ReturnType<typeof node>; editor: ReturnType<typeof node> }>();
   function node() {
     const attrs = new Map();
@@ -152,7 +154,14 @@ function replyBrowser() {
     if (tool === "eval" && tab === 1) return { result: widget };
     const page = pages.get(tab);
     if (!page) throw new Error("fixture tab is gone");
-    if (tool === "wait") return { found: !String(args.selector).includes("Attachment:") || state.fileReady };
+    if (tool === "wait") {
+      if (typeof args.look === "string") {
+        looks.set(args.look, tab);
+        return { found: true };
+      }
+      if (args.text === "Message sent") return { found: args.after === undefined || (looks.get(String(args.after)) === tab && state.freshReceipt && state.writes.includes("send")) };
+      return { found: !String(args.selector).includes("Attachment:") || state.fileReady };
+    }
     if (tool === "type") {
       state.writes.push("body");
       state.afterType?.();
@@ -305,6 +314,20 @@ test("Gmail refuses a changed sender or recipient before sending or uploading", 
   kit.run++;
   expect(await mail.reply(0, ID, { ...opts, approved: approved.draftId })).toMatchObject({ result: { sent: true } });
   expect(state.writes).toEqual(["body", "body", "send"]);
+});
+
+test("an old Gmail toast does not confirm a reply or let the same approval send again", async () => {
+  const { mail, state, kit } = replyBrowser();
+  const opts = { body: "Yes, thanks." };
+  state.freshReceipt = false;
+  const draft = await mail.reply(0, ID, opts);
+  kit.run++;
+  await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toMatchObject({ effect: "possibly_effected" });
+  expect(state.writes).toEqual(["body", "send"]);
+  expect(state.closed).toEqual([2]);
+  kit.run++;
+  await expect(mail.reply(0, ID, { ...opts, approved: draft.draftId })).rejects.toThrow("approved once already");
+  expect(state.writes).toEqual(["body", "send"]);
 });
 
 test("an approved openReplyComposer fills the verified editor but never presses Send", async () => {

@@ -641,10 +641,13 @@ export function gmail(kit: SiteKit) {
   // open, as Gmail may still hold the message for its Undo window. A send
   // it does not see confirmed is never pressed again: it may be in Sent.
   async function pressSend(tab: number, verify: () => Promise<unknown>, ref = SEND): Promise<{ sent: true; tab: number }> {
+    const look = crypto.randomUUID();
+    const baseline = await kit.invoke("wait", { tab, look }) as { found?: boolean };
+    if (baseline?.found !== true) throw new HarnessError("stale_view", "Gmail's state before Send could not be checked; nothing was sent", { effect: "none" });
     await verify();
     await kit.invoke("click", { tab, ref });
-    const { found } = (await kit.invoke("wait", { tab, text: "Message sent", ms: 20000 })) as { found: boolean };
-    if (!found) throw new Error('Gmail did not show "Message sent"; look in Sent before sending again (the tab is open)');
+    const confirmation = await kit.invoke("wait", { tab, text: "Message sent", after: look, requireLook: true, ms: 20000 }).catch(() => null) as { found?: boolean } | null;
+    if (confirmation?.found !== true) throw new HarnessError("effect_unknown", "Gmail did not confirm this send; the tab is open", { next: "check Sent before trying again" });
     return { sent: true, tab };
   }
 

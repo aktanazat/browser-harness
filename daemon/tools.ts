@@ -2193,7 +2193,7 @@ async function blankHint(tab: number, end: number): Promise<string> {
 // page does not rule out. A bare wait is a quiet wait of the default ms,
 // as its description says: `browser open X && browser wait` failed on
 // "wait needs ms ..." in the work sessions of 11-16.
-export async function wait(opts: { tab?: number; ms?: number; selector?: string; text?: string; any?: string[]; gone?: string; url?: string; quiet?: boolean; changed?: boolean; front?: boolean; look?: string; after?: string; [MAP_WAIT_CHECK]?: MapWaitCheck }) {
+export async function wait(opts: { tab?: number; ms?: number; selector?: string; text?: string; any?: string[]; gone?: string; url?: string; quiet?: boolean; changed?: boolean; front?: boolean; look?: string; after?: string; requireLook?: boolean; [MAP_WAIT_CHECK]?: MapWaitCheck }) {
   // The wait's time runs from the call, finding the user's front tab in it:
   // a list Safari was slow to give held a 3 s wait on --tab front 5 s more
   // (smoke run after the 10-16 deploy).
@@ -2225,7 +2225,7 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     stopped = true;
     relay(tab, "waitStop", [id]).catch(() => {});
   };
-  const spec = { text: opts.text, any: opts.any, gone: opts.gone, url: opts.url, quiet: opts.quiet === true || !named, ...(opts.changed === true ? { changed: true } : {}), ...(opts.after === undefined ? {} : { after: opts.after }) };
+  const spec = { text: opts.text, any: opts.any, gone: opts.gone, url: opts.url, quiet: opts.quiet === true || !named, ...(opts.changed === true ? { changed: true } : {}), ...(opts.after === undefined ? {} : { after: opts.after, ...(opts.requireLook && { requireLook: true }) }) };
   const seen = relay(tab, "wait", [opts.selector ?? null, spec, id], limit + 5000) as Promise<Seen>;
   // A page that answers only after the limit (it navigated, and the new page
   // began the wait again) still holds a wait: end that one too.
@@ -4229,7 +4229,7 @@ export const TOOLS: Record<string, Tool> = {
       snapshot: PAGE,
     },
     required: ["tab"],
-    unlisted: { look: { type: "string", description: "run's token for the look before an action" }, after: { type: "string", description: "match words new since the run's look" } },
+    unlisted: { look: { type: "string", description: "run's token for the look before an action" }, after: { type: "string", description: "match words new since the run's look" }, requireLook: { type: "boolean", description: "refuse a match if the current document no longer holds the earlier look" } },
     // wait finds the tab in its own time; one kept on screen needs it
     // first. A page that gave the wait no answer is not read after it: it
     // would hold the read too.
