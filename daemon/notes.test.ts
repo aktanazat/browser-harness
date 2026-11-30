@@ -432,6 +432,27 @@ test("learn can undo both setting and removing a learned real-input mark", async
   expect(realInputSites().has("example.com")).toBe(false);
 });
 
+test("automatic check changes stay visible and undo without touching manual notes", async () => {
+  const site = "example.com";
+  await isolatedLearn({ site, fact: "Charts load after the summary.", source: `https://${site}/chart` });
+  const facts = await isolatedLearn({ site });
+  const learned = { kind: "other", where: "block", signal: "fixture check", last: "2026-11-23", blockedGapMs: 2_500 } as const;
+  learnCheck(`https://${site}/`, () => learned);
+  const first = await newestEdit();
+  learnCheck(`https://${site}/`, () => ({ ...learned, passedGapMs: 15_000 }));
+  const second = await newestEdit();
+  const history = await isolatedLearn({ site, history: true });
+  expect(first).not.toBe(second);
+  expect(history).toContain(first);
+  expect(history).toContain(second);
+  await isolatedLearn({ site, undo: second });
+  const check = readFileSync(join(dir, `${site}.checks.json`), "utf8");
+  expect(JSON.parse(check)).toMatchObject({ blockedGapMs: 2_500 });
+  expect(JSON.parse(check)).not.toHaveProperty("passedGapMs");
+  await isolatedLearn({ site, undo: first });
+  expect(await isolatedLearn({ site })).toBe(facts);
+});
+
 test("intervening learned changes block an old destructive undo even when the content returns to its old value", async () => {
   await isolatedLearn({ site: "example.com", reader: "count", expression: "1" });
   const id = await newestEdit();
@@ -492,7 +513,7 @@ test.each([
 test("history is private and bounded while a current fact keeps its source", async () => {
   await isolatedLearn({ site: "example.com", fact: "Charts load after the summary.", source: "https://example.com/chart" });
   const original = await newestEdit();
-  for (let i = 0; i < 105; i++) await isolatedLearn({ site: "example.com", reader: "count", expression: `${"\n".repeat(9_000)}${i}` });
+  for (let i = 0; i < 105; i++) await isolatedLearn({ site: "example.com", reader: "count", expression: `${"é\n".repeat(4_500)}${i}` });
   const history = await isolatedLearn({ site: "example.com", history: true });
   expect(history.match(/^- [0-9a-f-]{36} /gm)?.length).toBeLessThan(100);
   expect(history).not.toContain(original);

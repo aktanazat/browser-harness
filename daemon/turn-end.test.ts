@@ -13,9 +13,14 @@ let lastId = 7000;
 let silent = false;
 const closed: number[] = [];
 let heardClose = () => {};
+let heldList: (() => void) | undefined;
 
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string } | undefined {
-  if (op === "tabs.list") return silent ? undefined : { value: rows };
+  if (op === "tabs.list") {
+    if (!silent) return { value: rows };
+    heldList?.();
+    return undefined;
+  }
   if (op === "windows.open") {
     const windowId = ++lastId;
     rows.push({ id: ++lastId, url: String(args[0]), title: "", windowId, active: true });
@@ -163,8 +168,11 @@ test("a lead's turn end leaves its running helper's tab, and the helper's own en
 test("a stopping daemon answers the turn-end routes 503, as restarting", async () => {
   silent = true;
   // a call Safari leaves unanswered holds the stop open
+  const received = Promise.withResolvers<void>();
+  heldList = received.resolve;
   const held = post("/rpc", { tool: "tabs", args: {}, caller: process.pid, own: true });
-  while (((await (await fetch(`${http}/health`)).json()) as { inFlight: number }).inFlight === 0);
+  await received.promise;
+  heldList = undefined;
   expect((await post("/shutdown", { reason: "test" })).status).toBe(200);
   const task = JSON.stringify(["stopping-session", "Main"]);
   const prepare = await post("/turn-end/prepare", { owner: process.pid, task });
