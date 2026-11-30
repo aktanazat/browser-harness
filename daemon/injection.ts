@@ -111,6 +111,25 @@ export function shieldItems<T extends { title: string; items: { text: string; ke
   return { ...list, title, items, ...(places ? { addressedToAI: places } : {}) };
 }
 
+// A site reader's data, read in an extract's place (tools.ts readerRead):
+// each string in it is page text, marked as extract's text is.
+export function shieldData<T extends { title: string; data: unknown }>(read: T): T & Shielded {
+  let places = 0;
+  const mark = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      const marked = markLines(value, false);
+      places += marked.places;
+      return marked.text;
+    }
+    if (Array.isArray(value)) return value.map(mark);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mark(v)]));
+    return value;
+  };
+  const title = mark(read.title) as string;
+  const data = mark(read.data);
+  return { ...read, title, data, ...(places ? { addressedToAI: places } : {}) };
+}
+
 // Unicode tag characters draw nothing, yet a model reads the ASCII they
 // spell: orders hidden in plain sight. They go, so a flag emoji built from
 // them shows as a plain black flag.

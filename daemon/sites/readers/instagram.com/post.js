@@ -1,3 +1,4 @@
+// page: ^/(p|reel)/
 const meta = document.querySelector("meta[name=description]")?.content ?? "";
 const head = /^(.*?) - (\S+) on ([^:]+): "/s.exec(meta);
 ({

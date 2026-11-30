@@ -1,3 +1,4 @@
+// page: ^/categories/listing
 const body = document.body.innerText;
 const showing = /Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries/.exec(body);
 const empty = /Oops!\s*We have a lot of items on ShopGoodwill\.com but can't seem to find that one\./.test(body);

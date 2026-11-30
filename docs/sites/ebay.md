@@ -25,6 +25,6 @@ Plain `read` of signed-in eBay pages gets HTTP 403; use `open` or `map`.
 - Full-size images: `s-l1600` in place of the `s-l<n>` in an image address (1200x1600 on 10-23).
 
 ## Readers
-Shipped with the harness; run with `eval {tab, reader}` or `map {urls, what: "eval", reader}`.
+Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `search` on a /sch/ page: `heading`, `exact` (false on an empty search: `rows` is then empty and `unrelated` counts the rows shown), and `rows` (id, url, title, price or "$a to $b" range, `bestOffer`, `bids` and `timeLeft` on auctions, condition, sold, shipping, location, seller, s-l1600 image), ads left out.
 - `item` on an /itm/ page: title, price alone and `bestOffer` (the listing takes offers), status, seller, shipping, location, returns, item specifics, full-size images, and the description iframe's address.

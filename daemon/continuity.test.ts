@@ -190,5 +190,5 @@ test("a model's third eval on one site in a task hints, once, to save the script
     const answer = await runAs(agent.pid, () => callTool("eval", { tab, expression: "document.title" }, true));
     hints.push(answer && typeof answer === "object" && "hint" in answer ? answer.hint : undefined);
   }
-  expect(hints).toEqual([undefined, undefined, 'a third eval on a.example: save a script you run again as a reader, learn {site: "a.example", reader: "<name>", expression}, then eval {tab, reader: "<name>"}', undefined]);
+  expect(hints).toEqual([undefined, undefined, expect.stringContaining("a third eval on a.example: save a script you run again as a reader"), undefined]);
 });

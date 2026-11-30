@@ -6,7 +6,7 @@ import { bridge } from "./bridge.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
 import { guide } from "./guides.ts";
 import { runAs } from "./owner.ts";
-import { firstNotes, learn as learnSite, learnCheck, readerFor, realInputSite, realInputSites } from "./notes.ts";
+import { firstNotes, learn as learnSite, learnCheck, readerFor, readerOfPage, realInputSite, realInputSites } from "./notes.ts";
 import { keepSecret, tabSecrets } from "./redact.ts";
 import { callTool } from "./tools.ts";
 
@@ -80,6 +80,7 @@ connect({
       value = { id: nextTab, url: args[0], title: String(args[0]).endsWith("/missing") ? "Page not found | Robinhood" : "Page", windowId: args[2] };
     } else if (op === "relay" && args[1] === "snapshot") value = { url: urls.get(Number(args[0])), title: "Page", nodes: 1, truncated: false, snapshot: '[1] button "Go"' };
     else if (op === "relay" && args[1] === "tabInfo") value = { url: urls.get(Number(args[0])), title: "Page" };
+    else if (op === "relay" && args[1] === "extract") value = { url: urls.get(Number(args[0])), title: "Page", text: "the page's words" };
     else if ((op === "relay" && args[1] === "eval") || op === "evalPage") {
       world = op === "evalPage" ? "page" : "content";
       const tab = Number(args[0]);
@@ -161,7 +162,7 @@ test("a reader saved for a site runs by name on its subdomains' pages, in the wo
   await learn({ site: "carfax.com", reader: "listings", expression: "const rows = [{ vin: 'A1' }, { vin: 'B2' }];\nrows.map((r) => r.vin)", page: true });
   const call = agent();
   const tab = await call("open", { url: "https://helix.carfax.com/results" });
-  expect(tab.notes).toBe('readers saved for carfax.com: listings; run one with eval {tab, reader: "<name>"}');
+  expect(tab.notes).toBe('readers saved for carfax.com: listings; a plain extract or map of a page one reads answers with its data, and eval {tab, reader: "<name>"} runs one by name');
   expect(await call("eval", { tab: tab.id, reader: "listings" })).toEqual({ ok: true, result: ["A1", "B2"] });
   expect(world).toBe("page");
 });
@@ -173,11 +174,33 @@ test("map, as a model calls it, runs a saved reader on each page", async () => {
   expect(pages).toMatchObject(urls.map(url => ({ url, ok: true, value: { ok: true, result: ["A1", "B2"] } })));
 });
 
+// 11-29: agents named a reader in 4 of 393 maps and wrote their own script
+// in 220. A model's plain read of a page a reader reads answers its data.
+test("a model's plain map of a page of the kind a saved reader was written from answers the reader's data, and as text the page's words", async () => {
+  await learn({ site: "autotrader.com", reader: "cars", expression: "[{ vin: 'C3' }]", source: "https://www.autotrader.com/cars/123" });
+  const urls = ["https://www.autotrader.com/cars/456"];
+  const read = async (args: Record<string, unknown>) => ((await runAs(process.pid, () => callTool("map", { urls, ...args }, true))) as { pages: { value: unknown }[] }).pages[0].value;
+  expect([await read({}), await read({ as: "text" })]).toMatchObject([{ reader: "cars", data: [{ vin: "C3" }] }, { text: expect.stringContaining("the page's words") }]);
+});
+
 const shipped = (file: string) => readFileSync(new URL(`./sites/readers/${file}`, import.meta.url), "utf8");
 
 test("a reader that ships with the harness runs by name on its site's pages, in its file's world", () => {
-  expect(readerFor("https://www.ebay.com/sch/i.html?_nkw=lamp", "search")).toEqual({ expression: shipped("ebay.com/search.js"), page: false, shipped: true });
-  expect(readerFor("https://poshmark.com/search?query=lamp", "search")).toEqual({ expression: shipped("poshmark.com/search.page.js"), page: true, shipped: true });
+  expect(readerFor("https://www.ebay.com/sch/i.html?_nkw=lamp", "search")).toMatchObject({ expression: shipped("ebay.com/search.js"), page: false, shipped: true });
+  expect(readerFor("https://poshmark.com/search?query=lamp", "search")).toMatchObject({ expression: shipped("poshmark.com/search.page.js"), page: true, shipped: true });
+});
+
+test("a page's reader is the shipped one whose pages its path is, or none", () => {
+  expect([
+    "https://www.ebay.com/sch/i.html?_nkw=lamp",
+    "https://www.ebay.com/itm/123",
+    "https://www.ebay.com/b/Lamps/112581",
+    "https://www.instagram.com/p/abc/",
+    "https://www.instagram.com/someone/",
+    "https://www.instagram.com/explore/",
+    "https://shopgoodwill.com/categories/listing?st=lamp",
+    "https://example.com/sch/",
+  ].map(readerOfPage)).toEqual(["search", "item", undefined, "post", "profile", undefined, "search", undefined]);
 });
 
 test("a reader saved by a shipped reader's name takes its place until forgotten, and the shipped one cannot be forgotten", async () => {

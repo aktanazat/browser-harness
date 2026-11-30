@@ -18,6 +18,6 @@ Public profiles and posts read in the browser as the signed-in user sees them. N
 - No post read on 10-23 (7 from nasa, natgeo, natgeotravel) had a location link (`/explore/locations/`).
 
 ## Readers
-Shipped with the harness; run with `eval {tab, reader}` or `map {urls, what: "eval", reader}`.
+Shipped with the harness. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `profile`: `user`, the profile's description line, and `posts` (url, caption, image) on the page now; run it after each scroll.
 - `post`: url, user, counts, date, caption, the loaded images, `video`, and `more` (more carousel slides behind Next).

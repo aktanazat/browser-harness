@@ -1,3 +1,4 @@
+// page: ^/(?!(p|reel|reels|explore|accounts|stories|direct)/)[^/]+/?$
 ({
   user: location.pathname.split("/")[1],
   description: document.querySelector("meta[name=description]")?.content,
