@@ -1,5 +1,5 @@
 import { jest } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
@@ -23,6 +23,7 @@ const settled = () => {
 let socket: ExtSocket;
 let result: Record<string, unknown>;
 jest.useFakeTimers();
+if (mode === "stale-list") writeFileSync(file, JSON.stringify({ version: 2, tabs: { 970000: { owner, task: "already-open", used: Date.now(), url: "https://existing.example/" } } }));
 loadTabs(file);
 
 if (mode === "retry" || mode === "stale-list") {
@@ -64,7 +65,10 @@ if (mode === "retry" || mode === "stale-list") {
   jest.advanceTimersByTime(5);
   const failure = await failed;
   bridge.handleMessage(JSON.stringify({ id: openId, value: { id: tab, url: "https://late.example/", windowId: 17 } }), ext);
-  if (olderListing) bridge.handleMessage(JSON.stringify({ id: listId, value: [] }), ext);
+  if (olderListing) {
+    if (!listId) throw new Error("the stale tab list was not requested before the late open");
+    bridge.handleMessage(JSON.stringify({ id: listId, value: [{ id: 970000, url: "https://existing.example/", windowId: 17 }] }), ext);
+  }
   await sweeping;
   await settled();
   const beforeRetry = { page: present, saved: savedTabs()[tab] ?? null };
