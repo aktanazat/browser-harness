@@ -111,7 +111,6 @@ function shimPreload(start: string): string {
   };
   const runtime = {
     id: ${JSON.stringify(EXTENSION_ID)},
-    getURL: (p) => "ladybird-harness://extension/" + String(p).replace(/^\\//, ""),
     sendMessage(msg) {
       const id = ++seq;
       return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); post({ k: "msg", id, msg }); });
@@ -244,7 +243,7 @@ class Browser {
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    message: new Ev(), port: new Ev(), frameGone: new Ev(), actionClicked: new Ev(),
+    message: new Ev(), port: new Ev(), frameGone: new Ev(),
   };
 
   constructor(readonly lb: Ladybird, readonly idsFile: string, ids: { tab: number; win: number }) {
@@ -259,7 +258,7 @@ class Browser {
   async start() {
     this.lb.on((e) => this.#event(e));
     await this.lb.call("session.subscribe", {
-      events: ["browsingContext.contextCreated", "browsingContext.contextDestroyed", "browsingContext.navigationStarted", "browsingContext.navigationCommitted", "browsingContext.load", "browsingContext.historyUpdated", "browsingContext.fragmentNavigated", "script.message", "ladybird:action.clicked"],
+      events: ["browsingContext.contextCreated", "browsingContext.contextDestroyed", "browsingContext.navigationStarted", "browsingContext.navigationCommitted", "browsingContext.load", "browsingContext.historyUpdated", "browsingContext.fragmentNavigated", "script.message"],
     });
     const tree = await this.lb.call<{ contexts: Info[] }>("browsingContext.getTree", {});
     for (const top of tree.contexts) this.#adopt(top, false);
@@ -425,11 +424,6 @@ class Browser {
         return this.#destroyed(params as unknown as Info);
       case "script.message":
         return this.#message(params);
-      case "ladybird:action.clicked": {
-        const tab = this.tabs.get(this.#tabOf.get(context ?? "") ?? -1);
-        if (tab) this.events.actionClicked.emit(this.tabObject(tab));
-        return;
-      }
     }
     const frame = context ? this.frames.get(context) : undefined;
     if (!frame) return;
@@ -687,12 +681,12 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    message: new Ev(), connect: new Ev(), alarm: new Ev(), never: new Ev(), actionClicked: new Ev(),
+    message: new Ev(), connect: new Ev(), alarm: new Ev(), never: new Ev(),
   };
   const relays: [Ev, Ev][] = [
     [b.events.tabCreated, ev.tabCreated], [b.events.tabUpdated, ev.tabUpdated], [b.events.tabRemoved, ev.tabRemoved],
     [b.events.tabActivated, ev.tabActivated], [b.events.winCreated, ev.winCreated], [b.events.winRemoved, ev.winRemoved],
-    [b.events.winFocus, ev.winFocus], [b.events.tabAttached, ev.tabAttached], [b.events.actionClicked, ev.actionClicked],
+    [b.events.winFocus, ev.winFocus], [b.events.tabAttached, ev.tabAttached],
   ];
   const forwarders = relays.map(([from, to]) => {
     const fn = ((...a: unknown[]) => to.emit(...a)) as Listener;
@@ -778,29 +772,14 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
   b.events.port.addListener(onPort);
   b.events.frameGone.addListener(onFrameGone);
 
-  const registered = new Map<string, { id: string; matches: string[]; js: string[]; world?: string; runAt?: string; allFrames?: boolean; preload: string }>();
-
   const cookiesWhere = async (filter: { url?: string; domain?: string; name?: string }) =>
     (await b.lb.call<{ cookies: BidiCookie[] }>("storage.getCookies", {})).cookies.filter((c) => cookieMatches(c, filter));
 
   const api = {
     runtime: {
       id: EXTENSION_ID,
-      getURL: (p: string) => `ladybird-harness://extension/${p.replace(/^\//, "")}`,
-      getManifest: () => structuredClone(MANIFEST),
       onMessage: ev.message, onConnect: ev.connect, onInstalled: ev.never, onStartup: new Ev(),
       reload: () => ctx.reload(),
-    },
-    // The toolbar button Ladybird Harness shows while this bridge is attached
-    // (ladybird:setAction), per tab, as Safari shows the extension's.
-    action: {
-      async setBadgeText({ tabId, text }: { tabId?: number; text: string }) {
-        await b.lb.call("ladybird:setAction", { ...(tabId !== undefined ? { context: b.tab(tabId).context } : {}), badge: text });
-      },
-      async setTitle({ tabId, title }: { tabId?: number; title: string }) {
-        await b.lb.call("ladybird:setAction", { ...(tabId !== undefined ? { context: b.tab(tabId).context } : {}), title });
-      },
-      onClicked: ev.actionClicked,
     },
     alarms: {
       create(name: string, info: { delayInMinutes?: number; periodInMinutes?: number; when?: number }) {
@@ -814,7 +793,6 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         };
         alarms.set(name, setTimeout(fire, first));
       },
-      async clear(name: string) { const had = alarms.has(name); clearTimeout(alarms.get(name)); alarms.delete(name); return had; },
       onAlarm: ev.alarm,
     },
     storage: { local: ctx.local, session: storageArea() },
@@ -936,25 +914,6 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
         const results = await Promise.allSettled(frames.map((f) => b.run(f, decl, inj.args ?? [], ctx.preloads, world)));
         if (results.every((r) => r.status === "rejected") && results.length) throw (results[0] as PromiseRejectedResult).reason;
         return frames.map((f, i) => ({ frameId: f.frameId, documentId: f.context, result: results[i].status === "fulfilled" ? results[i].value : undefined }));
-      },
-      async registerContentScripts(scripts: { id: string; matches: string[]; js: string[]; world?: string; runAt?: string; allFrames?: boolean; persistAcrossSessions?: boolean }[]) {
-        for (const s of scripts) {
-          const src = (await Promise.all(s.js.map((f) => Bun.file(join(EXT, f)).text()))).join("\n;\n");
-          const pattern = s.matches.map((m) => m.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*"));
-          const fn = `() => { if (${s.allFrames ? "true" : "window === window.top"} && /^(?:${pattern.join("|")})$/.test(location.href)) { (function (browser, chrome) {\n${src}\n}).call(window, ${s.world === "MAIN" ? "undefined" : `window[${JSON.stringify(KEY)}]?.api`}, undefined); } }`;
-          const { script } = await b.lb.call<{ script: string }>("script.addPreloadScript", { functionDeclaration: fn, ...(s.world === "MAIN" ? {} : { sandbox: SANDBOX }) });
-          registered.set(s.id, { id: s.id, matches: s.matches, js: s.js, world: s.world, runAt: s.runAt, allFrames: s.allFrames, preload: script });
-        }
-      },
-      async getRegisteredContentScripts(filter: { ids?: string[] } = {}) {
-        return [...registered.values()].filter((s) => !filter.ids || filter.ids.includes(s.id)).map(({ preload: _, ...s }) => s);
-      },
-      async unregisterContentScripts(filter: { ids?: string[] } = {}) {
-        for (const s of [...registered.values()]) {
-          if (filter.ids && !filter.ids.includes(s.id)) continue;
-          await b.lb.call("script.removePreloadScript", { script: s.preload }).catch(() => {});
-          registered.delete(s.id);
-        }
       },
     },
     cookies: {

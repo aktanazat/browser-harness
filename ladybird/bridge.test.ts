@@ -18,7 +18,10 @@ function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCod
             closed = Promise.resolve("fixture closed");
             on() {}
             async close() {}
-            async call(method) {
+            async call(method, args) {
+              if (method === "session.subscribe" && args.events.includes("ladybird:action.clicked")) {
+                throw new Error("The fixture does not implement the optional toolbar action event");
+              }
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
               if (method === "browser.getClientWindows") return { clientWindows: [] };
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };

@@ -4,7 +4,7 @@
 //     prints it to a paginated US Letter PDF, like Safari's File > Export as
 //     PDF. Prints {"path","pages","bytes"}.
 //   pdfkit text PDF [--max-bytes 200000]
-//     Extracts the text of every page with PDFKit, pages separated by "\n\f\n".
+//     Extracts text up to the byte limit; page boundaries are "\n\f\n".
 //     Prints {"pages","text","truncated"}.
 //   pdfkit qr < PNG
 //     The text of every QR code in the image on stdin: {"found": [...]}. The
@@ -40,24 +40,42 @@ func text(_ args: [String]) {
     let maxBytes = Int(option(args, "--max-bytes") ?? "") ?? 200_000
     guard let doc = PDFDocument(url: URL(fileURLWithPath: args[0])) else { fail("cannot open PDF: \(args[0])") }
     if doc.isLocked { fail("PDF is password-protected: \(args[0])") }
-    var pages: [String] = []
-    for i in 0..<doc.pageCount { pages.append(doc.page(at: i)?.string ?? "") }
-    var out = pages.joined(separator: "\n\u{0C}\n")
-    var truncated = false
-    if out.utf8.count > maxBytes {
-        truncated = true
-        // Cut on a character boundary at or below maxBytes.
-        var bytes = 0
-        var end = out.startIndex
-        for ch in out {
-            let n = String(ch).utf8.count
-            if bytes + n > maxBytes { break }
-            bytes += n
-            end = out.index(after: end)
+    let count = doc.pageCount
+    var remaining = maxBytes
+    var out = ""
+
+    func append(_ value: some StringProtocol) -> Bool {
+        let length = value.utf8.count
+        if length <= remaining {
+            remaining -= length
+            out.append(contentsOf: value)
+            return true
         }
-        out = String(out[..<end])
+        var end = value.startIndex
+        while end < value.endIndex {
+            let next = value.index(after: end)
+            let bytes = value[end..<next].utf8.count
+            if bytes > remaining { break }
+            remaining -= bytes
+            end = next
+        }
+        out.append(contentsOf: value[..<end])
+        return false
     }
-    printJSON(["pages": doc.pageCount, "text": out, "truncated": truncated])
+
+    var truncated = maxBytes < 0
+    for i in 0..<count {
+        if truncated { break }
+        let page = doc.page(at: i)?.string ?? ""
+        let more = i + 1 < count
+        // A trailing CR and the separator's LF are one character.
+        if more && page.utf8.last == 13 {
+            truncated = !append(page.dropLast()) || !append("\r\n\u{0C}\n")
+        } else {
+            truncated = !append(page) || (more && !append("\n\u{0C}\n"))
+        }
+    }
+    printJSON(["pages": count, "text": out, "truncated": truncated])
 }
 
 // ---------- render ----------
