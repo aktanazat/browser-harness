@@ -15,12 +15,13 @@
 // measure it against a checkout:
 //   git worktree add /tmp/draft fe49dd4
 //   bun bench/waits-safari.ts original=extension draft=/tmp/draft/extension
-// The run exits 1 when a later copy answers any cell worse than the first.
+// Invalid receipts and an incorrect baseline both fail the comparison.
 //
 //   sudo safaridriver --enable && safaridriver -p 4444 &
 //   bun bench/waits-safari.ts name=path/to/extension [name=path ...] [--reps 5] [--samples 20] [--out file.json]
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { invalidWaitComparison, scoreWaitReceipts, type WaitSample } from "./wait-receipts.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -108,10 +109,14 @@ async function reject() {
   w.prepare();
   const unchanged = await timed("select", ["#choice", "B"]);
   await sleep(700);
+  const sample = ({ reply, ms }: { reply: { error?: string; value?: { ok?: boolean; kept?: boolean; receipt?: { states?: unknown[] } } }; ms: number }, rejected: boolean) => {
+    const states = reply.value?.receipt?.states;
+    return { ms, rejected, ok: reply.value?.ok === true, kept: reply.value?.kept, states: Array.isArray(states) ? states.length : undefined, error: reply.error };
+  };
   return {
-    type: { ms: typed.ms, kept: typed.reply.value?.kept, rejected: afterType !== "sample" },
-    select_changed: { ms: changed.ms, states: changed.reply.value?.receipt?.states?.length, rejected: afterChanged !== "B" },
-    select_unchanged: { ms: unchanged.ms, states: unchanged.reply.value?.receipt?.states?.length, rejected: choice.value !== "B" },
+    type: sample(typed, afterType !== "sample"),
+    select_changed: sample(changed, afterChanged !== "B"),
+    select_unchanged: sample(unchanged, choice.value !== "B"),
   };
 }
 
@@ -160,32 +165,34 @@ try {
       }
     }
   }
-  // An answer is right when it says what the page did: kept is false for a
-  // type the page rewrote; a select's receipt shows the control's state
-  // changed exactly when the value ended other than it began.
-  const right = (op: string, r: any) => op === "type" ? r.kept === !r.rejected : (r.states > 0) === (op === "select_changed" ? !r.rejected : r.rejected);
+  const actions = ["type", "select_changed", "select_unchanged"] as const;
   for (const mode of modes) {
-    for (const op of ["type", "select_changed", "select_unchanged"]) report.rejection[`${mode}/${op}`] = {};
+    for (const op of actions) report.rejection[`${mode}/${op}`] = {};
     for (const variant of variants.keys()) {
-      const runs: any[] = [];
-      for (let i = 0; i < reps; i++) runs.push(await inPage(variant, mode, reject));
-      for (const op of ["type", "select_changed", "select_unchanged"]) {
+      const runs: Record<(typeof actions)[number], WaitSample>[] = [];
+      for (let i = 0; i < reps; i++) runs.push(await inPage(variant, mode, reject) as Record<(typeof actions)[number], WaitSample>);
+      for (const op of actions) {
         const rows = runs.map((r) => r[op]);
-        const cell = { rejected: rows.filter((r) => r.rejected).length, right: rows.filter((r) => right(op, r)).length, median_ms: median(rows.map((r) => r.ms)) };
+        const score = scoreWaitReceipts(op, rows);
+        const invalid = new Set(score.invalid.map(({ sample }) => sample));
+        const valid = rows.filter((_, i) => !invalid.has(i + 1));
+        const cell = { ...score, median_ms: valid.length ? median(valid.map((r) => r.ms)) : null };
         report.rejection[`${mode}/${op}`][variant] = cell;
-        console.log(`REJECT ${mode.padEnd(11)} ${op.padEnd(17)} ${variant.padEnd(9)} page rejected ${cell.rejected}/${reps}, answer right ${cell.right}/${reps}, median ${cell.median_ms} ms`);
+        console.log(`REJECT ${mode.padEnd(11)} ${op.padEnd(17)} ${variant.padEnd(9)} page rejected ${cell.rejected}/${reps}, answer right ${cell.right}/${reps}, invalid ${cell.invalid.length}, median ${cell.median_ms === null ? "unavailable" : `${cell.median_ms} ms`}`);
       }
     }
   }
   const names = [...variants.keys()];
-  let worse = 0;
-  for (const [key, cells] of Object.entries(report.rejection as Record<string, Record<string, any>>)) {
-    for (const name of names.slice(1)) if (cells[name].right < cells[names[0]].right) { worse++; console.log(`WORSE ${key}: ${names[0]} right ${cells[names[0]].right}/${reps}, ${name} right ${cells[name].right}/${reps}`); }
+  const comparison: string[] = [];
+  const cellsByCase = report.rejection as Record<string, Record<string, { right: number; wrong: number; invalid: { reason: string }[] }>>;
+  for (const [key, cells] of Object.entries(cellsByCase)) {
+    for (const error of invalidWaitComparison(cells, names[0], reps)) comparison.push(`${key}: ${error}`);
   }
   console.log(`${report.userAgent}`);
-  console.log(worse ? `${worse} cells answered worse than ${names[0]}` : `no cell answered worse than ${names[0]}`);
-  if (out) writeFileSync(out, JSON.stringify(report, null, 2));
-  process.exitCode = worse ? 1 : 0;
+  for (const issue of comparison) console.error(issue);
+  console.log(comparison.length ? `${comparison.length} comparison problems` : `all receipts valid and no cell answered worse than ${names[0]}`);
+  if (out) writeFileSync(out, JSON.stringify({ ...report, comparison }, null, 2));
+  process.exitCode = comparison.length ? 1 : 0;
 } finally {
   await fetch(`${driver}/session/${session}`, { method: "DELETE" }).catch(() => {});
   server.stop(true);
