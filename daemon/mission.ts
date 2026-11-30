@@ -20,9 +20,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { basename } from "node:path";
-import { bridge } from "./bridge.ts";
+import { bridge, type Presentation } from "./bridge.ts";
 import { followTab } from "./continuity.ts";
-import { onRaised } from "./front.ts";
+import { onRaised, WEBKIT } from "./front.ts";
 import { removeCapture, verifyEvidence } from "./evidence.ts";
 import { failedValue, failureOf, HarnessError } from "./failures.ts";
 import { affectsPage, inspectionAllowed } from "./lanes.ts";
@@ -82,6 +82,7 @@ type Agent = {
   pictures: boolean;
   inspectionOnly: boolean;
   takeovers: Set<Promise<number | undefined>>;
+  presentation?: Presentation;
   owner?: number;
   process?: string;
   // the Rex tab it runs in (rex.ts), that tab's title, and when it was read
@@ -700,6 +701,9 @@ async function admit(agent: Agent, call: Call): Promise<void> {
 }
 
 function release(agent: Agent) {
+  const presentation = agent.presentation;
+  delete agent.presentation;
+  void presentation?.close().catch(() => {});
   agent.hold = undefined;
   for (const wake of agent.waiting) wake();
   agent.waiting.clear();
@@ -1102,20 +1106,42 @@ async function control(owner: number | undefined, action: unknown, from: string,
       agent.pictures = action === "pictures_on";
       break;
     case "pause":
+      if (agent.hold === "driving") break;
       agent.hold = "paused";
       for (const stop of agent.gathers) stop();
       note("agent paused", { owner, from });
       break;
     case "drive": {
+      if (agent.presentation && !agent.presentation.ended.aborted) {
+        try {
+          const shown = await agent.presentation.inspect();
+          if (shown) return Response.json({ ok: true, status: statusOf(agent), tab: shown.id });
+        } catch {
+          return problem(503, "The browser could not confirm the shown tab.");
+        }
+      }
+      const pending = agent.takeovers.values().next().value;
+      if (pending) {
+        const tab = await pending;
+        return tab === undefined ? problem(409, "An agent tab could not be shown.") : Response.json({ ok: true, status: statusOf(agent), tab });
+      }
+      const previous = agent.hold;
       agent.hold = "driving";
       for (const stop of agent.gathers) stop();
       const taking = raise(agent, window);
       agent.takeovers.add(taking);
       try {
         const tab = await taking;
+        if (tab === undefined) {
+          if (agent.hold === "driving") {
+            if (previous === undefined) release(agent);
+            else agent.hold = previous;
+          }
+          return problem(409, "An agent tab could not be shown.");
+        }
         remember(agent);
-        note("user drives", { owner, from, ...(tab === undefined ? {} : { tab }) });
-        return Response.json({ ok: true, status: statusOf(agent), tab: tab ?? null });
+        note("user drives", { owner, from, tab });
+        return Response.json({ ok: true, status: statusOf(agent), tab });
       } finally {
         agent.takeovers.delete(taking);
       }
@@ -1125,6 +1151,11 @@ async function control(owner: number | undefined, action: unknown, from: string,
       while (agent.takeovers.size) await Promise.allSettled(agent.takeovers);
       const was = agent.hold;
       if (was === undefined) break;
+      try {
+        await agent.presentation?.close();
+      } catch {
+        return problem(503, "The browser could not hide the tab. Try giving it back again.");
+      }
       for (const [tab, view] of agent.views) if (view.stale) invalidate(agent, tab);
       if (was === "driving") for (const tab of tabsOwnedBy(agent.owner)) if (!agent.views.get(tab)?.stale) invalidate(agent, tab);
       release(agent);
@@ -1157,7 +1188,22 @@ async function raise(agent: Agent, window: number | undefined): Promise<number |
   for (const affected of mine) invalidate(agent, affected.id);
   for (const owned of tabsOwnedBy(agent.owner)) if (!agent.views.get(owned)?.stale) invalidate(agent, owned);
   try {
-    await bridge.request("tabs.activate", [tab], 10_000);
+    if (WEBKIT) {
+      const presentation = await bridge.present(tab, true);
+      if (agent.hold !== "driving" || presentation.ended.aborted) {
+        await presentation.close();
+        return undefined;
+      }
+      agent.presentation = presentation;
+      presentation.ended.addEventListener("abort", () => {
+        if (agent.presentation !== presentation || presentation.ended.reason === "returned") return;
+        delete agent.presentation;
+        if (agent.hold === "driving") {
+          agent.hold = "paused";
+          remember(agent);
+        }
+      }, { once: true });
+    } else await bridge.request("tabs.activate", [tab], 10_000);
     return tab;
   } catch (e) {
     console.error(`[browser-harness] could not show tab ${tab} for the user to drive:`, e instanceof Error ? e.message : e);

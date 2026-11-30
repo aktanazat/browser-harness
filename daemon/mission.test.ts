@@ -23,9 +23,15 @@ function safari() {
   const closing = new Map<number, () => void>();
   const effects: { tab: number; ref: unknown }[] = [];
   const changed = new Set<number>();
+  const presentations = new Map<number, string>();
   let next = 100;
   const ops: Record<string, (args: unknown[]) => unknown> = {
     "tabs.list": () => [...tabs.values()],
+    "tabs.url": ([id, details]) => {
+      const tab = tabs.get(Number(id));
+      if (!tab) throw new Error("that tab is gone");
+      return details ? tab : tab.url;
+    },
     "tabs.open": ([url, background, windowId]) => {
       const t = { id: next++, url: String(url), title: "A page", windowId: typeof windowId === "number" ? windowId : USER_WINDOW, active: !background };
       tabs.set(t.id, t);
@@ -47,6 +53,17 @@ function safari() {
       for (const t of tabs.values()) if (raised && t.windowId === raised.windowId) t.active = t === raised;
       return { ok: true };
     },
+    "native.show": ([tab, intent, token, takeOver]) => {
+      const id = Number(tab);
+      if (!tabs.has(id)) return { shown: false };
+      const previous = presentations.get(id);
+      if (intent === true && (!previous || takeOver)) {
+        presentations.set(id, String(token));
+        if (previous) dismiss(id, previous, "takenOver");
+      }
+      if (intent === false && presentations.get(id) === token) presentations.delete(id);
+      return { shown: presentations.get(id) === token, tab: tabs.get(id) };
+    },
     "tabs.close": ([id]) => {
       tabs.delete(id as number);
       closing.get(id as number)?.();
@@ -59,7 +76,8 @@ function safari() {
       return { windowId: USER_WINDOW };
     },
     dialogs: () => ({ ok: true }),
-    probe: () => [],
+    probe: ([tab, op]) => op === "challenge" && tabs.has(Number(tab))
+      ? [{ frame: 0, url: tabs.get(Number(tab))!.url, title: "A page", text: "", markers: [], answered: [], frames: [] }] : [],
     relay: ([tab, op, args]) => {
       const t = tabs.get(tab as number);
       if (!t) throw new Error(`no tab ${tab}`);
@@ -108,7 +126,11 @@ function safari() {
     closing.set(tab, resolve);
     return promise;
   };
-  return { tabs, closed, effects, changed, ops };
+  function dismiss(tab: number, presentation = presentations.get(tab), kind = "dismissed") {
+    if (presentations.get(tab) === presentation) presentations.delete(tab);
+    bridge.handleMessage(JSON.stringify({ op: "presentationEnded", tab, presentation, kind }), sock);
+  }
+  return { tabs, closed, effects, changed, ops, presentations, dismiss };
 }
 
 // One Safari for the whole file: every agent's tabs close as this file
@@ -245,8 +267,8 @@ test("let me drive brings the agent's last tab to the front and holds its calls 
   await call(a.pid, "info", { tab: first });
   const page = pageOf(first);
   expect(await (await press(page, "drive")).json()).toMatchObject({ ok: true, tab: first });
-  expect(s.tabs.get(first)?.active).toBe(true);
-  expect(s.tabs.get(second)?.active).toBe(false);
+  expect(s.presentations.has(first)).toBe(true);
+  expect(s.presentations.has(second)).toBe(false);
 
   const held = call(a.pid, "info", { tab: second });
   const now = (await shown(page)).agent;
@@ -254,7 +276,74 @@ test("let me drive brings the agent's last tab to the front and holds its calls 
   expect(now.calls[0]).toMatchObject({ tool: "info", held: true });
 
   expect((await press(page, "giveback")).status).toBe(200);
+  expect(s.presentations.has(first)).toBe(false);
   expect(await held).toMatchObject({ url: "https://a.example/2" });
+});
+
+test("dismissing a native handoff ends the wait without closing its tab or hiding a second time", async () => {
+  const notify = spyOn(front, "notify").mockImplementation(() => {});
+  const a = agent();
+  const tab = await open(a.pid, "https://handoff.example/draft");
+  const hide = spyOn(s.ops, "native.show");
+  try {
+    const { id } = (await call(a.pid, "handoff_wait", { tab, why: "Read this fixture", ms: 0, background: true })) as { id: number };
+    const joined = call(a.pid, "handoff_wait", { tab, id, ms: 250 });
+    s.dismiss(tab, "an older presentation");
+    expect(s.presentations.has(tab)).toBe(true);
+    s.dismiss(tab);
+    await expect(joined).rejects.toThrow("closed the handoff window");
+    expect(s.tabs.get(tab)?.url).toBe("https://handoff.example/draft");
+    expect(hide.mock.calls.filter(([[, show]]) => show === false)).toHaveLength(0);
+  } finally {
+    s.dismiss(tab);
+    hide.mockRestore();
+    notify.mockRestore();
+  }
+});
+
+test("a native handoff reads only its tab and hides once when the page moves on", async () => {
+  const notify = spyOn(front, "notify").mockImplementation(() => {});
+  const a = agent();
+  const tab = await open(a.pid, "https://handoff.example/draft");
+  const list = spyOn(s.ops, "tabs.list");
+  const show = spyOn(s.ops, "native.show");
+  try {
+    const { id } = (await call(a.pid, "handoff_wait", { tab, why: "Read this fixture", ms: 0, background: true })) as { id: number };
+    const listed = list.mock.calls.length;
+    s.tabs.get(tab)!.url = "https://handoff.example/complete";
+    await expect(call(a.pid, "handoff_wait", { tab, id, ms: 3500 })).resolves.toMatchObject({ done: true, url: "https://handoff.example/complete" });
+    expect(list.mock.calls).toHaveLength(listed);
+    expect(show.mock.calls.map(([[id, intent]]) => [id, intent])).toEqual([[tab, true], [tab, null], [tab, false]]);
+  } finally {
+    s.dismiss(tab);
+    list.mockRestore();
+    show.mockRestore();
+    notify.mockRestore();
+  }
+});
+
+test("dashboard drive can take over a handoff, pause on dismissal, and recover after a lost close event", async () => {
+  const notify = spyOn(front, "notify").mockImplementation(() => {});
+  const a = agent();
+  const tab = await open(a.pid, "https://handoff.example/draft");
+  const page = pageOf(tab);
+  try {
+    const { id } = (await call(a.pid, "handoff_wait", { tab, why: "Read the fixture", ms: 0, background: true })) as { id: number };
+    expect(await (await press(page, "drive")).json()).toMatchObject({ ok: true, tab });
+    await expect(runAs(a.pid, () => callTool("handoff_wait", { tab, id, ms: 0 }))).rejects.toThrow("user took over");
+    s.dismiss(tab);
+    expect((await shown(page)).agent.status).toBe("paused");
+    expect((await press(page, "drive")).status).toBe(200);
+    s.presentations.delete(tab);
+    expect((await press(page, "drive")).status).toBe(200);
+    expect(s.presentations.has(tab)).toBe(true);
+    s.tabs.delete(tab);
+    expect((await press(page, "giveback")).status).toBe(200);
+    expect((await shown(page)).agent.status).toBe("working");
+  } finally {
+    s.dismiss(tab);
+    notify.mockRestore();
+  }
 });
 
 test("a control without its page's secret, or from another site, is refused and leaves the agent working", async () => {

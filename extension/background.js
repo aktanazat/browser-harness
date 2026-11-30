@@ -2505,7 +2505,7 @@ async function handle(msg) {
       return api.harness.input(args[0], args[1], args[2]);
     case "native.show":
       if (!api.harness) throw new Error("native.show is Harness Browser's");
-      return api.harness.show(args[0], args[1] === true);
+      return api.harness.show(args[0], args[1], args[2], args[3]);
     case "cookies.import":
       if (!api.harness) throw new Error("cookies.import is Harness Browser's");
       return api.harness.importCookies(args[0]);
@@ -2515,6 +2515,8 @@ async function handle(msg) {
       throw new Error(`unknown bg op ${op}`);
   }
 }
+
+api.harness?.onPresentationEnded?.addListener((tab, presentation, kind) => send({ op: "presentationEnded", tab, presentation, kind }));
 
 
 // Safari suspends idle workers; alarms wake us back up to reconnect.

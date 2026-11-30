@@ -234,6 +234,7 @@ class Browser {
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
+    presentationEnded: new Ev(),
     message: new Ev(), port: new Ev(), frameGone: new Ev(),
   };
 
@@ -384,6 +385,11 @@ class Browser {
         return this.#adopt(params as unknown as Info, true);
       case "browsingContext.contextDestroyed":
         return this.#destroyed(params as unknown as Info);
+      case "webkit.presentationEnded": {
+        const tab = context === undefined ? undefined : this.#tabOf.get(context);
+        if (tab !== undefined && typeof params.presentation === "string") this.events.presentationEnded.emit(tab, params.presentation, params.kind);
+        return;
+      }
       case "script.message":
         return this.#message(params);
     }
@@ -634,12 +640,14 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
+    presentationEnded: new Ev(),
     message: new Ev(), connect: new Ev(), alarm: new Ev(), never: new Ev(),
   };
   const relays: [Ev, Ev][] = [
     [b.events.tabCreated, ev.tabCreated], [b.events.tabUpdated, ev.tabUpdated], [b.events.tabRemoved, ev.tabRemoved],
     [b.events.tabActivated, ev.tabActivated], [b.events.winCreated, ev.winCreated], [b.events.winRemoved, ev.winRemoved],
     [b.events.winFocus, ev.winFocus], [b.events.tabAttached, ev.tabAttached],
+    [b.events.presentationEnded, ev.presentationEnded],
   ];
   const forwarders = relays.map(([from, to]) => {
     const fn = ((...a: unknown[]) => to.emit(...a)) as Listener;
@@ -902,9 +910,14 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         return b.host.call("webkit:input", { ...params, context, action });
       },
       // Puts the tab on the user's screen in front for a handoff, or back.
-      async show(tabId: number, show: boolean) {
-        return b.host.call("webkit:show", { context: b.tab(tabId).context, show });
+      async show(tabId: number, show: boolean | null, presentation: string, takeOver: boolean) {
+        const tab = b.tabs.get(tabId);
+        if (!tab) return { shown: false };
+        const result = await b.host.call<{ shown: boolean }>("webkit:show", { context: tab.context, show, presentation, takeOver });
+        const now = b.tabs.get(tabId);
+        return { shown: result.shown, ...(now && { tab: b.tabObject(now) }) };
       },
+      onPresentationEnded: ev.presentationEnded,
       // The user's Safari cookies, as cookies.set takes them.
       async importCookies(list: { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite?: string; expirationDate?: number }[]) {
         return b.host.call("webkit:setCookies", {

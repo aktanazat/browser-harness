@@ -21,6 +21,7 @@
 //   extension -> daemon  {op:"load", url, from, to}  an owned tab loaded a page
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { TabInfo } from "./tools.ts";
 import { note } from "./journal.ts";
 import { redactUrl, unsecret } from "./redact.ts";
 import { noteLoad } from "./loads.ts";
@@ -191,6 +192,7 @@ type WireMessage = {
   url?: unknown;
   tabs?: unknown;
   revision?: unknown;
+  presentation?: unknown;
 };
 
 function asWire(raw: string): WireMessage | null {
@@ -288,9 +290,48 @@ function placementUnavailable(): HarnessError {
   });
 }
 
+export type Presentation = {
+  tab: number;
+  ended: AbortSignal;
+  inspect(): Promise<TabInfo | undefined>;
+  close(): Promise<void>;
+};
+
 export class Bridge {
   private sock: ExtSocket | null = null;
   private seq = 0;
+  private presentations = new Map<string, { tab: number; end: AbortController }>();
+
+  async present(tab: number, takeOver = false): Promise<Presentation> {
+    const id = crypto.randomUUID();
+    const end = new AbortController();
+    this.presentations.set(id, { tab, end });
+    const ask = (show: boolean | null) => this.request("native.show", [tab, show, id, takeOver], 5_000) as Promise<{ shown: boolean; tab?: TabInfo }>;
+    let hiding: Promise<void> | undefined;
+    const close = async () => {
+      if (!this.presentations.has(id)) return;
+      hiding ??= ask(false).then(({ shown }) => {
+        if (shown) throw new Error("the tab is still shown");
+        this.presentations.delete(id);
+        end.abort("returned");
+      }).finally(() => { hiding = undefined; });
+      await hiding;
+    };
+    try {
+      const opened = await ask(true);
+      if (!opened.tab) throw new Error("that tab is gone");
+      if (!opened.shown && !end.signal.aborted) throw new Error("the tab is already shown for another handoff");
+      return { tab, ended: end.signal, inspect: async () => {
+        const now = await ask(null);
+        if (now.shown && !end.signal.aborted) return now.tab;
+        this.presentations.delete(id);
+        end.abort(now.tab ? "dismissed" : "closed");
+      }, close };
+    } catch (error) {
+      await close().catch(() => this.presentations.delete(id));
+      throw error;
+    }
+  }
   private pending = new Map<string, Pending>();
   // An unanswered owned open stays eligible for cleanup until its socket ends.
   private abandoned = new Map<string, Opening & { op: string; sock: ExtSocket }>();
@@ -493,6 +534,15 @@ export class Bridge {
       return;
     }
     if (!active) return;
+    if (msg.op === "presentationEnded") {
+      const id = msg.presentation;
+      const view = typeof id === "string" ? this.presentations.get(id) : undefined;
+      if (typeof id === "string" && view && view.tab === msg.tab) {
+        this.presentations.delete(id);
+        view.end.abort(msg.kind === "closed" || msg.kind === "takenOver" ? msg.kind : "dismissed");
+      }
+      return;
+    }
     if (msg.op === "memory") {
       if (typeof msg.tab === "number" && Number.isSafeInteger(msg.tab) && typeof msg.url === "string" && msg.url.length <= 4096 && typeof msg.revision === "number" && Number.isSafeInteger(msg.revision) && msg.revision >= 0) this.onMemory(msg.tab, msg.url, msg.revision);
       return;
