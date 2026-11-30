@@ -95,7 +95,6 @@ async function reject() {
   const field = document.querySelector("#field") as HTMLInputElement;
   const choice = document.querySelector("#choice") as HTMLSelectElement;
   await w.ready;
-  await sleep(300);
   const timed = async (op: string, a: unknown[]) => { const t = performance.now(); const reply = await send(op, a); return { reply, ms: performance.now() - t }; };
   w.prepare();
   const typed = await timed("type", ["#field", "sample"]);
@@ -106,6 +105,7 @@ async function reject() {
   await sleep(700);
   const afterChanged = choice.value;
   choice.value = "B";
+  if (choice.value !== "B") throw new Error("the fixture did not seed the unchanged selection");
   w.prepare();
   const unchanged = await timed("select", ["#choice", "B"]);
   await sleep(700);
