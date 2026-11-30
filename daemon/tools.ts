@@ -46,7 +46,7 @@ import { onSearchEngine, searchPage } from "./search-tabs.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { copyFile, writeFile, mkdtemp, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises";
+import { writeFile, mkdtemp, mkdir, readFile, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 
@@ -925,56 +925,16 @@ async function sweepOnce() {
     return idleClosable(tab, t, now) && now - t.used >= IDLE_MS;
   });
   if (due.length === 0) return;
-  const left = restoredLeftovers(due.filter(([tab, t]) => !shown.has(tab) && reconnectedSince(t) && !stillFinding()), listed);
   await Promise.all(due.map(async ([tab, t]) => {
     if (harnessTabs.get(tab) !== t) return;
     const page = shown.get(tab);
     if (!page) {
-      const restoredAs = left.get(tab);
-      if (restoredAs !== undefined) await closeLeftover(tab, t, restoredAs);
-      else if (!reconnectedSince(t) || !stillFinding()) lost(tab, false);
+      if (!reconnectedSince(t) || !stillFinding()) lost(tab, false);
       return;
     }
     await closeTrackedTab(tab, t, page);
   }));
   await Promise.all([...new Set(due.map(([, t]) => t.owner))].map(owner => turnEnded(owner)));
-}
-
-// A Safari that started again restores the tabs it had under new ids, and
-// a finished agent's tab no window marker claims (restored) stayed open as
-// the user's: on 11-24, after a restart, about a dozen portal and sign-in
-// tabs of exited agents came back, and four went to his own window. A tab
-// such an agent held, lost to the restart, maps to the listed tab showing
-// its address: one the harness does not hold, not in front, and only while
-// no more such tabs show that address than lost ones do, as his own tab
-// may show the same page.
-function restoredLeftovers(gone: [number, HarnessTab][], listed: TabInfo[]): Map<number, number> {
-  const left = new Map<number, number>();
-  const byUrl = Map.groupBy(gone.filter(([, t]) => t.url !== undefined), ([, t]) => t.url!);
-  for (const [url, olds] of byUrl) {
-    const showing = listed.filter((l) => l.url === url && !harnessTabs.has(l.id) && !keepers.has(l.id));
-    if (showing.length === 0 || showing.length > olds.length || showing.some((l) => l.front || l.shown)) continue;
-    const oldIds = olds.map(([id]) => id).toSorted((x, y) => x - y);
-    for (const [i, l] of showing.toSorted((a, b) => a.id - b.id).entries()) left.set(oldIds[i], l.id);
-  }
-  return left;
-}
-
-async function closeLeftover(tab: number, t: HarnessTab, restoredAs: number): Promise<void> {
-  const why = "as Safari restored it after its agent was done";
-  try {
-    const res = (await bridge.request("tabs.close", [restoredAs], 20000, { start: false })) as { ok?: boolean } | null;
-    if (res?.ok !== true) {
-      lost(tab, false);
-      return;
-    }
-    recordClosed(tab, why, resumeAddress(t.url), t.owner);
-    forget(tab);
-    note("tab closed", { tab: restoredAs, was: tab, owner: t.owner ?? null, why });
-  } catch (e) {
-    note("restored tab not closed", { tab: restoredAs, was: tab, error: e instanceof Error ? e.message : String(e) });
-    lost(tab, false);
-  }
 }
 
 // Whether a close may take tab now: no call or close on it, its retry not
@@ -2988,15 +2948,19 @@ function titleOf(f: FilePayload): string {
   return title.replace(/&[#\w]+;/g, " ").replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 80).replace(/^-+|-+$/g, "");
 }
 
-// A path in dir for name that does not overwrite anything: "a.pdf", "a (1).pdf", ...
-async function freePath(dir: string, name: string): Promise<string> {
+async function writeUnique(dir: string, name: string, data: Buffer): Promise<string> {
   await mkdir(dir, { recursive: true });
-  const taken = new Set(await readdir(dir));
   const ext = extname(name);
   const stem = name.slice(0, name.length - ext.length);
-  let candidate = name;
-  for (let i = 1; taken.has(candidate); i++) candidate = `${stem} (${i})${ext}`;
-  return join(dir, candidate);
+  for (let i = 0; ; i++) {
+    const path = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    try {
+      await writeFile(path, data, { flag: "wx" });
+      return path;
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+    }
+  }
 }
 
 // Extensions that name a file, never a web page. A page's address can end
@@ -3044,10 +3008,14 @@ async function saveFile(f: FilePayload, url: string, out: string | undefined, fo
     if (await botCheck(f, url)) throw new Error(`${url || "the link"} answered a bot check${went}, not a .${asked} file; nothing was saved. Safari passes many checks by itself in a tab: open the site's front page, wait until it shows the site (handoff when the check asks for the user), then ask for the file again`);
     throw new Error(`${url || "the link"} answered a web page${went}, not a .${asked} file; nothing was saved. A sign-in page is the usual cause: download it with the tab of a page signed in to that site, or give out a name ending in .html to keep the page`);
   }
-  const path = file ?? await freePath(into ?? folder, (prefix ?? "") + nameOf(f, url));
-  await mkdir(dirname(path), { recursive: true });
+  if (file !== undefined) await mkdir(dirname(file), { recursive: true });
   const data = Buffer.from(f.data, "base64");
-  await writeFile(path, data);
+  let path: string;
+  if (file === undefined) path = await writeUnique(into ?? folder, (prefix ?? "") + nameOf(f, url), data);
+  else {
+    await writeFile(file, data);
+    path = file;
+  }
   const saved = { path, name: basename(path), size: f.size, type: f.type };
   const kind = file !== undefined && extname(file) ? extname(file).slice(1).toLowerCase() : asked;
   if (kind === undefined || /json|^txt$/.test(kind) || !/^(?:application|text)\/(?:[\w.+-]+\+)?json\b/i.test(f.type)) return saved;
@@ -3117,30 +3085,23 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
     return saveFile(f, url, out, saveIn, opts.prefix);
   }
   const ref = String(opts.ref);
-  // A file the server sends after the click is saved by Safari itself, never
-  // handed to the page; on a tab the harness opened it is found in
-  // folder instead (downloads.ts).
+  // Safari's folder does not identify which tab started a download.
   const saved = harnessTabs.has(tab) ? await watchDownloads(folder) : null;
   const stop = setTimeout(() => { relay(tab, "downloadStop", [ref]).catch(() => {}); }, 10000);
   try {
     const f = await relay(tab, "download", [ref], 120000);
     return saveFile(isFile(f) ? f : await fileAfterClick(f), "", out, saveIn);
   } catch (e) {
-    const got = saved ? await saved() : {};
-    // A file Safari saved itself is answered as saveFile answers one, and
-    // put at out: on 10-01 the REPL's saveAs found no path in the bare
-    // list and failed ("src must be a string").
-    const file = got.downloaded?.[0];
-    if (file) {
-      const path = out ?? (saveIn === folder ? file.path : await freePath(saveIn, basename(file.path)));
-      if (path !== file.path) {
-        await mkdir(dirname(path), { recursive: true });
-        await copyFile(file.path, path);
-        await unlink(file.path);
-      }
-      return { path, name: basename(path), size: file.bytes, type: "" };
+    if (saved && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
+      const { downloaded, downloading } = await saved();
+      const observed = [
+        downloaded?.length ? `Finished: ${downloaded.map(file => file.path).join(", ")}.` : "",
+        downloading?.length ? `Still saving: ${downloading.join(", ")}.` : "",
+      ].filter(Boolean).join(" ");
+      if (observed) throw new HarnessError("effect_unknown", `${e.message}. Safari could not confirm which file, if any, came from this tab. ${observed} No file was moved or saved to the requested path.`, {
+        next: "Check the listed candidates, or download by URL to get a confirmed file. Do not repeat the click without checking what happened.",
+      });
     }
-    if (got.downloading) throw new Error(`Safari was still saving ${got.downloading.join(", ")} after 30 s; the file lands there when it is done`);
     // A fetch of the link that got no answer is made again once, by url, as
     // its agent did by hand: on 10-12 a download by ref failed "Load
     // failed" alone in 0.7 s, and its agent found the address in the page's

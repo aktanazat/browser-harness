@@ -56,21 +56,50 @@ test("download of a url on a page that navigates while it fetches saves the file
   expect(readFileSync(out)).toEqual(PDF);
 });
 
-// On 10-01 a click's file came back from the server and Safari saved it, and
-// download answered with a list of new files instead of the file: the
-// REPL's saveAs found no path in it ("src must be a string").
-test("download of a ref whose file Safari saved itself answers with that file, as a file it saves", async () => {
+test("a failed download does not claim or move files that appear in the shared folder", async () => {
   extension = { "windows.open": () => ({ value: { windowId: 3, tabId: 300 } }), "tabs.open": ([url]) => ({ value: { id: 31, url, windowId: 3 } }) };
   const { id } = (await callTool("open", { url: ACCOUNT.url, background: true })) as { id: number };
   const folder = join(dir, "Downloads");
   mkdirSync(folder);
+  const statement = join(folder, "statement.pdf");
+  const other = join(folder, "other.pdf");
+  const out = join(dir, "requested.pdf");
+  const existing = Buffer.from("%PDF-1.4 existing output");
+  writeFileSync(out, existing);
   page = {
     download: () => {
-      writeFileSync(join(folder, "statement.pdf"), PDF);
+      writeFileSync(statement, PDF);
+      writeFileSync(other, Buffer.from("%PDF-1.4 other download"));
       return { error: "the click started no download the page could see" };
     },
   };
-  expect(await download({ tab: id, ref: "12" }, folder)).toEqual({ path: join(folder, "statement.pdf"), name: "statement.pdf", size: PDF.length, type: "" });
+  const result = await download({ tab: id, ref: "12", out }, folder).catch((error: unknown) => error);
+  expect(readFileSync(out)).toEqual(existing);
+  expect(readFileSync(statement)).toEqual(PDF);
+  expect(readFileSync(other, "utf8")).toBe("%PDF-1.4 other download");
+  expect(result).toBeInstanceOf(Error);
+  expect(result).toMatchObject({ message: expect.stringContaining("could not confirm which file") });
+});
+
+test("a refused download still reports why it was refused when the folder changes", async () => {
+  extension = {
+    "tabs.list": () => ({ value: [] }),
+    "windows.open": () => ({ value: { windowId: 3, tabId: 300 } }),
+    "tabs.open": ([url]) => ({ value: { id: 32, url, windowId: 3 } }),
+  };
+  const { id } = (await callTool("open", { url: ACCOUNT.url, background: true })) as { id: number };
+  const folder = join(dir, "Refused");
+  mkdirSync(folder);
+  page = {
+    download: () => {
+      writeFileSync(join(folder, "other.pdf"), PDF);
+      return { error: "ref is no longer on this page" };
+    },
+  };
+  const out = join(dir, "refused.pdf");
+
+  await expect(download({ tab: id, ref: "12", out }, folder)).rejects.toThrow("ref is no longer on this page");
+  expect(existsSync(out)).toBe(false);
 });
 
 test("pdf save of a page that keeps navigating while it is read asks to save it once it settles", async () => {

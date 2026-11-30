@@ -131,6 +131,18 @@ test("download of several urls saves each under its place in the list, reports a
   });
 });
 
+test("concurrent downloads with the same filename preserve both files", async () => {
+  const first = "https://first.example/report.jpg";
+  const second = "https://second.example/report.jpg";
+  images.set(first, Buffer.from("first image")).set(second, Buffer.from("second image"));
+  const folder = join(dir, "concurrent");
+
+  await Promise.all([download({ url: first }, folder), download({ url: second }, folder)]);
+
+  expect(readdirSync(folder).map(name => readFileSync(join(folder, name), "utf8")).sort())
+    .toEqual(["first image", "second image"]);
+});
+
 const RAW = "https://raw.githubusercontent.com/o/r/main/src/a.c";
 const SOURCE = "int main(void) {\n  return 0;\n}\n";
 

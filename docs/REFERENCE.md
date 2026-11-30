@@ -2640,8 +2640,9 @@ when the page needs clicks.
   `~/Downloads` through the browser itself. A click that takes the tab to a
   file the browser shows itself (a PDF, an image) saves that file;
   one that opens a page fails with the page's address, and a file the site
-  sent then is in `~/Downloads`. On your own tab, `download` then answers
-  with that file, as it answers any file it saves, instead of an error.
+  sent then may be in `~/Downloads`. Safari cannot confirm which file came
+  from the tab. The command reports new paths as candidates and does not
+  move them or save one to `out`.
 - `urls: [...]` (CLI `browser download <url> <url>... --out dir`) saves
   several files into the folder `out` names (`~/Downloads` unless it
   does), each as `01-<name>`, `02-<name>`…; beside a file already there
