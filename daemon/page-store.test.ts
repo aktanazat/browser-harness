@@ -23,6 +23,24 @@ test("a find returns pages with every word of the query, at the site: it names",
   expect(store.find("site:github.com 429 rate")).toEqual([]);
 });
 
+test("site filters match complete host labels and optional path segments", () => {
+  const fixture = [
+    "https://docs.example.test/guide/start",
+    "https://api.docs.example.test/guide",
+    "https://docs.example.test:8443/guide",
+    "https://docs.example.test/guidebook",
+    "https://docs.example.test.extra.test/guide",
+    "https://notdocs.example.test/guide",
+    "https://elsewhere.example.test/path/.docs.example.test/guide",
+  ];
+  for (const url of fixture) expect(store.put({ url, title: "Solstice fixture", text: "solstice redwood", source: "read" })).toBe(true);
+  expect(store.find("site:https://DOCS.example.test/guide solstice", 20).map(({ url }) => url).sort()).toEqual(fixture.slice(0, 3).sort());
+  expect(store.find("site:docs.example.test solstice", 20).map(({ url }) => url).sort()).toEqual(fixture.slice(0, 4).sort());
+  for (const filter of ["%", "do_s.example.test", "docs.example.test?token=fixture", "docs.example.test@elsewhere.example.test", ""]) {
+    expect(() => store.find(`site:${filter} solstice`)).toThrow("site: needs a hostname");
+  }
+});
+
 // Every omp session on the Mac sees what the store holds, so a page from
 // this Mac's network or a link carrying a credential never goes in.
 test("pages on private addresses or with a credential in the link are refused", () => {
