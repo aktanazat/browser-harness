@@ -37,6 +37,7 @@ const extension = {
       if (op === gate?.op && (gate.tab === undefined || Number(args[0]) === gate.tab)) { gate.entered.resolve(); await gate.release.promise; }
       let value: unknown = { ok: true };
       if (op === "tabs.list") value = [...tabs.values()];
+      else if (op === "tabs.keepProof") value = tabs.has(Number(args[0])) ? "6".repeat(32) : null;
       else if (op === "native.show") {
         const [raw, intent, token] = args;
         const id = Number(raw);
@@ -59,7 +60,7 @@ const extension = {
         tabs.set(tab.id, tab); opened++; value = tab;
       } else if (op === "tabs.restore") {
         const tab = { id: ++next, url: String(args[0]), windowId: ++next };
-        tabs.set(tab.id, tab); opened++; value = tab;
+        tabs.set(tab.id, tab); opened++; value = { ...tab, keptProof: "6".repeat(32) };
       } else if (op === "tabs.close") {
         if (refused) value = { ok: false };
         else if (args[1] === "idle" && tabs.get(Number(args[0]))?.typed) value = { ok: false, protected: "form" };

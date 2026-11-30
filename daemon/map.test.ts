@@ -173,6 +173,7 @@ function answer(op: string, args: unknown[]): { value?: unknown; error?: string 
     return { value: { windowId: 1, tabId: 900 } };
   }
   if (op === "tabs.list") return { value: [...tabs.values()] };
+  if (op === "tabs.keepProof") return { value: tabs.has(Number(args[0])) ? "6".repeat(32) : null };
   if (op === "tabs.open") {
     const url = String(args[0]);
     const title = load(url);

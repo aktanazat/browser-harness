@@ -23,11 +23,12 @@ let showing: { id: number; url: string; windowId?: number }[] = [];
 let nextTab = 0;
 let nextWindow = 0;
 let hisFront: number | undefined;
+let tabWithoutKeepProof: number | undefined;
 let onClose = () => {};
 // A tab whose page the harness is still reading after an open: its probe
 // answers once until settles, and arrived says the probe came.
 let loadingTab: { tab: number; until: Promise<void>; arrived: () => void } | undefined;
-afterEach(() => { closes.length = 0; hisFront = undefined; });
+afterEach(() => { closes.length = 0; hisFront = undefined; tabWithoutKeepProof = undefined; });
 const SIGN_IN_PAGE = { name: "", type: "text/html", size: 13, disposition: null, url: "https://slack.com/signin", data: Buffer.from("<html>sign in").toString("base64") };
 function answer(op: string, args: unknown[]): unknown {
   if (op === "windows.open") {
@@ -47,7 +48,7 @@ function answer(op: string, args: unknown[]): unknown {
     return { id: args[0], url: args[1] };
   }
   if (op === "tabs.list") return [...new Map(showing.filter(t => !gone.has(t.id)).map(t => [t.id, t])).values()];
-  if (op === "tabs.keepProof") return "6".repeat(32);
+  if (op === "tabs.keepProof") return args[0] !== tabWithoutKeepProof && showing.some((tab) => tab.id === args[0] && !gone.has(tab.id)) ? "6".repeat(32) : null;
   if (op === "tabs.toHis") {
     const row = showing.find((tab) => tab.id === args[0]);
     if (!row) throw new Error("the browser no longer has the kept tab");
@@ -607,6 +608,17 @@ test("keep refuses a tab Safari no longer has, and keeps one it has", async () =
   await expect(as("keep", { tab: 2275611 })).rejects.toMatchObject({ code: "stale_view", effect: "none", message: expect.stringContaining("that tab is gone") });
   expect(await as("keep", { tab })).toEqual({ ok: true });
   agent.kill();
+});
+
+test("an open the browser cannot keep remains owned by the task and closes on completion", async () => {
+  const agent = keeper();
+  const tab = nextTab + 1;
+  tabWithoutKeepProof = tab;
+  await expect(runAs(agent.pid, () => callTool("open", { url: "https://kept.example/", background: true, keep: true })))
+    .rejects.toThrow("It remains with this task");
+  expect(showing.some((row) => row.id === tab && !gone.has(row.id))).toBe(true);
+  await endTurn(agent.pid);
+  expect(gone.has(tab)).toBe(true);
 });
 
 // On 11-17 keep answered ok for a tab its agent's exit had closed, and the

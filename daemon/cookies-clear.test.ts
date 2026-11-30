@@ -31,6 +31,7 @@ function answer(op: string, args: unknown[]): unknown {
     return tab;
   }
   if (op === "tabs.list") return showing;
+  if (op === "tabs.keepProof") return showing.some((t) => t.id === args[0]) ? "6".repeat(32) : null;
   if (op === "tabs.close") {
     showing = showing.filter((t) => t.id !== args[0]);
     return { ok: true };
