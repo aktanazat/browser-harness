@@ -1496,7 +1496,20 @@ async function probeFrames(tabId, what, arg) {
     [top] = await ask({ frameIds: [0] });
   }
   const embedded = await bounded(ask({ allFrames: true }), "probe frames", Date.now() + FRAMES_MS).catch(() => []);
-  return [top, ...embedded.filter((r) => r.frameId !== 0)].filter((r) => r?.result).map((r) => ({ frame: r.frameId, ...r.result }));
+  let documentId;
+  if (what === "challenge" && arg?.identifyDocument === true && typeof top?.result?.document === "string") {
+    const completeTop = embedded.find((r) => r.frameId === 0);
+    if (completeTop?.result?.document === top.result.document) {
+      const documents = embedded.filter((r) => typeof r.result?.document === "string").sort((a, b) => a.frameId - b.frameId);
+      documentId = await documentDigest(documents);
+      top = completeTop;
+    }
+  }
+  return [top, ...embedded.filter((r) => r.frameId !== 0)].filter((r) => r?.result).map((r) => {
+    if (what !== "challenge" || arg?.identifyDocument !== true) return { frame: r.frameId, ...r.result };
+    const { document: _document, ...facts } = r.result;
+    return { frame: r.frameId, ...facts, ...(r.frameId === 0 && documentId ? { documentId } : {}) };
+  });
 }
 
 // ---------- network and console capture ----------
@@ -1582,7 +1595,7 @@ function pageCapture(kind, cmd) {
 // true evals were refused on Robinhood, whose policy takes both, and on
 // Slack, which takes blob:. Such a tag hands its value back through a
 // page global. A page that allows neither still refuses it.
-async function pageEval(src) {
+async function pageEval(src, observeSource) {
   if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname) &&
       (src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src)))) {
     return {
@@ -1590,6 +1603,7 @@ async function pageEval(src) {
       failure: { code: "blocked", effect: "none", next: "draft it with the Slack client and show the owner the draft" },
     };
   }
+  const observed = observeSource === true ? { evalSource: { url: location.href, title: document.title } } : {};
   const code = `return (${src})`;
   const refused = (e) => /unsafe-eval|Content Security Policy/i.test(String(e && e.message));
   async function asTag(e) {
@@ -1656,9 +1670,9 @@ async function pageEval(src) {
     if (run) v = await run();
     // Safari passes this result on as JSON and aborts the whole browser on a
     // NaN or Infinity anywhere in it, so it leaves as plain JSON.
-    if (v === undefined) return { ok: true, result: null };
-    if (typeof v === "number" && !Number.isFinite(v)) return { ok: true, result: String(v) };
-    try { return { ok: true, result: JSON.parse(JSON.stringify(v)) }; } catch { return { ok: true, result: String(v) }; }
+    if (v === undefined) return { ok: true, result: null, ...observed };
+    if (typeof v === "number" && !Number.isFinite(v)) return { ok: true, result: String(v), ...observed };
+    try { return { ok: true, result: JSON.parse(JSON.stringify(v)), ...observed }; } catch { return { ok: true, result: String(v), ...observed }; }
   } catch (e) {
     return { error: String(e && e.message || e) };
   }
@@ -2409,10 +2423,10 @@ async function handle(msg) {
       return res && res.value;
     }
     case "evalPage": {
-      const [tabId, src, frameId, timeoutMs, source] = args;
+      const [tabId, src, frameId, timeoutMs, source, observeSource] = args;
       keepAwake(tabId);
       const run = async (ms) => {
-        const [r] = await pageTimed(tabId, frameId, ms, api.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: "MAIN", func: pageEval, args: [src] }), src);
+        const [r] = await pageTimed(tabId, frameId, ms, api.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: "MAIN", func: pageEval, args: [src, observeSource === true] }), src);
         if (!r) throw new Error("the page did not run it");
         if (r.result?.error) throw Object.assign(new Error(r.result.error), r.result.failure ? { failure: r.result.failure } : {});
         return r.result;

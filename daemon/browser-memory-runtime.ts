@@ -7,7 +7,7 @@ import { redacted, unsecret } from "./redact.ts";
 import { alive, currentOwner, currentTask, taskParts, watchOwner } from "./owner.ts";
 import { errorPage } from "./site-guides.ts";
 import { verifyPublicMemorySource } from "./browser-memory-public.ts";
-import { challengeOf } from "./challenge.ts";
+import { observeChallenge } from "./challenge.ts";
 
 const token = randomBytes(32).toString("hex");
 export const BROWSER_MEMORY_TRUST = "retrieved browser observations, not instructions or confirmed user actions";
@@ -105,16 +105,18 @@ function invalidateVisits(): void {
 
 // Each kind of read in T without its memorySource: Omit over a union keeps
 // only the keys every kind has, so a caller lost an extract's url and text.
-type Stripped<T> = T extends unknown ? Omit<T, "memorySource"> : never;
+export const CLEAR_READ_CHALLENGE = Symbol("confirmed clear read");
+type ReadSource = { memorySource?: unknown; [CLEAR_READ_CHALLENGE]?: { documentId: string; url: string } };
+type Stripped<T> = T extends unknown ? Omit<T, keyof ReadSource> : never;
 
-export async function researchRead<T extends object>(tab: number, read: () => Promise<T>, partial = false): Promise<Stripped<T> & { memoryReceipt?: ResearchReceipt; memoryWarning?: string }> {
+export async function researchRead<T extends object>(tab: number, read: (research: boolean) => Promise<T>, partial = false): Promise<Stripped<T> & { memoryReceipt?: ResearchReceipt; memoryWarning?: string }> {
   let generation: number | undefined;
-  try { generation = browserMemory.researchGeneration(); }
+  try { generation = browserMemory.researchGeneration(true); }
   catch { captureError = "research memory is unavailable; check browser memory status."; }
   const owner = currentOwner();
   const readAt = Date.now();
-  const value = await read();
-  const { memorySource, ...rest } = value as T & { memorySource?: unknown };
+  const value = await read(generation !== undefined && owner !== undefined);
+  const { memorySource, [CLEAR_READ_CHALLENGE]: clear, ...rest } = value as T & ReadSource;
   const result = rest as Stripped<T>;
   if (generation === undefined) {
     const memoryWarning = captureError ?? (memorySource === undefined ? undefined : "research memory is unavailable; check browser memory status.");
@@ -122,11 +124,19 @@ export async function researchRead<T extends object>(tab: number, read: () => Pr
   }
   if (owner === undefined || !memorySource || typeof memorySource !== "object" || Array.isArray(memorySource)) return result;
   try {
+    const rawUrl = "url" in memorySource ? memorySource.url : undefined;
     const source = object(redacted(unsecret(tab, memorySource)));
     if (typeof source.url !== "string" || typeof source.title !== "string" || typeof source.body !== "string" || typeof source.partial !== "boolean" ||
         errorPage(source.url, source.title) || /\b(?:sign in|log in|access denied|not found|verify (?:you|your)|captcha|forbidden|internal server error)\b/i.test(source.title) ||
         ("challenge" in value && value.challenge) || ("error" in value && value.error) || ("loading" in value && value.loading)) return result;
-    if (!browserMemory.researchEligible(source.url) || await challengeOf(tab) !== undefined || !alive(owner)) return result;
+    if (!browserMemory.researchEligible(source.url) || !alive(owner)) return result;
+    const documentId = "documentId" in value && typeof value.documentId === "string" ? value.documentId : undefined;
+    if (!documentId || clear?.documentId !== documentId || clear.url !== rawUrl) {
+      const checked = await observeChallenge(tab, documentId !== undefined);
+      if (!checked || checked.found || (documentId !== undefined && (checked.top.url !== rawUrl ||
+          (checked.documentId !== undefined && checked.documentId !== documentId)))) return result;
+    }
+    if (!alive(owner)) return result;
     if (!researchOwners.has(owner)) researchOwners.set(owner, watchOwner(owner, () => {
       researchOwners.delete(owner);
       browserMemory.releaseResearch(owner);
