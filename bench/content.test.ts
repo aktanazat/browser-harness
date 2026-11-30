@@ -374,7 +374,7 @@ benchRows("content.js in WebKit", [
       // window.open, then a click on a link to a new tab
       { pageEval: "document.querySelector('button').click(), true" },
       { pageEval: "document.getElementById('newtab').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), true" },
-      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
     ],
   },
   // Safari runs no script again in a page it puts back from its
@@ -1419,7 +1419,7 @@ benchRows("content.js in WebKit", [
           value: [
             { load: 1, message: { __safariHarnessStart: 1 } },
             { load: 1, message: { __safariHarnessReady: 1 } },
-            { load: 1, message: { __safariHarnessPopup: 1 } },
+            { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/" } },
           ],
         },
       },
@@ -1431,7 +1431,7 @@ benchRows("content.js in WebKit", [
     page: "popup.html",
     steps: [
       { op: "eval", args: ["document.getElementById('newtab').click(), true"], answer: { value: { ok: true, result: true } } },
-      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
     ],
   },
   // In the 11-16 work sessions 9 shots right after an eval that reloaded
@@ -1467,7 +1467,32 @@ benchRows("content.js in WebKit", [
     page: "popup.html",
     steps: [
       { op: "click", args: ["New tab"], answer: { value: { expect: "tab" } } },
-      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }] } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
+    ],
+  },
+  {
+    name: "a script popup announces the address resolved from its page base",
+    page: "popup.html",
+    steps: [
+      { pageEval: "(() => { document.head.insertAdjacentHTML('beforeend', '<base href=\"https://example.com/path/\">'); window.open('../next'); return true; })()" },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
+    ],
+  },
+  {
+    name: "a GET form that opens a tab announces the address with submitted values",
+    page: "popup.html",
+    steps: [
+      { pageEval: "(document.body.insertAdjacentHTML('beforeend', '<form action=\"https://example.com/next?old=1\" target=\"_blank\"><input name=\"action\" value=\"two words\"><input name=\"method\" value=\"test\"><button>Search</button></form>'), true)" },
+      { op: "click", args: ["Search"], answer: { value: { expect: "tab" } } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next?action=two+words&method=test" } }] } },
+    ],
+  },
+  {
+    name: "a scripted link in a closed shadow root announces its popup",
+    page: "popup.html",
+    steps: [
+      { pageEval: "(() => { const root = document.body.appendChild(document.createElement('div')).attachShadow({mode:'closed'}); root.innerHTML = '<a target=\"_blank\" href=\"https://example.com/next\">Link</a>'; root.firstChild.click(); return true; })()" },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessReady: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
     ],
   },
   {

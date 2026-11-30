@@ -582,17 +582,17 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     // its opener when Safari says it; its page reports in.
     // A blank one loads nothing and takes no script; Safari's Start Page is
     // one at a favorites: address.
-    create(opener?: Tab, blank = false, window = 1, blankUrl = ""): Tab {
-      const tab = { id: nextTab++, doc: new Doc(blank ? blankUrl : "https://example.com/popup"), window };
+    create(opener?: Tab, blank = false, window = 1, url?: string): Tab {
+      const tab = { id: nextTab++, doc: new Doc(url ?? (blank ? "" : "https://example.com/popup")), window };
       tab.doc.shut = blank;
       tabs.set(tab.id, tab);
-      browser.tabs.onCreated.fire({ id: tab.id, windowId: window, ...(opener ? { openerTabId: opener.id } : {}) });
+      browser.tabs.onCreated.fire({ id: tab.id, windowId: window, url, ...(opener ? { openerTabId: opener.id } : {}) });
       if (!blank) copyIn(tab, tab.doc);
       return tab;
     },
     // The page in tab says a tab it opens is coming (content.js).
-    announce(tab: Tab) {
-      onMessage.fire({ __safariHarnessPopup: 1 }, { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId: 0 });
+    announce(tab: Tab, url?: string) {
+      onMessage.fire({ __safariHarnessPopup: 1, url }, { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId: 0 });
     },
     // A tab the harness opened, whose dialogs and popups are its own.
     own(tab: Tab) {
@@ -1318,8 +1318,8 @@ test("a click whose page opens a tab reports it, whether Safari makes the tab be
   const tab = b.open("https://example.com/");
   const opened: Tab[] = [];
   const clicks = [
-    () => { b.announce(tab); opened.push(b.create()); },
-    () => { opened.push(b.create()); b.announce(tab); },
+    () => { b.announce(tab, "https://example.com/popup"); opened.push(b.create(undefined, false, 1, "https://example.com/popup")); },
+    () => { opened.push(b.create(undefined, false, 1, "https://example.com/popup")); b.announce(tab, "https://example.com/popup"); },
   ];
   for (const click of clicks) {
     tab.doc.does = (op) => (op === "click" ? (click(), { ok: true, expect: "tab" }) : {});
@@ -1327,6 +1327,39 @@ test("a click whose page opens a tab reports it, whether Safari makes the tab be
     await b.clock.advance(5000);
     expect(await answer).toEqual({ value: { ok: true, newTab: { id: opened.at(-1)!.id, url: "https://example.com/popup", title: "" } } });
   }
+});
+
+test("an announced popup with a different first address cannot claim a tab from the same window", async () => {
+  const b = await start();
+  const opener = b.open("https://example.com/");
+  await b.own(opener);
+  opener.doc.does = (op) => {
+    if (op !== "click") return {};
+    b.announce(opener, "https://example.com/expected");
+    const other = b.create(undefined, false, 1, "https://example.com/unrelated");
+    b.update(other, { url: "https://example.com/expected" });
+    return { ok: true, expect: "tab" };
+  };
+  const click = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect(await click).toEqual({ value: { ok: true, next: expect.stringContaining("real_input") } });
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+});
+
+test.each([true, false])("a known popup waits for its first address without claiming its neighbor (URL after popup grace: %s)", async (late) => {
+  const b = await start();
+  const opener = b.open("https://example.com/");
+  await b.own(opener);
+  b.create(undefined, false, 1, "https://example.com/unrelated");
+  const popup = b.create(undefined, true);
+  b.announce(opener, "https://EXAMPLE.com:443/a/../popup");
+  await b.clock.advance(late ? 1600 : 0);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  b.navigate(popup, new Doc("https://example.com/popup"));
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([
+    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" },
+  ]);
 });
 
 // On 10-23 a click on a link that opens a window answered ok after 3 s

@@ -96,6 +96,7 @@
   // ---------- downloads ----------
   const saves = (a) => a instanceof HTMLAnchorElement && (a.hasAttribute("download") || /^(blob|data):/.test(a.href));
   const caught = (url, name) => tell("__sh_download_seen", { url, name: name || "" });
+  const popup = (url) => document.dispatchEvent(new CustomEvent("__sh_popup", { detail: url }));
   // A link the page clicks from script, to open a tab, says so as
   // window.open does: Proton's link confirmation clicks an anchor it never
   // put in the page, whose click no listener hears, so click reported no
@@ -109,7 +110,11 @@
       caught(this.href, this.getAttribute("download"));
       return;
     }
-    if (!this.hasAttribute("download") && opensTab(this)) tell("__sh_popup", {});
+    if (!this.hasAttribute("download") && opensTab(this)) {
+      let hidden = !this.isConnected;
+      for (let root = this.getRootNode(); !hidden && root instanceof ShadowRoot; root = root.host.getRootNode()) hidden = root.mode === "closed";
+      if (hidden) popup(this.href);
+    }
     return native.click.apply(this, arguments);
   };
   addEventListener("click", (e) => {
@@ -124,9 +129,13 @@
       caught(new URL(String(url), location.href).href, "");
       return null;
     }
-    // Safari gives the tab this makes no opener, so the page says it is
-    // opening one (tabs a page opens, in background.js).
-    tell("__sh_popup", {});
+    let address;
+    if (typeof url === "string" && url && url !== "about:blank") {
+      try { address = new URL(url, document.baseURI).href; } catch {}
+    } else if (url instanceof URL) {
+      address = url.href;
+    }
+    popup(address);
     return native.open.apply(this, arguments);
   };
   document.addEventListener("__sh_download_catch", (e) => { state.catching = e.detail === "1"; });

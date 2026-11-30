@@ -2120,10 +2120,11 @@ what an action reports).
 - `click` with x/y only when a ref cannot reach the target. x and y are CSS
   pixels in the tab's viewport, as the page's `clientX` and `clientY` count
   them; `real_input` takes the same.
-- A click that opens another tab answers `newTab` with its id: continue
-  there, and close it too. A click whose page asks for a tab the browser never
-  opens (it blocks a popup a scripted click asks for) answers after 3 s
-  with `next`: click the same ref with `real_input`.
+- When a click reports `newTab`, use its id to continue in that tab.
+  If Safari does not identify the opener, a popup with a known destination
+  must first report that address in the same window. A popup that opens in
+  a separate window or first reports a redirect may not be returned. Check
+  whether it opened before following a hint to try `real_input`.
 - A click refused before any event (a cover, a disabled or inert target, a
   stale ref, a ref whose control changed) fails with `effect: "none"`, so it
   may go again once the cause is gone; a refused link names its address,
