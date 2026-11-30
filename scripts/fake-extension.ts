@@ -2,8 +2,12 @@
 // so the daemon, CLI, CDP shim, and MCP server can be tested end-to-end
 // without Safari. Answers relay ops with canned content-script results.
 
-// The daemon gives the extension socket only to an extension origin.
-const ws = new WebSocket(`ws://127.0.0.1:${process.env.BROWSER_HARNESS_WS ?? 37333}/`, { headers: { Origin: "safari-web-extension://fake-extension" } });
+import { isFixturePort } from "../daemon/front.ts";
+
+const port = Number(process.env.BROWSER_HARNESS_WS);
+const token = process.env.BROWSER_HARNESS_FIXTURE_TOKEN;
+if (!isFixturePort(port) || !token) throw new Error("the fake extension requires a scratch daemon port and fixture token");
+const ws = new WebSocket(`ws://127.0.0.1:${port}/fixture`, { headers: { "x-browser-harness-fixture": token } });
 const tabs = new Map<number, { id: number; url: string; title: string; active: boolean; windowId: number }>([
   [101, { id: 101, url: "https://example.com/", title: "Example Domain", active: true, windowId: 1 }],
 ]);

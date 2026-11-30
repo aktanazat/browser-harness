@@ -41,6 +41,11 @@ export const DAEMONS: Record<Mode, { ws: number; http: number; label: string; lo
   safari: { ws: 37333, http: 37334, label: "at.aktan.browser-harness.daemon", log: "daemon.log" },
   ladybird: { ws: 37335, http: 37336, label: "at.aktan.browser-harness.daemon.ladybird", log: "daemon-ladybird.log" },
 };
+
+export function isFixturePort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port <= 65535 &&
+    Object.values(DAEMONS).every(({ ws, http }) => port !== ws && port !== http);
+}
 export type Choice = { mode?: Mode; profilePath?: string };
 export function isMode(name: unknown): name is Mode {
   return typeof name === "string" && Object.hasOwn(MODES, name);
