@@ -64,7 +64,10 @@ function safari() {
       const t = tabs.get(tab as number);
       if (!t) throw new Error(`no tab ${tab}`);
       if (op === "click" || op === "type" || op === "press") changed.add(Number(tab));
-      if (op === "snapshot") return { url: t.url, title: t.title, snapshot: "[1] button Continue", truncated: false };
+      if (op === "snapshot") {
+        const identify = (args as [{ identifyDocument?: boolean }] | undefined)?.[0]?.identifyDocument;
+        return { url: t.url, title: t.title, snapshot: "[1] button Continue", truncated: false, ...(identify ? { documentId: `fixture-document-${t.id}` } : {}) };
+      }
       if (op === "extract") return { url: t.url, title: t.title, text: "Continue to the next page", truncated: false };
       // content.js refuses a covered target before it sends any event
       if (op === "click" && (args as unknown[])[0] === "covered") throw Object.assign(new Error("that target is covered by div \"Cookies\"; dismiss the cover or re-run snapshot before clicking"), { failure: { code: "stale_view", effect: "none" } });
