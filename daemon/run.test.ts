@@ -4,8 +4,10 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { runner } from "../bench/bench.ts";
+import { CALLER_TOOLS } from "./caller.ts";
+import { checkStep } from "./guard.ts";
 import { HarnessError } from "./failures.ts";
-import { runSteps } from "./tools.ts";
+import { runSteps, TOOLS } from "./tools.ts";
 
 // A run's steps against a stand-in for its tools that records each call:
 // open makes tabs 5, 6, ...; click is refused before any event, as one on a
@@ -96,6 +98,10 @@ test.each([
   ["unknown tool", { tool: "clik", args: { ref: "#submit" } }],
   ["unknown parameter", { tool: "type", args: { ref: "#name", txt: "Ada" } }],
   ["missing parameter", { tool: "press", args: { tab: 7 } }],
+  ["an invalid enum", { tool: "history", args: { go: "skip" } }],
+  ["an invalid typed value", { tool: "wait", args: { ms: "forever" } }],
+  ["a malformed snapshot", { tool: "click", args: { ref: "#submit", snapshot: { updates: "yes" } } }],
+  ["conflicting arguments", { tool: "eval", args: { expression: "document.title", reader: "title" } }],
   ["repl", { tool: "repl", args: { code: "1 + 1" } }],
 ])("a later step with %s prevents every earlier action", async (_why, bad) => {
   const t = tools();
@@ -104,11 +110,102 @@ test.each([
   expect(t.calls).toEqual([]);
 });
 
-test("preflight accepts aliases and tabs inherited from earlier steps", async () => {
+test("accepted spellings and aliases route through the same tabs and cleanup", async () => {
   const t = tools();
-  const result = await runSteps([{ tool: "open", args: { url: "https://shop.example/" } }, { tool: "select", args: { ref: "#size", value: "M" } }], t.call);
-  expect(result.notRun).toBe(0);
-  expect(t.calls).toHaveLength(2);
+  const result = await runSteps([
+    { tool: "Open", args: { url: "https://shop.example/" } },
+    { tool: "Select", args: { ref: "#size", value: "M" } },
+    { tool: "Click", args: { ref: "#submit" } },
+    { tool: "Extract" },
+    { tool: "Keep" },
+  ], t.call);
+  expect(t.calls).toEqual([
+    ["open", { url: "https://shop.example/" }],
+    ["select", { tab: 5, ref: "#size", option: "M" }],
+    ["click", { tab: 5, ref: "#submit" }],
+    ["keep", { tab: 5 }],
+  ]);
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { tool: "open", value: { id: 5 } },
+    { tool: "select", value: { note: expect.stringContaining("used option for value") } },
+    { tool: "click", failure: { code: "stale_view" } },
+    { tool: "keep", value: { ok: true } },
+  ] });
+});
+
+test("a standalone wait miss skips the next action but still cleans up", async () => {
+  const t = tools();
+  const wait = { ok: false, found: false, meanwhile: ["A previous page"] };
+  const result = await runSteps([
+    { tool: "eval", args: { expression: "document.title", read: true } },
+    { tool: "wait", args: { tab: 7, text: "Receipt" } },
+    { tool: "click", args: { ref: "#next" } },
+    { tool: "keep" },
+  ], (tool, args) => tool === "wait" ? Promise.resolve(wait) : t.call(tool, args), undefined, 7);
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { tool: "eval" },
+    { tool: "wait", value: wait, failure: { code: "timeout", effect: "none" } },
+    { tool: "keep" },
+  ] });
+  expect(t.calls.map(([tool]) => tool)).toEqual(["eval", "keep"]);
+});
+
+test("a refused close leaves its tab available for the keep step", async () => {
+  const t = tools();
+  const refused = { ok: false, error: "the page still has a form" };
+  const result = await runSteps([
+    { tool: "open", args: { url: "https://shop.example/" } },
+    { tool: "close" },
+    { tool: "extract" },
+    { tool: "keep", args: { tab: 5 } },
+  ], (tool, args) => tool === "close" ? Promise.resolve(refused) : t.call(tool, args));
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { tool: "open" },
+    { tool: "close", value: refused, error: refused.error },
+    { tool: "keep", value: { ok: true } },
+  ] });
+  expect(t.calls.at(-1)).toEqual(["keep", { tab: 5 }]);
+});
+
+test("cleanup uses the tab opened by a failed page check, not the previous tab", async () => {
+  const t = tools();
+  const refused = { id: 6, ok: false, warning: "the site opened an error page" };
+  const result = await runSteps([
+    { tool: "open", args: { url: "https://shop.example/" } },
+    { tool: "open", args: { url: "https://shop.example/error" } },
+    { tool: "extract" },
+    { tool: "close", args: null },
+  ], (tool, args) => args.url === "https://shop.example/error" ? Promise.resolve(refused) : t.call(tool, args));
+  expect(result).toMatchObject({ notRun: 1, steps: [
+    { tool: "open", value: { id: 5 } },
+    { tool: "open", value: refused, error: refused.warning },
+    { tool: "close", value: { ok: true } },
+  ] });
+  expect(t.calls.at(-1)).toEqual(["close", { tab: 6 }]);
+});
+
+test("runs still accept the CLI's empty host and its additional input actions", async () => {
+  const t = tools();
+  const registry = { ...TOOLS, ...CALLER_TOOLS };
+  const inputs = [
+    { tool: "tabs", args: { host: null } },
+    { tool: "real_input", args: { tab: 7, do: "drag", ref: "#handle", target: "#drop" } },
+    { tool: "real_input", args: { tab: 7, do: "paste", ref: "#cell", text: "fixture" } },
+    { tool: "type", args: { tab: 7, ref: "#field", text: "{{code}}", secret: "env", env: "FIXTURE_CODE" } },
+  ];
+  const result = await runSteps(inputs, t.call, (tool, args) => checkStep(registry, tool, args));
+  expect(result).toMatchObject({ notRun: 0, steps: inputs.map(({ tool }) => ({ tool, value: { ok: true } })) });
+  expect(t.calls).toEqual(inputs.map(({ tool, args }) => [tool, args]));
+});
+
+test("an error inside the page data returned by eval does not stop a run", async () => {
+  const t = tools();
+  const value = { result: { ok: false, error: "text returned by the page" } };
+  const result = await runSteps([
+    { tool: "eval", args: { expression: "document.title", tab: 7 } },
+    { tool: "extract" },
+  ], (tool, args) => tool === "eval" ? Promise.resolve(value) : t.call(tool, args));
+  expect(result).toMatchObject({ notRun: 0, steps: [{ value }, { tool: "extract" }] });
 });
 
 // Exercise the run's real requests in WebKit, not a fake that repeats the

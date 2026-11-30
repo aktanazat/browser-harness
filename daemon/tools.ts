@@ -34,7 +34,7 @@ import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { afterStep, checkpoint, refill } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
 import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
-import { failureOf, HarnessError, type Failure } from "./failures.ts";
+import { answeredError, failedValue, failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
 import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
 import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
 import { admitNativeAction, callNamesTab, finishNativeAction, missionCall, mustReadWhole, withGather } from "./mission.ts";
@@ -1750,11 +1750,11 @@ function emptiedInput(result: unknown, names: string[]): unknown {
   return beside(result, "note", `the file input reads empty after the change, as it does when the page takes the files out of it; check that the page shows ${names.join(", ")}`);
 }
 
-const HISTORY = new Set(["back", "forward", "reload"]);
+const HISTORY = ["back", "forward", "reload"];
 
 export async function history(opts: { tab?: number; do: string }) {
   const tab = await resolveTab(opts.tab);
-  if (!HISTORY.has(opts.do)) throw new HarnessError("invalid_argument", "do must be back, forward, or reload");
+  if (!HISTORY.includes(opts.do)) throw new HarnessError("invalid_argument", "do must be back, forward, or reload");
   return relay(tab, "history", [opts.do]);
 }
 
@@ -2143,15 +2143,6 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   if (!named && opts.front) {
     await Bun.sleep(Math.max(0, start + limit - Date.now()));
     return { ok: true, ...cut };
-  }
-  if (opts.any !== undefined && !(Array.isArray(opts.any) && opts.any.length > 0 && opts.any.every((t) => typeof t === "string"))) throw new Error("any must be a list of texts");
-  if (opts.url !== undefined) {
-    const url = str(opts.url, "url");
-    try {
-      urlMatch("", url);
-    } catch (e) {
-      throw new Error(`url ${url} is not a valid /regex/: ${e instanceof Error ? e.message : String(e)}`);
-    }
   }
   // when a wait on the page answers, its reads of the tab done (STOPPED_MS)
   const end = start + limit + STOPPED_MS;
@@ -3422,9 +3413,11 @@ export async function dialogs(opts: { tab?: number; do?: string; text?: string }
 
 type Param = {
   type?: "string" | "number" | "boolean" | "array" | "object";
+  nullable?: true;
   description: string;
   enum?: string[];
   items?: { type: "string" | "number" } | { type: "object"; properties: Record<string, { type: "string" | "object" }>; required: string[] };
+  validate?: (value: unknown) => unknown;
 };
 export type Tool = {
   desc: string;
@@ -3433,6 +3426,7 @@ export type Tool = {
   // short: a call and the CLI may still pass them (guard.ts, cli/browser.ts)
   unlisted?: Record<string, Param>;
   required?: string[];
+  validate?: (args: Record<string, unknown>) => void;
   // reached by name over RPC, never listed to a model (the real-input tools use it)
   hidden?: true;
   run: (a: Record<string, unknown>) => Promise<unknown>;
@@ -3441,6 +3435,8 @@ export type Tool = {
 export const TAB: Param = { description: 'open id or "front"' };
 // The variable secret "env" types (secret.ts): type's and real_input's.
 export const SECRET_ENV: Param = { type: "string", description: "the CLI caller's environment variable for secret env" };
+const CODE_SOURCE = { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" } satisfies Param;
+export const CLI_CODE_SOURCE: Param = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] };
 // Where a sent code may come from (secret.ts): type's and real_input's.
 export const CODE_SENDER: Param = { type: "string", description: "{{code}}: only codes from this number, address, or domain, one the site's guide or page names; its texts need not name the site" };
 export const CODE_ACCOUNT: Param = { description: "{{code}}: the Gmail account mailed codes come to: 0 (default), 1, or its address" };
@@ -3467,7 +3463,7 @@ export const Y: Param = { type: "number", description: "page y, without ref" };
 // read the page with snapshot in the turn after 373 actions on its tab:
 // snapshot: true could have given 92 of those reads, and the rest were a
 // query, a region, a diff, or a read after a wait.
-const PAGE: Param = { description: "also read: true, query, {query,root,diff,updates,since}" };
+const PAGE: Param = { description: "also read: true, query, {query,root,diff,updates,since}", validate: pageRead };
 const SAVE: Param = { description: "true or absolute path; returns path,size,500-char start" };
 const FIELDS: Param = { description: 'row keys: ["price","date"]; {"price":"span.price"} picks a column' };
 
@@ -3522,7 +3518,6 @@ export function pageRead(want: unknown): PageRead | undefined {
 
 function action(run: (a: Record<string, unknown> & { tab: number }) => Promise<unknown>) {
   return async (a: Record<string, unknown>) => {
-    pageRead(a.snapshot);
     const tab = await resolveTab(a.tab);
     // A click, a key, or an option answers with what it did to the page.
     const result = withEffect(await run({ ...a, tab }));
@@ -3771,7 +3766,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   tabs: {
     desc: "List your tabs, the user's front tab, and a count of his others.",
-    params: { host: { type: "string", description: "list his tabs on this site" }, all: { type: "boolean", description: "list every tab" } },
+    params: { host: { type: "string", nullable: true, description: "list his tabs on this site" }, all: { type: "boolean", description: "list every tab" } },
     run: async (a) => {
       const owner = currentOwner();
       const task = currentTask();
@@ -3784,7 +3779,6 @@ export const TOOLS: Record<string, Tool> = {
     unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
     required: ["url"],
     run: async (a) => {
-      pageRead(a.snapshot);
       const address = webAddress(a.url);
       unwalled(address, a.fresh);
       const visit = await paced(address);
@@ -3917,10 +3911,10 @@ export const TOOLS: Record<string, Tool> = {
   },
   type: {
     desc: "Set ref's text; append keeps it. Never returns text. {{code}} fills unseen codes, texted or mailed; secret page reads from, scoped by from_selector.",
-    params: { tab: TAB, ref: REF, text: { type: "string", description: "text to enter" }, append: { type: "boolean", description: "keep the existing text" }, secret: { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" }, sender: CODE_SENDER, from: { type: "number", description: "source tab for secret page" }, from_selector: { type: "string", description: "CSS selecting one email for secret page" }, snapshot: PAGE },
+    params: { tab: TAB, ref: REF, text: { type: "string", description: "text to enter" }, append: { type: "boolean", description: "keep the existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab for secret page" }, from_selector: { type: "string", description: "CSS selecting one email for secret page" }, snapshot: PAGE },
     // secret "env" reads only a CLI call's environment (secret.ts), so an
     // MCP client is never offered it: browser type --secret env --env VAR
-    unlisted: { env: SECRET_ENV, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
+    unlisted: { secret: CLI_CODE_SOURCE, env: SECRET_ENV, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
     required: ["tab", "ref", "text"],
     run: action(async (a) => {
       if (typeof a.text === "string") await slackSend(a.tab, { tool: "type", text: a.text }, a);
@@ -3964,7 +3958,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   history: {
     desc: "Go back, go forward, or reload.",
-    params: { tab: TAB, do: { type: "string", enum: ["back", "forward", "reload"], description: "which" }, snapshot: PAGE },
+    params: { tab: TAB, do: { type: "string", enum: HISTORY, description: "which" }, snapshot: PAGE },
     required: ["tab", "do"],
     run: action((a) => history(a as { tab: number; do: string })),
   },
@@ -3972,11 +3966,13 @@ export const TOOLS: Record<string, Tool> = {
     desc: "Run JS/await in DOM or site world (page:true). Prefer extract {query} over stale selectors. sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait. Split work over timeoutMs.",
     params: { tab: TAB, expression: { type: "string", description: "JS (or file: path)" }, file: { type: "string" }, page: { type: "boolean", description: "run in the page's own world" }, reader: { type: "string", description: "a script saved with learn, instead" }, timeoutMs: { type: "number", description: "default 30000, at most 300000" }, read: READ_CODE, save: SAVE },
     required: ["tab"],
-    run: saving("eval", async (a) => {
-      const timeoutMs = a.timeoutMs === undefined ? undefined : num(a.timeoutMs, "timeoutMs");
+    validate: (a) => {
       const given = [a.expression, a.file, a.reader].filter((v) => v !== undefined).length;
       if (given === 0) throw new HarnessError("invalid_argument", "eval needs expression, file (the code's absolute path), or reader: a script saved with learn");
       if (given > 1) throw new HarnessError("invalid_argument", "give one of expression, file, or reader");
+    },
+    run: saving("eval", async (a) => {
+      const timeoutMs = a.timeoutMs === undefined ? undefined : num(a.timeoutMs, "timeoutMs");
       const asked = MAP_EVAL_SOURCE in a ? a[MAP_EVAL_SOURCE] : undefined;
       const source = asked === true || typeof asked === "string" ? asked : undefined;
       if (a.reader !== undefined) return judgedEval(a.tab, await runReader(a.tab as number | undefined, str(a.reader, "reader"), timeoutMs, source));
@@ -4073,9 +4069,16 @@ export const TOOLS: Record<string, Tool> = {
       tab: TAB,
       text: { type: "string", description: "visible text" },
       selector: { type: "string", description: "CSS selector" },
-      any: { type: "array", items: { type: "string" }, description: "texts; the first shown ends it" },
+      any: { type: "array", items: { type: "string" }, description: "texts; the first shown ends it", validate: (value) => {
+        if (!Array.isArray(value) || !value.length || value.some((text) => typeof text !== "string")) throw new HarnessError("invalid_argument", "any must be a list of texts");
+      } },
       gone: { type: "string", description: "text to disappear" },
-      url: { type: "string", description: "part of the URL (a|b: either), or /regex/" },
+      url: { type: "string", description: "part of the URL (a|b: either), or /regex/", validate: (value) => {
+        const url = str(value, "url");
+        try { urlMatch("", url); } catch (e) {
+          throw new HarnessError("invalid_argument", `url ${url} is not a valid /regex/: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      } },
       quiet: { type: "boolean", description: "no change or request to its site for 0.5 s" },
       changed: { type: "boolean", description: "new lines since last look (added)" },
       ms: { type: "number", description: "timeout" },
@@ -4089,7 +4092,6 @@ export const TOOLS: Record<string, Tool> = {
     // would hold the read too.
     run: async (a) => {
       const o = a as Parameters<typeof wait>[0] & { front?: boolean };
-      pageRead(a.snapshot);
       const tab = o.front ? await resolveTab(o.tab) : undefined;
       const result = tab === undefined ? await wait(o) : await inFront(tab, { tabs: listTabs, activate: activateTab }, () => wait({ ...o, tab }));
       if (a.snapshot === undefined || (result && typeof result === "object" && "unanswered" in result)) return result;
@@ -4826,7 +4828,8 @@ type Steps = { steps: Step[]; notRun: number };
 
 function stepOf(step: unknown): { tool: string; args: Record<string, unknown> } {
   if (!step || typeof step !== "object" || !("tool" in step) || typeof step.tool !== "string") throw new Error('each step needs a tool: {"tool": "open", "args": {…}}');
-  const args = "args" in step && step.args && typeof step.args === "object" ? step.args : {};
+  const args = "args" in step ? step.args ?? {} : {};
+  if (!args || typeof args !== "object" || Array.isArray(args)) throw new HarnessError("invalid_argument", "step args must be an object");
   return { tool: step.tool, args: args as Record<string, unknown> };
 }
 
@@ -4853,7 +4856,7 @@ const TIDY: Record<string, true> = { close: true, keep: true };
 export async function runSteps(steps: unknown, call: (tool: string, args: Record<string, unknown>) => Promise<unknown> = callTool, check: (tool: string, args: Record<string, unknown>) => Checked = (t, a) => checkStep(TOOLS, t, a), tab?: unknown): Promise<Steps> {
   if (!Array.isArray(steps) || steps.length === 0) throw new Error('run needs steps: [{"tool": "open", "args": {"url": "…"}}, …]');
   // Catch a bad later step before an earlier one submits a form (09-30).
-  const planned: { tool: string; args: Record<string, unknown>; checked: Checked }[] = [];
+  const planned: Checked[] = [];
   for (const [i, raw] of steps.entries()) {
     let tool = "?";
     try {
@@ -4861,7 +4864,7 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
       tool = step.tool;
       if (tool.toLowerCase() === "repl") throw new Error("repl is its own call, not a run step: call repl {code} (in a shell, browser repl) apart from the run");
       if (tool.toLowerCase() === "run") throw new Error("a run cannot contain another run: put those steps directly in the outer run");
-      planned.push({ ...step, checked: check(tool, step.args) });
+      planned.push(check(tool, step.args));
     } catch (e) {
       return { steps: [{ step: i + 1, tool, error: e instanceof Error ? e.message : String(e), failure: failureOf(e, { effectful: false }) }], notRun: steps.length - 1 };
     }
@@ -4875,48 +4878,55 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
   let named = tab;
   let failed = false;
   for (const [i, step] of planned.entries()) {
-    let tool = "?";
+    const { tool, args, notes } = step;
+    if (failed && !Object.hasOwn(TIDY, tool)) continue;
     try {
-      tool = step.tool;
-      if (failed && !Object.hasOwn(TIDY, tool)) continue;
-      named = step.args.tab ?? named;
+      named = args.tab ?? named;
       const live = (t: unknown) => t !== undefined && !closed.has(String(t));
-      const tab = step.args.tab ?? opened.findLast(live) ?? (live(named) ? named : undefined);
-      const shut = step.args.tab === undefined ? undefined : closed.get(String(step.args.tab));
-      if (step.args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new Error(`step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`);
+      const tab = args.tab ?? opened.findLast(live) ?? (live(named) ? named : undefined);
+      const shut = args.tab === undefined ? undefined : closed.get(String(args.tab));
+      if (args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new Error(`step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`);
       if (shut !== undefined) throw new Error(`tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`);
       const next = planned[i + 1];
-      const acting = acts(step.checked.tool, step.checked.args) || step.checked.tool === "real_input";
-      if (acting && next?.checked.tool === "wait" && (next.checked.args.text !== undefined || next.checked.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {
+      const acting = acts(tool, args) || tool === "real_input";
+      if (acting && next?.tool === "wait" && (next.args.text !== undefined || next.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {
         // Look before the action, in every frame: a wait on EOIR's old
         // heading otherwise claimed Submit had worked (09-30).
         const token = crypto.randomUUID();
         await call("wait", { tab, look: token });
         next.args = { ...next.args, after: token };
       }
-      let value = await call(tool, tab === undefined ? step.args : { ...step.args, tab });
-      if (step.checked.tool === "wait" && step.args.after !== undefined && value && typeof value === "object" && "found" in value && value.found === false) {
-        const meanwhile = "meanwhile" in value && Array.isArray(value.meanwhile) ? value.meanwhile.join("; ") : "";
-        throw new Error(`no new matching text appeared after the preceding action${meanwhile ? `; ${meanwhile}` : ""}`);
-      }
-      if (tool === "open" && value && typeof value === "object") {
-        if ("id" in value && typeof value.id === "number") {
-          opened.push(value.id);
+      let value = await call(tool, tab === undefined ? args : { ...args, tab });
+      const reply = value && typeof value === "object" ? value as Record<string, unknown> : undefined;
+      if (tool === "open" && reply) {
+        if (typeof reply.id === "number") {
+          opened.push(reply.id);
           fileStep = undefined;
-        } else if ("file" in value) fileStep = i + 1;
+        } else if ("file" in reply) fileStep = i + 1;
       }
-      if (tool === "close" && tab !== undefined) closed.set(String(tab), i + 1);
-      if (step.args.tab !== undefined && opened.length > 0 && !Object.hasOwn(TIDY, tool) && !opened.some((id) => String(id) === String(step.args.tab))) value = beside(value, "note", `tab ${step.args.tab} is not one this run opened (${opened.join(", ")})`);
-      if (step.checked.tool === "window" && value && typeof value === "object" && "ok" in value && value.ok === false && "missed" in value && typeof value.missed === "string") {
-        const error = value.missed;
-        done.push({ step: i + 1, tool, value, error, failure: failureOf(new HarnessError("command_failed", error, { next: "check the measured viewport before continuing the run" })) });
+      const missedWait = tool === "wait" && reply?.found === false;
+      if (missedWait || failedValue(value)) {
+        const stated = readFailure(reply?.failure) ?? readFailure(value);
+        const meanwhile = missedWait && Array.isArray(reply?.meanwhile) ? reply.meanwhile.join("; ") : "";
+        const error = stated?.message ?? (missedWait
+          ? `${args.after === undefined ? "the page did not meet the wait condition" : "no new matching text appeared after the preceding action"}${meanwhile ? `; ${meanwhile}` : ""}`
+          : [reply?.error, reply?.message, reply?.missed, reply?.warning].find((v): v is string => typeof v === "string") ?? `${tool} did not succeed`);
+        const failure = stated ?? failureOf(
+          missedWait ? new HarnessError("timeout", error, { effect: "none" })
+            : tool === "window" ? new HarnessError("command_failed", error, { next: "check the measured viewport before continuing the run" })
+            : answeredError(error, reply?.failure),
+          { effectful: affectsPage(tool, args) },
+        );
+        done.push({ step: i + 1, tool, value, error, failure });
         failed = true;
         continue;
       }
+      if (tool === "close" && tab !== undefined && args.window === undefined && reply?.ok === true && !reply.kept && !reply.protected) closed.set(String(tab), i + 1);
+      if (args.tab !== undefined && opened.length > 0 && !Object.hasOwn(TIDY, tool) && !opened.some((id) => String(id) === String(args.tab))) value = beside(value, "note", `tab ${args.tab} is not one this run opened (${opened.join(", ")})`);
+      if (notes.length) value = beside(value, "note", notes.join("; "));
       done.push({ step: i + 1, tool, value });
     } catch (e) {
-      if (failed && !Object.hasOwn(TIDY, tool)) continue;
-      done.push({ step: i + 1, tool, error: e instanceof Error ? e.message : String(e), failure: failureOf(e, { effectful: affectsPage(tool, step.args) }) });
+      done.push({ step: i + 1, tool, error: e instanceof Error ? e.message : String(e), failure: failureOf(e, { effectful: affectsPage(tool, args) }) });
       failed = true;
     }
   }

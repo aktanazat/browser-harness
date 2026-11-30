@@ -21,6 +21,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { bridge } from "./bridge.ts";
+import { HarnessError } from "./failures.ts";
 import { acts } from "./lanes.ts";
 import { READS } from "./map.ts";
 import { currentOwner } from "./owner.ts";
@@ -117,6 +118,33 @@ export type Checked = { tool: string; args: Record<string, unknown>; notes: stri
 // snapshot), as checkCall found them.
 const answersPage = new WeakSet<Checked>();
 
+function checkArguments(tool: Tool, args: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined) continue;
+    const param = tool.unlisted?.[key] ?? tool.params[key];
+    if (!param || (value === null && param.nullable === true)) continue;
+    if (param.validate) {
+      param.validate(value);
+      continue;
+    }
+    if (param.enum && (typeof value !== "string" || !param.enum.includes(value))) {
+      throw new HarnessError("invalid_argument", `${key} must be ${param.enum.join(", ")}`);
+    }
+    const kind = param.type;
+    if (kind && (kind === "array" ? !Array.isArray(value)
+      : kind === "object" ? value === null || typeof value !== "object" || Array.isArray(value)
+      : kind === "number" ? (typeof value !== "number" && typeof value !== "string") || !Number.isFinite(Number(value))
+      : typeof value !== kind)) {
+      throw new HarnessError("invalid_argument", `${key} must be ${kind === "array" || kind === "object" ? "an" : "a"} ${kind}`);
+    }
+    if (Array.isArray(value) && param.items && param.items.type !== "object" &&
+        value.some((item) => typeof item !== param.items?.type)) {
+      throw new HarnessError("invalid_argument", `${key} must contain only ${param.items.type} values`);
+    }
+  }
+  tool.validate?.(args);
+}
+
 // The tool and arguments a call means. A model's call may name either in
 // another way, and each one taken so is noted; names the tool does not
 // take fail the call, all named at once: on 10-22 map {max_chars,
@@ -130,7 +158,10 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
     const near = nearest(name, listed);
     throw new Error(`unknown tool ${name}; ${near ? `did you mean ${near}? ` : ""}tools: ${listed.join(", ")}`);
   }
-  if (!model) return { tool, args: given, notes: [] };
+  if (!model) {
+    checkArguments(tools[tool], given);
+    return { tool, args: given, notes: [] };
+  }
   const notes = tool === name ? [] : [`used ${tool} for ${name}`];
   const taken = takenBy(tools, tool);
   const args: Record<string, unknown> = {};
@@ -165,6 +196,7 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
     });
     throw new Error(`unknown parameters for ${tool}: ${each.join(", ")} ${params}`);
   }
+  checkArguments(tools[tool], args);
   const checked = { tool, args, notes };
   if (Object.hasOwn(tools[tool].params, "snapshot")) answersPage.add(checked);
   return checked;

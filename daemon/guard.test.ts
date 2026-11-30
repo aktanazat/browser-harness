@@ -102,30 +102,32 @@ test("a wrong parameter name too far from every real one names the one that shar
 
 // Names agents wrote in the 09-27 to 09-30 logs, and map's script on
 // 10-05, each a failed call.
-test.each([
+const aliasCases: [tool: string, alias: string, real: string, value?: unknown][] = [
   ["eval", "code", "expression"],
-  ["history", "action", "do"],
-  ["passwords", "action", "do"],
+  ["history", "action", "do", "back"],
+  ["passwords", "action", "do", "status"],
   ["learn", "note", "fact"],
-  ["map", "mode", "what"],
+  ["map", "mode", "what", "snapshot"],
   ["click", "text", "ref"],
   ["hover", "text", "ref"],
   ["snapshot", "selector", "root"],
   ["extract", "root", "selector"],
-  ["upload", "files", "paths"],
+  ["upload", "files", "paths", ["/var/tmp/form.pdf"]],
   ["shot", "path", "out"],
   ["download", "path", "out"],
   ["passwords", "account", "username"],
   ["map", "script", "expression"],
   ["download", "out_dir", "out"],
-  ["map", "do", "what"],
+  ["map", "do", "what", "extract"],
   ["click", "query", "snapshot"],
   ["type", "query", "snapshot"],
   ["map", "eval", "expression"],
   ["map", "out", "save"],
-  ["authenticated_read", "mode", "format"],
-])("%s takes %s for %s, with a note saying so", (tool, alias, real) => {
-  expect(checkCall(TOOLS, tool, { [alias]: "x" }, true)).toEqual({ tool, args: { [real]: "x" }, notes: [`used ${real} for ${alias}`] });
+  ["authenticated_read", "mode", "format", "json"],
+];
+test.each(aliasCases.map(([tool, alias, real, value = "x"]) => ({ tool, alias, real, value })))(
+  "$tool takes $alias for $real, with a note saying so", ({ tool, alias, real, value }) => {
+  expect(checkCall(TOOLS, tool, { [alias]: value }, true)).toEqual({ tool, args: { [real]: value }, notes: [`used ${real} for ${alias}`] });
 });
 
 test.each([
