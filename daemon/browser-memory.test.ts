@@ -331,6 +331,32 @@ test("expiry aborts a pending summary and its late result cannot recreate an exp
   expect(memory.list({ query: "lithium" }).total).toBe(0);
 });
 
+test.each(["capture", "research"] as const)("replacing a large %s wipes the old text without rebuilding the database", async (kind) => {
+  const directory = folder();
+  const memory = store({ directory });
+  memory.configure({ enabled: true, sites: ["example.com"], researchEnabled: true });
+  const put = async (body: string) => {
+    if (kind === "capture") return required(await memory.capture({ ...input, body }));
+    const receipt = memory.holdResearch({ ...input, body, partial: false }, 123);
+    if (!receipt) throw new Error("expected a held research page");
+    return memory.saveResearch(receipt.id, 123, "Used the reported result.");
+  };
+  const marker = "scratch-old-page-8675309";
+  const before = await put((marker + " ").repeat(900));
+  const after = await put("Short replacement kept in the search result.");
+  expect(after.id).toBe(before.id);
+  expect(memory.detail(after.id)?.body).toBe("Short replacement kept in the search result.");
+  expect(bytes(directory).includes(marker)).toBe(false);
+  const db = new Database(join(directory, "observations.sqlite"), { readonly: true });
+  try {
+    expect(db.query<{ freelist_count: number }, []>("PRAGMA freelist_count").get()?.freelist_count).toBeGreaterThan(0);
+  } finally {
+    db.close();
+  }
+  expect(memory.forget({ id: after.id }).total).toBe(0);
+  expect(bytes(directory).includes("Short replacement")).toBe(false);
+});
+
 test("provider failures remain visible without exposing error text or discarding captured content", async () => {
   const memory = store({ summarize: async () => { throw new Error("private provider response and body must never appear here"); } });
   memory.configure({ enabled: true, sites: ["example.com"], summarize: true });
