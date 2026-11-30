@@ -1972,23 +1972,16 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
   return missed ? { ...out, note: missed } : out;
 }
 
-// A model's plain extract of a page a site reader reads (notes.ts
-// readerOfPage), its map's too, answers the reader's data in the text's
-// place: on 11-29 agents named a reader in 4 of 393 maps and wrote their
-// own script in 220. Only a page whose text reads as content is: a reader
-// on a sign-in, error or empty page still returns an object. The data goes
-// in text, so it is judged, marked, fenced, cut and kept as the text is,
-// one row a line (rowsJson). as: "text" reads the page's words; a reader
-// that fails or finds nothing leaves them.
+// Only a shipped reader may replace ordinary text, and only after the page
+// has been classified as content. A saved reader must be named explicitly.
 async function readByReader(tab: number, page: Extract): Promise<(Extract & { reader: string; note: string }) | undefined> {
-  const name = readerOfPage(page.url);
-  if (!name || classifyPage({ url: page.url, title: page.title, text: page.text }).kind !== "content") return undefined;
-  const reader = readerFor(page.url, name);
+  const reader = readerOfPage(page.url);
+  if (!reader || classifyPage({ url: page.url, title: page.title, text: page.text }).kind !== "content") return undefined;
   const ran = (await evaluate({ tab, expression: reader.expression, page: reader.page }).catch(() => undefined)) as { result?: unknown } | undefined;
   const data = ran?.result;
   if (!readerHasData(data)) return undefined;
   const { text: _text, truncated: _truncated, total: _total, ...source } = page;
-  return { ...source, text: rowsJson(data), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
+  return { ...source, text: rowsJson(data), reader: reader.name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${reader.name} reader; as: "text" reads the page's words` };
 }
 
 function readerHasData(data: unknown): boolean {
@@ -3755,7 +3748,7 @@ function readerHint(tab: unknown, result: unknown): unknown {
   const key = JSON.stringify([taskKey(owner, currentTask()), host]);
   const n = (evalsOn.get(key) ?? 0) + 1;
   evalsOn.set(key, n);
-  return n === 3 ? beside(result, "hint", `a third eval on ${host}: save a script you run again as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; a plain extract or map of pages of that kind then answers with it`) : result;
+  return n === 3 ? beside(result, "hint", `a third eval on ${host}: save a script you run again as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; run it with eval {tab, reader: "<name>"}`) : result;
 }
 
 // An eval's value is its code's, which says nothing of the page it ran
@@ -3806,7 +3799,7 @@ function readerRoute(url: string, kind: string): string {
   const name = fitting.length || names.length === 1 ? names[0] : "<name>";
   return names.length
     ? `readers saved for ${host}: ${names.join(", ")}; eval {tab, reader: "${name}"} reads a page as data, and map {urls, what: "eval", reader: "${name}"} reads many at once`
-    : `save a script that reads one as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; a plain map of pages of that kind then answers with its data`;
+    : `save a script that reads one as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; name it in map {urls, what: "eval", reader: "<name>"} to use it across pages`;
 }
 
 // map reads its pages in tabs it closes: a kind read through it is offered

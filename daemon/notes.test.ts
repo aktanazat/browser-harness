@@ -68,7 +68,17 @@ test.each([
 const urls = new Map<number, string>();
 let nextTab = 0;
 let world = "";
+let evaluations = 0;
 const evaluate = historyFixture();
+let listings: "hit" | "empty" | "none" = "hit";
+const listing = {
+  querySelector: (selector: string) => selector === "a.s-card__link" ? { href: "/itm/123" } : selector === ".s-card__title" ? { textContent: "Sample lamp" } : null,
+  querySelectorAll: () => [],
+};
+const market = {
+  querySelector: (selector: string) => selector === ".srp-controls__count-heading" ? { textContent: listings === "none" ? "0 results" : "Listings" } : null,
+  querySelectorAll: (selector: string) => selector === "ul.srp-results > li[data-listingid]" && listings === "hit" ? [listing] : [],
+};
 connect({
   send(data: string) {
     const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: unknown[] };
@@ -89,7 +99,8 @@ connect({
       world = op === "evalPage" ? "page" : "content";
       const tab = Number(args[0]);
       const [code, source] = op === "evalPage" ? [String(args[1]), args[4]] : args[2] as [string, string | true | undefined];
-      value = Promise.resolve().then(() => evaluate(tab, code)).then((result) => ({
+      if (!code.includes("history.replaceState(")) evaluations++;
+      value = Promise.resolve().then(() => urls.get(tab)?.endsWith("/sch/truncated") ? new Function("document", `return (${code})`)(market) : evaluate(tab, code)).then((result) => ({
         ok: true, result, ...(source ? { source: { url: urls.get(tab), title: "Page" } } : {}),
       }));
     }
@@ -166,7 +177,7 @@ test("a reader saved for a site runs by name on its subdomains' pages, in the wo
   await learn({ site: "carfax.com", reader: "listings", expression: "const rows = [{ vin: 'A1' }, { vin: 'B2' }];\nrows.map((r) => r.vin)", page: true });
   const call = agent();
   const tab = await call("open", { url: "https://helix.carfax.com/results" });
-  expect(tab.notes).toBe('readers saved for carfax.com: listings; a plain extract or map of a page one reads answers with its data, and eval {tab, reader: "<name>"} runs one by name');
+  expect(tab.notes).toBe('readers for carfax.com: listings; eval {tab, reader: "<name>"} runs one by name');
   expect(await call("eval", { tab: tab.id, reader: "listings" })).toEqual({ ok: true, result: ["A1", "B2"] });
   expect(world).toBe("page");
 });
@@ -178,48 +189,49 @@ test("map, as a model calls it, runs a saved reader on each page", async () => {
   expect(pages).toMatchObject(urls.map(url => ({ url, ok: true, value: { ok: true, result: ["A1", "B2"] } })));
 });
 
-// 11-29: agents named a reader in 4 of 393 maps and wrote their own script
-// in 220. A model's plain read of a page a reader reads answers its data.
-test("a model's plain map of a page of the kind a saved reader was written from answers the reader's data, and as text the page's words", async () => {
-  await learn({ site: "autotrader.com", reader: "cars", expression: "[{ vin: 'C3' }]", source: "https://www.autotrader.com/cars/123" });
-  const urls = ["https://www.autotrader.com/cars/456"];
-  const read = async (args: Record<string, unknown>) => ((await runAs(process.pid, () => callTool("map", { urls, ...args }, true))) as { pages: { value: unknown }[] }).pages[0].value;
-  expect([await read({}), await read({ as: "text" })]).toMatchObject([
-    { reader: "cars", text: '[\n{"vin":"C3"}\n]' },
-    { text: expect.stringContaining("the page's words") },
-  ]);
+test("learning a reader does not let it run from later ordinary reads", async () => {
+  const url = "https://catalog.example.test/products/123";
+  await learn({ site: "catalog.example.test", reader: "products", expression: "['saved reader result']", source: url });
+  const opened = await runAs(process.pid, () => callTool("open", { url, background: true }));
+  if (!opened || typeof opened !== "object" || !("id" in opened)) throw new Error("fixture tab did not open");
+  const before = evaluations;
+  const direct = await runAs(process.pid, () => callTool("extract", { tab: opened.id }, true));
+  const mapped = await runAs(process.pid, () => callTool("map", { urls: [url] }, true));
+  expect(direct).toMatchObject({ text: "the page's words" });
+  expect(mapped).toMatchObject({ pages: [{ value: { text: "the page's words" } }] });
+  expect(evaluations).toBe(before);
+  expect(await runAs(process.pid, () => callTool("eval", { tab: opened.id, reader: "products" }, true))).toMatchObject({ result: ["saved reader result"] });
 });
 
-test("saved reader text uses its own size and falls back to page text when it finds no rows", async () => {
-  const site = "reader-size.example.test";
-  const url = `https://${site}/truncated`;
-  await learn({ site, reader: "inventory", expression: "['One', 'Two']", source: url });
+test("the shipped reader keeps its size accounting even when a saved reader has its name", async () => {
+  const url = "https://www.ebay.com/sch/truncated";
+  await learn({ site: "ebay.com", reader: "search", expression: "'local override fixture'", source: url });
+  listings = "hit";
   const opened = await runAs(process.pid, () => callTool("open", { url, background: true }));
   if (!opened || typeof opened !== "object" || !("id" in opened)) throw new Error("fixture tab did not open");
   const tab = opened.id;
   const read = (maxBytes?: number) => runAs(process.pid, () => callTool("extract", { tab, maxBytes }, true));
   const complete = await read();
-  expect(complete).toMatchObject({ reader: "inventory", text: '[\n"One",\n"Two"\n]', incomplete: { reason: "more listings", hint: "load the rest" } });
+  const total = (complete as { text: string }).text.length;
+  expect(complete).toMatchObject({ reader: "search", text: expect.stringContaining('"title":"Sample lamp"'), incomplete: { reason: "more listings", hint: "load the rest" } });
   expect(complete).not.toHaveProperty("truncated");
   expect(complete).not.toHaveProperty("total");
 
-  expect(await read(8)).toMatchObject({ reader: "inventory", truncated: true, total: 16 });
-  for (const expression of ["[]", "'   '", "({ heading: 'Listings', exact: true, rows: [] })"]) {
-    await learn({ site, reader: "inventory", expression, source: url });
-    const empty = await read();
-    expect(empty).toMatchObject({ text: "Available listings from the page", total: 42000, truncated: true });
-    expect(empty).not.toHaveProperty("reader");
-  }
-  await learn({ site, reader: "inventory", expression: "({ heading: 'No matches', exact: false, rows: [] })", source: url });
-  expect(await read()).toMatchObject({ reader: "inventory", text: expect.stringContaining('"exact": false') });
+  expect(await read(8)).toMatchObject({ reader: "search", truncated: true, total });
+  listings = "empty";
+  const empty = await read();
+  expect(empty).toMatchObject({ text: "Available listings from the page", total: 42000, truncated: true });
+  expect(empty).not.toHaveProperty("reader");
+  listings = "none";
+  expect(await read()).toMatchObject({ reader: "search", text: expect.stringContaining('"exact": false') });
 });
 
 // A reader returns an object on an error or sign-in page too, which would
 // read as content and hide the wall (review, 11-29).
 test("a page whose text is no content is not read by its reader", async () => {
-  await learn({ site: "robinhood.com", reader: "gone", expression: "({ price: '' })", source: "https://robinhood.com/missing" });
-  const { pages } = (await runAs(process.pid, () => callTool("map", { urls: ["https://robinhood.com/missing"] }, true))) as { pages: { ok: boolean; value?: { reader?: string } }[] };
-  expect([pages[0].ok, pages[0].value?.reader]).toEqual([false, undefined]);
+  const before = evaluations;
+  const { pages } = (await runAs(process.pid, () => callTool("map", { urls: ["https://www.ebay.com/sch/missing"] }, true))) as { pages: { ok: boolean; value?: { reader?: string } }[] };
+  expect([pages[0].ok, pages[0].value?.reader, evaluations]).toEqual([false, undefined, before]);
 });
 
 const shipped = (file: string) => readFileSync(new URL(`./sites/readers/${file}`, import.meta.url), "utf8");
@@ -244,15 +256,15 @@ test("a page's reader is the shipped one whose pages its path is, or none", () =
     "https://poshmark.com/searchfoo",
     "https://shopgoodwill.com/categories/listing?st=lamp",
     "https://example.com/sch/",
-  ].map(readerOfPage)).toEqual(["search", "item", undefined, "post", "post", "profile", undefined, undefined, undefined, "search", undefined, "search", undefined]);
+  ].map((url) => readerOfPage(url)?.name)).toEqual(["search", "item", undefined, "post", "post", "profile", undefined, undefined, undefined, "search", undefined, "search", undefined]);
 });
 
-test("a reader saved by a shipped reader's name takes its place until forgotten, and the shipped one cannot be forgotten", async () => {
+test("a reader saved by a shipped reader's name takes its place for named calls only", async () => {
   expect(await learn({ site: "ebay.com", reader: "search", expression: "document.title" })).toContain("in place of the one that ships with the harness");
   expect(readerFor("https://www.ebay.com/sch/i.html", "search").expression).toBe("document.title");
   await learn({ site: "ebay.com", forget: "search" });
   expect(readerFor("https://www.ebay.com/sch/i.html", "search").expression).toBe(shipped("ebay.com/search.js"));
-  await expect(learn({ site: "ebay.com", forget: "search" })).rejects.toThrow("reader search for ebay.com ships with the harness; save one by that name to replace it");
+  await expect(learn({ site: "ebay.com", forget: "search" })).rejects.toThrow("reader search for ebay.com ships with the harness; save one by that name for explicit runs");
 });
 
 test("a reader that holds a token is refused and not kept", async () => {

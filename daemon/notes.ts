@@ -18,7 +18,6 @@ import { luhn } from "./card-vault.ts";
 import { markLines } from "./injection.ts";
 import { currentOwner, processName, watchOwner } from "./owner.ts";
 import { redactUrl, tabSecrets, unsecret } from "./redact.ts";
-import { pageKind } from "./scrapes.ts";
 import { bundled, covers, type Guide } from "./site-guides.ts";
 
 const MAX_CHARS = 300;
@@ -131,9 +130,8 @@ const readersOf = (host: string) => join(notesDir(), `${host}${READERS}`);
 
 // Readers that ship with the harness, one file a reader:
 // sites/readers/<host>/<name>.js, or <name>.page.js to run in the page's
-// own world. A reader saved under the same name takes its place. A first
-// line `// page: <regex>` names the addresses' paths it reads, where a
-// model's plain extract or map answers with it (readerOfPage).
+// own world. A saved reader of the same name takes its place only for
+// explicit calls. A first line `// page: <regex>` also enables plain reads.
 const SHIPPED = new URL("./sites/readers/", import.meta.url);
 
 // They ship in the release, so a host's are read once.
@@ -217,20 +215,19 @@ export function readersOn(url: string): { name: string; source?: string }[] {
   }));
 }
 
-// The one reader that reads the page at url: a shipped one whose page
-// pattern its path matches, or a saved one written from a page of its
-// kind (scrapes.ts pageKind), at the nearest site that has one. Two that
-// fit name none.
-export function readerOfPage(url: string): string | undefined {
+export function readerOfPage(url: string): (Shipped & { name: string }) | undefined {
   const parsed = URL.parse(url);
-  if (!parsed) return undefined;
-  const kind = pageKind(url);
-  if (kind === undefined) return undefined;
+  if (parsed?.protocol !== "https:" && parsed?.protocol !== "http:") return;
   for (const site of sitesOf(siteHost(url))) {
-    const fits = Object.entries(readersAt(site)).filter(([, r]) => ("shipped" in r ? r.path?.test(parsed.pathname) === true : r.source !== undefined && pageKind(r.source) === kind));
-    if (fits.length) return fits.length === 1 ? fits[0][0] : undefined;
+    const readers = shippedReaders(site);
+    let match: string | undefined;
+    for (const name in readers) {
+      if (!readers[name].path?.test(parsed.pathname)) continue;
+      if (match !== undefined) return;
+      match = name;
+    }
+    if (match !== undefined) return { ...readers[match], name: match };
   }
-  return undefined;
 }
 
 // ---------- real input ----------
@@ -684,7 +681,7 @@ function saveReader(host: string, name: string, expression: string, page: boolea
   return change(host, {
     kind: "readers", content: readersText(readers), agent, source,
     summary: `${replaced ? "replaced" : "saved"} reader ${name}`,
-    message: `saved reader ${name} for ${host}${replaced ? ", in place of the one saved before" : shipped ? ", in place of the one that ships with the harness" : ""}; ${source ? "a plain extract or map of a page of its source's kind answers with it, and" : "with source, a page it reads, a plain extract or map of pages of that kind answers with it;"} eval {tab, reader: "${name}"} runs it by name`,
+    message: `saved reader ${name} for ${host}${replaced ? ", in place of the one saved before" : shipped ? ", in place of the one that ships with the harness for named runs" : ""}; eval {tab, reader: "${name}"} runs it by name`,
   });
 }
 
@@ -696,7 +693,7 @@ function showReader(host: string, name: string): string {
 
 function forgetReader(host: string, name: string, agent: string, source?: string): string {
   const readers = readReaders(host);
-  if (!Object.hasOwn(readers, name)) throw new Error(Object.hasOwn(shippedReaders(host), name) ? `reader ${name} for ${host} ships with the harness; save one by that name to replace it` : `no reader ${name} for ${host}`);
+  if (!Object.hasOwn(readers, name)) throw new Error(Object.hasOwn(shippedReaders(host), name) ? `reader ${name} for ${host} ships with the harness; save one by that name for explicit runs` : `no reader ${name} for ${host}`);
   delete readers[name];
   return change(host, {
     kind: "readers", content: readersText(readers), agent, source,
@@ -812,7 +809,7 @@ function linesFor(site: string, withNotes: boolean, withCheck: boolean): string[
   const chars = notes.reduce((sum, n) => sum + n.fact.length, 0);
   return [
     ...(notes.length === 0 ? [] : chars <= INLINE_CHARS ? [`site notes for ${site}: ${notes.map((n, i) => `(${i + 1}) ${n.fact}`).join(" ")}`] : [`site notes for ${site}: ${notes.length}; read them with learn {site: "${site}"}`]),
-    ...(readers.length ? [`readers saved for ${site}: ${readers.join(", ")}; a plain extract or map of a page one reads answers with its data, and eval {tab, reader: "<name>"} runs one by name`] : []),
+    ...(readers.length ? [`readers for ${site}: ${readers.join(", ")}; eval {tab, reader: "<name>"} runs one by name`] : []),
     ...(!withNotes || readReal(site) === null ? [] : [`real input for ${site}: a model's click and type with a ref here go as real input`]),
     ...(check === undefined ? [] : [`bot check learned for ${site}: ${checkWords(check)}`]),
   ];
