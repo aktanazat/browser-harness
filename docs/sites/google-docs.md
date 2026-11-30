@@ -20,4 +20,7 @@ const text = await googleDocs.getDocumentText(id);
 console.log(text.split("\n").slice(0, 5));
 ```
 
-A document the account cannot open comes back as an HTTP 404 error; a link with `/u/<n>/` (or `account`) picks which signed-in account asks.
+A link with `/u/<n>/` or an explicit `account` selects the signed-in
+account. Pass an email address or a numeric account index. If Docs cannot
+confirm that account on the loaded file, the harness stops before exporting.
+A document the account cannot open may return HTTP 404.

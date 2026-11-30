@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Invoke } from "../call.ts";
-import { gmail, type GmailThreadSummary } from "./google.ts";
+import { gmail, googleDocs, googleSheets, type GmailThreadSummary } from "./google.ts";
 import { SiteKit } from "./kit.ts";
 
 // Safari as the gmail global sees it: the n-th tab opened lands on the Gmail
@@ -241,6 +241,68 @@ test("Gmail checks the reply editor's From address before typing or sending", as
 
 afterEach(() => {
   jest.useRealTimers();
+});
+
+test("repeating a Gmail search discloses that Gmail reused the old result page", async () => {
+  const at = Date.now() - 10_000;
+  const messages: Mail[] = [{ thread: OLDER, at, hit: true }];
+  const q = `from:alerts@example.test after:${Math.floor(at / 1000) - 1}`;
+  const { mail } = safari([], [0], messages);
+  const original = await mail.search(0, q);
+  expect(original.results.map(r => r.id)).toEqual([OLDER]);
+  expect(original.possiblyCached).toBeUndefined();
+  messages.push({ thread: THREAD, at: at + 500, hit: true });
+  const repeated = await mail.search(0, q);
+  expect(repeated.results.map(r => r.id)).toEqual([OLDER]);
+  expect(repeated.possiblyCached).toBe(true);
+});
+
+test("Docs and Sheets resolve the requested email and refuse an unverified account", async () => {
+  const ogs = "https://ogs.google.com/u/0/widget/account?hl=en";
+  const reads: string[] = [];
+  let view = "";
+  let active = "work@example.test";
+  const send: Invoke = async (tool, args) => {
+    const url = String(args.url);
+    if (tool === "open" || tool === "goto") {
+      if (url === ogs) return { id: 1 };
+      view = url;
+      return { id: 2 };
+    }
+    if (tool === "wait") return { found: !!active && args.selector === '#gb a[href^="https://accounts.google.com/SignOutOptions"]' };
+    if (tool === "eval") {
+      if (Number(args.tab) === 1) return { result: ogs };
+      if (args.expression === "location.href") return { result: view };
+      const read = new Function("location", "document", `return ${String(args.expression)}`);
+      return { result: read(new URL(view), { querySelectorAll: (selector: string) => active && selector === '#gb a[href^="https://accounts.google.com/SignOutOptions"]' ? [{ getAttribute: () => `Google Account: Work (${active})` }] : [] }) };
+    }
+    if (tool === "fetch" && url === ogs) return { status: 200, url, text: '<div>main@example.test</div><a data-au="2" data-email="work@example.test">Work<br>work@example.test</a>' };
+    if (tool === "fetch") {
+      reads.push(url);
+      return { status: 200, url, text: "amount,total\n" };
+    }
+    if (tool === "download") {
+      reads.push(url);
+      await Bun.write(String(args.out), "The requested text");
+      return { path: args.out };
+    }
+    throw new Error(`unexpected fixture tool ${tool}`);
+  };
+  const kit = new SiteKit(send);
+  const file = "ABCDEFGHIJKLMNOPQRSTUV";
+  const docs = googleDocs(kit);
+  const sheets = googleSheets(kit);
+  expect(await docs.getDocumentText(file, { account: "work@example.test" })).toBe("The requested text");
+  expect(await sheets.readSheet(file, { account: "work@example.test" })).toEqual([["amount", "total"]]);
+  expect(reads.map(url => new URL(url).pathname)).toEqual([`/document/u/2/d/${file}/export`, `/spreadsheets/u/2/d/${file}/gviz/tq`]);
+  active = "different@example.test";
+  await expect(docs.getDocumentText(file, { account: 2 })).rejects.toThrow(/requested Google account/);
+  await expect(sheets.readSheet(file, { account: "work@example.test" })).rejects.toThrow(/requested Google account/);
+  active = "";
+  await expect(docs.getDocumentText(file, { account: 2 })).rejects.toThrow(/requested Google account/);
+  await expect(docs.getDocumentText("https://drive.google.com/open?id=x/../../../edited")).rejects.toThrow(/valid file id/);
+  await expect(docs.getDocumentText(file, { account: -1 })).rejects.toThrow(/account/);
+  expect(reads).toHaveLength(2);
 });
 
 // setImmediate runs once every promise job has, and the fake clock leaves it be.

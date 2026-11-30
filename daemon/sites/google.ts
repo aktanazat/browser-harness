@@ -17,6 +17,7 @@ import { HarnessError } from "../failures.ts";
 const OGS = "https://ogs.google.com";
 const MAIL = "https://mail.google.com";
 const DOCS = "https://docs.google.com";
+const ACCOUNT_AVATAR = '#gb a[href^="https://accounts.google.com/SignOutOptions"]';
 
 // ---------- HTML to text ----------
 
@@ -130,20 +131,30 @@ export function googleAccounts(kit: SiteKit): GoogleAccounts {
 // The /u/<n>/ index for an account given as that index or as its email.
 async function accountIndex(accounts: GoogleAccounts, account: number | string | undefined): Promise<number> {
   if (account === undefined) return 0;
-  if (typeof account === "number") return account;
-  const text = account.trim();
-  if (/^\d+$/.test(text)) return Number(text);
+  const text = String(account).trim();
+  if (typeof account === "number" || /^\d+$/.test(text)) {
+    const index = Number(text);
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error("Google account must be a nonnegative index or an email address");
+    return index;
+  }
   const list = await accounts.list();
   const found = list.find((a) => a.email.toLowerCase() === text.toLowerCase());
   if (!found) throw new NotSignedIn("Google", `${text} is not one of the signed-in accounts (${list.map((a) => a.email).join(", ")})`);
   return found.index;
 }
 
+async function identifiedAccount(accounts: GoogleAccounts, account: number | string | undefined, site: string): Promise<GoogleAccount> {
+  const n = await accountIndex(accounts, account);
+  const matches = (await accounts.list()).filter((a) => a.index === n && /^[^\s@]+@[^\s@]+$/.test(a.email));
+  if (matches.length !== 1) throw new NotSignedIn(site, `could not identify the requested Google account at index ${n}`);
+  return matches[0]!;
+}
+
 // ---------- Gmail ----------
 
 export type GmailSender = { name: string; email: string };
 export type GmailThreadSummary = { id: string; threadId: string; from: string; fromEmail: string; senders: GmailSender[]; subject: string; snippet: string; date: string; unread: boolean };
-export type GmailSearch = { results: GmailThreadSummary[]; hasMore: boolean; total: number | null; nextOffset: number };
+export type GmailSearch = { results: GmailThreadSummary[]; hasMore: boolean; total: number | null; nextOffset: number; possiblyCached?: true };
 export type GmailWait = { status: "received"; results: GmailThreadSummary[]; since: number } | { status: "timeout"; since: number; note: string };
 export type GmailAttachment = { name: string; id: string; size: string; url: string };
 export type GmailMessage = { from: GmailSender; to: GmailSender[]; cc: GmailSender[]; replyTo?: GmailSender[]; date: string; body: string; quotedOnly?: true; bodyHtml?: string; attachments: GmailAttachment[] };
@@ -154,7 +165,7 @@ type Compose = { to?: string; cc?: string; bcc?: string; subject?: string; body?
 // A list row as the page reads it: its date as the row shows it, and last,
 // the id of its thread's newest message (matchedAt).
 type ListRow = GmailThreadSummary & { last: string };
-type ListPage = { counter: string | null; empty: boolean; rows: ListRow[] };
+type ListPage = { counter: string | null; empty: boolean; rows: ListRow[]; possiblyCached?: true };
 
 // The thread list Gmail shows, once the view for the current hash is in.
 // Gmail keeps a div[role=main] per view it has rendered, hidden when
@@ -171,7 +182,10 @@ function readListExpression(token: string): string {
   const counter = [...main.querySelectorAll('.Dj')].find(shown)?.textContent ?? null;
   const empty = [...main.querySelectorAll('.TC')].some(shown);
   if (!rows.length && !empty && !counter) return null;
-  return { counter, empty, rows: rows.map((r) => {
+  const hash = location.hash;
+  const possiblyCached = main.dataset.shListHash === hash;
+  main.dataset.shListHash = hash;
+  return { counter, empty, possiblyCached, rows: rows.map((r) => {
     const idEl = r.querySelector('[data-legacy-thread-id]');
     const senders = [...r.querySelectorAll('.yW span[email]')];
     return {
@@ -342,8 +356,8 @@ export function gmail(kit: SiteKit) {
   // Shows a list view (a hash) in the Gmail tab and returns its rows.
   async function showList(account: number, hash: string): Promise<ListPage> {
     await mailTab(account);
-    const token = String(Date.now());
-    await kit.eval(MAIL, `(() => {
+    const token = crypto.randomUUID();
+    const moved = await kit.eval<boolean>(MAIL, `(() => {
       if (location.hash === ${JSON.stringify(hash)}) return false;
       for (const main of document.querySelectorAll('div[role="main"]')) {
         if (main.offsetParent !== null) main.dataset.shMark = ${JSON.stringify(token)};
@@ -355,7 +369,7 @@ export function gmail(kit: SiteKit) {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       const page = await kit.eval<ListPage | null>(MAIL, read);
-      if (page) return page;
+      if (page) return !moved || page.possiblyCached ? { ...page, possiblyCached: true } : page;
       await Bun.sleep(250);
     }
     throw new Error("Gmail did not show the list in time");
@@ -365,15 +379,17 @@ export function gmail(kit: SiteKit) {
   // Gmail's counter reads "1–50 of 11,926" (exact) or "of many" (a search
   // it has not counted to the end); a full page not at the end shows the
   // page size, which the owner may have set to 25, 50, or 100.
-  async function listFrom(account: number, view: string, offset: number, limit: number): Promise<GmailSearch> {
+  async function listFrom(account: number, view: string, offset: number, limit: number, discloseCache = false): Promise<GmailSearch> {
     const results: GmailThreadSummary[] = [];
     let at = offset;
     let hasMore = true;
     let total: number | null = null;
     let retried = false;
+    let possiblyCached = false;
     while (results.length < limit && hasMore) {
       const page = Math.floor(at / pageSize) + 1;
       const list = await showList(account, page > 1 ? `${view}/p${page}` : view);
+      possiblyCached ||= list.possiblyCached === true;
       const counter = pageCounter(list.counter);
       const start = counter ? counter.first - 1 : 0;
       const end = start + list.rows.length;
@@ -399,7 +415,7 @@ export function gmail(kit: SiteKit) {
       at += rows.length;
       hasMore = at < end || (counter !== null && (counter.total === null ? list.rows.length >= pageSize : counter.total > at));
     }
-    return { results, hasMore, total, nextOffset: at };
+    return { results, hasMore, total, nextOffset: at, ...(discloseCache && possiblyCached ? { possiblyCached: true } : {}) };
   }
 
   async function thread(account: number, id: string, wantHtml: boolean): Promise<GmailThread> {
@@ -454,12 +470,7 @@ export function gmail(kit: SiteKit) {
     return hash.digest("hex");
   }
 
-  async function sender(account: number | string | undefined): Promise<GoogleAccount> {
-    const n = await accountIndex(accounts, account);
-    const matches = (await accounts.list()).filter((a) => a.index === n && /^[^\s@]+@[^\s@]+$/.test(a.email));
-    if (matches.length !== 1) throw new NotSignedIn("Gmail", `could not identify the sender at account ${n}`);
-    return matches[0]!;
-  }
+  const sender = (account: number | string | undefined) => identifiedAccount(accounts, account, "Gmail");
 
   async function verifySender(tab: number, actor: GoogleAccount, editor = true): Promise<string> {
     const expression = String.raw`(() => {
@@ -467,7 +478,7 @@ export function gmail(kit: SiteKit) {
       const globalsEmail = Array.isArray(window.GLOBALS) ? window.GLOBALS[10] : null;
       const emails = new Set();
       if (typeof globalsEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(globalsEmail)) emails.add(globalsEmail.toLowerCase());
-      for (const avatar of document.querySelectorAll('#gb a[href^="https://accounts.google.com/SignOutOptions"]')) {
+      for (const avatar of document.querySelectorAll(${JSON.stringify(ACCOUNT_AVATAR)})) {
         const email = /\(([^()\s@]+@[^()\s@]+)\)\s*$/.exec(avatar.getAttribute("aria-label") ?? "")?.[1];
         if (email) emails.add(email.toLowerCase());
       }
@@ -578,7 +589,7 @@ export function gmail(kit: SiteKit) {
     async search(account: number | string, query: string, opts: { offset?: number; limit?: number } = {}): Promise<GmailSearch> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");
-      return listFrom(await accountIndex(accounts, account), `#search/${encodeURIComponent(q).replace(/%20/g, "+")}`, opts.offset ?? 0, opts.limit ?? 50);
+      return listFrom(await accountIndex(accounts, account), `#search/${encodeURIComponent(q).replace(/%20/g, "+")}`, opts.offset ?? 0, opts.limit ?? 50, true);
     },
 
     // Waits for new mail matching a Gmail search (from:apple.com), for an
@@ -730,20 +741,59 @@ export function parseGoogleUrl(url: string, fallback: GoogleFileKind = "file"): 
   const account = /\/u\/(\d+)\//.exec(u.pathname)?.[1];
   const path = /\/(document|spreadsheets|presentation|forms|file)\/(?:u\/\d+\/)?d\/([\w-]+)/.exec(u.pathname);
   const id = path?.[2] ?? u.searchParams.get("id") ?? undefined;
-  if (!id) throw new Error(`${url} carries no file id`);
+  if (!id || !/^[\w-]+$/.test(id)) throw new Error(`${url} carries no valid file id`);
   return { id, kind: path ? KINDS[path[1]] : fallback, ...(account ? { account: Number(account) } : {}) };
+}
+
+type EditorKind = "document" | "spreadsheets";
+type SelectedFile = { ref: GoogleFileRef; actor?: GoogleAccount };
+
+async function selectedFile(accounts: GoogleAccounts, idOrUrl: string, kind: "document" | "spreadsheet", account: number | string | undefined): Promise<SelectedFile> {
+  const ref = parseGoogleUrl(idOrUrl, kind);
+  const requested = account ?? ref.account;
+  if (requested === undefined) return { ref };
+  accounts.invalidate();
+  const actor = await identifiedAccount(accounts, requested, kind === "document" ? "Google Docs" : "Google Sheets");
+  return { ref: { ...ref, account: actor.index }, actor };
+}
+
+async function editorTab(kit: SiteKit, file: SelectedFile, kind: EditorKind, site: string): Promise<number> {
+  const { actor, ref } = file;
+  const editor = actor ? `${docsPath(ref, kind)}/edit` : `${DOCS}/document/u/0/`;
+  const tab = await kit.tab(DOCS, editor);
+  const here = URL.parse(await kit.eval<string>(DOCS, "location.href", { read: true }));
+  if (!actor) {
+    if (here?.origin !== DOCS) throw new NotSignedIn(site);
+    return tab;
+  }
+  const expected = new URL(editor);
+  if (here?.origin !== expected.origin || here.pathname !== expected.pathname) await kit.invoke("goto", { tab, url: editor });
+  const ready = await kit.invoke("wait", { tab, selector: ACCOUNT_AVATAR });
+  if (ready && typeof ready === "object" && "found" in ready && ready.found === true) {
+    const allowed = await kit.eval<boolean>(DOCS, String.raw`(() => {
+      if (location.origin !== ${JSON.stringify(DOCS)} || location.pathname !== ${JSON.stringify(expected.pathname)}) return false;
+      const addresses = new Set();
+      for (const avatar of document.querySelectorAll(${JSON.stringify(ACCOUNT_AVATAR)})) {
+        const address = /\(([^()\s@]+@[^()\s@]+)\)\s*$/.exec(avatar.getAttribute("aria-label") ?? "")?.[1];
+        if (address) addresses.add(address.toLowerCase());
+      }
+      return addresses.size === 1 && addresses.has(${JSON.stringify(actor.email.toLowerCase())});
+    })()`, { read: true });
+    if (allowed === true) return tab;
+  }
+  throw new NotSignedIn(site, "could not verify the requested Google account on the loaded file");
 }
 
 // A file at url saved through the extension's own request (the export
 // endpoints redirect to googleusercontent.com, which a page may not read)
 // and returned as text.
-async function fetchExport(kit: SiteKit, url: string, name: string, site: string): Promise<string> {
-  const tab = await kit.tab(DOCS, `${DOCS}/document/u/0/`);
-  const where = await kit.eval<string>(DOCS, "location.href");
-  if (!where.startsWith(DOCS)) throw new NotSignedIn(site);
+async function fetchExport(kit: SiteKit, file: SelectedFile, format: "txt" | "html"): Promise<string> {
+  const site = "Google Docs";
+  const tab = await editorTab(kit, file, "document", site);
+  const url = `${docsPath(file.ref, "document")}/export?format=${format}`;
   const dir = await mkdtemp(join(tmpdir(), "safari-gdoc-"));
   try {
-    const out = join(dir, name);
+    const out = join(dir, `doc.${format}`);
     try {
       await kit.invoke("download", { tab, url, out });
     } catch (e) {
@@ -760,15 +810,12 @@ async function fetchExport(kit: SiteKit, url: string, name: string, site: string
   }
 }
 
-function docsPath(ref: GoogleFileRef, kind: "document" | "spreadsheets"): string {
+function docsPath(ref: GoogleFileRef, kind: EditorKind): string {
   return `${DOCS}/${kind}/${ref.account === undefined ? "" : `u/${ref.account}/`}d/${ref.id}`;
 }
 
 export function googleDocs(kit: SiteKit) {
-  function docRef(idOrUrl: string, account: number | string | undefined): GoogleFileRef {
-    const ref = parseGoogleUrl(idOrUrl, "document");
-    return account === undefined ? ref : { ...ref, account: Number(account) };
-  }
+  const accounts = googleAccounts(kit);
 
   return {
     // {id, kind, account?} from a Docs, Sheets, Slides, Forms, or Drive link.
@@ -778,14 +825,13 @@ export function googleDocs(kit: SiteKit) {
 
     // The document's text (its plain-text export), by id or link.
     async getDocumentText(idOrUrl: string, opts: { account?: number | string } = {}): Promise<string> {
-      const ref = docRef(idOrUrl, opts.account);
-      return (await fetchExport(kit, `${docsPath(ref, "document")}/export?format=txt`, "doc.txt", "Google Docs")).replace(/\r\n/g, "\n");
+      const file = await selectedFile(accounts, idOrUrl, "document", opts.account);
+      return (await fetchExport(kit, file, "txt")).replace(/\r\n/g, "\n");
     },
 
     // The document as HTML (its HTML export), by id or link.
     async getDocumentHTML(idOrUrl: string, opts: { account?: number | string } = {}): Promise<string> {
-      const ref = docRef(idOrUrl, opts.account);
-      return fetchExport(kit, `${docsPath(ref, "document")}/export?format=html`, "doc.html", "Google Docs");
+      return fetchExport(kit, await selectedFile(accounts, idOrUrl, "document", opts.account), "html");
     },
   };
 }
@@ -807,38 +853,38 @@ function trimGrid(rows: string[][]): string[][] {
 }
 
 export function googleSheets(kit: SiteKit) {
-  async function sheetRef(idOrUrl: string, account: number | string | undefined): Promise<GoogleFileRef> {
-    const ref = parseGoogleUrl(idOrUrl, "spreadsheet");
-    return account === undefined ? ref : { ...ref, account: Number(account) };
-  }
+  const accounts = googleAccounts(kit);
+  const sheetRef = (idOrUrl: string, account: number | string | undefined) => selectedFile(accounts, idOrUrl, "spreadsheet", account);
 
   // A request on docs.google.com with the session's cookies; the sheet
   // endpoints answer from the same origin, so the page's own fetch does.
-  async function fetchSheet(url: string): Promise<string> {
-    await kit.tab(DOCS, `${DOCS}/document/u/0/`);
-    const where = await kit.eval<string>(DOCS, "location.href");
-    if (!where.startsWith(DOCS)) throw new NotSignedIn("Google Sheets");
-    const res = await kit.fetch(DOCS, url, { maxBytes: 50_000_000 });
-    if (res.status === 401 || res.status === 403 || !res.url.startsWith(DOCS)) throw new NotSignedIn("Google Sheets", `HTTP ${res.status}`);
+  async function fetchSheet(file: SelectedFile, route: string): Promise<string> {
+    await editorTab(kit, file, "spreadsheets", "Google Sheets");
+    const url = new URL(`${docsPath(file.ref, "spreadsheets")}/${route}`);
+    const res = await kit.fetch(DOCS, url.href, { maxBytes: 50_000_000 });
+    const answered = URL.parse(res.url);
+    if (res.status === 401 || res.status === 403 || answered?.origin !== DOCS) throw new NotSignedIn("Google Sheets", `HTTP ${res.status}`);
+    if (file.actor && answered.pathname !== url.pathname) throw new Error("Google Sheets answered from a different address than the requested account's file");
     if (res.status !== 200) throw new Error(`Google Sheets answered HTTP ${res.status} for ${url}; the spreadsheet may not be shared with this account`);
     if (res.truncated) throw new Error("the sheet is larger than 50 MB; read a range instead");
     return res.text;
   }
 
-  async function info(ref: GoogleFileRef): Promise<SpreadsheetInfo> {
-    const html = await fetchSheet(`${docsPath(ref, "spreadsheets")}/htmlview`);
+  async function info(file: SelectedFile): Promise<SpreadsheetInfo> {
+    const { ref } = file;
+    const html = await fetchSheet(file, "htmlview");
     const title = decodeEntities(/<title>([\s\S]*?)<\/title>/.exec(html)?.[1] ?? "").replace(/ - Google (Drive|Sheets)$/, "").trim();
     const sheets = [...html.matchAll(/items\.push\(\{name: "((?:[^"\\]|\\.)*)"[^}]*?gid: "(\d+)"/g)].map((m) => ({ name: unescapeJs(m[1]), gid: m[2] }));
     if (!sheets.length) throw new Error(`Google Sheets showed no sheets for ${ref.id}; the spreadsheet may not be shared with this account`);
     return { id: ref.id, title, sheets };
   }
 
-  async function rows(ref: GoogleFileRef, opts: { sheet?: string; gid?: string | number; range?: string }): Promise<string[][]> {
+  async function rows(file: SelectedFile, opts: { sheet?: string; gid?: string | number; range?: string }): Promise<string[][]> {
     const params = new URLSearchParams({ tqx: "out:csv", headers: "0" });
     if (opts.gid !== undefined) params.set("gid", String(opts.gid));
     else if (opts.sheet !== undefined) params.set("sheet", opts.sheet);
     if (opts.range) params.set("range", opts.range);
-    return trimGrid(parseCsv(await fetchSheet(`${docsPath(ref, "spreadsheets")}/gviz/tq?${params}`)));
+    return trimGrid(parseCsv(await fetchSheet(file, `gviz/tq?${params}`)));
   }
 
   return {
