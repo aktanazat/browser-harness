@@ -110,13 +110,14 @@ test("an MCP server starts without node:crypto or node:net", () => {
 });
 
 async function waitForLine(stream: ReadableStream<Uint8Array>, text: string): Promise<void> {
-  const lines = stream.pipeThrough(new TextDecoderStream()).getReader();
+  const lines = stream.getReader();
+  const decoder = new TextDecoder();
   try {
     let output = "";
     for (;;) {
       const line = await lines.read();
       if (line.done) throw new Error(`process ended before ${text}: ${output}`);
-      output += line.value;
+      output += decoder.decode(line.value, { stream: true });
       if (output.includes(text)) return;
     }
   } finally {
