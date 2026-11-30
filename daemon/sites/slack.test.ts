@@ -467,3 +467,43 @@ test("an approved send that failed before anything left can go again with the sa
     await expect(post(next.draftId)).rejects.toThrow("approved once already");
   }
 });
+
+test("Slack scan exposes channel and thread continuations without dropping a reply on the next page", async () => {
+  const s = safari({
+    "conversations.history": [
+      { messages: [{ ts: "9.0", text: "Parent", reply_count: 2 }], response_metadata: { next_cursor: "fixture-history" } },
+      { messages: [{ ts: "8.0", text: "Earlier top message" }] },
+    ],
+    "conversations.replies": [
+      { messages: [{ ts: "9.0", text: "Parent" }, { ts: "9.1", text: "First reply" }], response_metadata: { next_cursor: "fixture-thread" } },
+      { messages: [{ ts: "9.0", text: "Parent" }, { ts: "9.2", text: "Next reply" }] },
+    ],
+  }, []);
+  const client = await s.client();
+  const scan = await waited(client.scan("C1"));
+  const historyCursor = scan.nextCursor!;
+  const cursor = scan.threads[0].nextCursor!;
+  expect(scan).toMatchObject({ messages: [{ ts: "9.0" }, { ts: "9.1" }], hasMore: true, threads: [{ ts: "9.0" }] });
+  expect(typeof historyCursor).toBe("string");
+  expect(typeof cursor).toBe("string");
+  await expect(waited(client.replies("C1", "9.9", { cursor }))).rejects.toThrow("continuation no longer identifies");
+  await expect(waited(client.scan("C2", { cursor: historyCursor }))).rejects.toThrow("continuation no longer identifies");
+  const options = { cursor, oldest: "9.0", latest: "10.0" };
+  expect(await waited(client.replies("C1", "9.0", options))).toMatchObject({ messages: [{ ts: "9.2" }], hasMore: false, nextCursor: null });
+  expect(await waited(client.scan("C1", { cursor: historyCursor }))).toMatchObject({ messages: [{ ts: "8.0" }], hasMore: false, nextCursor: null, threads: [] });
+  expect(s.calls.map(({ params }) => params.cursor)).toEqual([undefined, undefined, "fixture-thread", "fixture-history"]);
+  expect(s.calls[2].params).not.toHaveProperty("oldest");
+  expect(s.calls[2].params).not.toHaveProperty("latest");
+  await expect(waited(client.history("C1", { cursor: "fixture-history" }))).rejects.toThrow("use the nextCursor returned by this Slack reader");
+});
+
+test("Slack scan reports replies that Slack shortened even when it supplied no continuation", async () => {
+  const s = safari({
+    "conversations.history": { messages: [{ ts: "9.0", text: "Parent", reply_count: 2 }] },
+    "conversations.replies": { messages: [{ ts: "9.0", text: "Parent" }], has_more: true },
+  }, []);
+  const client = await s.client();
+  expect(await waited(client.scan("C1"))).toMatchObject({
+    messages: [{ ts: "9.0" }], hasMore: true, nextCursor: null, threads: [{ ts: "9.0", nextCursor: null }],
+  });
+});

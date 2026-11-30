@@ -14,13 +14,13 @@ const SPACE = "00000000-0000-4000-8000-0000000000a1";
 const rec = (value: Rec) => ({ spaceId: SPACE, value: { value, role: "reader" } });
 const SPACES = { [USER]: { notion_user: { [USER]: rec({ id: USER, name: "Owner" }) }, space: { [SPACE]: rec({ id: SPACE, name: "Example" }) } } };
 
-function safari(answers: Record<string, (body: Rec) => object>) {
+function safari(answers: Record<string, (body: Rec) => object>, spaces: object = SPACES) {
   const send: Invoke = async (tool, args) => {
     if (tool === "open") return { id: 1 };
     if (tool === "pace") return PACE_TOOL.run(args);
     if (tool !== "fetch") throw new Error(`no ${tool} in this Safari`);
     const endpoint = String(args.url).split("/api/v3/")[1] ?? "";
-    const answer = endpoint === "getSpaces" ? SPACES : answers[endpoint]?.(JSON.parse(String(args.body)) as Rec);
+    const answer = endpoint === "getSpaces" ? spaces : answers[endpoint]?.(JSON.parse(String(args.body)) as Rec);
     if (!answer) throw new Error(`no ${endpoint} in this Notion`);
     return { status: 200, url: String(args.url), type: "application/json", text: JSON.stringify(answer), truncated: false };
   };
@@ -35,6 +35,27 @@ const edits = (pages: Page[]) => (body: Rec) => {
   const newest = pages.toSorted((a, b) => b.last_edited_time - a.last_edited_time).slice(0, Number(body.limit));
   return { results: newest.map((p) => ({ id: p.id })), recordMap: { block: Object.fromEntries(newest.map((p) => [p.id, rec(p)])) } };
 };
+
+test("Notion search reports the global limit when results span workspaces", async () => {
+  const second = "00000000-0000-4000-8000-0000000000a2";
+  const spaces = { [USER]: { ...SPACES[USER], space: { ...SPACES[USER].space, [second]: rec({ id: second, name: "Second" }) } } };
+  const first = page(1, "2026-03-02T09:00:00Z");
+  const other = page(2, "2026-03-02T10:00:00Z");
+  const omitted = page(3, "2026-03-02T08:00:00Z");
+  const n = await safari({ search: body => edits(body.spaceId === SPACE ? [first] : [other, omitted])(body) }, spaces);
+  expect(await n.search("fixture", { limit: 2 })).toMatchObject({
+    results: [{ id: first.id, spaceId: SPACE }, { id: other.id, spaceId: second }], hasMore: true,
+  });
+  expect(await n.search("fixture", { limit: 2, spaceId: SPACE })).toMatchObject({ results: [{ id: first.id }], hasMore: false });
+});
+
+test("Notion search does not claim completeness when the service fills its largest page without a total", async () => {
+  const n = await safari({ search: body => {
+    const hits = Array.from({ length: Number(body.limit) }, (_, i) => ({ id: `fixture-page-${i}` }));
+    return { results: hits };
+  } });
+  expect(await n.search("fixture", { limit: 100 })).toMatchObject({ hasMore: null });
+});
 
 // Notion filters edits by the day only: pages edited earlier on since's
 // day, or the day before, come back too, and must not be listed.

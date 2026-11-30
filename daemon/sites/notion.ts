@@ -345,13 +345,27 @@ function client(kit: SiteKit, account: Account) {
     // Pages and databases matching query in the account's spaces, or in one.
     async search(query: string, opts: { limit?: number; spaceId?: string } = {}) {
       const spaces = spacesOf(opts.spaceId);
-      const limit = Math.min(Math.max(Number(opts.limit ?? 20), 1), 100);
-      const results = [];
+      const pageLimit = 100;
+      const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 20), 1), pageLimit);
+      const results: ReturnType<typeof hitOf>[] = [];
+      let hasMore: boolean | null = false;
       for (const space of spaces) {
-        const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query, spaceId: space.id, limit, filters: SEARCH_FILTERS, sort: { field: "relevance" }, source: "quick_find" }, userId);
-        for (const hit of r.results ?? []) results.push(hitOf(hit, record(r.recordMap, "block", hit.id), space));
+        const remaining = limit - results.length;
+        const ask = Math.min(pageLimit, remaining + 1);
+        const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query, spaceId: space.id, limit: ask, filters: SEARCH_FILTERS, sort: { field: "relevance" }, source: "quick_find" }, userId);
+        const hits = r.results ?? [];
+        for (let i = 0; i < Math.min(hits.length, remaining); i++) {
+          const hit = hits[i];
+          results.push(hitOf(hit, record(r.recordMap, "block", hit.id), space));
+        }
+        if (hits.length > remaining || (typeof r.total === "number" && r.total > hits.length)) {
+          hasMore = true;
+          if (results.length === limit) break;
+        } else if (hasMore === false && r.total === undefined && hits.length === ask) {
+          hasMore = null;
+        }
       }
-      return results;
+      return { results, hasMore };
     },
 
     // Pages edited after since (default: a day ago), newest first, as the
