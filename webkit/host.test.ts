@@ -161,6 +161,23 @@ test("closing the last tab in a resized window does not reuse its placement or s
   expect(windows.clientWindows.map((window) => window.clientWindow)).not.toContain(closed);
 });
 
+test("an offscreen WebKit tab runs browser timers and animation frames without a synthetic clock", async () => {
+  const context = await page("<title>Offscreen timer</title>");
+  try {
+    // Use the browser's clock to verify the offscreen WebKit view schedules work itself.
+    expect(await evaluate(context, `(() => {
+      const timer = Promise.withResolvers();
+      const frame = Promise.withResolvers();
+      setTimeout(() => timer.resolve("timer"), 0);
+      requestAnimationFrame(() => frame.resolve("frame"));
+      return Promise.all([timer.promise, frame.promise])
+        .then(words => [document.visibilityState, ...words].join(" "));
+    })()`)).toBe("visible timer frame");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
 // Marks counts the F20 press each input action ends with (Input.swift), so a
 // read after it sees everything the action sent.
 const MARKS = "<script>window.marks = 0; addEventListener('keydown', (e) => { if (e.key === 'F20') marks++; }, true)</script>";
