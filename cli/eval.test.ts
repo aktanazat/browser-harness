@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,8 +15,11 @@ const server = Bun.serve({
     return Response.json({ ok: true, value: { result: 2 } });
   },
 });
-afterAll(() => server.stop(true));
 const home = mkdtempSync(join(tmpdir(), "eval-cli-"));
+afterAll(async () => {
+  try { await server.stop(true); }
+  finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 async function safari(argv: string[], stdin?: string) {
   const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...argv], {

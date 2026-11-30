@@ -22,8 +22,11 @@ const server = Bun.serve({
     return Response.json(Object.hasOwn(answers, tool) ? answers[tool] : { ok: true, value: { ok: true } });
   },
 });
-afterAll(() => server.stop(true));
 const home = realpathSync(mkdtempSync(join(tmpdir(), "output-cli-")));
+afterAll(async () => {
+  try { await server.stop(true); }
+  finally { rmSync(home, { recursive: true, force: true }); }
+});
 const daemon = `http://127.0.0.1:${server.port}`;
 
 async function safari(argv: string[], at = daemon, more: Record<string, string> = {}) {

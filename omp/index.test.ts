@@ -292,13 +292,8 @@ async function withWeb(answer: ((url: string) => unknown) | "down", run: (hooks:
   }
 }
 
-// Real read answers from October transcripts that were not the page, and
-// what Safari's copy waits for: an X post's article, an app's loading line
-// to go. The PerimeterX walls are as Safari met them on Walmart and Zillow
-// (daemon/challenge-corpus.json), in read's form. Mapquest's AWS WAF wall
-// came as its HTML; Amazon's robot check is the page Amazon gave a bare
-// fetch of a product on 10-24, as read renders it. A reason ending in ")"
-// is the whole of it; the others are how it starts.
+// Keep the page markers that decide the verdict. Use synthetic request
+// values instead of nonces, tokens or analytics IDs from recordings.
 const WALLS: [Read, string, Record<string, unknown> | undefined][] = [
   ["etsy", "HTTP 403", undefined],
   ["h999", "HTTP 999", undefined],
@@ -373,9 +368,8 @@ console.log(patched?.content.map((b) => b.text).join("\\n"));`;
 // Real read answers that were the page, or an error Safari would only
 // repeat: none waits on Safari. Calrecycle's and Proxxon's 404s went on to
 // their sites' own error pages; Paradigm's article sits at an address that
-// names a challenge, asked at an older one; Wikipedia's CAPTCHA article
-// says "not a robot"; Amazon's product page came as its HTML, cut at
-// read's 50 KB, which is all scripts.
+// names a challenge, asked at an older one. Wikipedia's CAPTCHA article
+// says "not a robot". The Amazon control is a script-heavy product page.
 const PAGES: Read[] = ["xfinity", "passkey", "login_window", "hark_pricing", "docs_ok", "psu_news", "bun404", "cdtfa", "nfs", "enotfound", "refused_remote", "calrecycle", "proxxon", "paradigm_moved", "captcha_article", "amazon_product"];
 
 test.each(PAGES)("a web read that was the page, or a plain error (%s), is left as it was and asks Safari nothing", async (name) => {
