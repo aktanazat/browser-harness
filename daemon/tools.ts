@@ -217,13 +217,7 @@ const SEARCH_GROUP = "web search";
 export async function openSearchTab(url: string): Promise<number> {
   return runAs(undefined, async () => {
     const t = await openTab(url, true, SEARCH_GROUP);
-    own(t.id, undefined);
-    const held = harnessTabs.get(t.id);
-    if (held) {
-      held.url = t.url;
-      held.search = true;
-      save();
-    }
+    own(t.id, undefined, undefined, { url: t.url, search: true });
     return t.id;
   });
 }
@@ -562,6 +556,7 @@ function lost(tab: number, reopens: boolean): void {
   if (!t) return;
   recordClosed(tab, reconnectedSince(t) ? LOST_RECONNECTED : LOST_OUTSIDE, resumeAddress(t.url), reopens ? t.owner : undefined, true);
   forget(tab);
+  save();
   note("tab gone", { tab, owner: t.owner ?? null });
 }
 
@@ -647,11 +642,13 @@ export function loadTabs(path: string): void {
 // extension reload that followed did not come back).
 const AGENT_TAB_CAP = 4;
 
-function own(tab: number, owner: number | undefined, task = currentTask()) {
+function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search">) {
   const prior = harnessTabs.get(tab);
   remember(tab, owner, Date.now(), task);
+  const held = harnessTabs.get(tab)!;
+  if (fields) Object.assign(held, fields);
   if (owner !== undefined) {
-    if (!prior || prior.untouched) harnessTabs.get(tab)!.untouched = true;
+    if (!prior || prior.untouched) held.untouched = true;
     nameLatest(taskKey(owner, task), tab);
   }
   tabChanges++;
@@ -1040,6 +1037,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
       const why = reason ?? (t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused");
       recordClosed(tab, why, resumeAddress(shown?.url ?? t.url), t.owner, undefined, shown?.title);
       forget(tab);
+      save();
       note("tab closed", { tab, owner: t.owner ?? null, why });
       lookForSheet(res.windowId ?? shown?.windowId);
     }
@@ -1053,7 +1051,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
     else closeLater(tab, t, message);
   } finally {
     delete t.closing;
-    save();
+    if (harnessTabs.get(tab) === t) save();
   }
 }
 
@@ -1082,7 +1080,6 @@ function forget(tab: number) {
     if (!activeCalls.get(t.owner)?.pending.size) activeCalls.delete(t.owner);
   }
   timeTabs();
-  save();
 }
 
 function save() {
@@ -1133,13 +1130,13 @@ bridge.onTab = (e) => {
   const from = harnessTabs.get(e.opener);
   const keeper = keepers.get(e.opener);
   if (from) {
-    own(e.tab, from.owner, from.task);
+    own(e.tab, from.owner, from.task, { url: e.url });
     if (from.owner !== undefined) queuePopup(from.owner, { tab: e.tab, url: e.url }, e.opener);
   } else if (keeper !== undefined) {
     keptBy(e.tab, keeper);
     queuePopup(keeper, { tab: e.tab, url: e.url, kept: true });
+    save();
   } else return;
-  save();
   note("popup", { tab: e.tab, opener: e.opener });
 };
 
@@ -2771,9 +2768,7 @@ export async function authenticatedRead(opts: { tab?: number; url: string; forma
     else {
       const opened = await openTab(`${requested.origin}/`, true);
       tab = opened.id;
-      own(tab, owner, task);
-      harnessTabs.get(tab)!.url = opened.url;
-      save();
+      own(tab, owner, task, { url: opened.url });
     }
   }
   const page = (await relay(tab, "tabInfo")) as { url?: string };
@@ -3953,11 +3948,7 @@ export const TOOLS: Record<string, Tool> = {
       loading.add(t.id);
       try {
         const kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
-        if (!kept) own(t.id, currentOwner());
-        const held = harnessTabs.get(t.id);
-        if (held) held.url = t.url;
-        if (a.site === true && held) held.site = true;
-        save();
+        if (!kept) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}) });
         if (t.file) return await fileOpened(t, !a.keep);
         let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
         if (kept?.note) result = beside(result, "note", kept.note);
