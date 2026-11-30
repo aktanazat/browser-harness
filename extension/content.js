@@ -5738,15 +5738,10 @@
   //          for 500 ms (QUIET_SPAN), with no request to its own site out
   //   changed  lines new since the last look (added; see lastLook), in the
   //          selector's element when there is one
-  // Text matches case and spacing aside (shows). url and quiet are the top
-  // page's to decide: an embedded frame answers at once that it has not
-  // seen them. gone each frame decides for its own text, and background.js
-  // ends the wait once none shows it (waitInFrames). quiet comes with
-  // time, so it also wakes on a timer, and on an owned tab's ticks where
-  // Safari holds the timer. A page still
-  // waiting on its own site (its listings, its prices) has not settled,
-  // whatever it shows meanwhile: such a request counts as a change.
-  function waitFor(selector, spec, id = null) {
+  // The top document owns URL and quiet. Embedded frames report their
+  // local evidence to the same wait without deciding top-page conditions.
+  function waitFor(selector, spec, id = null, monitor = null) {
+    if (monitor && monitor.token !== frameToken) return { found: false };
     pendingWait?.done(false);
     const want = spec ?? {};
     if (want.look != null) {
@@ -5765,51 +5760,77 @@
     // answer says which: a wait on "a|b" as a query reads it never met
     // (09-29).
     const texts = want.text == null ? null : alternatives(want.text);
-    const words = () => {
-      if (texts === null && want.gone == null && want.any == null) return { found: true };
-      const body = pageText();
+    const words = (body) => {
+      if (texts === null && (want.gone == null || monitor) && want.any == null) return { found: true };
       const page = after === null ? titled(body) : newLines(after, linesOf(titled(body))).join("\n");
       const said = texts?.find((t) => shows(page, t));
       if (texts !== null && said === undefined) return null;
-      if (want.gone != null && shows(body, want.gone)) return null;
+      if (!monitor && want.gone != null && shows(body, want.gone)) return null;
       if (want.any == null) return texts !== null && texts.length > 1 ? { found: true, which: said } : { found: true };
       const which = want.any.find((t) => shows(page, t));
       return which === undefined ? null : { found: true, which };
     };
-    const met = () => {
-      if (selector && deepQuery(selector) === null) return null;
-      if (want.url != null && !urlMatch(location.href, want.url)) return null;
-      if (want.quiet && Date.now() < settleAt(start, last, false, QUIET_SPAN)) return null;
+    const gate = () => {
+      if (want.url != null && !urlMatch(location.href, want.url)) return false;
+      if (want.quiet && Date.now() < settleAt(start, last, false, QUIET_SPAN)) return false;
       if (want.quiet && (hear(Date.now() - PENDING_MS)?.pending ?? []).some((e) => keepRequest(e, location.href))) {
         last = Date.now();
-        return null;
+        return false;
       }
-      if (!want.changed) return words();
+      return true;
+    };
+    let change = null;
+    const local = (body) => {
+      change = null;
+      if (selector && deepQuery(selector) === null) return null;
+      if (!want.changed) return words(body);
       const lines = linesOf(regionText(region));
       const added = newLines(lastLook.get(region), lines).filter(reply);
       if (added.length === 0) return null;
-      const m = words();
+      const m = words(body);
       if (m === null) return null;
-      lastLook.set(region, lines);
+      if (monitor) change = lines;
+      else lastLook.set(region, lines);
       return { ...m, added: addedOf(added) };
     };
+    const read = () => texts !== null || want.gone != null || want.any != null ? pageText() : "";
+    const met = () => gate() ? local(read()) : null;
     // A wait met as it begins says so: Visible's text to go answered found
     // in 2 ms, though it had never shown (09-29). New lines found at once
     // came before the wait began, as a chat's reply may: that is no miss.
-    const now = met();
+    const now = monitor ? null : met();
     if (now && want.changed) return now;
     if (now) return { ...now, already: true, ...(want.gone != null ? { hint: `"${want.gone}" was not on the page as the wait began: it went before, or never showed; to know the next page is up, wait for text it shows` } : {}) };
     const before = { lines: linesOf(pageText()), url: location.href, title: document.title };
     return new Promise((resolve) => {
+      let published = null;
+      let sampledChange = null;
+      const measure = () => {
+        const body = read();
+        return { local: unsecret(local(body)), gone: want.gone == null || !shows(body, want.gone), gate: gate(), children: window.length };
+      };
+      const observe = (initial) => {
+        const sample = measure();
+        const signature = JSON.stringify(sample);
+        if (signature !== published) {
+          published = signature;
+          api.runtime.sendMessage({ __safariHarnessWaitState: 1, wait: monitor.wait, id, token: frameToken, sample, initial }).catch(() => {});
+        }
+        return sample;
+      };
       let timer = null;
       const arm = () => {
         clearTimeout(timer);
-        timer = setTimeout(check, settleAt(start, last, false, QUIET_SPAN) - Date.now());
+        const remaining = settleAt(start, last, false, QUIET_SPAN) - Date.now();
+        if (remaining > 0) timer = setTimeout(check, remaining);
       };
       const check = () => {
-        const m = met();
-        if (m) done(m);
-        else if (want.quiet) arm();
+        if (monitor) observe(false);
+        else {
+          const m = met();
+          if (m) { done(m); return; }
+        }
+        if (want.quiet) arm();
       };
       const tick = () => { if (Date.now() >= settleAt(start, last, false, QUIET_SPAN)) check(); };
       const observer = watchPage((records) => {
@@ -5824,14 +5845,22 @@
         if (pendingWait === mine) pendingWait = null;
         resolve(answer);
       };
-      const mine = { id, done: (found) => done({ found, ...(window === window.top ? { meanwhile: meanwhileOf(before) } : {}) }) };
+      const mine = { id, measure: monitor ? () => {
+        const evidence = observe(false);
+        sampledChange = change;
+        return evidence;
+      } : null, done: (found) => {
+        if (found && sampledChange) lastLook.set(region, sampledChange);
+        done({ found, ...(window === window.top && !found ? { meanwhile: meanwhileOf(before) } : {}) });
+      } };
       pendingWait = mine;
       // the address can change with no change to the page (pushState)
       if (want.url != null) navigation.addEventListener("currententrychange", check);
       if (want.quiet) {
         document.addEventListener("__sh_tick", tick);
-        arm();
+        if (!monitor) arm();
       }
+      if (monitor) { observe(true); if (want.quiet) arm(); }
     });
   }
 
@@ -6131,7 +6160,8 @@
       return answer(result);
     },
     wait: waitFor,
-    waitStop: (id = null) => { if (pendingWait && (id === null || pendingWait.id === id)) pendingWait.done(false); return { ok: true }; },
+    waitSample: (id) => pendingWait?.id === id ? pendingWait.measure?.() ?? null : null,
+    waitStop: (id = null, found = false) => { if (pendingWait && (id === null || pendingWait.id === id)) pendingWait.done(found); return { ok: true }; },
     // open and goto wait, within their limit, while the page says it is
     // still loading, and say whether it still was (USCIS, 09-30).
     loaded: async (ms) => ({ loading: stillLoading() && !(await whenPage(() => !stillLoading(), ms)) }),
@@ -6372,7 +6402,7 @@
   // the harness owns gets back how to answer its dialogs.
   // It also keeps its tab's and window's ids, for the extension to map
   // after it reloads (adopt in background.js).
-  api.runtime.sendMessage({ __safariHarnessReady: 1 }).then((r) => r, () => null).then((r) => {
+  api.runtime.sendMessage({ __safariHarnessReady: 1, token: frameToken }).then((r) => r, () => null).then((r) => {
     // A print the page raised as it loaded waits on this word (dialogs.js):
     // in a tab not the harness's, or with no extension to answer, it shows.
     if (!r?.dialogs) document.dispatchEvent(new Event("__sh_dialog_known"));

@@ -313,6 +313,13 @@ const VIEWPORT_MS = 1000;
 // executeScript instead (window.__safariHarnessRun in content.js).
 const LOAD = crypto.randomUUID();
 
+function waitAddress(value) {
+  try {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) ? `${url.origin}${url.pathname}`.slice(0, 120) : null;
+  } catch { return null; }
+}
+
 // Asks the content script in the tab's frame to run op, and settles within
 // timeoutMs, whatever the page does: the daemon gives up 2 s later. kept
 // goes with an op sent again after a stale ref (see "refs across a load").
@@ -332,13 +339,13 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
   // A wait the page navigated under is sent again to the new page, whose
   // meanwhile then starts there: on 11-08 a wait missed after a billing
   // page moved to Stripe's checkout, and said the page did not change.
-  const from = op === "wait" && frameId === 0 ? api.tabs.get(tabId).then((t) => t.url, () => undefined) : null;
+  const from = op === "wait" && frameId === 0 ? api.tabs.get(tabId).then((t) => waitAddress(t.url), () => null) : null;
   let moved = false;
   const withFrom = async (res) => {
     const was = moved ? await from : undefined;
     const meanwhile = res?.value?.meanwhile;
     if (!was || !Array.isArray(meanwhile) || meanwhile.some((l) => l.startsWith("url was: "))) return res;
-    return { ...res, value: { ...res.value, meanwhile: [`url was: ${was.slice(0, 120)}`, ...meanwhile.filter((l) => l !== "the page did not change")].slice(0, 3) } };
+    return { ...res, value: { ...res.value, meanwhile: [`url was: ${was}`, ...meanwhile.filter((l) => l !== "the page did not change")].slice(0, 3) } };
   };
   for (;;) {
     await waitReady(tabId, Math.min(15000, deadline - Date.now() - 1000));
@@ -1125,16 +1132,8 @@ function keptFor(tabId, frameId, res) {
 api.tabs.onRemoved.addListener((id) => { snapshotRefs.delete(id); });
 
 // ---------- waiting in every frame ----------
-// A wait is answered by whichever frame shows the text or selector first (a
-// sign-in form often sits in an embedded frame), and a frame that loads
-// meanwhile joins in. The top page's answer stands for the whole tab: a
-// miss there (stopped, or ended by a newer wait) ends the wait. gone holds
-// only once no frame shows the text: each embedded frame is asked for gone
-// alone, and a found from the top page waits for them. Only the top page
-// was asked before, and SheerID's form, still up in its frame over
-// Adorama, read as gone (10-19). waitStop from the daemon asks the top page
-// to end it and report what changed, then ends the other frames. The id
-// keeps that from ending a newer wait.
+// The first frame to show a local condition can answer a simple wait.
+// Composite waits keep current evidence from each document instead.
 const frameWaits = new Map(); // tabId -> Map of wait id -> { join, stop }
 
 async function waitInFrames(tabId, args, timeoutMs) {
@@ -1145,61 +1144,190 @@ async function waitInFrames(tabId, args, timeoutMs) {
     const [top] = await Promise.all([0, ...tokens.values()].map((frameId) => toTab(tabId, "wait", args, timeoutMs, frameId)));
     return top;
   }
+  const want = args[1] ?? {};
+  if (want.gone != null || ((want.url != null || want.quiet) && (args[0] || want.text != null || want.any != null || want.changed))) {
+    return watchFrameConditions(tabId, args[0] ?? null, want, timeoutMs);
+  }
   const id = nextId();
   const deadline = Date.now() + timeoutMs;
-  const asked = new Set();
+  const asked = new Map();
   const waits = frameWaits.get(tabId) || new Map();
   frameWaits.set(tabId, waits);
   return new Promise((resolve, reject) => {
-    const gone = args[1]?.gone != null;
-    const showing = new Set(); // embedded frames that still show the text gone names
-    let top = null; // the top page's found, held while a frame shows that text
-    let listed = false; // every frame there was as the wait began has been asked
-    let lingered = false; // a frame showed it as it was asked: not gone before the wait
+    const active = () => waits.has(id);
     const end = (settle) => {
       if (!waits.delete(id)) return;
       if (waits.size === 0 && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
       const stop = { __safariHarness: 1, id: nextId(), op: "waitStop", args: [id] };
-      for (const frameId of asked) api.tabs.sendMessage(tabId, stop, { frameId }).catch(() => {});
+      for (const frameId of asked.keys()) api.tabs.sendMessage(tabId, stop, { frameId }).catch(() => {});
       settle();
     };
-    const finish = () => {
-      if (!top || !listed || showing.size) return;
-      const value = { ...top.value };
-      if (lingered) { delete value.already; delete value.hint; }
-      end(() => resolve({ ...top, value }));
-    };
-    const join = (frameId) => {
-      asked.add(frameId);
-      const watch = gone && frameId !== 0;
-      if (watch) showing.add(frameId);
-      const spec = watch ? [null, { gone: args[1].gone }, id] : [args[0] ?? null, args[1] ?? null, id];
-      toTab(tabId, "wait", spec, Math.max(deadline - Date.now(), 1000), frameId).then((res) => {
-        const found = !!(res && res.value && res.value.found);
-        if (watch) {
-          if (!found) return;
-          if (!res.value.already) lingered = true;
-          showing.delete(frameId);
-          return finish();
-        }
-        if (frameId === 0 && gone && found) {
-          top = res;
-          return finish();
-        }
-        if (frameId === 0 || found) end(() => resolve(res));
+    const stop = () => toTab(tabId, "waitStop", [id], 1000, 0).catch(() => end(() => resolve({ value: { found: false } })));
+    const join = (frameId, token) => {
+      if (!active() || (asked.has(frameId) && (token == null || asked.get(frameId) === token))) return;
+      asked.set(frameId, token);
+      toTab(tabId, "wait", [args[0] ?? null, args[1] ?? null, id], Math.max(deadline - Date.now(), 1000), frameId).then((res) => {
+        if (asked.get(frameId) === token && (frameId === 0 || res?.value?.found)) end(() => resolve(res));
       }, (e) => {
-        if (frameId === 0) return end(() => reject(e));
-        // a frame gone, or one that answers nothing, shows nobody the text
-        if (watch) { showing.delete(frameId); finish(); }
+        if (frameId === 0 && asked.get(frameId) === token) end(() => reject(e));
       });
     };
-    const stopped = () => end(() => resolve({ value: { found: false } }));
-    waits.set(id, { join, stop: () => (top ? stopped() : toTab(tabId, "waitStop", [id], 1000, 0).catch(stopped)) });
+    waits.set(id, { join, stop });
     join(0);
-    frameTokens(tabId).then((tokens) => { for (const frameId of tokens.values()) if (waits.has(id)) join(frameId); }, () => {}).finally(() => {
-      listed = true;
+    frameTokens(tabId).then((tokens) => { for (const [token, frameId] of tokens) join(frameId, token); }, () => {});
+  });
+}
+
+function watchFrameConditions(tabId, selector, want, timeoutMs) {
+  const id = nextId();
+  const deadline = Date.now() + timeoutMs;
+  const waits = frameWaits.get(tabId) ?? new Map();
+  frameWaits.set(tabId, waits);
+  const states = new Map();
+  let firstAddress = null;
+  void api.tabs.get(tabId).then((tab) => { firstAddress = waitAddress(tab.url); }, () => {});
+  const { url, quiet, ...local } = want;
+  const requireAbsence = want.gone != null;
+  return new Promise((resolve, reject) => {
+    let complete = false;
+    let scan = null;
+    let rescan = false;
+    let version = 0;
+    let checking = false;
+    let stopping = false;
+    const active = () => waits.has(id);
+    let replacedTop = false;
+    const miss = (value = { found: false }) => {
+      const lines = value.meanwhile ?? [];
+      const meanwhile = requireAbsence && (!complete || [...states].some(([frameId, state]) => frameId !== 0 && !state.sample))
+        ? [...lines, "absence was not confirmed in every embedded frame"] : lines;
+      if (!replacedTop) return end(meanwhile.length ? { ...value, meanwhile } : value);
+      end({
+        ...value,
+        meanwhile: [...(firstAddress ? [`url was: ${firstAddress}`] : []), ...meanwhile.filter((line) => line !== "the page did not change")].slice(0, 3),
+      });
+    };
+    const end = (value, winner, error) => {
+      if (!waits.delete(id)) return;
+      clearTimeout(timer);
+      if (!waits.size && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
+      if (error) { reject(error); return; }
+      for (const [frameId, state] of states) {
+        const msg = { __safariHarness: 1, id: nextId(), op: "waitStop", args: [state.id, state === winner] };
+        api.tabs.sendMessage(tabId, msg, { frameId }).catch(() => {});
+      }
+      resolve({ value });
+    };
+    const stop = () => {
+      if (stopping || !active()) return;
+      stopping = true;
+      const top = states.get(0);
+      if (!top || top.finished) return miss(top?.finished);
+      toTab(tabId, "waitStop", [top.id], 1000, 0).catch(() => miss());
+    };
+    const timer = setTimeout(() => miss(), timeoutMs);
+    const condition = (samples) => {
+      const top = samples.get(0);
+      if (!top?.gate) return null;
+      if (requireAbsence && (!complete || [...samples.values()].some((sample) => sample?.gone !== true))) return null;
+      for (const [frameId, sample] of samples) if (sample?.local?.found === true) return { frameId, value: sample.local };
+      return null;
+    };
+    const finish = () => {
+      if (!active() || checking || stopping) return;
+      const samples = new Map([...states].map(([frameId, state]) => [frameId, state.sample]));
+      const chosen = condition(samples);
+      const left = deadline - Date.now();
+      if (!chosen || left <= 0) return;
+      checking = true;
+      const verified = version;
+      const candidates = requireAbsence ? [...states] : [...states].filter(([frameId]) => frameId === 0 || frameId === chosen.frameId);
+      Promise.all(candidates.map(async ([frameId, state]) => {
+        const result = await toTab(tabId, "waitSample", [state.id], left, frameId).catch(() => null);
+        return [frameId, result?.value];
+      })).then((observed) => {
+        checking = false;
+        if (!active() || stopping) return;
+        if (version !== verified) return finish();
+        const fresh = new Map(observed);
+        if (requireAbsence && 1 + [...fresh.values()].reduce((n, sample) => n + (sample?.children ?? 0), 0) !== states.size) {
+          refresh();
+          return;
+        }
+        const match = condition(fresh);
+        if (!match) return;
+        const already = !replacedTop && !want.changed && candidates.every(([, state]) => state.initial);
+        const hint = already && requireAbsence ? `"${want.gone}" was not on the page as the wait began: it went before, or never showed; to know the next page is up, wait for text it shows` : undefined;
+        end({ ...match.value, ...(already && { already }), ...(hint && { hint }) }, states.get(match.frameId));
+      });
+    };
+    const join = (frameId, token, children = null) => {
+      if (!active() || typeof token !== "string" || states.get(frameId)?.token === token) return;
+      const left = deadline - Date.now();
+      if (left <= 0) return;
+      if (frameId === 0 && states.has(0)) replacedTop = true;
+      version++;
+      const state = { id: nextId(), token, children, sample: null, initial: false, finished: null };
+      states.set(frameId, state);
+      const spec = frameId === 0 ? want : local;
+      toTab(tabId, "wait", [selector, spec, state.id, { token, wait: id }], left, frameId).then((res) => {
+        if (!active() || states.get(frameId) !== state) return;
+        state.finished = res?.value ?? { found: false };
+        state.sample = null;
+        version++;
+        if (frameId === 0 && stopping) miss(state.finished);
+        else refresh();
+      }, (error) => {
+        if (!active() || states.get(frameId) !== state) return;
+        state.finished = { found: false };
+        state.sample = null;
+        version++;
+        if (frameId !== 0) refresh();
+        else api.tabs.get(tabId).then(() => stopping ? miss(state.finished) : refresh(), () => end(null, null, error));
+      });
+    };
+    const refresh = () => {
+      if (!active() || stopping) return;
+      if (scan) { rescan = true; return; }
+      if (complete && requireAbsence) { complete = false; version++; }
+      scan = contentIn(tabId).then(() => api.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => ({ token: window.__safariHarnessFrame || null, children: window.length }),
+      })).then((frames) => {
+        if (!active() || stopping || rescan) return;
+        const found = new Map(frames.map(({ frameId, result }) => [frameId, result]));
+        complete = found.has(0) && [...found.values()].every((entry) => typeof entry?.token === "string" && Number.isInteger(entry.children)) &&
+          1 + [...found.values()].reduce((n, entry) => n + entry.children, 0) === found.size;
+        if (complete) for (const frameId of states.keys()) if (!found.has(frameId)) { states.delete(frameId); version++; }
+        for (const [frameId, entry] of found) join(frameId, entry?.token, entry?.children);
+      }).catch(() => {}).finally(() => {
+        scan = null;
+        if (rescan) { rescan = false; refresh(); }
+        else finish();
+      });
+    };
+    const update = (frameId, msg) => {
+      const state = states.get(frameId);
+      if (!state || state.id !== msg.id || state.token !== msg.token || state.finished || !msg.sample) return;
+      version++;
+      state.sample = msg.sample;
+      state.initial = msg.initial === true;
+      if (state.children !== null && state.children !== msg.sample.children) refresh();
+      state.children = msg.sample.children;
       finish();
+    };
+    waits.set(id, {
+      join: (frameId, token) => {
+        if (states.get(frameId)?.token !== token) {
+          join(frameId, token);
+          refresh();
+        }
+      },
+      stop,
+      closed: () => end(null, null, new Error("that tab is gone; find it with tabs, or open it again")),
+      update,
     });
+    refresh();
   });
 }
 
@@ -2158,6 +2286,7 @@ api.tabs.onUpdated.addListener((id, info) => {
   else if (info.status === "complete") markReady(id);
 });
 api.tabs.onRemoved.addListener((id) => {
+  for (const wait of frameWaits.get(id)?.values() ?? []) wait.closed?.();
   markReady(id);
   ready.delete(id);
   pageLoads.delete(id);
@@ -2175,9 +2304,16 @@ api.tabs.onRemoved.addListener((id) => {
 // a frame that loads while a wait runs (a sign-in frame) joins the wait.
 // Each gets back how to answer dialogs, if the harness owns its tab.
 api.runtime.onMessage.addListener((m, sender) => {
-  if (!m || m.__safariHarnessReady !== 1 || !sender.tab) return;
+  if (!m || !sender.tab) return;
+  if (m.__safariHarnessWaitState === 1) {
+    frameWaits.get(sender.tab.id)?.get(m.wait)?.update?.(sender.frameId || 0, m);
+    return;
+  }
+  if (m.__safariHarnessReady !== 1) return;
   if (!sender.frameId) markReady(sender.tab.id);
-  else for (const w of frameWaits.get(sender.tab.id)?.values() ?? []) w.join(sender.frameId);
+  for (const w of frameWaits.get(sender.tab.id)?.values() ?? []) {
+    if (sender.frameId || w.update) w.join(sender.frameId || 0, m.token);
+  }
   return Promise.all([policyOf(sender.tab.id), drivenRead]).then(([dialogs]) => ({ dialogs, tab: sender.tab.id, window: sender.tab.windowId, net: dialogs !== null || drivenTabs.has(sender.tab.id) }));
 });
 
