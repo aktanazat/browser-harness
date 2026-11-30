@@ -744,9 +744,9 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
 
 // ---------- frames ----------
 
-// A srcdoc frame gets no extension script in Safari, so the page reads it
-// inline; a cross-origin frame runs its own copy, and its lines come back
-// under the <iframe> with refs naming the frame.
+// Harness Browser runs the extension's scripts in every frame (the bridge),
+// a srcdoc frame's too, which Safari left to its page to read inline: each
+// frame's lines come back under its <iframe> with refs naming the frame.
 const FRAMES = `<iframe id=inner srcdoc="<button onclick='this.textContent=&quot;inner clicked&quot;'>Inner button</button>" style="width:300px;height:80px"></iframe>` +
   `<iframe id=outer src="${ELSEWHERE}" style="width:500px;height:300px;margin-left:40px"></iframe>`;
 
@@ -756,12 +756,12 @@ await withPage(FRAMES, "", async (tab) => {
     await Bun.sleep(200);
     s = (await call("snapshot", { tab })).snapshot;
   }
-  check("a snapshot includes a same-origin frame's content", /^  \[\d+\] button "Inner button"$/m.test(s), s);
+  check("a snapshot includes a same-origin frame's content with frame refs", /^ {2}\[f\d+:\d+\] button "Inner button"$/m.test(s), s);
   check("a snapshot includes a cross-origin frame's content with frame refs", /\[f\d+:\d+\] link "Learn more"/.test(s), s);
   await call("click", { tab, ref: "Inner button" });
   const after = (await call("snapshot", { tab, diff: true })).snapshot;
   check("click by text reaches a button inside a frame, and diff shows only the change",
-    /^-   \[(\d+)\] button "Inner button"\n\+   \[\1\] button "inner clicked"$/.test(after), after);
+    /^- {3}\[(f\d+:\d+)\] button "Inner button"\n\+ {3}\[\1\] button "inner clicked"$/.test(after), after);
   const ref = s.match(/\[(f\d+:\d+)\] link "Learn more"/)![1];
   const box = await call("locate", { tab, ref });
   const frame = await call("eval", { tab, expression: "(() => { const r = document.getElementById('outer').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()" });
