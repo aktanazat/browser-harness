@@ -121,7 +121,8 @@ export function seenLater(tab: number, url: string | undefined, found: { challen
 
 // How a handoff on a page of url went: the check let Safari through by
 // itself waitedMs into it, after open or goto had waited SETTLE_MS on it;
-// it stayed through handoff's PASS_MS wait; or a person cleared it.
+// it stayed through handoff's PASS_MS wait; or someone cleared it in the
+// handoff (the user, or an agent solving it in the tab).
 export function handedOff(url: string, how: "itself" | "stayed" | "person", waitedMs: number): void {
   learnCheck(url, (was) => {
     if (was === undefined) return undefined;
