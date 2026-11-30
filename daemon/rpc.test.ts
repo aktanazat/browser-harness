@@ -1,8 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ownsLocalSocket } from "./automation.ts";
+import { ownsLocalListener, ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
 import { HarnessError, failureOf } from "./failures.ts";
 import { InputRoutingUnsupported, onDaemon, rpc } from "./rpc.ts";
@@ -143,7 +142,7 @@ test("separate processes that name one owner key work for one lease that outlive
     return Response.json({ ok: true, value: { tabs: [] } });
   } });
   servers.push(server);
-  const home = mkdtempSync(join(tmpdir(), "sho-"));
+  const home = mkdtempSync("/private/var/tmp/sho-");
   const env = { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}` };
   delete env.BROWSER_HARNESS_REMOTE;
   delete env.BROWSER_OWNER;
@@ -158,9 +157,17 @@ test("separate processes that name one owner key work for one lease that outlive
     const second = await call("job");
     const plain = await call();
     const lease = calls[0].caller!;
-    expect(calls).toEqual([{ tool: "tabs", args: {}, caller: lease, own: true }, { tool: "tabs", args: {}, caller: lease, own: true }, { tool: "tabs", args: {}, caller: plain }]);
+    expect(calls).toEqual([
+      { tool: "tabs", args: {}, caller: lease, own: true, transport: first, lease: "job" },
+      { tool: "tabs", args: {}, caller: lease, own: true, transport: second, lease: "job" },
+      { tool: "tabs", args: {}, caller: plain },
+    ]);
     expect([first, second, plain]).not.toContain(lease);
     expect(alive(lease)).toBe(true);
+    const socket = join(home, ".local/share/browser-harness/owners/job.sock");
+    expect(ownsLocalListener(lease, socket)).toBe(true);
+    expect(ownsLocalListener(process.pid, socket)).toBe(false);
+    expect(ownsLocalListener(lease, socket.replace("job.sock", "other.sock"))).toBe(false);
     const end = Bun.spawn([process.execPath, join(import.meta.dir, "../cli/browser.ts"), "owner", "--owner", "job", "--end", "--json"], { env, stdout: "pipe" });
     expect(JSON.parse(await new Response(end.stdout).text())).toEqual({ owner: "job", pid: lease });
     for (let i = 0; i < 100 && alive(lease); i++) await Bun.sleep(20);

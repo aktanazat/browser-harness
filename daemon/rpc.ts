@@ -79,7 +79,7 @@ export function deployingFor(): number | undefined {
 // outside any run, as the session closes its tabs on ending, works for the
 // session itself (ownCalls).
 let ownsCalls: number | undefined;
-const asker = new AsyncLocalStorage<number>();
+const asker = new AsyncLocalStorage<{ pid: number; proof?: string }>();
 
 export function ownCalls(): void {
   ownsCalls = process.pid;
@@ -87,7 +87,7 @@ export function ownCalls(): void {
 
 // The agent a call made now works for, as the daemon finds it (main.ts).
 export async function agentOf(): Promise<number | undefined> {
-  const asked = asker.getStore();
+  const asked = asker.getStore()?.pid;
   if (asked === undefined && ownsCalls !== undefined) return ownsCalls;
   return (asked === undefined ? await leaseOf() : undefined) ?? ownerOf(asked ?? process.pid);
 }
@@ -98,8 +98,22 @@ function leaseOf(): Promise<number | undefined> {
   return key === undefined ? Promise.resolve(undefined) : holdLease(key);
 }
 
-export function callFor<T>(pid: number, fn: () => T): T {
-  return asker.run(pid, fn);
+export function callFor<T>(pid: number, fn: () => T, proof?: string): T {
+  return asker.run({ pid, proof }, fn);
+}
+
+export async function withReplDelegation<T>(transport: number, run: (proof?: string) => Promise<T>): Promise<T> {
+  const target = new URL("/delegate-repl", daemonHttp());
+  if (process.env.BROWSER_HARNESS_REMOTE || target.protocol !== "http:" || target.hostname !== "127.0.0.1") return run();
+  const caller = process.pid;
+  const ask = (method: "POST" | "DELETE", proof?: string) => fetch(target, {
+    method, redirect: "error", body: JSON.stringify({ caller, transport, proof }),
+  }).catch(() => undefined);
+  const answer = await ask("POST");
+  const grant = answer?.ok ? await answer.json().catch(() => undefined) as { proof?: unknown } | undefined : undefined;
+  const proof = typeof grant?.proof === "string" ? grant.proof : undefined;
+  try { return await run(proof); }
+  finally { if (proof !== undefined) await ask("DELETE", proof); }
 }
 
 // A task is scoped to one invocation, not to a shared MCP process or REPL.
@@ -218,10 +232,13 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   const asked = asker.getStore();
   const task = currentTask();
   const importing = tool === "cookies_import";
-  const lease = !importing && asked === undefined && ownsCalls === undefined ? await leaseOf() : undefined;
+  const key = !importing && asked === undefined && ownsCalls === undefined ? ownerKey() : undefined;
+  const lease = key === undefined ? undefined : await holdLease(key);
   const own = !importing && (lease !== undefined || (ownsCalls !== undefined && asked === undefined));
-  const caller = importing ? process.pid : lease ?? (process.env.BROWSER_HARNESS_REMOTE ? undefined : (asked ?? ownsCalls ?? process.pid));
-  const body = JSON.stringify({ tool, args, caller, ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
+  const remote = process.env.BROWSER_HARNESS_REMOTE;
+  const caller = importing ? process.pid : lease ?? (remote ? undefined : (asked?.pid ?? ownsCalls ?? process.pid));
+  const delegated = !remote && caller !== undefined && caller !== process.pid;
+  const body = JSON.stringify({ tool, args, caller, ...(delegated ? { transport: process.pid, lease: key, proof: asked?.proof } : {}), ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
   const effectful = affectsPage(tool, args);
   const sent = Date.now();
   let res = await attempt(url, base, body, effectful);

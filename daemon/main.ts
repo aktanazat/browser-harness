@@ -17,6 +17,7 @@
 //     /space         the live page an agent window opens on, with its state
 //                    and controls; /agents, every agent at work (mission.ts)
 
+import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -26,12 +27,13 @@ import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, ty
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
-import { isCurrentUser, isTerminalLogin, ownerOf, runAs } from "./owner.ts";
+import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
 import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
 import { loadSpaces } from "./spaces.ts";
 import { loadsFile, openLoads } from "./loads.ts";
-import { fromAutomation, ownsLocalSocket } from "./automation.ts";
+import { fromAutomation, ownsLocalListener, ownsLocalSocket } from "./automation.ts";
+import { leasePath } from "./lease.ts";
 import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
@@ -238,6 +240,9 @@ const server = Bun.serve<SocketState>({
 let inFlight = 0;
 let stopping: string | null = null;
 const idle = new Set<() => void>();
+
+const processId = (value: unknown): number | undefined => typeof value === "number" && Number.isSafeInteger(value) && value > 1 && value <= 0x7fffffff ? value : undefined;
+const replDelegations = new Map<string, { caller: number; transport: number; owner: number; unwatch: () => void }>();
 // How long a stop waits for the calls in flight. launchd kills the daemon
 // 20 s after its SIGTERM (its default ExitTimeOut); a deploy asks by
 // /shutdown and can wait longer, for a call that waits on the user's
@@ -305,6 +310,28 @@ const rpcServer = Bun.serve({
       });
     }
     if (url.pathname === "/calls") return Response.json(lastDay());
+    if (url.pathname === "/delegate-repl" && (req.method === "POST" || req.method === "DELETE")) {
+      const claimed = await req.json().catch(() => null) as { caller?: unknown; transport?: unknown; proof?: unknown } | null;
+      const caller = processId(claimed?.caller), transport = processId(claimed?.transport);
+      if (caller === undefined || transport === undefined || !await isCurrentUser(caller) ||
+          !ownsLocalSocket(caller, peerPort, srv.port ?? 0)) return refuse(req, url);
+      if (req.method === "DELETE") {
+        const proof = typeof claimed?.proof === "string" ? claimed.proof : "";
+        const grant = replDelegations.get(proof);
+        if (grant?.caller === caller && grant.transport === transport) {
+          replDelegations.delete(proof);
+          grant.unwatch();
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (!await isCurrentUser(transport)) return refuse(req, url);
+      const owner = await ownerOf(caller);
+      if (owner === undefined) return refuse(req, url);
+      const proof = randomUUID();
+      const unwatch = watchOwner(caller, () => replDelegations.delete(proof));
+      replDelegations.set(proof, { caller, transport, owner, unwatch });
+      return Response.json({ proof }, { headers: { "cache-control": "no-store" } });
+    }
     const routeInput = url.pathname === "/rpc/input";
     if ((url.pathname === "/rpc" || routeInput) && req.method === "POST") {
       if (stopping) {
@@ -316,7 +343,10 @@ const rpcServer = Bun.serve({
         const failure = failureOf(new HarnessError("invalid_argument", "bad json"));
         return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
       }
-      const { tool, args, caller, own, model, news, task, verbatim } = (body ?? {}) as { tool?: string; args?: Record<string, unknown>; caller?: unknown; own?: unknown; model?: unknown; news?: unknown; task?: unknown; verbatim?: unknown };
+      const { tool, args, caller, transport, lease, proof, own, model, news, task, verbatim } = (body ?? {}) as {
+        tool?: string; args?: Record<string, unknown>; caller?: unknown; transport?: unknown; lease?: unknown; proof?: unknown;
+        own?: unknown; model?: unknown; news?: unknown; task?: unknown; verbatim?: unknown;
+      };
       if (!tool) {
         const failure = failureOf(new HarnessError("invalid_argument", "missing tool"));
         return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
@@ -338,15 +368,27 @@ const rpcServer = Bun.serve({
         // A call works for the agent above its caller, or for the caller
         // itself when it owns its calls: a named REPL session (rpc.ts).
         // news: false leaves the agent's news to a later call (rpc.ts).
-        const pid = Number.isInteger(caller) && Number(caller) > 1 ? Number(caller) : undefined;
+        const pid = processId(caller);
         if (tool === "cookies_import" && (pid === undefined || !await isCurrentUser(pid) || !ownsLocalSocket(pid, peerPort, srv.port ?? 0))) {
           throw new HarnessError("blocked", "Safari cookie import needs a verified local caller", { effect: "none" });
         }
         owner = pid === undefined ? undefined : own === true ? pid : await ownerOf(pid);
-        const listing = typeof tool === "string" && nameIn(["tabs"], tool) === "tabs";
-        const trustedOwner = listing && pid !== undefined && await isCurrentUser(pid) &&
-          ownsLocalSocket(pid, peerPort, srv.port ?? 0) ? owner : undefined;
-        const terminal = trustedOwner !== undefined && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
+        const listing = typeof tool === "string" && nameIn(["tabs", "tab_metadata"], tool) !== undefined;
+        const connected = transport === undefined ? pid : processId(transport);
+        let trustedOwner: number | undefined;
+        let leaseUnverified = false;
+        if (listing && pid !== undefined && connected !== undefined && await isCurrentUser(connected) && ownsLocalSocket(connected, peerPort, srv.port ?? 0)) {
+          if (pid === connected) trustedOwner = owner;
+          else if (own === true) {
+            const path = leasePath(lease);
+            if (path && await isCurrentUser(pid) && ownsLocalListener(pid, path)) trustedOwner = owner;
+            else if (path) leaseUnverified = true;
+          } else {
+            const grant = typeof proof === "string" ? replDelegations.get(proof) : undefined;
+            if (grant?.caller === pid && grant.transport === connected && grant.owner === owner) trustedOwner = owner;
+          }
+        }
+        const terminal = trustedOwner !== undefined && connected === pid && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
         const call = () => callTool(tool, args ?? {}, model === true, news !== false);
         const dispatch = async () => {
           if (!routeInput) return call();
@@ -359,7 +401,12 @@ const rpcServer = Bun.serve({
           }
         };
         const value = await watched(owner, tool, args ?? {}, () => runAs(owner, dispatch, task, verbatim === true, { owner: trustedOwner, terminal }));
-        reply = { ok: true, value, ...referral };
+        if (leaseUnverified && tool === "tabs" && value && typeof value === "object") {
+          const note = "The lease’s socket could not be verified. Tab addresses omit queries and fragments.";
+          reply = { ok: true, value: { ...value, note: "note" in value && typeof value.note === "string" ? `${value.note}; ${note}` : note } };
+        } else {
+          reply = { ok: true, value, ...referral };
+        }
       } catch (e) {
         const failure = failureOf(e, { effectful: affectsPage(tool, args ?? {}) });
         reply = { ok: false, error: failure.message, failure };

@@ -97,7 +97,9 @@ async function gmailCall(tool: string, args: Record<string, unknown>): Promise<u
     gmailTabs.add(id);
     return { id };
   }
-  if (tool === "tabs") return { tabs: [...gmailTabs].map((id) => ({ id, url: "https://mail.google.com/mail/u/0/#inbox", title: "Inbox (3) - aktanaazat@gmail.com - Gmail" })) };
+  if (tool === "tab_metadata") return (args.ids as number[]).map((id) => gmailTabs.has(id)
+    ? { requested: id, state: "open", full: true, tab: { id, url: "https://mail.google.com/mail/u/0/#inbox", title: "Inbox (3) - Gmail" } }
+    : { requested: id, state: "closed" });
   if (tool === "close") {
     gmailTabs.delete(Number(args.tab));
     return { ok: true };
@@ -120,7 +122,8 @@ async function gmailCall(tool: string, args: Record<string, unknown>): Promise<u
 }
 
 const isGmail = (tool: string, args: Record<string, unknown>) =>
-  tool === "tabs" || (tool === "open" && String(args.url).startsWith("https://mail.google.com")) || Number(args.tab) >= GMAIL_TABS;
+  (tool === "tab_metadata" && Array.isArray(args.ids) && args.ids.every((id) => typeof id === "number" && id >= GMAIL_TABS))
+  || (tool === "open" && String(args.url).startsWith("https://mail.google.com")) || Number(args.tab) >= GMAIL_TABS;
 spyOn(daemonRpc, "rpc").mockImplementation(async (tool: string, args: Record<string, unknown> = {}, model = false) => {
   const t = Date.now();
   const log = (reply: { ok: true; value: unknown } | { ok: false; failure: Failure }) =>

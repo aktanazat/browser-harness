@@ -52,6 +52,53 @@ test("LinkedIn rechecks who will send and does not resend an unconfirmed message
   expect(wrote).toHaveLength(2);
 });
 
+test("LinkedIn inbox and thread share only the current document's verified mailbox profile", async () => {
+  const paths: string[] = [], profiles: string[] = [];
+  const world = {};
+  let document = { cookie: "JSESSIONID=fixture-one" };
+  let member = "first-member";
+  const bundle = ["find-conversations-by-category", "get-messages-by-timestamp"].map((name, index) =>
+    `id:"voyagerMessaging.${String(index).repeat(32)}",typeName:"stub",name:"${name}"`).join("\n");
+  class FixtureParser {
+    parseFromString() { return { querySelectorAll: () => [{ getAttribute: () => "https://fixture.invalid/bundle.js" }] }; }
+  }
+  const invoke: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval" || args.page === true) throw new Error(`unexpected fixture tool ${tool}`);
+    const execute = new Function("document", "fetch", "globalThis", "DOMParser", `return ${String(args.expression)}`);
+    function fetchFixture(url: string) {
+      let response: Response;
+      if (url.endsWith("/me")) {
+        profiles.push(member);
+        response = Response.json({ included: [{ $type: "fixture.MiniProfile", entityUrn: `urn:li:fs_miniProfile:${member}` }] });
+      } else if (url.includes("/graphql?")) {
+        paths.push(decodeURIComponent(url));
+        response = Response.json({ data: { data: {} } });
+      } else {
+        response = new Response(url.endsWith("bundle.js") ? bundle : "");
+      }
+      Object.defineProperty(response, "url", { value: url });
+      return response;
+    }
+    return { result: await execute(document, fetchFixture, world, FixtureParser) };
+  };
+  const site = linkedin(new SiteKit(invoke));
+  await site.getInbox();
+  await site.getConversation("2-fixture");
+  expect(profiles).toEqual(["first-member"]);
+  expect(paths.slice(0, 2).every((url) => url.includes("urn:li:fsd_profile:first-member"))).toBe(true);
+
+  document.cookie = "JSESSIONID=fixture-two";
+  member = "second-member";
+  await site.getInbox();
+  expect(paths.at(-1)).toContain("urn:li:fsd_profile:second-member");
+
+  document = { cookie: document.cookie };
+  await site.getConversation("2-fixture");
+  expect(profiles).toEqual(["first-member", "second-member", "second-member"]);
+});
+
 test.each(["people", "companies"] as const)("LinkedIn %s search offers the next page after a short result page", async kind => {
   const offsets: number[] = [];
   const invoke: Invoke = async (tool, args) => {

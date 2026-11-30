@@ -36,16 +36,18 @@ const IDLE_MS = 30 * 60_000;
 // caller (an MCP server) still uses from ending.
 const ASK_AGAIN_MS = 60_000;
 
+const leaseKey = /^[A-Za-z0-9_-]{1,40}$/;
 // The key this process's calls name, if any. A unix socket path must fit
 // in 104 bytes, so keys stay short and plain, as REPL session names do.
 export function ownerKey(): string | undefined {
   const key = process.env.BROWSER_OWNER;
   if (!key) return undefined;
-  if (!/^[A-Za-z0-9_-]{1,40}$/.test(key)) throw new HarnessError("invalid_argument", `BROWSER_OWNER (--owner) uses letters, digits, - and _ (at most 40): ${JSON.stringify(key)}`);
+  if (!leaseKey.test(key)) throw new HarnessError("invalid_argument", `BROWSER_OWNER (--owner) uses letters, digits, - and _ (at most 40): ${JSON.stringify(key)}`);
   return key;
 }
 
 const socketOf = (key: string) => join(LEASE_DIR, `${key}.sock`);
+export const leasePath = (key: unknown): string | undefined => typeof key === "string" && leaseKey.test(key) ? socketOf(key) : undefined;
 
 // The running lease's pid, which this call renews, or undefined.
 async function ask(key: string, route: "/hold" | "/end"): Promise<number | undefined> {

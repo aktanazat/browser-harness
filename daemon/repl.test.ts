@@ -24,6 +24,7 @@ function session(refusal: "thrown" | "returned" = "thrown") {
     calls.push([tool, args]);
     if (tool === "open") return { id: 7, url: String(args.url), title: "Example" };
     if (tool === "tabs") return { tabs: [{ id: 7, url: "https://example.com/", title: "Example" }] };
+    if (tool === "tab_metadata") return [{ requested: 7, state: "open", full: true, tab: { id: 7, url: "https://example.com/", title: "Example" } }];
     if (tool === "eval" && args.page && refusal === "thrown") throw new HarnessError("eval_compile_refused", BLOCKED);
     if (tool === "eval" && args.page) return { error: WEBKIT, failure: { code: "eval_compile_refused", effect: "none" } };
     if (tool === "eval") return { result: "extension" };
@@ -47,6 +48,30 @@ test("a REPL locator refuses several options without selecting the first one", a
   expect(calls.filter(([tool]) => tool === "select")).toEqual([]);
   expect(await repl.run("await page.locator('select').selectOption(['red']);")).not.toHaveProperty("error");
   expect(calls.filter(([tool]) => tool === "select")).toMatchObject([["select", { option: "red" }]]);
+});
+
+test("a REPL refresh uses only its held tabs and keeps unanswered pages until they are confirmed closed", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-refresh-"));
+  const probes: unknown[] = [];
+  let state: "open" | "unanswered" | "closed" = "open";
+  const repl = new ReplSession("refresh", { cwd, invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool !== "tab_metadata") throw new Error(`unexpected ${tool}`);
+    probes.push(args.ids);
+    return [{ requested: 7, state, ...(state === "open" ? { full: true, tab: { id: 7, url: "https://fixture.test/next?field=kept#part" } } : {}) }];
+  } });
+  try {
+    await repl.run("await openTab('https://fixture.test/first');");
+    expect((await repl.run("page.url()")).output).toBe("https://fixture.test/next?field=kept#part");
+    state = "unanswered";
+    expect((await repl.run("page.url()")).output).toBe("https://fixture.test/next?field=kept#part");
+    state = "closed";
+    await repl.run("null");
+    expect(repl.tabs).toEqual([]);
+    expect(probes).toEqual([[7], [7], [7]]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test.each(["thrown", "returned"] as const)("page.evaluate on a page whose policy refuses eval answers from the extension's world (refusal %s)", async (refusal) => {

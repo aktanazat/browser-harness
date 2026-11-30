@@ -25,7 +25,7 @@ import { REPL_TIMEOUT_MS, ReplSession, type ReplResult } from "./repl.ts";
 import { connectHost } from "./host.ts";
 import { pageHost } from "./notes.ts";
 import { alive, ownerOf, watchOwner } from "./owner.ts";
-import { callFor, currentTask, ownCalls, withTask } from "./rpc.ts";
+import { callFor, currentTask, ownCalls, withReplDelegation, withTask } from "./rpc.ts";
 import type { Mode } from "./browser-modes.ts";
 import { MODE } from "./front.ts";
 
@@ -178,6 +178,7 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
       if (!running) {
         await start(id, opts.host, opts.endsWith, lock);
         started = true;
+        running = await runningHost(id);
       }
     } finally {
       try { await unlink(lockOf(id)); } finally { closeSync(lock); }
@@ -190,7 +191,8 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
   } else if (running?.browser !== undefined && running.browser !== MODE) {
     throw new Error(`session ${id} drives ${running.browser} and this call ${MODE}: give the call --browser ${running.browser}, or use another name`);
   }
-  const res = await ask(id, "/run", { code, timeoutMs: opts.timeoutMs ?? REPL_TIMEOUT_MS, caller: process.pid, ...(task === undefined ? {} : { task }) });
+  const run = (proof?: string) => ask(id, "/run", { code, timeoutMs: opts.timeoutMs ?? REPL_TIMEOUT_MS, caller: process.pid, proof, ...(task === undefined ? {} : { task }) });
+  const res = running?.host === "local" ? await withReplDelegation(running.pid, run) : await run();
   const result = { ...((await res.json()) as ReplResult), started };
   const hint = started ? await alsoRunning(id) : undefined;
   return hint === undefined ? result : { ...result, hint };
@@ -302,7 +304,7 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
         return Response.json({ ok: true, ...shut });
       }
       if (route === "/run") {
-        const { code, timeoutMs, caller, task } = (await req.json()) as { code: string; timeoutMs?: number; caller?: number; task?: string };
+        const { code, timeoutMs, caller, task, proof } = (await req.json()) as { code: string; timeoutMs?: number; caller?: number; task?: string; proof?: string };
         busy += 1;
         clearTimeout(idle);
         try {
@@ -310,7 +312,7 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
             const run = () => session.run(String(code), timeoutMs);
             if (!(Number.isInteger(caller) && Number(caller) > 1)) return Response.json(await run());
             owner = (await ownerOf(Number(caller))) ?? owner;
-            return Response.json(await callFor(Number(caller), run));
+            return Response.json(await callFor(Number(caller), run, proof));
           });
         } finally {
           busy -= 1;

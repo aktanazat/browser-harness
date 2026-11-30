@@ -32,11 +32,13 @@ async function run(argv: string[]): Promise<string> {
 
 // Darwin's 64-bit proc_fdinfo and socket_fdinfo layouts (sys/proc_info.h).
 const FDS = { list: 1, size: 8, type: 4, socket: 2 };
-const TCP = { query: 3, size: 792, family: 184, kind: 256, remotePort: 264, localPort: 268, remoteIp: 308, localIp: 324, state: 344 };
+const SOCKET = { query: 3, size: 792, family: 184, options: 188, kind: 256 };
+const TCP = { remotePort: 264, localPort: 268, remoteIp: 308, localIp: 324, state: 344 };
+const UNIX = { length: 280, path: 282, family: 1, kind: 3, accept: 2 };
 const LOOPBACK = 0x7f000001;
 
-export function ownsLocalSocket(pid: number, peerPort: number, serverPort: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || peerPort <= 0 || serverPort <= 0) return false;
+function hasSocket(pid: number, matches: (socket: Buffer) => boolean): boolean {
+  if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff) return false;
   const size = symbols.proc_pidinfo(pid, FDS.list, 0n, null, 0);
   if (size <= 0 || size % FDS.size !== 0) return false;
   const fds = Buffer.allocUnsafe(size);
@@ -45,14 +47,30 @@ export function ownsLocalSocket(pid: number, peerPort: number, serverPort: numbe
   let socket: Buffer | undefined;
   for (let at = 0; at < bytes; at += FDS.size) {
     if (fds.readUInt32LE(at + FDS.type) !== FDS.socket) continue;
-    socket ??= Buffer.allocUnsafe(TCP.size);
-    if (symbols.proc_pidfdinfo(pid, fds.readInt32LE(at), TCP.query, ptr(socket), TCP.size) !== TCP.size) continue;
-    // AF_INET, SOCKINFO_TCP, TSI_S_ESTABLISHED; addresses and ports are in network order.
-    if (socket.readInt32LE(TCP.family) === 2 && socket.readInt32LE(TCP.kind) === 2 && socket.readInt32LE(TCP.state) === 4 &&
-        socket.readUInt32BE(TCP.remoteIp) === LOOPBACK && socket.readUInt32BE(TCP.localIp) === LOOPBACK &&
-        socket.readUInt16BE(TCP.remotePort) === serverPort && socket.readUInt16BE(TCP.localPort) === peerPort) return true;
+    socket ??= Buffer.allocUnsafe(SOCKET.size);
+    if (symbols.proc_pidfdinfo(pid, fds.readInt32LE(at), SOCKET.query, ptr(socket), SOCKET.size) === SOCKET.size && matches(socket)) return true;
   }
   return false;
+}
+
+export function ownsLocalSocket(pid: number, peerPort: number, serverPort: number): boolean {
+  if (peerPort <= 0 || serverPort <= 0) return false;
+  return hasSocket(pid, (socket) =>
+    // AF_INET, SOCKINFO_TCP, TSI_S_ESTABLISHED; addresses and ports are in network order.
+    socket.readInt32LE(SOCKET.family) === 2 && socket.readInt32LE(SOCKET.kind) === 2 && socket.readInt32LE(TCP.state) === 4 &&
+    socket.readUInt32BE(TCP.remoteIp) === LOOPBACK && socket.readUInt32BE(TCP.localIp) === LOOPBACK &&
+    socket.readUInt16BE(TCP.remotePort) === serverPort && socket.readUInt16BE(TCP.localPort) === peerPort);
+}
+
+export function ownsLocalListener(pid: number, path: string): boolean {
+  return hasSocket(pid, (socket) => {
+    if (socket.readInt32LE(SOCKET.family) !== UNIX.family || socket.readInt32LE(SOCKET.kind) !== UNIX.kind ||
+        !(socket.readUInt16LE(SOCKET.options) & UNIX.accept)) return false;
+    const length = socket.readUInt8(UNIX.length);
+    if (length <= 2) return false;
+    const end = socket.indexOf(0, UNIX.path);
+    return socket.toString("utf8", UNIX.path, end >= UNIX.path ? Math.min(end, UNIX.length + length) : UNIX.length + length) === path;
+  });
 }
 
 // port: the client end of a socket on 127.0.0.1.

@@ -13,6 +13,7 @@ import { parseCsv } from "../csv.ts";
 import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
 import { BROWSER_NAME } from "../front.ts";
 import { HarnessError } from "../failures.ts";
+import type { TabMetadata } from "../tabs-view.ts";
 
 const OGS = "https://ogs.google.com";
 const MAIL = "https://mail.google.com";
@@ -308,10 +309,9 @@ export function gmail(kit: SiteKit) {
   // Looks for new mail so far (waitForMail).
   let looks = 0;
 
-  // The tab as the browser lists it; undefined once it is gone.
-  async function listed(tab: number): Promise<{ id: number; url?: string; title?: string } | undefined> {
-    const { tabs } = (await kit.invoke("tabs", {})) as { tabs: { id: number; url?: string; title?: string }[] };
-    return tabs.find((t) => t.id === tab);
+  async function listed(tab: number): Promise<TabMetadata> {
+    const result = await kit.invoke("tab_metadata", { ids: [tab] });
+    return (Array.isArray(result) ? (result as TabMetadata[])[0] : undefined) ?? { requested: tab, state: "unanswered" };
   }
 
   // Where the tab is once Gmail has loaded. A Gmail load can bounce through
@@ -323,15 +323,21 @@ export function gmail(kit: SiteKit) {
     let changed = Date.now();
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
-      const t = await listed(tab);
-      if (!t) throw new Error("the Gmail tab was closed");
-      if (t.url !== url) {
-        url = t.url ?? "";
+      const result = await listed(tab);
+      if (result.state === "closed") throw new Error("the Gmail tab was closed");
+      if (result.state === "open") {
+        const t = result.tab;
+        if ((t.url ?? "") !== url) {
+          url = t.url ?? "";
+          changed = Date.now();
+        }
+        const resting = Date.now() - changed > 4_000;
+        if (url.startsWith(MAIL) && (resting || (t.title ?? "").startsWith("Inbox"))) return url;
+        const elsewhere = URL.parse(url);
+        if (elsewhere && !url.startsWith(MAIL) && resting) throw new NotSignedIn("Gmail", `${BROWSER_NAME} shows ${elsewhere.hostname} instead`);
+      } else {
         changed = Date.now();
       }
-      const resting = Date.now() - changed > 4_000;
-      if (url.startsWith(MAIL) && (resting || (t.title ?? "").startsWith("Inbox"))) return url;
-      if (!url.startsWith(MAIL) && resting) throw new NotSignedIn("Gmail", `${BROWSER_NAME} shows ${new URL(url).hostname} instead`);
       await Bun.sleep(500);
     }
     throw new Error("Gmail did not finish loading in time");
@@ -343,7 +349,9 @@ export function gmail(kit: SiteKit) {
   async function mailTab(account: number): Promise<number> {
     const home = `${MAIL}/mail/u/${account}/#inbox`;
     let tab = await kit.tab(MAIL, home);
-    if (!(await listed(tab))) tab = await kit.reopen(MAIL, tab);
+    const result = await listed(tab);
+    if (result.state === "closed") tab = await kit.reopen(MAIL, tab);
+    else if (result.state === "unanswered" && shown?.tab === tab) throw new Error("the Gmail tab did not answer; try again");
     if (shown?.tab === tab && shown.account === account) return tab;
     if (shown?.tab === tab) await kit.invoke("goto", { tab, url: home });
     const at = /\/mail\/u\/(\d+)\//.exec(await settled(tab))?.[1];
