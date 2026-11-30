@@ -183,7 +183,7 @@ export function heldSpace(group?: string): Space | undefined {
 // an agent's own open may start a browser the user quit (options). Safari
 // opens none (the head of this file).
 export async function spaceWindow(group?: string, lost?: Space, isolated = false, options: RequestOptions = {}): Promise<Space> {
-  if (!WEBKIT) throw new HarnessError("unsupported", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari (or BROWSER_HARNESS_MODE=safari); --browser safari --tab front still reads his own front tab" });
+  if (!WEBKIT) throw new HarnessError("blocked", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari and without BROWSER_HARNESS_MODE=safari; --browser safari --tab front still reads his own front tab" });
   const owner = currentOwner();
   const task = currentTask();
   const key = spaceKey(group, isolated);
