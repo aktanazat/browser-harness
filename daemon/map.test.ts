@@ -1,13 +1,15 @@
-import { afterEach, expect, jest, setSystemTime, test } from "bun:test";
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { bridge } from "./bridge.ts";
+import { paced, seenLater, settledVisit } from "./checks.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
 import { followPages, mapPages, type Listing, type Page } from "./map.ts";
 import { checkLearned, learnCheck } from "./notes.ts";
 import { runAs } from "./owner.ts";
+import { met, walled } from "./reads.ts";
 import { WAIT_NEEDS } from "./receipt.ts";
 
 // The bot checks map meets are learned into site notes (checks.ts): kept
@@ -659,6 +661,78 @@ test("an obsolete within field cannot skip a reserved pacing turn", async () => 
   const at = Date.now();
   await expect(callTool("pace", { host, gap: 3000 })).resolves.toEqual({ at });
   await expect(callTool("pace", { host, within: 1 })).resolves.toEqual({ at: at + 3000 });
+});
+
+test("expired visits, turns and retry strikes retire without dropping a future reservation", async () => {
+  jest.useFakeTimers();
+  const fixture = "retirement-fixture";
+  const pacing = await import(`./pace.ts?${fixture}`) as typeof import("./pace.ts");
+  const checks = await import(`./checks.ts?${fixture}`) as typeof import("./checks.ts");
+  const now = Date.now();
+  const visit = "visit-expiry.fixture.invalid", turn = "turn-expiry.fixture.invalid", hold = "hold-expiry.fixture.invalid";
+  const future = "future-turn.fixture.invalid";
+  const removed = spyOn(Map.prototype, "delete");
+  try {
+    await checks.paced(`https://${visit}/`);
+    pacing.turnAt(turn, 3_000);
+    pacing.turnAt(future, 3_000, now + 2_000_000);
+    const first = pacing.hold(hold, undefined, undefined, 5_000);
+    jest.advanceTimersByTime(first.resetAt - now + 1);
+    const second = pacing.hold(hold, undefined, undefined, 5_000);
+    expect(second.resetAt - Date.now()).toBe(10_000);
+    jest.advanceTimersByTime(second.resetAt - Date.now() + 15 * 60_000);
+    expect(removed.mock.calls.flat().filter((key) => typeof key === "string" && [visit, turn, hold, future].includes(key))).toEqual([turn, visit, hold]);
+    expect(pacing.nextTurn(future)).toBe(now + 2_003_000);
+    expect(await checks.paced(`https://${visit}/`)).not.toHaveProperty("gap");
+    const unseen = `https://never-seen-${visit}/`;
+    learnCheck(unseen, () => ({ kind: "other", where: "block", signal: "fixture", last: "2026-11-17", blockedGapMs: 2500 }));
+    expect(await checks.paced(unseen)).not.toHaveProperty("gap");
+    expect(pacing.hold(hold, undefined, undefined, 5_000).resetAt - Date.now()).toBe(5_000);
+  } finally {
+    removed.mockRestore();
+  }
+});
+
+test.each(["closed", "renumbered"])("a later block cannot use pacing evidence from a %s tab ID", async (ended) => {
+  jest.useFakeTimers();
+  const url = `https://${ended}-visit.fixture.invalid/`;
+  const { id } = await waited(callTool("open", { url, background: true, new: true })) as { id: number };
+  await waited(settledVisit(id, url, 2500, true));
+  if (ended === "closed") await callTool("close", { tab: id });
+  else bridge.handleMessage(JSON.stringify({ op: "tab", kind: "replaced", from: id, to: id + 10_000 }));
+  seenLater(id, url, { challenge: { kind: "other", where: "block" }, signal: "synthetic block" });
+  expect(checkLearned(url)).toMatchObject({ where: "block" });
+  expect(checkLearned(url)?.blockedGapMs).toBeUndefined();
+});
+
+test("a later block in a user-owned tab does not reuse its earlier pacing gap", async () => {
+  jest.useFakeTimers();
+  const tab = 971_001;
+  const url = "https://unowned-visit.fixture.invalid/";
+  tabs.set(tab, { id: tab, url, title: "User page", windowId: 719 });
+  try {
+    await paced(url);
+    jest.advanceTimersByTime(2500);
+    await waited(callTool("goto", { tab, url: `${url}loaded` }));
+    seenLater(tab, `${url}loaded`, { challenge: { kind: "other", where: "block" }, signal: "synthetic block" });
+    expect(checkLearned(url)).toMatchObject({ where: "block" });
+    expect(checkLearned(url)?.blockedGapMs).toBeUndefined();
+  } finally {
+    tabs.delete(tab);
+  }
+});
+
+test("an unreadable fresh visit does not clear a proven wall", async () => {
+  const url = "https://unreadable-visit.fixture.invalid/";
+  met(url, { kind: "other", where: "block" });
+  expect(walled(url)).toBeDefined();
+  const { id } = await callTool("open", { url, background: true, new: true }) as { id: number };
+  try {
+    expect(walled(url)).toBeDefined();
+  } finally {
+    await callTool("close", { tab: id });
+    met(url, null);
+  }
 });
 
 // The first visit too soon after the last is turned away and learned

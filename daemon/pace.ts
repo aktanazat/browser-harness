@@ -24,11 +24,51 @@ export const SEARCH_GAP_MS = 3000;
 export type Limit = { host: string; resetAt: number; guessed: boolean };
 type Hold = { until: number; guessed: boolean; strikes: number };
 
+export class ExpiringMap<K, V> {
+  private readonly entries = new Map<K, { value: V; until: number }>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private due = Infinity;
+
+  get(key: K, now = Date.now()): V | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.until > now) return entry.value;
+    this.entries.delete(key);
+    return undefined;
+  }
+
+  set(key: K, value: V, until: number): void {
+    if (!(until > Date.now())) {
+      this.entries.delete(key);
+      return;
+    }
+    this.entries.set(key, { value, until });
+    if (until < this.due) this.schedule(until);
+  }
+
+  private schedule(until: number): void {
+    clearTimeout(this.timer);
+    this.due = until;
+    this.timer = until === Infinity ? undefined
+      : setTimeout(() => this.expire(), Math.min(2 ** 31 - 1, Math.max(0, until - Date.now()))).unref();
+  }
+
+  private expire(): void {
+    const now = Date.now();
+    let next = Infinity;
+    for (const [key, entry] of this.entries) {
+      if (entry.until <= now) this.entries.delete(key);
+      else next = Math.min(next, entry.until);
+    }
+    this.schedule(next);
+  }
+}
+
 // When each host's next turn may start.
-const turns = new Map<string, number>();
+const turns = new ExpiringMap<string, number>();
 // By host, or by "host bucket" for one of a host's limits: X limits each
 // operation on its own.
-const holds = new Map<string, Hold>();
+const holds = new ExpiringMap<string, Hold>();
 
 // The host of an address as the pacer keys it: www.google.com and
 // google.com take the same turns.
@@ -41,15 +81,16 @@ export function hostOf(address: string): string {
 export function turnAt(host: string, gap: number, from = Date.now()): number {
   const key = hostOf(host);
   const at = Math.max(from, turns.get(key) ?? 0);
-  turns.set(key, at + gap);
+  turns.set(key, at + gap, at + gap);
   return at;
 }
 
 // The hold on host, or on its bucket, that ends last, if any is on.
 function holdOn(key: string, bucket: string | undefined, now: number): Hold | undefined {
-  return [holds.get(key), bucket === undefined ? undefined : holds.get(`${key} ${bucket}`)]
-    .filter((h): h is Hold => h !== undefined && h.until > now)
-    .sort((a, b) => b.until - a.until)[0];
+  const host = holds.get(key, now);
+  const own = bucket === undefined ? undefined : holds.get(`${key} ${bucket}`, now);
+  const active = host && host.until > now ? host : undefined;
+  return own && own.until > now && (!active || own.until > active.until) ? own : active;
 }
 
 // host's turn once a hold on it, or on its bucket, ends; a hold that ends
@@ -83,14 +124,14 @@ export function hold(host: string, bucket: string | undefined, resetAt: number |
   const key = hostOf(host);
   const name = bucket === undefined ? key : `${key} ${bucket}`;
   if (resetAt !== undefined) {
-    holds.set(name, { until: resetAt, guessed: false, strikes: 0 });
+    holds.set(name, { until: resetAt, guessed: false, strikes: 0 }, resetAt);
     return { host: key, resetAt, guessed: false };
   }
   const now = Date.now();
-  const was = holds.get(name);
-  const strikes = was && now - was.until < MAX_BACKOFF_MS ? was.strikes + 1 : 1;
+  const was = holds.get(name, now);
+  const strikes = (was?.strikes ?? 0) + 1;
   const until = now + Math.min(base * 2 ** (strikes - 1), MAX_BACKOFF_MS);
-  holds.set(name, { until, guessed: true, strikes });
+  holds.set(name, { until, guessed: true, strikes }, until + MAX_BACKOFF_MS);
   return { host: key, resetAt: until, guessed: true };
 }
 
