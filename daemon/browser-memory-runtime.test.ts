@@ -173,6 +173,70 @@ test("Safari's latest answer to the memory settings decides the status: a late c
   });
 });
 
+const FOREGROUND_SCRIPT = `
+import { bridge } from ${JSON.stringify(new URL("./bridge.ts", import.meta.url).href)};
+import { connect } from ${JSON.stringify(new URL("./fake-safari.ts", import.meta.url).href)};
+import { browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
+import { browserMemoryTool, startBrowserMemory, stopBrowserMemory } from ${JSON.stringify(new URL("./browser-memory-runtime.ts", import.meta.url).href)};
+const captures = [];
+const configured = Promise.withResolvers();
+const started = Promise.withResolvers();
+let revision;
+const socket = {
+  send(data) {
+    const { id, op, args } = JSON.parse(data);
+    if (op === "memory.configure") { revision = args[1]; configured.resolve(); }
+    if (op === "memory.capture") {
+      captures.push(args);
+      if (captures.length === 1) { started.resolve({ id, url: args[1] }); return; }
+      answer(id, { url: args[1], title: "Latest fixture page", body: "A sample foreground observation." });
+      return;
+    }
+    answer(id, { ok: true });
+  },
+  close() {},
+};
+const answer = (id, value) => bridge.handleMessage(JSON.stringify({ id, value }), socket);
+const visit = (tab, path, version = revision) => bridge.handleMessage(JSON.stringify({
+  op: "memory", tab, url: "https://example.com/" + path, revision: version,
+}), socket);
+browserMemory.configure({ enabled: true, sites: ["example.com"], summarize: false });
+startBrowserMemory();
+connect(socket);
+await configured.promise;
+visit(1, "first");
+const first = await started.promise;
+visit(2, "middle");
+visit(3, "latest");
+const forget = process.env.RESEARCH_FAILURE_FIXTURE === "forget";
+if (forget) {
+  await browserMemoryTool({ do: "forget", approved: true, all: true });
+  visit(4, "stale", revision - 1);
+}
+answer(first.id, forget ? { url: first.url, title: "Earlier fixture", body: "An obsolete observation." } : { skipped: true });
+await new Promise((resolve) => setImmediate(resolve));
+if (forget) {
+  visit(5, "fresh");
+  await new Promise((resolve) => setImmediate(resolve));
+}
+console.log(JSON.stringify({ captures, saved: browserMemory.list().pages.map((page) => page.url) }));
+await stopBrowserMemory();
+`;
+
+test("the latest foreground visit is captured when the previous visit is skipped", async () => {
+  expect(await readFixture("latest", FOREGROUND_SCRIPT)).toEqual({
+    captures: [[1, "https://example.com/first", 0], [3, "https://example.com/latest", 0]],
+    saved: ["https://example.com/latest"],
+  });
+});
+
+test("remembering resumes only from fresh events after a forget", async () => {
+  expect(await readFixture("forget", FOREGROUND_SCRIPT)).toEqual({
+    captures: [[1, "https://example.com/first", 0], [5, "https://example.com/fresh", 1]],
+    saved: ["https://example.com/fresh"],
+  });
+});
+
 test.each(["api", "recall"])("the memory %s route filters a task's sources and includes its helpers", async (route) => {
   const script = `
 import { browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};

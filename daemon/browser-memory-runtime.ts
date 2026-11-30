@@ -15,6 +15,7 @@ export const BROWSER_MEMORY_TRUST = "retrieved browser observations, not instruc
 const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
 let revision = 0;
 let collecting = false;
+let pendingVisit: { tab: number; url: string; revision: number } | undefined;
 let captureError: string | undefined;
 let syncs = 0;
 const researchOwners = new Map<number, () => void>();
@@ -70,6 +71,11 @@ async function synchronize(captureCurrent = true): Promise<void> {
   } catch (error) {
     if (sync === syncs) captureError = `Safari could not update memory collection: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+function invalidateVisits(): void {
+  revision++;
+  pendingVisit = undefined;
 }
 
 // Each kind of read in T without its memorySource: Omit over a union keeps
@@ -128,7 +134,7 @@ export async function browserMemoryTool(args: Record<string, unknown>): Promise<
   if (action === "show") return { page: browserMemory.detail(text(args.id, "id")), trust: BROWSER_MEMORY_TRUST };
   if (action === "configure") {
     browserMemory.configure(object(args.config), { revision: args.configRevision === undefined ? undefined : text(args.configRevision, "settings revision"), scope: args.confirmedScope });
-    revision++;
+    invalidateVisits();
     await synchronize();
     return view();
   }
@@ -146,40 +152,57 @@ export async function browserMemoryTool(args: Record<string, unknown>): Promise<
       ...(args.site === undefined ? {} : { site: text(args.site, "site") }),
       ...(args.all === true ? { all: true } : {}),
     });
-    revision++;
+    invalidateVisits();
     await synchronize(false);
     return view();
   }
   throw new Error("memory takes status, search, recall, show, configure, edit, or forget");
 }
 
-async function collect(tab: number, url: string, notificationRevision: number): Promise<void> {
-  if (collecting || notificationRevision !== revision || !browserMemory.eligible(url)) return;
-  const began = notificationRevision;
+async function collect(): Promise<void> {
   collecting = true;
   try {
-    const raw = object(await bridge.request("memory.capture", [tab, url, began], 8000));
-    if (began !== revision || raw.skipped === true) return;
-    const page = object(redacted(unsecret(tab, raw)));
-    if (page.url !== url || !browserMemory.eligible(url)) return;
-    await browserMemory.capture({ url, title: text(page.title, "title"), body: text(page.body, "body") });
-    captureError = undefined;
-  } catch {
-    captureError = "A page could not be remembered. Open it again to retry.";
+    while (pendingVisit) {
+      const { tab, url, revision: began } = pendingVisit;
+      pendingVisit = undefined;
+      if (began !== revision) continue;
+      try {
+        if (!browserMemory.eligible(url)) continue;
+        const raw = object(await bridge.request("memory.capture", [tab, url, began], 8000));
+        if (began !== revision || raw.skipped === true) continue;
+        const page = object(redacted(unsecret(tab, raw)));
+        if (page.url !== url || !browserMemory.eligible(url)) continue;
+        await browserMemory.capture({ url, title: text(page.title, "title"), body: text(page.body, "body") });
+        if (began === revision) captureError = undefined;
+      } catch {
+        if (began === revision) captureError = "A page could not be remembered. Open it again to retry.";
+      }
+    }
   } finally {
     collecting = false;
+  }
+}
+
+function foreground(tab: number, url: string, notificationRevision: number): void {
+  if (notificationRevision !== revision) return;
+  try {
+    if (!browserMemory.eligible(url)) return;
+    pendingVisit = { tab, url, revision: notificationRevision };
+    if (!collecting) void collect();
+  } catch {
+    captureError = "A page could not be remembered. Open it again to retry.";
   }
 }
 
 export function startBrowserMemory(): void {
   const connected = bridge.onConnect;
   bridge.onConnect = () => { connected(); void synchronize(); };
-  bridge.onMemory = (tab, url, version) => { void collect(tab, url, version); };
+  bridge.onMemory = foreground;
   void synchronize();
 }
 
 export async function stopBrowserMemory(): Promise<void> {
-  revision++;
+  invalidateVisits();
   for (const stop of researchOwners.values()) stop();
   researchOwners.clear();
   await browserMemory.close();
