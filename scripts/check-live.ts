@@ -1025,7 +1025,7 @@ function pngSize(bytes: Uint8Array): { w: number; h: number } {
 }
 
 await withPage('<button id=b style="width:200px;height:50px">Shot</button><div style="height:4000px"></div><p>end</p>', "", async (tab) => {
-  const before = (await call("tabs")).tabs as Tab[];
+  const before = (await call("tabs", { all: true })).tabs as Tab[];
   const front = before.find((t) => t.front)?.id;
   const shown = before.find((t) => t.shown)?.id;
   const app = await frontNow();
@@ -1037,7 +1037,7 @@ await withPage('<button id=b style="width:200px;height:50px">Shot</button><div s
     check("shot of a ref is that element's size", Math.abs(one.w / one.h - 4) < 0.3 && one.w < view.w, { view, one });
     check("shot fullPage is taller than the viewport", whole.h > view.h * 2 && whole.w === view.w, { view, whole, full });
   });
-  const current = (await call("tabs")).tabs as Tab[];
+  const current = (await call("tabs", { all: true })).tabs as Tab[];
   const after = current.find((t) => t.front)?.id;
   const shownAfter = current.find((t) => t.shown)?.id;
   await checkFront("shots give the user's front tab and app back", shown !== undefined && shownAfter === shown && after === front, app, await frontNow(), { front, after, shown, shownAfter });
