@@ -21,6 +21,7 @@ let nextWindow = 0;
 // The site's cookies; a page's storage clear deletes those its script
 // reads, which here is all of them.
 let jar = 5;
+let refuseCookieClear = false;
 function answer(op: string, args: unknown[]): unknown {
   if (op === "windows.open") return { windowId: ++nextWindow, tabId: 900 + nextWindow };
   if (op === "tabs.open") {
@@ -35,11 +36,16 @@ function answer(op: string, args: unknown[]): unknown {
   }
   if (op === "relay" && args[1] === "tabInfo") return { url: showing.find((t) => t.id === args[0])?.url };
   if (op === "storage.clear") {
+    const origin = new URL(showing.find((t) => t.id === args[0])?.url ?? "").origin;
+    if (origin !== args[1]) throw new Error("the tab is no longer on the requested origin");
     jar = 0;
-    return { origin: new URL(showing.find((t) => t.id === args[0])?.url ?? "").origin };
+    return { origin };
   }
   if (op === "cookies.count") return jar;
-  if (op === "cookies.clear") return { left: jar };
+  if (op === "cookies.clear") {
+    if (refuseCookieClear) throw new Error("the cookie store refused the clear");
+    return { left: jar };
+  }
   if (op === "probe") return [];
   return { ok: true };
 }
@@ -47,7 +53,11 @@ connect({
   send(data: string) {
     const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: unknown[] };
     sent.push({ op, args });
-    bridge.handleMessage(JSON.stringify({ id, value: answer(op, args) }));
+    try {
+      bridge.handleMessage(JSON.stringify({ id, value: answer(op, args) }));
+    } catch (error) {
+      bridge.handleMessage(JSON.stringify({ id, error: error instanceof Error ? error.message : String(error) }));
+    }
   },
   close() {},
 });
@@ -71,7 +81,7 @@ test("a clear is refused while the user has the site open, naming each of his ta
     { id: 7003, url: "https://example.com/", windowId: 7000 },
   ];
   sent.length = 0;
-  await expect(runAs(agent.pid, () => callTool("cookies", { do: "clear", url: "https://www.tiktok.com/signup" }))).rejects.toThrow("tab 7001 https://www.tiktok.com, tab 7002 https://m.tiktok.com");
+  await expect(runAs(agent.pid, () => callTool("cookies", { do: "clear", url: "https://www.tiktok.com/signup" }))).rejects.toThrow(/could affect tab 7001 https:\/\/www\.tiktok\.com\./);
   expect(changes()).toEqual([]);
   agent.kill();
 });
@@ -89,15 +99,16 @@ test("a clear is refused while a tab kept for the user is on the site, and chang
   agent.kill();
 });
 
-test("a clear closes the agent's tabs on the site, and only those, and says which", async () => {
+test("a clear closes only the caller's tabs on the requested origin", async () => {
   const agent = Bun.spawn(["sleep", "60"]);
   showing = [{ id: 7003, url: "https://example.com/", windowId: 7000 }];
   const signup = await opened(agent.pid, "https://www.tiktok.com/signup");
   const help = await opened(agent.pid, "https://support.tiktok.com/en");
   const elsewhere = await opened(agent.pid, "https://example.com/");
   const answer = (await runAs(agent.pid, () => callTool("cookies", { do: "clear", tab: signup }))) as { tabsClosed?: number[] };
-  expect(answer.tabsClosed).toEqual([signup, help]);
-  expect(showing.map((t) => t.id)).toEqual([7003, elsewhere]);
+  expect(answer.tabsClosed).toEqual([signup]);
+  expect(showing.map((t) => t.id)).toEqual([7003, help, elsewhere]);
+  await runAs(agent.pid, () => callTool("close", { tab: help }));
   await runAs(agent.pid, () => callTool("close", { tab: elsewhere }));
   agent.kill();
 });
@@ -108,14 +119,25 @@ test("a clear says what it did: the cookies the site had and has left, origins e
   jar = 5;
   const tab = await opened(agent.pid, "https://m.tiktok.com/signup");
   expect(await runAs(agent.pid, () => callTool("cookies", { do: "clear", tab }))).toMatchObject({
-    site: "tiktok.com",
+    site: "m.tiktok.com",
     cookiesBefore: 5,
     cookiesLeft: 0,
-    originsCleared: ["https://m.tiktok.com", "https://www.tiktok.com"],
-    notReached: ["https://tiktok.com: its page went to https://www.tiktok.com"],
+    originsCleared: ["https://m.tiktok.com"],
     tabsClosed: [tab],
   });
   agent.kill();
+});
+
+test("a redirected temporary tab does not clear either origin's storage or cookie jar", async () => {
+  showing = [];
+  jar = 5;
+  const receipt = await runAs(process.pid, () => callTool("cookies", { do: "clear", url: "https://tiktok.com/" }));
+
+  expect(receipt).toMatchObject({
+    ok: false, cookiesBefore: 5, cookiesLeft: 5, originsCleared: [],
+    notReached: [expect.stringContaining("the tab is no longer on the requested origin")],
+  });
+  expect(showing).toEqual([]);
 });
 
 // A page that loads, or closes, can set the site's cookies again.
@@ -128,4 +150,34 @@ test("a clear removes the cookies last, after every page it opened or closed", a
   expect(changes().at(-1)).toBe("cookies.clear");
   expect(changes()).toContain("tabs.close");
   agent.kill();
+});
+
+test("clearing one hostname leaves a neighboring origin's tab open", async () => {
+  showing = [];
+  const chosen = await opened(process.pid, "https://chosen.example.test/settings");
+  const neighbor = await opened(process.pid, "https://neighbor.example.test/settings");
+  try {
+    const receipt = await runAs(process.pid, () => callTool("cookies", { do: "clear", tab: chosen }));
+
+    expect(showing.map(tab => tab.id)).toEqual([neighbor]);
+    expect(receipt).toMatchObject({ site: "chosen.example.test", tabsClosed: [chosen] });
+  } finally {
+    if (showing.some(tab => tab.id === neighbor)) await runAs(process.pid, () => callTool("close", { tab: neighbor }));
+  }
+});
+
+test("a cookie-store refusal preserves the receipt for storage that was already cleared", async () => {
+  showing = [];
+  jar = 5;
+  const tab = await opened(process.pid, "https://fixture.example/");
+  refuseCookieClear = true;
+  try {
+    expect(await runAs(process.pid, () => callTool("cookies", { do: "clear", tab }))).toMatchObject({
+      ok: false, originsCleared: ["https://fixture.example"], tabsClosed: [tab],
+      notReached: [expect.stringContaining("the cookie store refused the clear")],
+    });
+    expect(showing).toEqual([]);
+  } finally {
+    refuseCookieClear = false;
+  }
 });

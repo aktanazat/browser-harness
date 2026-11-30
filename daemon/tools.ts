@@ -2518,81 +2518,93 @@ export async function setCookie(opts: { tab?: number; url?: string; name: string
   return bridge.request("cookies.set", [cookie]);
 }
 
-// Makes Safari forget one site, so a sign-up can start over: every cookie
-// of the site and its subdomains, the storage of each origin it reaches,
-// and the caller's tabs there. On 10-02 an agent made TikTok forget a
-// failed sign-up in Settings > Privacy > Manage Website Data, a row at a
-// time, while the site's open tabs set its cookies again. Safari gives an
-// extension no browsingData, so a page of each origin empties its own
-// storage: the caller's tabs on the site, then one opened on the address's
-// origin, the bare site, and www. The cookies go last, once no page of the
-// caller's is left there to set them again. A tab of the user's on the
-// site stops it: it would sign him out there, and his page would set the
-// cookies again.
 export async function clearSite(opts: { tab?: unknown; url?: string }) {
-  // the extension's tabInfo answer; a url names the site without a tab
-  const info = opts.url === undefined ? ((await relay(await resolveTab(opts.tab), "tabInfo")) as { url?: string }) : undefined;
+  const selected = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
+  const info = selected === undefined ? undefined : await relay(selected, "tabInfo") as { url?: string };
   const address = URL.parse(opts.url ?? info?.url ?? "");
-  if (!address || !/^https?:$/.test(address.protocol)) throw new Error("clear needs a web page or a url, like https://tiktok.com");
-  const domain = site(address.hostname);
-  const onSite = (url?: string) => {
-    const host = URL.parse(url ?? "")?.hostname;
-    return host === domain || !!host?.endsWith(`.${domain}`);
+  if (!address || !/^https?:$/.test(address.protocol)) throw new Error("clear needs an HTTP or HTTPS address");
+  const { hostname, origin } = address;
+  const owner = currentOwner();
+  const task = currentTask();
+  const mine = (id: number) => {
+    const held = harnessTabs.get(id);
+    return held !== undefined && owner !== undefined && matchesTask(held, owner, task) &&
+      !reconnectedSince(held) && !held.handoff && !held.closing && !keepers.has(id);
   };
-  const tabs = (await listTabs()).filter((t) => onSite(t.url));
-  const me = currentOwner();
-  const mine = tabs.filter((t) => harnessTabs.has(t.id) && harnessTabs.get(t.id)?.owner === me);
-  // A tab kept for the user is his, though it stays in the agent's window
-  // until its turn ends; tabsView shows a caller with no agent behind it
-  // every tab on the site.
-  const kept = tabs.filter((t) => keepers.has(t.id));
-  const his = [...kept, ...(await tabsView(tabs, new Map([...harnessTabs].map(([id, t]) => [id, t.owner])), { host: domain })).tabs
-    .filter((t) => !mine.some((m) => m.id === t.id) && !kept.some((k) => k.id === t.id))];
-  if (his.length > 0) throw new Error(`${domain} is open in the user's tabs: ${his.map((t) => `tab ${t.id} ${URL.parse(t.url ?? "")?.origin}`).join(", ")}. A clear would sign him out there, and his pages would set its cookies again: ask him to close them, then clear again`);
-  const why = `by a cookies clear of ${domain}`;
-  // before the pages below delete the cookies their scripts read
-  const before = (await bridge.request("cookies.count", [domain])) as number;
-  const reached: Reached = { cleared: new Set(), notReached: [] };
-  for (const t of mine) await emptyIn(t.id, t.url, reached);
-  for (const origin of new Set([address.origin, `https://${domain}`, `https://www.${domain}`])) {
-    if (!reached.cleared.has(origin)) await emptyThrough(origin, onSite, reached, why);
+  const owned: number[] = [];
+  const blocked: string[] = [];
+  const tabs = await listTabs();
+  for (const tab of tabs) {
+    const page = URL.parse(tab.url ?? "");
+    if (!page || (page.hostname !== hostname && !page.hostname.endsWith(`.${hostname}`))) continue;
+    // Domain cookies rooted at hostname can also be in use by its subdomains.
+    if (page.origin === origin && !tab.front && mine(tab.id)) owned.push(tab.id);
+    else if (tab.id === selected) {
+      const reason = tab.front ? "is in front" : page.origin !== origin ? "is on another origin" : "is not held by this task";
+      throw new HarnessError("privacy", `The selected tab ${reason}. Nothing was cleared.`);
+    } else blocked.push(`tab ${tab.id} ${page.origin}`);
   }
-  for (const t of mine) await closeTab(t.id, why);
-  const jar = (await bridge.request("cookies.clear", [domain], 30000)) as { left: number };
-  return { site: domain, cookiesBefore: before, cookiesLeft: jar.left, originsCleared: [...reached.cleared], ...(reached.notReached.length > 0 ? { notReached: reached.notReached } : {}), tabsClosed: mine.map((t) => t.id) };
-}
+  if (blocked.length > 0) throw new Error(`Clearing ${hostname} could affect ${blocked.join(", ")}. Close those tabs before clearing.`);
+  if (selected !== undefined && !owned.includes(selected)) throw new HarnessError("stale_view", `The tab is no longer available on ${origin}. Nothing was cleared.`);
 
-// The origins a clear emptied, and each it could not, with why.
-type Reached = { cleared: Set<string>; notReached: string[] };
-
-async function emptyIn(tab: number, url: string | undefined, reached: Reached): Promise<void> {
+  const cookiesBefore = await bridge.request("cookies.count", [hostname]) as number;
+  const why = `by a cookies clear of ${hostname}`;
+  const notReached: string[] = [];
+  const tabsClosed: number[] = [];
+  let originCleared = false;
+  let temporary: number | undefined;
+  if (owned.length === 0) {
+    try {
+      const page = await openTab(`${origin}/robots.txt`, true);
+      temporary = page.id;
+      own(page.id, owner);
+      owned.push(page.id);
+    } catch (error) {
+      notReached.push(`${origin}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  for (const tab of owned) {
+    let cleared = false;
+    try {
+      if (tab !== temporary && !mine(tab)) throw new Error("the tab no longer belongs to this task");
+      const page = await bridge.request("storage.clear", [tab, origin], 30000) as { origin?: string } | null;
+      if (page?.origin !== origin) throw new Error("the page did not confirm the requested origin");
+      cleared = true;
+      originCleared = true;
+    } catch (error) {
+      notReached.push(`${origin}, tab ${tab}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (tab === temporary || (cleared && mine(tab))) {
+        try {
+          const result = await closeTab(tab, why) as { ok?: boolean } | null;
+          if (!result?.ok) throw new Error("the browser did not close the tab");
+          if (tab !== temporary) tabsClosed.push(tab);
+        } catch (error) {
+          notReached.push(`${origin}, tab ${tab}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else if (cleared) {
+        notReached.push(`${origin}, tab ${tab}: the tab changed ownership before it could be closed`);
+      }
+    }
+  }
+  let cookiesLeft: number | null = null;
   try {
-    // the extension's storage.clear answer
-    const page = (await bridge.request("storage.clear", [tab], 30000)) as { origin: string };
-    reached.cleared.add(page.origin);
-  } catch (e) {
-    reached.notReached.push(`${URL.parse(url ?? "")?.origin}: ${e instanceof Error ? e.message : String(e)}`);
+    if (notReached.length === 0) cookiesLeft = (await bridge.request("cookies.clear", [hostname], 30000) as { left: number }).left;
+  } catch (error) {
+    notReached.push(`${hostname} cookies: ${error instanceof Error ? error.message : String(error)}`);
   }
-}
-
-// Opens origin's /robots.txt in a background tab, where none of the site's
-// scripts run to fill its storage again, empties the page it lands on when
-// that is on the site, and closes it. A bare site that sends its pages to
-// www is not reached.
-async function emptyThrough(origin: string, onSite: (url?: string) => boolean, reached: Reached, why: string): Promise<void> {
-  const page = await openTab(`${origin}/robots.txt`, true).catch((e: unknown) => {
-    reached.notReached.push(`${origin}: ${e instanceof Error ? e.message : String(e)}`);
-  });
-  if (!page) return;
-  // the sweep closes it should the daemon stop before this does
-  own(page.id, currentOwner());
-  try {
-    const landed = URL.parse(page.url ?? "")?.origin;
-    if (landed !== origin) reached.notReached.push(`${origin}: its page went to ${landed}`);
-    if (landed !== undefined && onSite(page.url) && !reached.cleared.has(landed)) await emptyIn(page.id, page.url, reached);
-  } finally {
-    await closeTab(page.id, why);
+  if (cookiesLeft === null) {
+    try {
+      cookiesLeft = await bridge.request("cookies.count", [hostname]) as number;
+    } catch (error) {
+      notReached.push(`${hostname} cookie count: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
+  return {
+    ...(notReached.length || cookiesLeft !== 0 ? { ok: false as const } : {}),
+    site: hostname, cookiesBefore, cookiesLeft, originsCleared: originCleared ? [origin] : [], tabsClosed,
+    ...(notReached.length ? { notReached } : {}),
+  };
 }
 
 export async function pageFetch(opts: { tab?: number; url: string; method?: string; headers?: Record<string, string>; body?: string; maxBytes?: number; base64?: boolean; pageOnly?: boolean }) {
@@ -4122,7 +4134,7 @@ export const TOOLS: Record<string, Tool> = {
     run: (a) => capture({ start: consoleStart, read: consoleRead }, a),
   },
   cookies: {
-    desc: "Cookies for the tab's site. Values are secrets: never repeat them. do: set adds one (not HttpOnly); clear wipes the site, signing the user out.",
+    desc: "Cookie values are secrets. do: set adds one (not HttpOnly); clear removes only the selected origin's storage and hostname's cookies.",
     params: { tab: TAB, url: { type: "string", description: "another site's URL" }, do: { type: "string", enum: ["read", "set", "clear"] }, name: { type: "string", description: "to set" }, value: { type: "string", description: "to set" } },
     unlisted: { domain: { type: "string", description: "to set" }, path: { type: "string", description: "to set" }, expires: { type: "number", description: "to set, seconds since 1970" } },
     required: ["tab"],

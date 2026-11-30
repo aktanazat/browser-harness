@@ -394,9 +394,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     storage: { local: storage, session },
     cookies: {
       getAll: async ({ domain }: { domain: string }) => jar.filter((c) => c.domain === domain || c.domain.endsWith(`.${domain}`)).map((c) => ({ ...c })),
-      remove: async ({ url, name }: { url: string; name: string }) => {
-        const u = new URL(url);
-        const i = jar.findIndex((c) => c.name === name && (c.domain.startsWith(".") ? `.${u.hostname}`.endsWith(c.domain) : c.domain === u.hostname) && u.pathname.startsWith(c.path) && (!c.secure || u.protocol === "https:"));
+      set: async ({ domain, url, name, path, expirationDate }: { domain?: string; url: string; name: string; path: string; expirationDate: number }) => {
+        if (expirationDate > 1) throw new Error("fixture expects a deletion");
+        const at = domain ?? new URL(url).hostname;
+        const i = jar.findIndex(c => c.domain === at && c.name === name && c.path === path);
         return i < 0 ? null : jar.splice(i, 1)[0];
       },
     },
@@ -1830,69 +1831,49 @@ function stored(world: Record<string, unknown>, url: string) {
   return () => [local, session, databases, caches, workers].map((s) => s.size);
 }
 
-// On 10-02 an agent made TikTok forget a failed sign-up by removing its
-// rows from Safari's website data one at a time.
-test("clearing a site's cookies removes every one of the site and its subdomains, none of another site's, and answers only counts", async () => {
+test("clearing cookies removes only entries rooted at the requested hostname", async () => {
   const b = await start();
-  const cookie = (domain: string, name: string, path = "/", secure = true) => ({ name, value: `secret-${name}`, domain, path, secure });
+  const cookie = (domain: string, name: string, path = "/") => ({ name, value: "synthetic", domain, path, secure: true, hostOnly: !domain.startsWith(".") });
   b.jar.push(
-    cookie(".tiktok.com", "ttwid"),
-    cookie("www.tiktok.com", "msToken"),
-    cookie("tiktok.com", "tt_csrf_token", "/", false),
-    cookie(".m.tiktok.com", "sessionid", "/passport"),
-    cookie("nottiktok.com", "ttwid"),
-    cookie(".example.org", "sid"),
+    cookie(".example.test", "sid"),
+    cookie("sub.example.test", "sid"),
+    cookie(".sub.example.test", "prefs", "/settings"),
+    cookie("one.sub.example.test", "sid"),
+    cookie("two.example.test", "sid"),
   );
-  expect(await b.request("cookies.clear", ["tiktok.com"])).toEqual({ value: { left: 0 } });
-  expect(b.jar.map((c) => c.domain)).toEqual(["nottiktok.com", ".example.org"]);
+  expect(await b.request("cookies.count", ["sub.example.test"])).toEqual({ value: 2 });
+  expect(await b.request("cookies.clear", ["sub.example.test"])).toEqual({ value: { left: 0 } });
+  expect(b.jar.map(c => c.domain)).toEqual([".example.test", "one.sub.example.test", "two.example.test"]);
+});
+
+test("the cookie store refuses to clear when a related tab has opened", async () => {
+  const b = await start();
+  b.jar.push({ domain: ".example.test", name: "sid", value: "synthetic", path: "/", secure: true });
+  b.open("https://child.example.test/");
+
+  const answer = await b.request("cookies.clear", ["example.test"]);
+
+  expect(b.jar.map(cookie => cookie.name)).toEqual(["sid"]);
+  expect(answer.error).toContain("still open");
 });
 
 test("clearing a page's storage empties its origin's local and session storage, databases, caches, and service workers", async () => {
   const b = await start();
   const tab = b.open("https://www.tiktok.com/signup");
   const sizes = stored(tab.doc.world, "https://www.tiktok.com");
-  expect(await b.request("storage.clear", [tab.id])).toEqual({ value: { origin: "https://www.tiktok.com" } });
+  expect(await b.request("storage.clear", [tab.id, "https://www.tiktok.com"])).toEqual({ value: { origin: "https://www.tiktok.com" } });
   expect(sizes()).toEqual([0, 0, 0, 0, 0]);
 });
 
-type ScriptCookie = { name: string; domain?: string; path: string };
-
-// The cookies a page's script reads and writes through document.cookie. A
-// write deletes one only if its name, domain (none for a host-only one),
-// and path all match, as in a browser.
-function scriptCookies(world: Record<string, unknown>, url: string, set: ScriptCookie[]) {
-  const jar = [...set];
-  const document = {
-    get cookie() {
-      return jar.map((c) => `${c.name}=1`).join("; ");
-    },
-    set cookie(line: string) {
-      const [pair = "", ...attrs] = line.split(";").map((s) => s.trim());
-      const attr = (key: string) => attrs.find((a) => a.startsWith(`${key}=`))?.slice(key.length + 1);
-      if (attr("max-age") !== "0") return;
-      const i = jar.findIndex((c) => c.name === pair.split("=")[0] && c.domain === attr("domain") && c.path === attr("path"));
-      if (i >= 0) jar.splice(i, 1);
-    },
-  };
-  Object.assign(world, { location: new URL(url), document });
-  return () => jar.map((c) => c.name);
-}
-
-// 10-02 live: once Safari's cookie API removed httpbin.org's cookie, its
-// server got none, but a new tab's script still read it from the page
-// process's own copy, which only a delete written by script clears.
-test("clearing a page's storage deletes every cookie its script reads, whatever domain and path it was set for", async () => {
+test("a clear against an old origin leaves the current document's storage intact", async () => {
   const b = await start();
-  const tab = b.open("https://www.tiktok.com/signup");
-  stored(tab.doc.world, "https://www.tiktok.com/signup");
-  const left = scriptCookies(tab.doc.world, "https://www.tiktok.com/signup", [
-    { name: "ttwid", domain: "tiktok.com", path: "/" },
-    { name: "region", domain: "www.tiktok.com", path: "/" },
-    { name: "msToken", path: "/" },
-    { name: "csrf", path: "/signup" },
-  ]);
-  await b.request("storage.clear", [tab.id]);
-  expect(left()).toEqual([]);
+  const tab = b.open("https://other.example.test/");
+  const sizes = stored(tab.doc.world, "https://other.example.test/");
+
+  const answer = await b.request("storage.clear", [tab.id, "https://chosen.example.test"]);
+
+  expect(sizes()).toEqual([1, 1, 1, 1, 1]);
+  expect(answer.error).toContain("the tab is no longer on the requested origin");
 });
 
 // 10-05: an OAuth consent tab an agent raised in its own window closed as
