@@ -10,12 +10,15 @@ the same tool surface Aside's daemon does, plus a CDP shim and an MCP server.
 
 Browser Harness is one harness with two browsers, Harness Browser and
 Safari, each driven by a daemon of its own; both run at once. Harness
-Browser is the default: the agents' own browser, which nothing an agent
-does shows on the user's screen (see Harness Browser). Safari needs the
-Safari Harness extension app (see Setup). Any command takes `--browser
-webkit|safari` for that call alone, and `BROWSER_HARNESS_MODE=webkit|safari`
-does the same for a shell or a process; without either, a call drives the
-default, which `browser mode` prints and sets.
+Browser is the default and the only one agents open tabs in: the agents'
+own browser, which nothing an agent does shows on the user's screen (see
+Harness Browser). Safari holds only the user's own tabs: with `--browser
+safari` an agent reads his front tab, his history, or hands him his own
+page, and an open there is refused. Safari needs the Safari Harness
+extension app (see Setup). Any command takes `--browser webkit|safari` for
+that call alone, and `BROWSER_HARNESS_MODE=webkit|safari` does the same for
+a shell or a process; without either, a call drives the default, which
+`browser mode` prints and sets.
 
 ## Pieces
 
@@ -137,20 +140,6 @@ session keeps at most 4 tabs open, a fifth closing its least recently used,
 with the existing form, front-page, kept-page and handoff protections.
 Those form and front-page protections do not keep disposable agent tabs
 open after completion or owner exit.
-
-Safari opens a link from another app (a terminal, Slack) in the window it
-had in front last, which can be an agent window on the Agents display. A
-tab at a web or file address that appears in an agent window with no
-agent call or agent page behind it is the user's. A second after it opens,
-or as soon as it shows its address if that comes later (up to 15 seconds),
-it moves to the window he used last, and if it was showing, it shows
-there. Safari's blank tab and Start Page are no one's and stay.
-An agent's tab never leaves its window. When an agent's window is done and
-holds only his tabs, the window moves to the display of his front browser
-window, and goes back to the Agents display when the agent uses it again.
-A window of no agent's on the Agents display moves the same way, at the
-first check after it has been there 10 seconds; the checks run once a
-minute while agent windows are open.
 
 For five minutes after a recoverable tab closes, its safe address is
 available through Recently closed on `/agents` or the original agent tab
@@ -451,15 +440,6 @@ that need Full Disk Access run on that Mac through its own CLI over ssh.
 
 The app and native helpers require macOS 26 or later.
 
-For a remotely driven Mac, create
-`~/.local/share/browser-harness/hidden-windows` to require the virtual
-`Agents` display before any new agent window opens. The browser receives the
-hidden-display position at creation. If the display is unavailable, a new
-window is refused instead of opening on a physical screen.
-Named leases still keep the job's tabs across separate commands.
-Explicit `activate`, `handoff` and `real_input` still show a page when the
-user needs to act.
-
 Global mouse clicks, moves and drags refuse coordinates on `Agents` before
 posting input. Background control actions and keyboard input do not use
 that pointer path.
@@ -622,9 +602,6 @@ unlisted, answer `-32000 not supported` — never a fake result.
 - Messages and browsing history need Full Disk Access, and real input
   needs Accessibility; the launchd daemon has neither, so those tools run in
   the calling process (terminal or MCP server)
-- a print sheet a page's frame raises stays on its window once the tab
-  closes, and Safari then draws that window above every app's; only
-  Accessibility cancels it, so the agent's terminal does (sheets.ts)
 
 ## Tests
 
@@ -640,25 +617,24 @@ an ordinary daemon. Run each `.test.ts` file in a fresh Bun process, for example
 and session state. The suites cover sign-in code detection, vault fills
 and changes against a synthetic vault, tab ownership and cleanup, and the actual MCP
 tool-list byte ceiling. Native conditional cases are unverified when skipped.
-
-To check hidden windows after installation, build the observer in your
-checkout with `xcrun swiftc -O scripts/window-watch.swift -o scripts/window-watch`,
-then run `bun run check:hidden`. The observer checks that new Safari windows
-stay off physical displays, existing windows do not move, and the test
-leaves no windows behind.
+The suite tests Harness Browser's paths; Safari's own (real input and
+handoff on his tabs, its extension link, doctor) are in `*.safari.ts` files,
+which `bun test` finds only through `daemon/safari-mode.test.ts`: it runs
+each alone in Safari's mode (`scripts/test-mode.ts`). Run one by its path,
+as `bun test ./daemon/input.safari.ts`.
 
 The native transport fixture runs its stand-in with Node, so it exercises
 Bun's child-process pipes without using Bun's readline implementation at
 both ends. The production helper remains Swift.
 
-`bun run check` runs live checks in real Safari, mostly against disposable local
+`bun run check` runs live checks in Harness Browser, mostly against disposable local
 pages. Its sign-in form check uses a public HTTPS frame, because insecure pages
 must not accept saved logins. It closes its tabs after a complete run and its
 local servers when the process exits. The opt-in `--restart`,
 `--before-install`, and `--after-install` checks exercise service restarts
 or reloads.
 
-`bun run check:research` exercises the research features against real Safari
+`bun run check:research` exercises the research features against Harness Browser
 with local synthetic pages and fictional secrets. It verifies protected pixels
 with on-device OCR, immutable receipts after output reuse, lossless overlapping
 pieces, a fresh view after takeover and access-wall classification. It

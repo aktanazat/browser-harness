@@ -19,7 +19,7 @@
 //                    and controls; /agents, every agent at work (mission.ts)
 
 import { realpathSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
@@ -31,8 +31,7 @@ import { codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
 import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
-import { displaysChanged, loadSpaces } from "./spaces.ts";
-import { watchDisplayChanges } from "./display-watch.ts";
+import { loadSpaces } from "./spaces.ts";
 import { loadsFile, openLoads } from "./loads.ts";
 import { fromAutomation, ownsLocalSocket } from "./automation.ts";
 import { failureOf, HarnessError, type Failure } from "./failures.ts";
@@ -81,8 +80,6 @@ note("start", {
 });
 loadTabs(join(homedir(), ".local/share/browser-harness", `tabs-${HTTP_PORT}.json`));
 loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${HTTP_PORT}.json`), tracksOwner);
-// The agent screen companion's folder, under the account's own home as it reads it.
-watchDisplayChanges(join(userInfo().homedir, ".agent-display"), displaysChanged);
 openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${HTTP_PORT}.json`));
 // The extension reports every load in its owned tabs (bridge.ts), including
 // loads no tool caused, so browsing_history can leave those visits out.

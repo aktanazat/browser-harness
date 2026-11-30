@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
+import { BROWSER_NAME } from "./front.ts";
 import { callTool, download } from "./tools.ts";
 
 // An action whose page navigates while it runs is answered by the extension
@@ -114,10 +115,10 @@ test("pdf save of a page that keeps navigating while it is read asks to save it 
 afterEach(() => mock.restore());
 const BLOCKED = [{ address: "::", family: 6 }, { address: "0.0.0.0", family: 4 }];
 test.each([
-  ["a host the DNS block list stops is named as blocked", () => Promise.resolve(BLOCKED), "Safari could not open https://chat.z.ai/: a DNS block list on this network answers 0.0.0.0 for chat.z.ai, so Safari never reached the site; opening it again will not help"],
-  ["a host no DNS server knows is named as not resolving", () => Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" })), "Safari could not open https://chat.z.ai/: chat.z.ai does not resolve to any address: the address is wrong, the site is gone, or this Mac is offline; opening it again will not help"],
+  ["a host the DNS block list stops is named as blocked", () => Promise.resolve(BLOCKED), `${BROWSER_NAME} could not open https://chat.z.ai/: a DNS block list on this network answers 0.0.0.0 for chat.z.ai, so ${BROWSER_NAME} never reached the site; opening it again will not help`],
+  ["a host no DNS server knows is named as not resolving", () => Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" })), `${BROWSER_NAME} could not open https://chat.z.ai/: chat.z.ai does not resolve to any address: the address is wrong, the site is gone, or this Mac is offline; opening it again will not help`],
   ["a host that resolves keeps Safari's own words", () => Promise.resolve([{ address: "155.102.177.17", family: 4 }]), "Safari could not open https://chat.z.ai/: the site did not answer"],
-])("an open Safari could not load: %s", async (_, lookup, error) => {
+])("an open the browser could not load: %s", async (_, lookup, error) => {
   spyOn(dns, "lookup").mockImplementation(lookup as typeof dns.lookup);
   extension = { "tabs.list": () => ({ value: [] }), "windows.open": () => ({ value: { windowId: 3, tabId: 300 } }), "tabs.open": ([url]) => ({ error: `Safari could not open ${url}: the site did not answer` }) };
   await expect(callTool("open", { url: "https://chat.z.ai/", background: true })).rejects.toThrow(error);

@@ -1,12 +1,11 @@
-// Live checks against the real browser through its running daemon: the
-// default browser's, or Safari's with BROWSER_HARNESS_MODE=safari. The
-// input this process sends itself follows the same mode, so the two never
-// differ (on 11-30 Safari's daemon got Harness Browser's native.input).
-// Needs `browser status` to show the extension connected. Works only in tabs
-// it opens in the background, and closes them; the user's tabs stay as they are.
+// Live checks against Harness Browser, where agents' tabs live, through
+// its running daemon (Safari opens no agent tabs). The input this process
+// sends itself follows the daemon's mode, so the two never differ (on 11-30
+// Safari's daemon got Harness Browser's native.input). Needs `browser
+// status` to show the extension connected. Works only in tabs it opens in
+// the background, and closes them; the user's tabs stay as they are.
 //
-//   bun scripts/check-live.ts                    the default browser
-//   BROWSER_HARNESS_MODE=safari bun scripts/check-live.ts
+//   bun scripts/check-live.ts
 //   bun scripts/check-live.ts --restart          restarts the daemon (below)
 //   bun scripts/check-live.ts --before-install   then a deploy that changes
 //   bun scripts/check-live.ts --after-install    the extension, then this
@@ -304,19 +303,7 @@ check("a failed run still runs its close step",
 const untargeted = await call("snapshot", {}).then(() => "resolved", (e: Error) => e.message);
 check("a page tool without tab is an error, not a read of the front tab", untargeted.startsWith("snapshot: tab is required"), untargeted);
 
-// Brings Safari to the front for a moment, then gives back the app and tab
-// that were in front. Our tab sits in an agent window, which never holds
-// the user's front tab, even raised: "front" names the tab he was on. A
-// failure prints only whose tab it was; his page is never read.
 const TAB_OPS = { tabs: async () => (await call("tabs")).tabs as Tab[], activate: (tab: number) => call("activate", { tab }) };
-
-await withPage("<p>front check</p>", 'document.title = "front check"', async (tab) => {
-  const rows = await inFront(tab, TAB_OPS, async () => (await call("tabs")).tabs as (Tab & { windowId: number })[]);
-  const ours = rows.find((t) => t.id === tab);
-  const front = rows.filter((t) => t.front);
-  check('tab "front" stays the user\'s tab while an agent tab is raised', front.length === 1 && front[0].windowId !== ours?.windowId,
-    front.length === 1 ? (front[0].id === tab ? "ours" : "another agent window's tab") : `${front.length} tabs marked front`);
-});
 
 // A close of a tab the harness closed already succeeds at once and says
 // when (closeTab): on 10-16 `browser close 5203` failed after the repl had
@@ -664,33 +651,17 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
   check("the page still reads each whole body itself", got.long === 100000 && (got.missing ?? 0) > 300, got);
 });
 
-// Runs command in Safari's AppleScript on the window that holds the tab
-// titled title (the tab is `held`, its window `w`): "" once done, else why
-// not. An agent's window holds its own page and its tabs, so the window's
-// name is whichever tab is current: on 10-07 a lookup by window name got
-// "Invalid index" and opened no tab.
-function inWindowHolding(title: string, command: string): string {
-  const script = ['tell application "Safari"', "repeat with w in windows", `set held to (tabs of w whose name is "${title}")`, "if (count of held) > 0 then",
-    command, "return", "end if", "end repeat", `error "no window holds a tab named ${title}"`, "end tell"];
-  const r = Bun.spawnSync(["osascript", ...script.flatMap((line) => ["-e", line])], { stdout: "pipe", stderr: "pipe" });
-  return r.exitCode === 0 ? "" : `osascript exited ${r.exitCode}: ${r.stderr.toString().trim()}`;
-}
-
-// ---------- the request log only in tabs agents work in ----------
+// ---------- the request log in tabs agents work in ----------
 
 // A page that fetches as it loads, served here. A harness tab's log has the
-// call without any start; a tab no agent works in (made through AppleScript
-// in this check's own window) keeps the page's own fetch. The page also
-// fetches a body the server sends in parts, which the WebKit bench cannot
-// make: net's body gives it whole.
+// call without any start. The page also fetches a body the server sends in
+// parts, which the WebKit bench cannot make: net's body gives it whole.
 {
-  const hits: string[] = [];
   const parts = Array.from({ length: 5 }, (_, i) => `part ${i} `.padEnd(1000, "."));
   const server = Bun.serve({
     port: 0,
     fetch(req) {
       const path = new URL(req.url).pathname;
-      hits.push(path);
       if (path === "/streamed") {
         return new Response(new ReadableStream({
           async start(c) {
@@ -706,10 +677,7 @@ function inWindowHolding(title: string, command: string): string {
     },
   });
   const url = `http://127.0.0.1:${server.port}/`;
-  const title = `check-live-net-${Date.now()}`;
-  const listed = async () => (await call("tabs")).tabs as (Tab & { url?: string })[];
   const tab = (await call("open", { url, background: true })).id as number;
-  let other: number | undefined;
   try {
     let net: { url: string }[] = [];
     for (let i = 0; i < 30 && !net.some((e) => e.url === `${url}at-load`); i++) {
@@ -723,22 +691,8 @@ function inWindowHolding(title: string, command: string): string {
       streamed = await call("net", { tab, body: "/streamed" }).catch((e: Error) => ({ note: e.message }));
     }
     check("net's body gives a body the server sent in parts whole", streamed.text === parts.join(""), { length: streamed.text?.length, note: streamed.note });
-    await call("eval", { tab, expression: `document.title = ${JSON.stringify(title)}` });
-    await call("window", { tab, width: 420, height: 380 });
-    const before = new Set((await listed()).map((t) => t.id));
-    inWindowHolding(title, `tell w to make new tab with properties {URL:"${url}"}`);
-    for (let i = 0; i < 50 && other === undefined; i++) {
-      await Bun.sleep(100);
-      other = (await listed()).find((t) => !before.has(t.id) && t.url === url)?.id;
-    }
-    const atLoad = () => hits.filter((p) => p === "/at-load").length;
-    for (let i = 0; i < 30 && other !== undefined && atLoad() !== 2; i++) {
-      await Bun.sleep(100);
-    }
-    check("a tab no agent works in can still make its own requests", other !== undefined && atLoad() === 2, { hits });
   } finally {
-    const left = new Set((await listed()).map((t) => t.id));
-    for (const t of [tab, other]) if (t !== undefined && left.has(t)) await call("close", { tab: t });
+    if ((await call("tabs")).tabs.some((t: Tab) => t.id === tab)) await call("close", { tab });
     await server.stop(true);
   }
 }
@@ -1087,23 +1041,6 @@ const mixed = await native("run", { steps: [
 const mixedSteps = mixed && typeof mixed === "object" && "steps" in mixed && Array.isArray(mixed.steps) ? mixed.steps : [];
 check("run takes a real_input step", mixedSteps.length === 5 && mixedSteps.every((s) => s.error === undefined) && mixedSteps[3].value?.result === "true", mixed);
 
-// A tab it opened runs its scripts while hidden but draws only on screen: a
-// CSS animation ends once the tab is shown. The daemon runs wait's front
-// itself, under launchd, where only the helper verbs that need no
-// Accessibility permission work. This covers bringing the tab forward in its
-// window; Safari coming to the front matters only when another app covers
-// Safari's window, which a check cannot arrange.
-const SHOWN = `<style>@keyframes sh-fade { from { opacity: 0 } }</style><p id=out style="animation: sh-fade 100ms">drawing</p>`;
-const SHOWN_JS = `document.getElementById("out").addEventListener("animationend", (e) => { e.target.textContent = "Now drawn"; })`;
-
-await withPage(SHOWN, SHOWN_JS, async (tab) => {
-  const userFront = ((await call("tabs")).tabs as Tab[]).find((t) => t.front)?.id;
-  const hidden = await call("wait", { tab, text: "Now drawn", ms: 1500 });
-  const shown = await call("wait", { tab, text: "Now drawn", ms: 5000, front: true });
-  const nowFront = ((await call("tabs")).tabs as Tab[]).find((t) => t.front)?.id;
-  check("wait front shows a hidden tab until it draws, then gives the front tab back", !hidden.found && shown.found && nowFront === userFront, { hidden, shown, nowFront, userFront });
-});
-
 // ---------- browsing history ----------
 
 // Runs in this process: reading History.db needs the terminal's Full Disk
@@ -1188,48 +1125,6 @@ try {
 } finally {
   const left = await tabIds();
   for (const t of [owned, kept]) if (left.has(t)) await call("close", { tab: t });
-}
-
-// ---------- a tab a native sheet holds ----------
-
-// Safari answers no close while a print sheet is up. The harness's own tab
-// closes anyway: the extension loads a blank page in it, which Safari soon
-// stops waiting on. The tab is made current in its window, which then
-// bears its title; the sheet is counted through System Events, by that
-// title. Safari keeps the sheet once the tab is gone, and its window above
-// every app's: on 11-11 the next run's real clicks landed on that window
-// and its tabs would not close. The close goes as an agent's does
-// (call.ts), which cancels a print sheet so left (sheets.ts). One that
-// outlived the step anyway is cancelled in the window of the frame it
-// had, and checked gone.
-{
-  const title = `check-live-sheet-${Date.now()}`;
-  const osa = (script: string) => Bun.spawnSync(["osascript", "-e", `tell application "System Events" to tell process "Safari" to ${script}`], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
-  const win = `(first window whose name is "${title}")`;
-  const tab = (await call("open", { url: HOME, background: true })).id as number;
-  let frame: string[] = [];
-  const framed = () => `(first window whose position is {${frame[0]}, ${frame[1]}} and size is {${frame[2]}, ${frame[3]}})`;
-  try {
-    await call("eval", { tab, expression: `document.title = ${JSON.stringify(title)}` });
-    await call("window", { tab, width: 420, height: 380 });
-    const current = inWindowHolding(title, "set current tab of w to item 1 of held");
-    // an embedded page's print is Safari's own: dialogs.js answers the top page's
-    await call("eval", { tab, expression: "(() => { const f = document.createElement('iframe'); document.body.append(f); setTimeout(() => f.contentWindow.print(), 200); return 1; })()" });
-    await Bun.sleep(2500);
-    const sheets = osa(`count sheets of ${win}`);
-    frame = osa(`get {position, size} of ${win}`).split(", ");
-    const closed = await native("close", { tab, ...held }).then(() => true, (e: Error) => e.message);
-    check("a harness tab closes although a native sheet holds it", sheets === "1" && closed === true && !(await tabIds()).has(tab), { sheets, closed, current });
-    // a window that closed with its sheet counts none
-    const left = frame.length === 4 ? osa(`count sheets of ${framed()}`) : "no window";
-    check("the harness cancels the print sheet a tab it closed left on its window", sheets === "1" && ["", "0"].includes(left), { sheets, left });
-  } finally {
-    if (frame.length === 4) {
-      osa(`perform action "AXPress" of (value of attribute "AXCancelButton" of sheet 1 of ${framed()})`);
-      check("no print sheet outlives the step that raised it", await within(3000, async () => ["", "0"].includes(osa(`count sheets of ${framed()}`))), osa(`count sheets of ${framed()}`));
-    }
-    if ((await tabIds()).has(tab)) await call("close", { tab }).catch(() => {});
-  }
 }
 
 // ---------- each agent's own window ----------

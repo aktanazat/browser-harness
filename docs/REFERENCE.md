@@ -80,21 +80,13 @@ The harness drives the user's everyday browser, so treat his tabs as his.
 - `tab: "latest"` (CLI `--tab latest`) names your own tab you opened or
   named last, as a `run` step without `tab` does; it fails when you have
   none open, and never reaches another agent's tab or the user's.
-- Every tab you open goes into a browser window for your project, never into
-  the user's windows or tab groups. The main task and its direct parallel
-  helpers share that window, even when they use different group names.
-  Each helper still owns its own tabs; finishing one does not close the
-  others. On a Mac with a display named "Agents" (the virtual one
-  `agent-display start --name Agents --width 2560 --height 1440` makes),
-  The browser receives the position when it creates the window, rather than
-  showing it elsewhere and moving it afterward.
-  Create `~/.local/share/browser-harness/hidden-windows` on a remotely driven
-  Mac to require that display: if it is missing or cannot be read, a new
-  window is refused. Without that file, Macs without an Agents display
-  retain the browser's normal background-window behavior.
-  `handoff` and `activate` (and `real_input`, which uses it) intentionally
-  bring a window onto the user's display; it goes back when the showing
-  ends. A window the user moves off Agents stays where they put it. A page
+- Every tab you open goes into a Harness Browser window for your project,
+  which shows on no display. Safari opens no agent tabs: an `open` with
+  `--browser safari` is refused, as Safari holds only the user's own tabs.
+  The main task and its direct parallel helpers share that window, even
+  when they use different group names. Each helper still owns its own
+  tabs; finishing one does not close the others. `handoff` alone shows a
+  tab on the user's main display, and puts it away when he is done. A page
   you `keep` leaves your window for his when your turn ends.
   For calls without a task identity, each `group` gets its own window and
   ungrouped tabs share one. The window opens on a page titled with its first
@@ -1323,11 +1315,6 @@ is done with it. `close` on a tab already closed does not fail: it answers
   closing a tab. A tab the harness opened still closes, within about 15 s;
   `close` on any other tab so held, or in a window off screen, fails within
   about 5 s and says so: tell the user rather than retrying.
-- A print sheet a frame of the page raised stays on the window once its
-  tab closes, and Safari draws that window above every app's. The harness
-  cancels it right after your `close` and as your turn ends, from your
-  terminal, which needs Accessibility permission for it. Only a print
-  sheet goes, and only on a harness window, never the user's.
 
 ## keep
 
@@ -2438,8 +2425,7 @@ be refilled.
   `background: true` and `delivered: true`. Nothing comes to the front,
   and the pointer stays put. The page gets a trusted mousedown, mouseup,
   and click at the element's middle, with no pointer events and a `detail`
-  of 0. A tab behind another in its agent window is shown there for the
-  click. Page errors come as `pageErrors`, with `next` if the page refused
+  of 0. Page errors come as `pageErrors`, with `next` if the page refused
   for want of focus. If more than one control matches, nothing is pressed.
   If Safari does not confirm the click reached the control, read the page
   before trying again. The harness does not repeat the click.

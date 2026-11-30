@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { BROWSER_NAME } from "./front.ts";
 import { resolveTab, type TabInfo } from "./tools.ts";
 
 // Two windows: each has an active tab, and the user has the second in front.
@@ -17,7 +18,7 @@ test("a call without tab is an error, never the user's front tab", async () => {
 
 test('"front" is the active tab of the window in front, not the first active tab', async () => {
   expect(await resolveTab("front", tabs)).toBe(21);
-  await expect(resolveTab("front", async () => [])).rejects.toThrow("Safari has no front tab");
+  await expect(resolveTab("front", async () => [])).rejects.toThrow(`${BROWSER_NAME} has no front tab`);
 });
 
 // An id that is not a number would reach Safari as NaN, which it reports as

@@ -84,6 +84,6 @@ export async function unopened(e: unknown): Promise<unknown> {
     return at ? new Error(`${BROWSER_NAME} could not open ${url}, though a server listens there: something on this Mac refused the name localhost. Open ${at} instead; a page that sends the tab back to localhost fails the same way, so goto its address with ${new URL(at).host} in place of ${parsed.host}`) : e;
   }
   const answer = await hostAnswer(host);
-  const why = answer === "blocked" ? `a DNS block list on this network answers 0.0.0.0 for ${host}, so Safari never reached the site` : answer === "missing" ? `${host} does not resolve to any address: the address is wrong, the site is gone, or this Mac is offline` : undefined;
+  const why = answer === "blocked" ? `a DNS block list on this network answers 0.0.0.0 for ${host}, so ${BROWSER_NAME} never reached the site` : answer === "missing" ? `${host} does not resolve to any address: the address is wrong, the site is gone, or this Mac is offline` : undefined;
   return why ? new Error(`${BROWSER_NAME} could not open ${url}: ${why}; opening it again will not help`) : e;
 }

@@ -6,7 +6,7 @@ import type { Overview } from "./mission.ts";
 // A named REPL session is a process of its own that the first `browser repl
 // --session` command starts and leaves running (repl-host.ts); each command
 // exits once it has its answer. Here the daemon runs in a process of its
-// own with a stand-in extension on its socket, as in renumber-caller.test.ts,
+// own with a stand-in extension on its socket, as in renumber-caller.safari.ts,
 // and each command is a child of this test's agent. repl-host.ts reads HOME
 // for its sockets as it loads, so only the children, whose HOME is a scratch
 // folder, import it.

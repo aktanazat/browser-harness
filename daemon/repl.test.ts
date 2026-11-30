@@ -10,6 +10,7 @@ import { PACE_TOOL } from "./pace.ts";
 import { ReplSession, type ReplResult } from "./repl.ts";
 import { callTool } from "./tools.ts";
 import { BrowserMemory } from "./browser-memory.ts";
+import { BROWSER_NAME } from "./front.ts";
 
 const BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const WEBKIT = "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".";
@@ -376,7 +377,7 @@ test("a waitForSelector the page gave no answer says whether it appeared is unkn
   };
   const repl = new ReplSession("test", { cwd: mkdtempSync(join(tmpdir(), "repl-test-")), invoke });
   const { error } = await repl.run("await openTab('https://example.com')\nawait page.waitForSelector('h1', { timeout: 1000 })");
-  expect(error).toContain("the page gave no answer in time (Safari or the page is slow), so whether h1 appeared within 1 s is unknown; wait for it again");
+  expect(error).toContain(`the page gave no answer in time (${BROWSER_NAME} or the page is slow), so whether h1 appeared within 1 s is unknown; wait for it again`);
 });
 
 // A script after a click or a scroll can rarely name the text to come, so

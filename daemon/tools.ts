@@ -13,8 +13,7 @@ import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
-import { agentScreenWindow, closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resizeMarker, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
-import { agentPlacement, uncover, windowOfTab, type WindowClaim } from "./place.ts";
+import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
@@ -184,18 +183,15 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
   return now;
 }
 
-// An address the browser shows as a page the harness can read. Safari opens
-// no local file for the extension, and a tab opened on text that is no
-// address stays blank: 01a0efb9's file:// page failed with advice to reload
-// it, and 01a0f14c's JSON args, passed as the address, opened as if they
-// worked. Harness Browser opens a local file as any page (the bridge's
-// scripts run in every document): the user asked for local pages on 11-25,
-// not a server an agent has to start.
+// An address the browser shows as a page the harness can read. A tab
+// opened on text that is no address stays blank: 01a0f14c's JSON args,
+// passed as the address, opened as if they worked. Harness Browser opens a
+// local file as any page (the bridge's scripts run in every document): the
+// user asked for local pages on 11-25, not a server an agent has to start.
 function webAddress(url: unknown): string {
   const s = str(url, "url");
   const protocol = URL.parse(s)?.protocol;
-  if (protocol === "http:" || protocol === "https:" || s === "about:blank" || (protocol === "file:" && WEBKIT)) return s;
-  if (protocol === "file:") throw new Error("Safari opens no local file for the harness: open it in Harness Browser (--browser webkit), or serve its folder over http (python3 -m http.server -d <folder> <port>) and open http://127.0.0.1:<port>/ (Safari fails to open localhost here)");
+  if (protocol === "http:" || protocol === "https:" || protocol === "file:" || s === "about:blank") return s;
   throw new Error(`${s.slice(0, 80) || "an empty url"} is not a web address; give a whole one, like https://example.com`);
 }
 
@@ -375,10 +371,7 @@ export async function closeTab(tab: number, why = "by a close call", only?: "idl
     unname(id);
     forget(id);
     save();
-    // the window the tab was in, for its agent's caller to look at (sheets.ts)
-    const { windowId, ...answer } = res as { windowId?: unknown };
-    lookForSheet(typeof windowId === "number" ? windowId : undefined);
-    return answer;
+    return res;
   } else if (res && typeof res === "object" && "protected" in res && res.protected === "form") {
     const mine = harnessTabs.get(id);
     if (mine) {
@@ -829,7 +822,6 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
     save();
     if (sweepingTabs) await sweepingTabs;
     await sweep();
-    unshow(owner, task);
     await turnEnded(owner, task ?? undefined);
     const retained = turnTabs(owner, task);
     const failed = [...harnessTabs.values()].filter((t) => inTurn(t, owner, task) && t.failed).length;
@@ -878,11 +870,10 @@ async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: str
   return move && !handOver.has(target) ? { ok: true, note: "The tab stays open, but the browser could not verify it for a move to the user's window." } : { ok: true };
 }
 
-// A kept page is for the user to see, and an agent window sits on the
-// Agents display he does not look at (place.ts): at the end of its keeper's
-// turn, or its exit, a kept tab still in an agent window goes to his own
-// (background.js tabs.toHis). Until then the agent may go on in it behind
-// his windows, as in any tab of its own.
+// A kept page is for the user to see, and an agent window is one he does
+// not look at: at the end of its keeper's turn, or its exit, a kept tab
+// still in an agent window goes to his own (background.js tabs.toHis).
+// Until then the agent may go on in it, as in any tab of its own.
 type KeptMove = { owner?: number; task?: string; proof: string; due?: true };
 const handOver = new Map<number, KeptMove>();
 
@@ -1046,7 +1037,6 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
       forget(tab);
       save();
       note("tab closed", { tab, owner: t.owner ?? null, why });
-      lookForSheet(res.windowId ?? shown?.windowId);
     }
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -1341,22 +1331,15 @@ export async function activateTab(tab: number): Promise<unknown> {
   return bridge.request("tabs.activate", [num(tab, "tab")]);
 }
 
-// The tab shows in its window, and the window and Safari come to the front:
-// the user sees the tab. An agent window comes onto the main display too,
-// and stays there until its agent's turn ends: Safari puts agent windows
-// where it likes (on 09-30 all of them at -1410, on a display above the
-// main one), and on 09-28 GitHub's Authorize stayed disabled in one off the
-// main display until `window`, then `activate`. His own windows stay where
-// he put them. Harness Browser shows him a tab only for a handoff (his
-// order of 11-30: nothing an agent does shows on his screen), so there it
-// becomes its window's tab in front, which its pages need no more than that.
+// The tab shows in its window. In Safari, which holds only the user's own
+// tabs, Safari comes to the front too: he sees his tab. Harness Browser
+// shows him a tab only for a handoff (his order of 11-30: nothing an agent
+// does shows on his screen), so there it becomes its window's tab in front,
+// which its pages need no more than that.
 async function showTab(tab: number): Promise<unknown> {
-  const shown = (await activateTab(tab)) as { windowId: number };
-  if (WEBKIT) return { ok: true };
-  await raiseSafari();
-  if (!windowOwners().has(shown.windowId)) return { ok: true };
-  showing(shown.windowId);
-  return { ok: true, window: await ontoMainDisplay(tab, shown.windowId) };
+  await activateTab(tab);
+  if (!WEBKIT) await raiseSafari();
+  return { ok: true };
 }
 
 // A handoff's tab in Harness Browser comes onto the user's main display in
@@ -1367,23 +1350,6 @@ async function showOwn(tab: number): Promise<() => Promise<void>> {
   return async () => {
     await bridge.request("native.show", [followTab(tab), false]).catch(() => {});
   };
-}
-
-type Rect = { x: number; y: number; width: number; height: number };
-
-// Moves the confirmed agent window inside the display's visible area.
-async function ontoMainDisplay(tab: number, windowId: number): Promise<Rect> {
-  const at = await windowOfTab(tab, windowId, agentScreenWindow(windowId));
-  if (at === undefined) throw new HarnessError("unavailable", `tab ${tab}'s agent window was not found on screen, so it was not shown`, { effect: "none", next: "nothing was sent to the page; try again in a moment." });
-  const { window: w, screen, visible: v } = (await input(["window", String(at.window), String(at.pid)])) as Record<"window" | "screen" | "visible", Rect>;
-  const width = w.width || 1000;
-  const height = w.height || 800;
-  const x = Math.max(v.x, Math.min(w.x, v.x + v.width - width));
-  const y = Math.max(v.y, Math.min(w.y, v.y + v.height - height));
-  if (x !== w.x || y !== w.y || width !== w.width || height !== w.height) {
-    await bridge.request("tabs.activate", [tab, { left: x - screen.x, top: y - screen.y, width, height }, windowId]);
-  }
-  return { x, y, width, height };
 }
 
 // snapshot says when the tab shows a bot check (challenge.ts), as open,
@@ -2365,8 +2331,6 @@ const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page 
 
 async function watchHandoff(tab: number, why: string, h: Handoff, until?: string) {
   const gone = () => new Error(`that tab is gone: ${goneCause(tab, tab)}; open it again`);
-  // the showing of the agent window the handoff brought to him, at most one
-  const held: { window: number; shown: Shown }[] = [];
   try {
     // A look for until's text takes up to a second; a page that cannot
     // answer (it is loading) does not show it yet.
@@ -2397,19 +2361,9 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
       initial = challenge ?? initial;
     }
     h.now = { url: first.url, title: first.title, ...(initial ? { challenge: initial } : {}) };
-    // He must see the tab, so an agent window comes onto the main display,
-    // off the agents' display (place.ts) too.
-    const giveBack = WEBKIT ? await showOwn(tab) : await show(tab, {
-      tabs: listTabs,
-      activate: async (t) => {
-        const shown = (await activateTab(t)) as { windowId: number };
-        if (t === tab && windowOwners().has(shown.windowId)) {
-          if (held.length === 0) held.push({ window: shown.windowId, shown: showing(shown.windowId, true) });
-          await ontoMainDisplay(t, shown.windowId);
-        }
-        return shown;
-      },
-    });
+    // He must see the tab: in Harness Browser it comes onto his main
+    // display; in Safari, his own tab comes in front.
+    const giveBack = WEBKIT ? await showOwn(tab) : await show(tab, { tabs: listTabs, activate: async (t) => (await activateTab(t)) as { windowId: number } });
     notify(why);
     h.begun.resolve();
     // the first check the page answered with; null until it answers
@@ -2430,7 +2384,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         // after a skipped wait, a check could also have cleared by itself
         if (challenge === undefined && seen && (prewait || !passesByItself(initial))) handedOff(now.url ?? "", "person", Date.now() - h.start);
         // gone elsewhere, they have taken back what they wanted themselves;
-        // the tab sits in an agent window, which never holds the front tab
+        // Harness Browser's tab goes back off his screen
         if (now.shown || WEBKIT) await giveBack();
         return;
       }
@@ -2439,15 +2393,8 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
   } catch (e) {
     h.error = e instanceof Error ? e.message : String(e);
   } finally {
-    // Its window goes back to the agents' display however the handoff
-    // ended, unless something else still shows it to him. Best effort, as
-    // giving back is.
-    for (const { window, shown } of held) {
-      const tabs = await listTabs().catch((): TabInfo[] => []);
-      tab = followTab(tab);
-      const now = tabs.find((t) => t.id === tab)?.windowId ?? window;
-      await release(now, tab, shown).catch(() => {});
-    }
+    // Harness Browser's tab goes back off his screen however the handoff
+    // ended. Best effort, as giving back is.
     tab = followTab(tab);
     if (WEBKIT) await bridge.request("native.show", [tab, false]).catch(() => {});
     if (handoffs.get(tab) === h) {
@@ -2864,20 +2811,14 @@ async function shotOnce(tab: number, opts: ShotOpts): Promise<Capture> {
 }
 
 const UNPAINTED = "screenshot privacy: the protected page did not paint";
-// Why a shot's window could not show its page (place.ts, uncover).
-const UNSEEN: Record<"covered" | "hidden", string> = {
-  covered: "screenshot: other windows cover your window and no display has room to show it, so Safari does not draw its page; nothing was captured",
-  hidden: "screenshot: your window is minimized or on another desktop, so Safari does not draw its page; nothing was captured",
-};
 
 // What the tab shows, as base64 PNG (Safari's own capture: no window
 // chrome, no screen-recording permission). ref crops to one element;
 // annotate draws the snapshot's refs on the page for the capture; fullPage
 // scrolls and stitches (sticky headers repeat). The extension ends the
 // page's finite animations first, up to 1 s, so a shot shows where they
-// land; live leaves them running. WebKit does not paint a fully covered
-// window. An owned window may move for a retry, then returns to its place.
-// Other windows stay where they are.
+// land; live leaves them running. Safari does not paint a fully covered
+// window, and no window moves for a shot; Harness Browser's always paint.
 // A page that reloads during a shot takes its protection with it: the
 // new page's script holds no capture (content.js capturePrivacy), or its
 // document differs (background.js). In the 11-16 work sessions 9 shots
@@ -2903,25 +2844,7 @@ export async function captureTab(tab: number, opts: ShotOpts = {}): Promise<Capt
 
 async function captureShown(tab: number, opts: ShotOpts): Promise<Capture> {
   try {
-    try {
-      return await shotOnce(tab, opts);
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== UNPAINTED) throw error;
-      if (!(await ownWindow(tab))) throw error;
-      const restore = await uncover(tab).catch(() => undefined);
-      if (restore === "covered" || restore === "hidden") throw new HarnessError("unavailable", UNSEEN[restore], { effect: "none", next: "activate brings your window in front, where it paints (the user sees it), then shot again; or read the page with snapshot or extract" });
-      if (typeof restore !== "function") throw error;
-      try {
-        return await shotOnce(tab, opts);
-      } finally {
-        await restore().catch((e: unknown) => {
-          note("window not restored after screenshot", { tab, error: e instanceof Error ? e.message : String(e) });
-          throw new HarnessError("unavailable", "the screenshot window could not return to its original place", {
-            effect: "possibly_effected", next: "check the Safari window before another screenshot; it may still be visible",
-          });
-        });
-      }
-    }
+    return await shotOnce(tab, opts);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("screenshot privacy:")) {
       throw new HarnessError("privacy", String(unsecret(tab, error.message)), {
@@ -3452,7 +3375,11 @@ function taskOwnsResize(tab: number): boolean {
   return !!held && owner !== undefined && held.owner === owner && held.task === currentTask() && availableTab(held) && !reconnectedSince(held);
 }
 
-async function resizeClaim(tab: number, isolated?: TabInfo): Promise<{ claim: WindowClaim; managed: boolean }> {
+// A window the caller's resize may size: its tab and window, and with tabs
+// when it holds nothing but the caller's.
+type WindowClaim = { windowId: number; tabs?: number[] };
+
+async function resizeClaim(tab: number, isolated?: TabInfo): Promise<WindowClaim> {
   const owns = () => {
     if (!isolated) return taskOwnsResize(tab);
     const held = harnessTabs.get(tab);
@@ -3468,32 +3395,16 @@ async function resizeClaim(tab: number, isolated?: TabInfo): Promise<{ claim: Wi
   const inWindow = pages.filter((page) => page.windowId === windowId);
   const whole = inWindow.every((page) => page.id === tab || page.id === marker || (!isolated && taskOwnsResize(page.id)));
   if (isolated && !whole) throw new HarnessError("stale_view", "the screenshot window no longer contains only its own tabs");
-  return { claim: { windowId, ...(whole ? { tabs: inWindow.map((page) => page.id) } : {}) }, managed: marker !== undefined };
+  return { windowId, ...(whole ? { tabs: inWindow.map((page) => page.id) } : {}) };
 }
 
 async function resizeViewport(tab: number, width: number, height: number, isolated?: TabInfo) {
-  const size = { width, height };
-  const { claim, managed } = await resizeClaim(tab, isolated);
-  const placement = managed && claim.tabs ? undefined : await agentPlacement(size);
-  const sized = (await bridge.request("window.resizeOwned", [tab, size, claim, placement?.bounds, isolated !== undefined])) as { ok?: boolean; windowId: number; size: { width: number; height: number }; missed?: string };
-  if (sized.windowId === claim.windowId) resized(sized.windowId, sized.size);
-  return sized;
+  const claim = await resizeClaim(tab, isolated);
+  return (await bridge.request("window.resizeOwned", [tab, { width, height }, claim, isolated !== undefined])) as { ok?: boolean; windowId: number; size: { width: number; height: number }; missed?: string };
 }
 
 export async function viewport(opts: { tab: number; width: number; height: number }) {
   return resizeViewport(followTab(num(opts.tab, "tab")), num(opts.width, "width"), num(opts.height, "height"));
-}
-
-// Whether tab's window is the calling agent's own, which only it may move
-// (place.ts uncover): a registered agent window it owns, or one holding
-// only its tabs.
-async function ownWindow(tab: number): Promise<boolean> {
-  const tabs = await listTabs().catch((): TabInfo[] => []);
-  const window = tabs.find((t) => t.id === tab)?.windowId;
-  if (window === undefined) return false;
-  const owners = windowOwners();
-  const owner = currentOwner();
-  return owners.has(window) ? owners.get(window) === owner : owner !== undefined && tabs.every((t) => t.windowId !== window || harnessTabs.get(t.id)?.owner === owner);
 }
 
 // window's width and height are the window's points, not the page's CSS
@@ -3503,45 +3414,31 @@ async function ownWindow(tab: number): Promise<boolean> {
 // moves the window by what it missed, CSS_ROUNDS resizes at most. A miss
 // keeps the reached sizes because the native resize may have happened.
 //
-// Safari lays out no page in a window others cover whole, as it paints
-// none (place.ts): on 11-16 390, 1200 and 1440 each gave 1038 (BERK#121 to
-// #155), and a live check of this code kept 948 while the window went from
-// 160 to 2187 points, as it took each unchanged width for a page that
-// needed more. An own window is moved where it shows while it is sized,
-// as shot moves it, and put back; a page whose width does not change after
-// the first resize is not resized again.
+// The window's page is laid out as it is drawn: in Safari, which draws no
+// page in a window others cover whole, on 11-16 390, 1200 and 1440 each gave
+// 1038 (BERK#121 to #155). A page whose width does not change after the
+// first resize is not resized again.
 const CSS_ROUNDS = 3;
 async function cssViewport(tab: number, cssWidth: number, height: number, start = cssWidth) {
   const id = followTab(tab);
-  const { claim } = await resizeClaim(id);
+  await resizeClaim(id);
   const was = pageSize(await relay(id, "tabInfo"));
-  const restore = claim.tabs ? await uncover(id, claim).catch(() => undefined) : undefined;
-  try {
-    let width = start;
-    let before = was === undefined ? undefined : { window: Number.NaN, page: was.width };
-    for (let round = 1; ; round++) {
-      const sized = await resizeViewport(id, width, height);
-      if (sized.ok === false) return sized;
-      const page = pageSize(await relay(id, "tabInfo")) ?? pageSize(sized);
-      if (page === undefined) return { ...sized, ok: false, missed: "the page did not say its width; the window was resized, so call window again once the page has loaded" };
-      const off = page.width - cssWidth;
-      if (Math.abs(off) <= 1) return { ...sized, viewport: page };
-      const stuck = before !== undefined && before.page === page.width;
-      const unseen = restore === "covered" || restore === "hidden" ? `; other windows ${restore === "covered" ? "cover your window and no display has room to show it" : "hide it (minimized or on another desktop)"}, and Safari lays out no page it does not draw` : "";
-      if (stuck || round === CSS_ROUNDS) return { ...sized, ok: false, viewport: page, missed: `the page is ${page.width} CSS px wide, not ${cssWidth}, ${stuck ? "and its width did not follow the window's" : `after ${round} resizes`}; the window is ${sized.size.width} points wide${unseen}` };
-      // window points per CSS px: between the last two resizes, else the
-      // window's width over the page's
-      const rate = before === undefined || !Number.isFinite(before.window) || before.window === sized.size.width ? sized.size.width / page.width : (sized.size.width - before.window) / (page.width - before.page);
-      before = { window: sized.size.width, page: page.width };
-      width = Math.round(sized.size.width - off * rate);
-    }
-  } finally {
-    if (typeof restore === "function") await restore().catch((e: unknown) => {
-      note("window not restored after cssWidth", { tab, error: e instanceof Error ? e.message : String(e) });
-      throw new HarnessError("unavailable", "the resized window could not return to its original place", {
-        effect: "possibly_effected", next: "check the browser window before resizing again; it may still be visible",
-      });
-    });
+  let width = start;
+  let before = was === undefined ? undefined : { window: Number.NaN, page: was.width };
+  for (let round = 1; ; round++) {
+    const sized = await resizeViewport(id, width, height);
+    if (sized.ok === false) return sized;
+    const page = pageSize(await relay(id, "tabInfo")) ?? pageSize(sized);
+    if (page === undefined) return { ...sized, ok: false, missed: "the page did not say its width; the window was resized, so call window again once the page has loaded" };
+    const off = page.width - cssWidth;
+    if (Math.abs(off) <= 1) return { ...sized, viewport: page };
+    const stuck = before !== undefined && before.page === page.width;
+    if (stuck || round === CSS_ROUNDS) return { ...sized, ok: false, viewport: page, missed: `the page is ${page.width} CSS px wide, not ${cssWidth}, ${stuck ? "and its width did not follow the window's" : `after ${round} resizes`}; the window is ${sized.size.width} points wide` };
+    // window points per CSS px: between the last two resizes, else the
+    // window's width over the page's
+    const rate = before === undefined || !Number.isFinite(before.window) || before.window === sized.size.width ? sized.size.width / page.width : (sized.size.width - before.window) / (page.width - before.page);
+    before = { window: sized.size.width, page: page.width };
+    width = Math.round(sized.size.width - off * rate);
   }
 }
 
@@ -3969,15 +3866,6 @@ export const TOOLS: Record<string, Tool> = {
         loading.delete(t.id);
       }
     },
-  },
-  // The windows a print sheet or a client certificate prompt may hold, for
-  // the caller that cancels it (sheets.ts).
-  space: {
-    desc: "The agent windows a print sheet or a certificate prompt may hold.",
-    params: { op: { type: "string", description: "sheets, looked, or windows" }, id: { type: "string", description: "looked: the window's id from sheets" }, look: { type: "number", description: "looked: the window's look from sheets" }, cancelled: { type: "boolean", description: "looked: a print sheet was cancelled" } },
-    required: ["op"],
-    hidden: true,
-    run: spaceTool,
   },
   // held: close it only while the harness still holds it. A repl session
   // closes the tabs it opened so as it ends (repl.ts): one kept for the user
@@ -4815,7 +4703,7 @@ export async function replyText(value: unknown): Promise<string> {
 // real_input's steps do (input.ts).
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
   const owner = currentOwner();
-  if (name === "space" || calling.getStore()?.live) return invokeTool(name, args, model, news);
+  if (calling.getStore()?.live) return invokeTool(name, args, model, news);
   const arrived = Date.now();
   if (owner === undefined) return queuing(arrived, () => invokeTool(name, args, model, news));
   const task = currentTask();

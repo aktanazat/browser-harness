@@ -11,7 +11,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - Pass the tab id from `open` to later calls. His own front tab is `--browser safari --tab front`: use it only when he asks about his page. Never navigate, type in, or close his tabs or windows.
 - Tabs close at turn end or after 2 idle minutes; reply without `close`. `keep` only pages he still needs. A closed id may reopen the page; snapshot before acting.
 - Outside an agent (ssh, scripts; never inside omp) set one unique `BROWSER_OWNER=<key>` so tabs outlive each command.
-- Calls drive Harness Browser, the agents' own: Safari's engine, signed in with his Safari cookies, and nothing it does shows on his screen. Use `--browser safari` only when he asks about his own Safari tabs. Never run `browser mode <name>`: it switches every agent.
+- Calls drive Harness Browser, the agents' own: Safari's engine, signed in with his Safari cookies (synced on every call), real clicks and keys off screen, and nothing it does shows on his screen. Safari opens no agent tabs; `--browser safari` only reads his own Safari tabs when he asks about them. A site that still asks you to sign in (its login lives outside cookies): sign in as below, or `handoff` so he signs in once in Harness Browser, which keeps it. Never run `browser mode <name>`: it switches every agent.
 - When a call says he paused or stopped you, do what it says. After Give back, snapshot before acting.
 
 ## Turns

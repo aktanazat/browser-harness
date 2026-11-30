@@ -1,79 +1,57 @@
-// Agent windows: every tab the harness opens goes into a Safari window of
-// the agent's own, never into one of the user's windows or tab groups (his
-// ask of 09-28).
-// It opens behind his window, without focus, on the daemon's /space page,
-// titled with the assignment's name, which labels the window for him. The
-// page also lets the extension find the window after it reloads, which
-// gives every window a new id (adopt in background.js): about:blank runs no
-// content script to keep the window's id.
+// Agent windows: every tab the harness opens goes into a Harness Browser
+// window of the agent's own, on the daemon's /space page, titled with the
+// assignment's name. The page also lets the extension find the window after
+// it reloads, which gives every window a new id (adopt in background.js):
+// about:blank runs no content script to keep the window's id.
 //
-// Each window opens at a size no other window has, by which its window
-// number is learned as it opens (place.ts windowOfSize); a caller with
-// Accessibility finds it by that number to cancel a print sheet or a
-// client certificate prompt left on it (sheets.ts), and real input to
-// bring it on screen (tools.ts). A sheet makes its window taller, so the
-// size names it only as it opens.
+// Safari opens none: agents' windows reached the user's screens from it,
+// and he gave agents a browser of their own (his order of 11-30). Safari
+// keeps his own tabs alone.
 //
 // A turn's end or its agent's exit ends an empty owned window: an exited
-// agent can use none of its windows again. Only a caller's own call may
-// start a Safari the user quit; ended windows wait while it is gone.
-// The windows are saved as they change, so a restarted daemon picks up
-// where the last left off (loadSpaces).
+// agent can use none of its windows again. The windows are saved as they
+// change, so a restarted daemon picks up where the last left off
+// (loadSpaces).
 
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { bridge, TimedOut, type RequestOptions } from "./bridge.ts";
-import { BROWSER_NAME, httpPort } from "./front.ts";
+import { BROWSER_NAME, httpPort, WEBKIT } from "./front.ts";
+import { HarnessError } from "./failures.ts";
 import { note } from "./journal.ts";
-import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, watchOwner } from "./owner.ts";
-import { agentPlacement, agentWindows, onAgents, toAgentScreen, toUserScreen, windowOfSize, type ScreenWindow } from "./place.ts";
-import { closeTab, endUntrackedTurns, heldTab, linkDropped, stillFinding, windowPageClosed, type TabInfo } from "./tools.ts";
+import { alive, currentOwner, currentTask, matchesTask, runAs, taskFamily, watchOwner } from "./owner.ts";
+import { closeTab, endUntrackedTurns, linkDropped, stillFinding, windowPageClosed, type TabInfo } from "./tools.ts";
 
 type Size = { width: number; height: number };
 // name: the window's name, which labels it for the user
 // id: this window alone, in its page's address
 // done: the agent's turn ended (turnEnded); the window ends once it holds
 // nothing but its page, and its agent's next open clears it
-// shownFor: the calls that brought it onto the user's screen for him (an
-// activate, a handoff), each until its turn or the handoff ends
-// moved: he moved it off the Agents display himself; it stays where he put it
-// home: the id of the Agents display it was last seen on (place.ts)
 // page: the tab its page was last found in, and the extension connection
-// that listed it (bridge.extensionInfo), which knows it once Safari no
-// longer gives the page's address: a close Safari would not let the
+// that listed it (bridge.extensionInfo), which knows it once the browser no
+// longer gives the page's address: a close the browser would not let the
 // extension make sends the tab to a blank page (background.js tabs.close),
 // and on 11-18 agent 99234's ended window so lost its page and was held for
-// it as for a page of the user's. A Safari that started again may give the
+// it as for a page of the user's. A browser that started again may give the
 // id to another tab, so it counts only on that connection.
-// onScreen: its window as the window server numbers it, learned as it
-// opened; none for a window opened before numbers were kept, or whose
-// number its size did not give
-export type Space = { name: string; key: string; id: string; window: number; size: Size; onScreen?: ScreenWindow; owner?: number; task?: string; done?: true; used?: number; proof?: string; shownFor?: Shown[]; moved?: true; home?: number; page?: { tab: number; link?: number } };
-export type Shown = { owner?: number; task?: string; handoff?: true };
+export type Space = { name: string; key: string; id: string; window: number; size: Size; owner?: number; task?: string; done?: true; used?: number; proof?: string; page?: { tab: number; link?: number } };
 
 const spaces = new Map<string, Space>();
 const making = new Map<string, Promise<Space>>();
 // Ended while the extension was gone, their pages still open.
 const ended = new Set<Space>();
-// Safari's tabs are listed on this cadence only to notice what the user did
-// to agent windows himself; what the harness does sweeps at once (turnEnded,
-// and the extension's connect in tools.ts). Every 5 s, it was 12 lists a
-// minute while an agent ran (10-21 audit).
+// The browser's tabs are listed on this cadence only to notice what the
+// user did to agent windows himself; what the harness does sweeps at once
+// (turnEnded, and the extension's connect in tools.ts). Every 5 s, it was
+// 12 lists a minute while an agent ran (10-21 audit).
 const SWEEP_MS = 60_000;
 const IDLE_MS = 2 * 60_000;
 // Its live page (mission.ts), which the daemon serves on this port.
 const PAGE = `http://127.0.0.1:${httpPort()}/space`;
 
-// Window sizes no other window is likely to have, one per assignment, from
-// a random start so a restarted daemon does not reuse its last run's. The
-// extension makes a window taller still while another has its size, and
-// the window keeps the size Safari gave it.
-let sized = Math.floor(Math.random() * 5000);
-const MIN_WIDTH = 1000;
-function nextSize(): Size {
-  const n = sized++;
-  return { width: MIN_WIDTH + (n % 250), height: 780 + (Math.floor(n / 250) % 20) * 5 };
-}
+// Every agent window's size as it opens: a laptop's, where sites lay out
+// for a desktop.
+const SIZE: Size = { width: 1280, height: 800 };
 
 // An assignment's name, which labels its window: the task's group, or
 // "agent", with the agent's process id, which keeps two agents apart, and
@@ -98,15 +76,6 @@ const isPage = (t: TabInfo, s: Space) => (t.url ? t.url.startsWith(`${PAGE}?id=$
 // page still loading.
 function pagesIn(inWindow: TabInfo[], s: Space): TabInfo[] {
   return inWindow.length === 1 && !inWindow[0].url ? [] : inWindow.filter((t) => !isPage(t, s));
-}
-
-// Whether tabs, all in one window, are the user's: at least one at a web or
-// file address, as a link he opens is, and none the harness's. Safari's
-// blank tab and Start Page (favorites://) count for neither: on 11-20 a
-// sweep took check-live's ended window, holding only its Start Page, for
-// his and moved it onto his screen.
-function holdsUsers(tabs: TabInfo[]): boolean {
-  return tabs.some((t) => /^(https?|file):/i.test(t.url ?? "")) && !tabs.some((t) => heldTab(t.id) || isSpacePage(t));
 }
 
 // Requests no agent's own call makes (sweeps, the space tool, the
@@ -211,8 +180,10 @@ export function heldSpace(group?: string): Space | undefined {
 // 5000ms" on a Mac too loaded for Safari to list its tabs in 5 s (smoke run
 // after the deploy). Only lost, the window an open just found gone, is then
 // made anew. A stuck extension's error still fails the open at once. Only
-// an agent's own open may start a Safari the user quit (options).
+// an agent's own open may start a browser the user quit (options). Safari
+// opens none (the head of this file).
 export async function spaceWindow(group?: string, lost?: Space, isolated = false, options: RequestOptions = {}): Promise<Space> {
+  if (!WEBKIT) throw new HarnessError("unsupported", "Safari opens no agent tabs: it keeps the user's own tabs alone, and agents' tabs open in Harness Browser, signed in with his Safari cookies", { effect: "none", next: "call again without --browser safari (or BROWSER_HARNESS_MODE=safari); --browser safari --tab front still reads his own front tab" });
   const owner = currentOwner();
   const task = currentTask();
   const key = spaceKey(group, isolated);
@@ -233,20 +204,14 @@ export async function spaceWindow(group?: string, lost?: Space, isolated = false
     made = (async () => {
       const id = randomUUID();
       const name = spaceName(group, owner);
-      const size = nextSize();
-      const page = `${PAGE}?id=${id}&name=${encodeURIComponent(name)}&size=${size.width}x${size.height}`;
-      const placement = await agentPlacement(size);
-      const w = (await bridge.request("windows.open", [page, size, placement?.bounds], undefined, options)) as { windowId: number; tabId: number; size?: Size };
-      const space: Space = { key, id, window: w.windowId, name, size: w.size ?? size, owner, ...(task === undefined ? {} : { task: isolated ? task : taskFamily(task) }), used: Date.now(), page: { tab: w.tabId, link: bridge.extensionInfo?.connectedAt } };
+      const page = `${PAGE}?id=${id}&name=${encodeURIComponent(name)}&size=${SIZE.width}x${SIZE.height}`;
+      const w = (await bridge.request("windows.open", [page, SIZE], undefined, options)) as { windowId: number; tabId: number; size?: Size };
+      const space: Space = { key, id, window: w.windowId, name, size: w.size ?? SIZE, owner, ...(task === undefined ? {} : { task: isolated ? task : taskFamily(task) }), used: Date.now(), page: { tab: w.tabId, link: bridge.extensionInfo?.connectedAt } };
       spaces.set(key, space);
       watchExit(owner);
       sweepSoon();
       save();
       await identify(space, w.tabId);
-      space.onScreen = await windowOfSize(space.size).catch(() => undefined);
-      if (space.onScreen) save();
-      const location = await agentWindows([space.size]).catch(() => undefined);
-      if (location?.at[0] === "agents") space.home = location.agents;
       note("window opened", { name, owner: owner ?? null });
       return space;
     })();
@@ -305,14 +270,13 @@ function watchExit(owner: number | undefined) {
   exitWatched.add(owner);
   watchOwner(owner, () => {
     exitWatched.delete(owner);
-    unshow(owner, undefined);
     void turnEnded(owner).catch(() => {});
   });
 }
 
 function save() {
   if (!spacesFile) return;
-  const kept = (s: Space): Kept => ({ key: s.key, id: s.id, window: s.window, name: s.name, size: s.size, ...(s.onScreen === undefined ? {} : { onScreen: s.onScreen }), owner: s.owner, ...(s.task === undefined ? {} : { task: s.task }), ...(s.done ? { done: true } : {}), ...(s.used === undefined ? {} : { used: s.used }), ...(s.proof === undefined ? {} : { proof: s.proof }), ...(s.shownFor?.length ? { shownFor: s.shownFor } : {}), ...(s.moved ? { moved: true } : {}), ...(s.home === undefined ? {} : { home: s.home }), ...(s.page === undefined ? {} : { page: s.page }) });
+  const kept = (s: Space): Kept => ({ key: s.key, id: s.id, window: s.window, name: s.name, size: s.size, owner: s.owner, ...(s.task === undefined ? {} : { task: s.task }), ...(s.done ? { done: true } : {}), ...(s.used === undefined ? {} : { used: s.used }), ...(s.proof === undefined ? {} : { proof: s.proof }), ...(s.page === undefined ? {} : { page: s.page }) });
   try {
     const pending = `${spacesFile}.tmp`;
     writeFileSync(pending, JSON.stringify({ version: 2, spaces: [...spaces.values()].map(kept), ended: [...ended].map(kept) }), { mode: 0o600 });
@@ -335,53 +299,6 @@ function pageAt(t: TabInfo): { tab: number; window: number; id: string; name: st
   const id = q.get("id");
   const name = q.get("name");
   return id && name && width && height ? { tab: t.id, window: t.windowId, id, name, size: { width, height } } : undefined;
-}
-
-// The window on screen of the agent window with the extension's id window.
-export function agentScreenWindow(window: number): ScreenWindow | undefined {
-  return [...spaces.values()].find((s) => s.window === window)?.onScreen;
-}
-
-// sheets lists the windows to look at for a print sheet (lookForSheet),
-// looked says a caller looked at one, and windows gives each agent
-// window's number, for a caller cancelling a client certificate prompt on
-// agent windows alone (sheets.ts). A window whose number is unknown is
-// none a caller can find. None asks anything of a quit Safari.
-export async function spaceTool(a: Record<string, unknown>): Promise<unknown> {
-  switch (a.op) {
-    case "sheets": {
-      const known = new Set([...spaces.values(), ...ended]);
-      for (const s of unlooked.keys()) if (!known.has(s)) unlooked.delete(s);
-      return { windows: [...unlooked].flatMap(([s, look]) => (s.onScreen ? [{ id: s.id, ...s.onScreen, look }] : [])) };
-    }
-    case "looked": {
-      const s = [...unlooked.keys()].find((k) => k.id === a.id);
-      if (!s) return { ok: false };
-      if (unlooked.get(s) === a.look) unlooked.delete(s);
-      // the close its sheet held goes again now, not at its next try
-      if (a.cancelled === true && unclosed.delete(s)) void sweep().catch(() => {});
-      return { ok: true };
-    }
-    case "windows":
-      return { windows: [...spaces.values()].flatMap((s) => (s.onScreen ? [s.onScreen] : [])) };
-  }
-  throw new Error("space op must be sheets, looked, or windows");
-}
-
-// A print sheet a frame of a page raised stays on its window once the
-// harness has closed that tab: Safari then draws the window above every
-// app's, and the window's own page does not close, so that close was
-// asked again until the user pressed Cancel (11-11). The daemon has no
-// Accessibility to cancel it; its callers do (sheets.ts). Each window to
-// look at, one a close took a tab from or whose page would not close,
-// gets the number of its latest look, so a look made before a later close
-// leaves that close's look due.
-const unlooked = new Map<Space, number>();
-let looks = 0;
-
-export function lookForSheet(window: number | undefined): void {
-  const space = [...spaces.values(), ...ended].find((s) => s.window === window);
-  if (space) unlooked.set(space, ++looks);
 }
 
 // A window page Safari would not close (a native sheet holds it, or the
@@ -445,22 +362,11 @@ async function end(space: Space) {
       if (!why.startsWith("that tab is gone")) {
         if (linkDropped(link)) throw e;
         failedClose(space, space.name, why);
-        // a page kept for the user may hold his own print, which no close
-        // of the harness's left
-        if (pagesIn(inWindow, space).length === 0) unlooked.set(space, ++looks);
         return;
       }
     }
   }
-  // The window, no agent's now, stays for the user's tabs left in it. It is
-  // listed again, as the agent's other tabs may have closed meanwhile: on
-  // 11-20 the move named one of them, and failed.
-  if (pagesIn(inWindow, space).length > 0) {
-    const left = (await listTabs().catch((): TabInfo[] => [])).filter((t) => t.windowId === space.window && !isPage(t, space));
-    if (holdsUsers(left)) await toUserScreen(left[0].id).catch((e: unknown) => note("a window of the user's not moved off the agents' display", { error: e instanceof Error ? e.message : String(e) }));
-  }
   unclosed.delete(space);
-  unlooked.delete(space);
   ended.delete(space);
   save();
 }
@@ -563,171 +469,6 @@ async function sweepOnce() {
     const inWindow = await located(s, tabs);
     if (taskTracked?.(s.owner) === false || inWindow.length === 0 || (s.done && pagesIn(inWindow, s).length === 0)) await end(s);
   }
-  await homeWindows(tabs).catch((e: unknown) => note("agent windows not checked for the agents' display", { error: e instanceof Error ? e.message : String(e) }));
-}
-
-// An agent window neither shown to the user nor moved by him goes back to
-// the Agents display when it is found off it: one opened while the display
-// was down, one left on his screen by a display that went away and came
-// back under a new id, or one whose showing has ended. One that was on the
-// display, which is the same, has been moved off by him; one he moved that
-// is found on the display again is back home, his no more: on 11-18 the
-// daemon's search window, moved by another program and put back, stayed
-// marked as his.
-//
-// A window on the Agents display that holds only the user's tabs goes to
-// his screen (toUserScreen), where he can see them: a done agent's window
-// whose other tabs are all his (on 11-19 one held his hub page and an X
-// post), until its agent works in it again, or a window of no agent's.
-// Safari is asked which window of no agent's that is only while the
-// display holds a Safari window of a size no agent window has, once for
-// each window, and only for one seen so at least STRAY_MS before: an
-// agent's popup window is the extension's to report, which takes up to 3 s.
-const STRAY_MS = 10_000;
-const strayAt = new Map<number, number>(); // window -> when first seen as maybe a stray
-const offAgents = new Set<number>(); // windows toUserScreen found off the display or could not tell
-
-// After a display change (display-watch.ts) macOS may have moved the user's
-// Safari windows onto the Agents display, and with no agent window open no
-// sweep runs to find them. A pass now notes them; one STRAY_MS later moves
-// those still there. A change while that is pending adds nothing. Answers
-// the first pass, which never fails.
-let strayCheck: Timer | undefined;
-export function displaysChanged(): Promise<void> | undefined {
-  if (strayCheck) return undefined;
-  strayCheck = setTimeout(() => {
-    strayCheck = undefined;
-    void strayPass();
-  }, STRAY_MS + 1000);
-  strayCheck.unref();
-  return strayPass();
-}
-
-async function strayPass(): Promise<void> {
-  if (spaceSweeping) await spaceSweeping.catch(() => {});
-  if (!bridge.connected) return;
-  try {
-    await homeWindows(await listTabs());
-  } catch (e) {
-    note("windows not checked for the agents' display after a display change", { error: e instanceof Error ? e.message : String(e) });
-  }
-}
-
-async function homeWindows(tabs: TabInfo[]) {
-  const registered = [...spaces.values(), ...ended];
-  const byWindow = Map.groupBy(tabs, (t) => t.windowId);
-  const his = registered.filter((s) => s.done && !s.moved && !s.shownFor?.length && holdsUsers(pagesIn(byWindow.get(s.window) ?? [], s)));
-  const away = [...spaces.values()].filter((s) => !s.shownFor?.length && !his.includes(s));
-  const { agents, at, strays } = await agentWindows([...away, ...his].map((s) => s.size), registered.map((s) => s.size));
-  if (agents === undefined) return;
-  let changed = false;
-  for (const [i, s] of his.entries()) {
-    if (at[away.length + i] !== "agents") continue;
-    const inWindow = pagesIn(byWindow.get(s.window) ?? [], s);
-    if (!(await toUserScreen(inWindow[0].id))) continue;
-    delete s.home;
-    changed = true;
-    note("a done agent window holding only the user's tabs moved off the agents' display", { name: s.name, tabs: inWindow.length });
-  }
-  if (strays === 0) {
-    strayAt.clear();
-    offAgents.clear();
-  } else {
-    const agentWindowIds = new Set(registered.map((s) => s.window));
-    const now = Date.now();
-    for (const [windowId, inWindow] of byWindow) {
-      if (windowId === undefined || agentWindowIds.has(windowId) || offAgents.has(windowId)) continue;
-      // Safari's blank tab or Start Page only, what a window keeps once its
-      // pages are gone: nine such windows sat on the agents' display for up
-      // to two days (11-23).
-      const blank = inWindow.every((t) => !t.url || t.url === "about:blank" || t.url.startsWith("favorites:"));
-      if (!blank && !holdsUsers(inWindow)) continue;
-      const seen = strayAt.get(windowId) ?? now;
-      strayAt.set(windowId, seen);
-      if (now - seen < STRAY_MS) continue;
-      if (blank) {
-        offAgents.add(windowId);
-        if (making.size > 0 || !(await onAgents(inWindow[0].id))) continue;
-        try {
-          for (const t of inWindow) await bridge.request("tabs.close", [t.id], 10000, quiet);
-          note("an empty window on the agents' display closed", { tabs: inWindow.length });
-        } catch (e) {
-          note("an empty window on the agents' display not closed", { error: e instanceof Error ? e.message : String(e) });
-        }
-        continue;
-      }
-      if (await toUserScreen(inWindow[0].id)) note("a window of the user's moved off the agents' display", { tabs: inWindow.length });
-      else offAgents.add(windowId);
-    }
-  }
-  for (const [i, s] of away.entries()) {
-    if (at[i] === "agents") {
-      if (s.home !== agents || s.moved) {
-        s.home = agents;
-        delete s.moved;
-        changed = true;
-      }
-      continue;
-    }
-    if (at[i] === undefined || s.moved) continue;
-    if (s.home === agents) {
-      s.moved = true;
-      changed = true;
-      continue;
-    }
-    const tab = tabs.find((t) => t.windowId === s.window);
-    const home = tab ? await toAgentScreen(tab.id) : undefined;
-    if (home !== undefined) {
-      s.home = home;
-      changed = true;
-    }
-  }
-  if (changed) save();
-}
-
-// The calling agent brings the window onto the user's screen: sweeps leave
-// it there until release, or its turn's end (unshow) for one not a handoff.
-// Answers what release takes.
-export function showing(window: number, handoff = false): Shown {
-  const shown: Shown = { owner: currentOwner(), task: currentTask(), ...(handoff ? { handoff: true } : {}) };
-  const s = [...spaces.values()].find((x) => x.window === window);
-  if (!s) return shown;
-  const had = s.shownFor?.find((x) => x.owner === shown.owner && x.task === shown.task && x.handoff === shown.handoff);
-  if (had && !handoff) return had;
-  s.shownFor = [...(s.shownFor ?? []), shown];
-  save();
-  return shown;
-}
-
-// A showing is over: once nothing else shows the window and he has not
-// moved it, it goes back to the Agents display, through tab. When the
-// display is missing, the next sweep that finds it does.
-export async function release(window: number, tab: number, shown: Shown): Promise<void> {
-  const s = [...spaces.values()].find((x) => x.window === window);
-  if (s) {
-    s.shownFor = s.shownFor?.filter((x) => x !== shown);
-    save();
-    if (s.moved || s.shownFor?.length) return;
-  }
-  const home = await toAgentScreen(tab).catch(() => undefined);
-  if (!s) return;
-  s.home = home;
-  save();
-}
-
-// At a turn's end its showings, but handoffs, are over; task as endTurn
-// reaches tabs (inTurn), undefined for the agent's exit. A window nothing
-// shows any more then goes back at the next sweep.
-export function unshow(owner: number | undefined, task: string | null | undefined): void {
-  let changed = false;
-  for (const s of spaces.values()) {
-    const left = s.shownFor?.filter((x) => x.handoff || !inTurn(x, owner, task));
-    if (!s.shownFor || left?.length === s.shownFor.length) continue;
-    s.shownFor = left;
-    if (!left?.length && !s.moved) delete s.home;
-    changed = true;
-  }
-  if (changed) save();
 }
 
 // When each window's task was first seen ended, for the journal's note of
@@ -833,15 +574,6 @@ export function resizeMarker(window: number, owner: number | undefined): number 
   for (const space of spaces.values()) {
     if (space.window === window && space.owner === owner && space.page && space.page.link === link) return space.page.tab;
   }
-}
-
-// A window its agent sized (tools.ts viewport), which place.ts finds by
-// the size it has now.
-export function resized(window: number, size: Size): void {
-  const space = [...spaces.values()].find((s) => s.window === window);
-  if (!space) return;
-  space.size = size;
-  save();
 }
 
 // An agent window's own page, which is no one's tab to work in.

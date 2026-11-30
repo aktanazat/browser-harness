@@ -29,10 +29,11 @@ afterAll(async () => {
 });
 const daemon = `http://127.0.0.1:${server.port}`;
 
+// The CLI against Safari's daemon (a stand-in at `at`).
 async function safari(argv: string[], at = daemon, more: Record<string, string> = {}) {
   const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...argv], {
     cwd: home,
-    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: at, ...more },
+    env: { ...process.env, BROWSER_HARNESS_MODE: "safari", HOME: home, BROWSER_HARNESS_HTTP: at, ...more },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",

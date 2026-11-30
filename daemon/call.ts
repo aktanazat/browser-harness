@@ -10,16 +10,6 @@ import { remoteCall } from "./host.ts";
 import { secretType, typeSecret, type EnvironmentFill } from "./secret.ts";
 import { TOOLS, pageRead, pageReadFailed, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
-import { HarnessError } from "./failures.ts";
-import { cancelCertificatePrompts, cancelLeftSheets } from "./sheets.ts";
-
-// A call that never reached Safari's extension (bridge.ts): its kind is
-// stuck, none is connected, or its reload did not connect again. Nothing
-// was sent, so a client certificate prompt holding Safari is cancelled
-// then, and the call fails saying to call again. It does not go again
-// here: the page that asked for the certificate would ask again.
-const HELD = /^(extension stuck|Safari extension not connected|the extension (did not reload|reloaded but did not connect again))/;
-
 // model: the call counts as the model's own, as invoke's does.
 export type Invoke = (tool: string, args: Record<string, unknown>, model?: boolean) => Promise<unknown>;
 
@@ -83,22 +73,7 @@ async function invokeInner(tool: string, args: Record<string, unknown>, model: b
   // A type that fills in a code keeps its own way (secret.ts): nothing
   // reaches the daemon before the code has come.
   const routed = model && !coded ? await asReal(tool, args, real) : undefined;
-  if (!routed && !coded && nameIn(CALLER_NAMES, tool) === undefined) {
-    const name = nameIn(DAEMON_NAMES, tool) ?? tool;
-    try {
-      const result = await rpc(tool, args, model).catch(async (e: unknown) => {
-        if (!(e instanceof Error) || !HELD.test(e.message)) throw e;
-        const cancelled = await cancelCertificatePrompts().catch((): string[] => []);
-        if (cancelled.length === 0) throw e;
-        throw new HarnessError("unavailable", `${e.message}; a client certificate prompt held Safari and is cancelled now (${cancelled.join("; ")})`, { effect: "none", retryable: true, next: "call again, and do not open that site again: it asks for a client certificate, which no agent presents" });
-      });
-      return result;
-    } finally {
-      // a print sheet the closed tab's page left on its window, which may
-      // be what held a close that failed
-      if (name === "close") await cancelLeftSheets().catch(() => {});
-    }
-  }
+  if (!routed && !coded && nameIn(CALLER_NAMES, tool) === undefined) return rpc(tool, args, model);
   return withNews(args.tab, () => runHere(tool, args, model, coded, routed, approved));
 }
 

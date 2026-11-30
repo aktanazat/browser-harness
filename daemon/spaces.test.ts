@@ -1,4 +1,4 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,17 +8,10 @@ import { connect } from "./fake-safari.ts";
 import { recent } from "./journal.ts";
 import { tracksOwner } from "./mission.ts";
 import { alive, runAs } from "./owner.ts";
-import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, spaceTool, turnEnded } from "./spaces.ts";
+import { closeManagedWindow, loadSpaces, managedWindows, spaceEnded, turnEnded } from "./spaces.ts";
 import type * as Spaces from "./spaces.ts";
 import { callTool, endTurn, loadTabs, openTab } from "./tools.ts";
-import * as place from "./place.ts";
 
-// Window numbers as scripts/input lists them, here one for each size, in
-// Safari process SAFARI: a window is named by the number of the window of
-// its size as it opens (place.ts windowOfSize).
-const SAFARI = 4242;
-const numberOf = (size: { width: number; height: number }) => size.width * 10_000 + size.height;
-spyOn(place, "windowOfSize").mockImplementation(async (size) => ({ window: numberOf(size), pid: SAFARI }));
 // The saved windows of this file's restarted daemons.
 const dir = mkdtempSync(join(tmpdir(), "spaces-test-"));
 process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -641,19 +634,13 @@ test("an agent's window called every 30 s keeps its last use in the daemon's fil
 });
 
 // 10-07: an agent sizing its tab for a screenshot split it from its window
-// into one that named no agent. Its own window takes the size. 11-29: a
-// print sheet made a window taller than the size the daemon knew, and no
-// caller found it; a caller cancelling a sheet finds the window by the
-// number it had as it opened, whatever its size since.
-test("an agent sizing its tab sizes its own window, which a sheet's caller still finds by the number it opened with; a user's tab leaves his window alone", async () => {
+// into one that named no agent. Its own window takes the size.
+test("an agent sizing its tab sizes its own window; a user's tab leaves his window alone", async () => {
   const s = safari();
   const h = agent();
   const t = await runAs(h.pid, () => callTool("open", { url: "https://h.example/", background: true })) as { id: number; windowId: number };
-  const opened = numberOf(named(pageIn(s.tabs, t.windowId)!));
   await runAs(h.pid, () => callTool("window", { tab: t.id, width: 390, height: 844 }));
   await expect(callTool("window", { tab: 1, width: 390, height: 844 })).rejects.toMatchObject({ code: "blocked" });
-  const windows = ((await spaceTool({ op: "windows" })) as { windows: { window: number; pid: number }[] }).windows.map((w) => w.window);
-  expect([windows.includes(opened), windows.includes(numberOf({ width: 390, height: 845 }))]).toEqual([true, false]);
   expect(s.sized).toEqual([{ tab: t.id, whole: true }]);
   h.kill();
 });
@@ -670,26 +657,6 @@ test("a caller cannot resize or move the user's lone tab or a tab owned by anoth
     }
     expect(s.sized).toEqual([]);
   } finally { h.kill(); }
-});
-
-// 11-11: a window left from the morning had the size a new agent window
-// was given. Safari opens the new one taller, and its number is learned at
-// that size.
-test("an agent's window Safari opened taller than asked is named by the window of Safari's size", async () => {
-  const s = safari();
-  const open = s.ops["windows.open"]!;
-  const asked: { width: number; height: number }[] = [];
-  s.ops["windows.open"] = (args) => {
-    const size = args[1] as { width: number; height: number };
-    asked.push(size);
-    return { ...(open(args) as object), size: { width: size.width, height: size.height + 1 } };
-  };
-  const h = agent();
-  await runAs(h.pid, () => openTab("https://h.example/", true));
-  const { windows } = (await spaceTool({ op: "windows" })) as { windows: { window: number; pid: number }[] };
-  expect(asked).toHaveLength(1);
-  expect(windows).toContainEqual({ window: numberOf({ width: asked[0]!.width, height: asked[0]!.height + 1 }), pid: SAFARI });
-  h.kill();
 });
 
 // A deploy reloads the extension, and Safari renumbers every window: before,
@@ -1069,104 +1036,6 @@ test("an ended window waiting to try its close again asks Safari nothing until t
     await pass(180_000);
     setSystemTime();
     q.kill();
-  }
-});
-
-// The windows the space tool names to a caller to look at for a print
-// sheet (sheets.ts), and the window an agent's page names, at the size it
-// opened at.
-const looks = async () => ((await spaceTool({ op: "sheets" })) as { windows: { id: string; window: number; pid: number; look: number }[] }).windows;
-function named(page: Tab) {
-  const url = new URL(page.url);
-  const [width, height] = url.searchParams.get("size")!.split("x").map(Number);
-  return { id: url.searchParams.get("id")!, width, height };
-}
-
-// On 11-11 a print sheet a page's frame raised stayed on its agent window
-// once the harness had closed that tab, and held the window above every
-// app's until the user pressed Cancel. Only the agent's terminal can
-// cancel it, so the daemon names the window to the agent's caller.
-test("a tab the harness closes, by a close call or as its turn ends, leaves its window, by its number, for its caller to look at for a print sheet", async () => {
-  const s = safari();
-  const ways = [(pid: number, tab: number) => runAs(pid, () => callTool("close", { tab })), (pid: number) => endTurn(pid)];
-  for (const close of ways) {
-    const a = agent();
-    const open = async (url: string) => s.tabs.get(((await runAs(a.pid, () => callTool("open", { url, background: true }))) as { id: number }).id)!;
-    try {
-      const t = await open("https://printed.example/");
-      // a tab of the user's in the window holds it open past the turn's end
-      const his = { id: next++, url: "https://his.example/2", windowId: t.windowId, active: false };
-      s.tabs.set(his.id, his);
-      const window = named(pageIn(s.tabs, t.windowId)!);
-      expect((await looks()).some((w) => w.id === window.id)).toBe(false);
-      await close(a.pid, t.id);
-      expect((await looks()).filter((w) => w.id === window.id).map(({ id, window: number, pid }) => ({ id, number, pid }))).toEqual([{ id: window.id, number: numberOf(window), pid: SAFARI }]);
-    } finally {
-      a.kill();
-      await a.exited;
-    }
-  }
-});
-
-// That window's own page would not close behind the sheet, and its close
-// was asked again after one, two, four, then every 15 minutes.
-test("a window whose page a print sheet held closes as soon as its caller cancels the sheet", async () => {
-  const s = safari();
-  const a = agent();
-  const t = await runAs(a.pid, () => openTab("https://printed.example/", true));
-  const page = pageIn(s.tabs, t.windowId)!;
-  const window = named(page);
-  const close = s.ops["tabs.close"];
-  let sheet = true;
-  s.ops["tabs.close"] = (args) => {
-    if (args[0] === page.id && sheet) throw new Error("extension request tabs.close timed out after 10000ms");
-    return close(args);
-  };
-  await runAs(a.pid, () => callTool("close", { tab: t.id }));
-  // the tab's close was looked at before the sheet held the page
-  const [closed] = (await looks()).filter((w) => w.id === window.id);
-  await spaceTool({ op: "looked", id: window.id, look: closed.look, cancelled: false });
-  a.kill();
-  await a.exited;
-  await turnEnded(a.pid);
-  const [held] = (await looks()).filter((w) => w.id === window.id);
-  expect(held).toMatchObject({ id: window.id, window: numberOf(window), pid: SAFARI });
-  sheet = false;
-  await spaceTool({ op: "looked", id: window.id, look: held.look, cancelled: true });
-  await until(() => s.closed.includes(page.id), 1000);
-  expect((await looks()).some((w) => w.id === window.id)).toBe(false);
-});
-
-// A page kept for the user stays in its agent's window once that agent's
-// task is over, and a print sheet there may be his own, live: no close of
-// the harness's left it, so the window's own page failing to close is no
-// reason to look.
-test("a window whose page would not close while it holds a page kept for the user is left out of the print sheet look", async () => {
-  const s = safari();
-  const q = agent();
-  const daemon = await daemonOn(47347, "kept-print");
-  let tracked = true;
-  try {
-    daemon.loadSpaces(join(dir, "kept-print.json"), () => tracked);
-    const owned = await runAs(q.pid, () => daemon.spaceWindow());
-    const page = pageIn(s.tabs, owned.window)!;
-    const kept = { id: next++, url: "https://kept.example/", windowId: owned.window, active: true };
-    s.tabs.set(kept.id, kept);
-    // the one look at untracked windows a load asks for, while its task runs
-    await daemon.sweep();
-    const close = s.ops["tabs.close"];
-    let tried = 0;
-    s.ops["tabs.close"] = (args) => {
-      if (args[0] !== page.id) return close(args);
-      tried++;
-      throw new Error("extension request tabs.close timed out after 10000ms");
-    };
-    tracked = false;
-    await daemon.turnEnded(q.pid);
-    expect({ tried, look: await daemon.spaceTool({ op: "sheets" }) }).toEqual({ tried: 1, look: { windows: [] } });
-  } finally {
-    q.kill();
-    await q.exited;
   }
 });
 

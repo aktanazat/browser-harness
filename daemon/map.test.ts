@@ -912,14 +912,12 @@ test("map refuses a wait that asks for nothing before opening any page", async (
   expect(opened.length).toBe(before);
 });
 
-// A tab opened on a local file (01a0efb9) or on text that is no address
-// (01a0f14c passed its JSON args as the address) stayed blank: the read
-// then failed with advice to reload it, or open answered as if it worked.
-// Harness Browser shows a local file; Safari, which this suite drives, does not.
+// A tab opened on text that is no address (01a0f14c passed its JSON args as
+// the address) stayed blank: open answered as if it worked.
 test("an address the browser cannot show fails in its place before a tab opens for it", async () => {
   const before = opened.length;
-  const pages = await map({ urls: ["file:///Users/me/page.html", '{"url":"https://shop.example/a"}', "https://shop.example/a"] });
-  expect(pages.map((p) => p.ok)).toEqual([false, false, true]);
+  const pages = await map({ urls: ['{"url":"https://shop.example/a"}', "https://shop.example/a"] });
+  expect(pages.map((p) => p.ok)).toEqual([false, true]);
   expect(opened.length - before).toBe(1);
 });
 
