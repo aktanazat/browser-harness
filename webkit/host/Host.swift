@@ -1,0 +1,431 @@
+import AppKit
+import WebKit
+
+// The agents' own browser: Safari's engine with no window anyone sees. Each
+// tab is a WKWebView in a borderless window of its own, placed where no
+// display reaches, so nothing it does can show on the user's screens or take
+// his front; WebKit is told the window is shown and in front, so pages draw,
+// run their timers and get keyboard focus as in Safari's front window. Only
+// a handoff (show) puts a tab on his screen, for him to act on.
+
+// A tab's window answers as the key window, so its page has focus. It may
+// take the key only while shown for a handoff: AppKit swallows a click on a
+// window that may become key and is not, so one off screen never may.
+final class TabWindow: NSWindow {
+  var shown = false
+  override var canBecomeKey: Bool { shown }
+  override var canBecomeMain: Bool { shown }
+  override var isKeyWindow: Bool { true }
+}
+
+final class Tab {
+  let id: String
+  let web: WKWebView
+  let window: TabWindow
+  var clientWindow: String
+  let opener: String?
+  // While shown for a handoff: the app the user had in front.
+  var shownOver: NSRunningApplication??
+
+  init(id: String, web: WKWebView, window: TabWindow, clientWindow: String, opener: String?) {
+    self.id = id
+    self.web = web
+    self.window = window
+    self.clientWindow = clientWindow
+    self.opener = opener
+  }
+}
+
+struct Preload {
+  let id: String
+  let source: String
+  let world: WKContentWorld
+}
+
+final class Host: NSObject {
+  // Far from every display: macOS lets a borderless window sit anywhere.
+  static let away = NSPoint(x: -32000, y: -32000)
+  static let defaultSize = NSSize(width: 1440, height: 900)
+  // The world this app's own scripts run in, which pages cannot see.
+  static let hostWorld = WKContentWorld.world(name: "webkit-host")
+
+  let configuration: WKWebViewConfiguration
+  var tabs: [String: Tab] = [:]
+  var order: [String] = []
+  var byView: [ObjectIdentifier: String] = [:]
+  // Subframe contexts ("f<frame id>"): their tab and parent context.
+  var frames: [String: (tab: String, parent: String)] = [:]
+  var active: [String: String] = [:]
+  var sizes: [String: NSSize] = [:]
+  var lastWindow: String?
+  var preloads: [Preload] = []
+  var channels: Set<String> = []
+  var keyResults: [String: (Bool) -> Void] = [:]
+  private var nextTab = 1
+  private var nextWindow = 1
+  var pasteRestore: [String: () -> Bool] = [:]
+  private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+
+  override init() {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .default()
+    configuration.applicationNameForUserAgent = Host.safariName()
+    Private.unthrottle(configuration.preferences)
+    self.configuration = configuration
+    super.init()
+    let controller = configuration.userContentController
+    controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostFrame")
+    controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostKey")
+    installScripts()
+    NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] note in
+      // A <select>'s or a page's menu tracks modally, which would hold this
+      // app until someone answers it; no one can while no tab is shown.
+      guard let self, !self.tabs.values.contains(where: { $0.shownOver != nil }) else { return }
+      (note.object as? NSMenu)?.cancelTracking()
+    }
+  }
+
+  // Safari's name and version, which pages read in the user agent as
+  // Safari's own, so sites serve this browser what they serve Safari.
+  static func safariName() -> String {
+    let info = NSDictionary(contentsOfFile: "/Applications/Safari.app/Contents/Info.plist")
+    let version = (info?["CFBundleShortVersionString"] as? String) ?? "27.0"
+    return "Version/\(version) Safari/605.1.15"
+  }
+
+  // The frame and key reports this app's own world makes in every frame,
+  // then the bridge's preloads, in the order they were added.
+  func installScripts() {
+    let controller = configuration.userContentController
+    controller.removeAllUserScripts()
+    let hostScript = """
+      (() => {
+        const h = window.webkit.messageHandlers;
+        h.webkitHostFrame.postMessage(String(location.href));
+        addEventListener("keydown", (e) => {
+          if (!e.metaKey) return;
+          setTimeout(() => h.webkitHostKey.postMessage(JSON.stringify({ key: e.key, prevented: e.defaultPrevented })), 0);
+        }, true);
+      })();
+      """
+    controller.addUserScript(WKUserScript(source: hostScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Host.hostWorld))
+    for p in preloads {
+      controller.addUserScript(WKUserScript(source: p.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: p.world))
+    }
+  }
+
+  func world(_ sandbox: String?) -> WKContentWorld {
+    guard let sandbox else { return .page }
+    return .world(name: sandbox)
+  }
+
+  // A channel argument becomes a function that sends its message to the
+  // bridge as a script.message event.
+  func channelHandler(_ channel: String, _ world: WKContentWorld, worldKey: String) -> String {
+    let name = "bidi_\(channel)"
+    if channels.insert("\(worldKey)/\(name)").inserted {
+      configuration.userContentController.add(self, contentWorld: world, name: name)
+    }
+    return name
+  }
+
+  func tab(_ context: String) throws -> Tab {
+    if let t = tabs[context] { return t }
+    if let f = frames[context], let t = tabs[f.tab] { return t }
+    throw CommandError("no such frame: \(context)")
+  }
+
+  func context(of info: WKFrameInfo, in tab: Tab) -> String {
+    if info.isMainFrame { return tab.id }
+    guard let id = Private.frameID(info) else { return tab.id }
+    let context = "f\(id)"
+    if frames[context] == nil { adoptFrame(info, id: id, in: tab) }
+    return context
+  }
+
+  private func adoptFrame(_ info: WKFrameInfo, id: UInt64, in tab: Tab) {
+    let parent = Private.parentFrameID(info).map { "f\($0)" }
+    let parentContext = parent.flatMap { frames[$0] != nil ? $0 : nil } ?? tab.id
+    frames["f\(id)"] = (tab.id, parentContext)
+    Wire.event("browsingContext.contextCreated", ["context": "f\(id)", "parent": parentContext, "url": info.request.url?.absoluteString ?? "about:blank", "children": NSNull()])
+  }
+
+  // The subframes of tab, children before their parents, so each goes
+  // before the frame holding it.
+  func dropFrames(of tab: Tab) {
+    let gone = frames.filter { $0.value.tab == tab.id }.keys.sorted { depth($0) > depth($1) }
+    for context in gone {
+      let parent = frames[context]?.parent
+      frames[context] = nil
+      Wire.event("browsingContext.contextDestroyed", ["context": context, "parent": parent ?? tab.id])
+    }
+  }
+
+  private func depth(_ context: String) -> Int {
+    var n = 0
+    var at = frames[context]?.parent
+    while let p = at, let up = frames[p] { n += 1; at = up.parent }
+    return n
+  }
+
+  // MARK: tabs
+
+  @discardableResult
+  func makeTab(clientWindow: String, opener: String?, configuration given: WKWebViewConfiguration? = nil) -> Tab {
+    let size = sizes[clientWindow] ?? Host.defaultSize
+    let window = TabWindow(contentRect: NSRect(origin: Host.away, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.collectionBehavior = [.transient, .ignoresCycle, .stationary]
+    window.sharingType = .none
+    window.acceptsMouseMovedEvents = true
+    let web = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: given ?? configuration)
+    Private.keepDrawing(web)
+    web.navigationDelegate = self
+    web.uiDelegate = self
+    window.contentView = web
+    window.delegate = self
+    window.setFrameOrigin(Host.away)
+    window.orderFrontRegardless()
+    window.makeFirstResponder(web)
+    let id = "t\(nextTab)"
+    nextTab += 1
+    let tab = Tab(id: id, web: web, window: window, clientWindow: clientWindow, opener: opener)
+    tabs[id] = tab
+    order.append(id)
+    byView[ObjectIdentifier(web)] = id
+    if active[clientWindow] == nil { active[clientWindow] = id }
+    observations[ObjectIdentifier(web)] = web.observe(\.url, options: [.new]) { [weak self] web, _ in
+      guard let self, let id = self.byView[ObjectIdentifier(web)], let url = web.url?.absoluteString else { return }
+      Wire.event("browsingContext.historyUpdated", ["context": id, "url": url])
+    }
+    var created: JSON = ["context": id, "url": "about:blank", "parent": NSNull(), "children": NSNull(), "clientWindow": clientWindow]
+    if let opener { created["originalOpener"] = opener }
+    Wire.event("browsingContext.contextCreated", created)
+    return tab
+  }
+
+  func newWindow() -> String {
+    let name = "window-\(nextWindow)"
+    nextWindow += 1
+    return name
+  }
+
+  func close(_ tab: Tab) {
+    dropFrames(of: tab)
+    tabs[tab.id] = nil
+    order.removeAll { $0 == tab.id }
+    byView[ObjectIdentifier(tab.web)] = nil
+    observations[ObjectIdentifier(tab.web)] = nil
+    keyResults[tab.id] = nil
+    if active[tab.clientWindow] == tab.id {
+      active[tab.clientWindow] = order.last { tabs[$0]?.clientWindow == tab.clientWindow }
+    }
+    tab.web.navigationDelegate = nil
+    tab.web.uiDelegate = nil
+    tab.window.delegate = nil
+    if tab.shownOver != nil { hide(tab) }
+    tab.window.contentView = nil
+    tab.window.close()
+    Wire.event("browsingContext.contextDestroyed", ["context": tab.id])
+  }
+
+  func windowRect(_ clientWindow: String) -> JSON {
+    let size = sizes[clientWindow] ?? Host.defaultSize
+    return ["x": 0, "y": 0, "width": size.width, "height": size.height]
+  }
+
+  func resize(_ clientWindow: String, width: Double?, height: Double?) -> JSON {
+    let was = sizes[clientWindow] ?? Host.defaultSize
+    let size = NSSize(width: width ?? was.width, height: height ?? was.height)
+    guard size.width >= 100, size.height >= 100 else { return windowRect(clientWindow) }
+    sizes[clientWindow] = size
+    for t in tabs.values where t.clientWindow == clientWindow && t.shownOver == nil {
+      t.window.setContentSize(size)
+      t.window.setFrameOrigin(Host.away)
+    }
+    return windowRect(clientWindow)
+  }
+
+  // MARK: handoff
+
+  // Puts tab on the user's main display, in front, for him to act on.
+  func show(_ tab: Tab) {
+    guard tab.shownOver == nil else { return }
+    tab.shownOver = .some(NSWorkspace.shared.frontmostApplication)
+    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let size = tab.window.contentRect(forFrameRect: tab.window.frame).size
+    tab.window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+    tab.window.title = "An agent needs you: \(tab.web.title ?? tab.web.url?.host ?? "page")"
+    let frame = tab.window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: min(size.width, screen.width), height: min(size.height, screen.height))))
+    tab.window.setFrame(NSRect(x: screen.midX - frame.width / 2, y: screen.midY - frame.height / 2, width: frame.width, height: frame.height), display: true)
+    tab.window.shown = true
+    NSApp.activate(ignoringOtherApps: true)
+    tab.window.makeKeyAndOrderFront(nil)
+  }
+
+  // Takes tab off his screen again, and gives him back the app he had in
+  // front, unless he went to another meanwhile.
+  func hide(_ tab: Tab) {
+    guard let over = tab.shownOver else { return }
+    tab.shownOver = nil
+    tab.window.shown = false
+    tab.window.styleMask = [.borderless]
+    tab.window.setContentSize(sizes[tab.clientWindow] ?? Host.defaultSize)
+    tab.window.setFrameOrigin(Host.away)
+    tab.window.orderFrontRegardless()
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+       !tabs.values.contains(where: { $0.shownOver != nil }) {
+      if let previous = over { previous.activate() } else { NSApp.deactivate() }
+    }
+  }
+}
+
+extension Host: NSWindowDelegate {
+  // His close button on a shown tab puts it away; the tab stays the agent's.
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if let tab = tabs.values.first(where: { $0.window === sender }) { hide(tab) }
+    return false
+  }
+}
+
+extension Host: WKScriptMessageHandler {
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard let web = message.webView, let id = byView[ObjectIdentifier(web)], let tab = tabs[id] else { return }
+    switch message.name {
+    case "webkitHostFrame":
+      guard !message.frameInfo.isMainFrame, let frameID = Private.frameID(message.frameInfo) else { return }
+      let context = "f\(frameID)"
+      if frames[context] == nil {
+        adoptFrame(message.frameInfo, id: frameID, in: tab)
+      } else if let url = message.body as? String {
+        Wire.event("browsingContext.navigationCommitted", ["context": context, "url": url])
+      }
+    case "webkitHostKey":
+      guard let text = message.body as? String, let data = text.data(using: .utf8),
+            let report = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
+            let waiting = keyResults.removeValue(forKey: tab.id) else { return }
+      waiting(report["prevented"] as? Bool ?? false)
+    default:
+      guard message.name.hasPrefix("bidi_") else { return }
+      let text: String
+      if let s = message.body as? String { text = s } else {
+        guard let data = try? JSONSerialization.data(withJSONObject: message.body, options: [.fragmentsAllowed]) else { return }
+        text = String(decoding: data, as: UTF8.self)
+      }
+      Wire.event("script.message", ["channel": String(message.name.dropFirst(5)), "data": ["type": "string", "value": text],
+                                    "source": ["context": context(of: message.frameInfo, in: tab)]])
+    }
+  }
+}
+
+extension Host: WKNavigationDelegate {
+  private func id(_ web: WKWebView) -> String? { byView[ObjectIdentifier(web)] }
+
+  func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    guard let id = id(web) else { return }
+    Wire.event("browsingContext.navigationStarted", ["context": id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) {
+    guard let id = id(web), let tab = tabs[id] else { return }
+    dropFrames(of: tab)
+    Wire.event("browsingContext.navigationCommitted", ["context": id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+    guard let id = id(web) else { return }
+    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    guard let id = id(web) else { return }
+    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    guard let id = id(web) else { return }
+    Wire.event("browsingContext.load", ["context": id, "url": web.url?.absoluteString ?? ""])
+  }
+
+  func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    decisionHandler(response.canShowMIMEType ? .allow : .download)
+  }
+
+  func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func webView(_ web: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
+    web.reload()
+  }
+}
+
+extension Host: WKDownloadDelegate {
+  // Into Downloads, as Safari saves one, under a name not taken yet.
+  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                completionHandler: @escaping (URL?) -> Void) {
+    let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    let name = (suggestedFilename as NSString).lastPathComponent
+    let stem = (name as NSString).deletingPathExtension
+    let ext = (name as NSString).pathExtension
+    var url = folder.appendingPathComponent(name)
+    var n = 2
+    while FileManager.default.fileExists(atPath: url.path) {
+      url = folder.appendingPathComponent(ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)")
+      n += 1
+    }
+    completionHandler(url)
+  }
+}
+
+extension Host: WKUIDelegate {
+  // A page's new window or target=_blank link: a tab beside its opener.
+  func webView(_ web: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+               windowFeatures: WKWindowFeatures) -> WKWebView? {
+    guard let id = byView[ObjectIdentifier(web)], let opener = tabs[id] else { return nil }
+    return makeTab(clientWindow: opener.clientWindow, opener: id, configuration: configuration).web
+  }
+
+  func webViewDidClose(_ web: WKWebView) {
+    guard let id = byView[ObjectIdentifier(web)], let tab = tabs[id] else { return }
+    close(tab)
+  }
+
+  // The extension answers a page's dialogs in the page (dialogs.js); one
+  // that reaches here has no one to answer it.
+  func webView(_ web: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping () -> Void) {
+    completionHandler()
+  }
+
+  func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping (Bool) -> Void) {
+    completionHandler(false)
+  }
+
+  func webView(_ web: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+               initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+    completionHandler(nil)
+  }
+
+  func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping ([URL]?) -> Void) {
+    completionHandler(nil)
+  }
+
+  func webView(_ web: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
+               type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    decisionHandler(.deny)
+  }
+
+  // A right click's menu would track modally on no screen: the page still
+  // hears contextmenu, and no menu opens.
+  @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+  func contextMenu(_ web: WKWebView, proposed: NSMenu, element: AnyObject, userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void) {
+    completionHandler(nil)
+  }
+}
