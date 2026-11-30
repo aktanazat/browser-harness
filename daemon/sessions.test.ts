@@ -56,6 +56,9 @@ try {
   await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue now", onEvent() {} });
   await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue again", onEvent() {} });
   const stored = await loadSession(id);
+  writeFileSync(${JSON.stringify(join(dir, "abcabcab.json"))}, JSON.stringify({ ...stored,
+    messages: [...stored.messages, { role: "tool", content: privateText + " after rollback" }, { role: "assistant", content: privateText }] }));
+  await runSession(await loadSession(id), { maxSteps: 1, prompt: "Continue after rollback", onEvent() {} });
   process.stdout.write(JSON.stringify({ retained: stored.messages[4].content, answer: stored.answer, requests }));
 } finally { model.stop(true); }`;
     const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
@@ -64,7 +67,7 @@ try {
     const { requests, answer, retained } = JSON.parse(stdout);
     expect(retained).toBe(sample);
     expect(answer).toBe("continued");
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
     for (const request of requests) {
       expect(request).not.toHaveProperty("tools");
       expect(JSON.stringify(request)).not.toContain(sample);

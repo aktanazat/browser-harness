@@ -26,6 +26,7 @@ export type SessionRecord = {
   messages: ChatMsg[];
   readOnly?: true;
   legacyMessages?: number;
+  trustedMessages?: number;
 };
 
 const recordPath = (id: string) => join(SESSIONS_DIR, `${id}.json`);
@@ -85,10 +86,11 @@ export async function listSessionRecords(): Promise<SessionRecord[]> {
 
 export async function newSession(task: string, opts: { tab?: number; host: string; model: string; baseUrl: string }): Promise<SessionRecord> {
   const now = new Date().toISOString();
+  const messages = firstMessages(task, opts.tab);
   const rec: SessionRecord = {
     id: crypto.randomUUID().replaceAll("-", "").slice(0, 8), task, created: now, updated: now, status: "running",
     host: opts.host, model: opts.model, baseUrl: opts.baseUrl,
-    messages: firstMessages(task, opts.tab),
+    messages, trustedMessages: messages.length,
     readOnly: true,
   };
   await save(rec);
@@ -154,7 +156,8 @@ function resumeMessages(legacy: ChatMsg[]): ChatMsg[] {
       continue;
     }
     if (message.role === "assistant" && privateContext) continue;
-    if (message.role === "system" && message.content?.startsWith("You are a browser agent controlling Safari on macOS through tools.")) {
+    if (message.role === "system" && (message.content?.startsWith("You are a browser agent controlling Safari on macOS through tools.") ||
+      message.content?.startsWith("Read only the page the user selected for this run."))) {
       privateContext = true;
       messages.push(firstMessages("")[0]);
     } else {
@@ -180,8 +183,10 @@ export async function runSession(rec: SessionRecord, opts: {
   try {
     const current = await loadSession(rec.id);
     if (current.created !== rec.created || current.updated !== rec.updated) throw new Error(`session ${rec.id} changed; load it again before resuming`);
-    const legacy = current.readOnly === true ? [] : rec.messages.slice(0, current.legacyMessages ?? current.messages.length);
-    if (current.readOnly !== true) rec.legacyMessages = legacy.length;
+    const trusted = current.trustedMessages === current.messages.length;
+    const legacy = rec.messages.slice(0, trusted ? current.legacyMessages ?? 0 : current.messages.length);
+    if (!trusted) delete rec.readOnly;
+    if (!trusted || legacy.length) rec.legacyMessages = legacy.length;
     if (await opts.shouldStop?.()) throw new Error(`session ${rec.id} continuation was paused or removed before starting`);
     if (opts.prompt) rec.messages.push({ role: "user", content: opts.prompt });
     const messages = legacy.length ? resumeMessages(legacy) : rec.messages;
@@ -189,6 +194,7 @@ export async function runSession(rec: SessionRecord, opts: {
     if (legacy.length) messages.push(...rec.messages.slice(legacy.length));
     const persist = () => {
       if (legacy.length) rec.messages = [...legacy, ...messages.slice(newTurns)];
+      rec.trustedMessages = rec.messages.length;
       return save(rec);
     };
     rec.status = "running";

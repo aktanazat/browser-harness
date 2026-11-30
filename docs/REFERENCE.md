@@ -3437,9 +3437,9 @@ browser session delete <id>
 
 Use `browser do "<task>" --tab N` to let the model read the page at the
 selected address. The loop cannot open other pages or change the tab.
-Resuming a session does not grant another page read. Older sessions keep
-their transcript locally and continue without old tool results or replies
-that may quote those results.
+Resuming a session does not grant another page read. Older browser-agent
+sessions continue from the user's earlier requests. The agent's old
+replies and tool results remain in the local transcript.
 
 ## host
 
