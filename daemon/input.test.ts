@@ -40,7 +40,9 @@ const GHOSTTY = "com.mitchellh.ghostty";
 type Page = {
   owner?: number;
   picker?: boolean;
-  press?: { pressed: boolean; why?: string };
+  press?: { pressed: boolean; why?: string; blocked?: boolean };
+  pressDelivered?: boolean;
+  pressReplaced?: boolean;
   set?: { set: boolean; why?: string };
   errors?: string[];
   area?: { x: number; y: number; width: number; height: number };
@@ -116,6 +118,7 @@ function mac(page: Page = {}): Mac {
       const { id, op, args } = JSON.parse(data);
       const answer = (value: unknown) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
       if (op === "tabs.list") return answer(tabs.map((t) => ({ ...t, ...(t.windowId === 1 && t.active ? { front: true } : {}), ...(t.windowId === frontWindow && t.active ? { shown: true } : {}) })));
+      if (op === "windows.frame") return answer({ left: 17, top: 49, width: 1247, height: 870, state: "normal" });
       m.asked.push(`${op === "relay" ? args[1] : op} ${args[0]}`);
       if (op === "tabs.select") return (show(args[0]), answer({ ok: true }));
       if (op === "tabs.activate") return ((frontWindow = show(args[0])), answer({ ok: true }));
@@ -123,7 +126,7 @@ function mac(page: Page = {}): Mac {
       if (dom === "pressMark") return answer(page.picker ? { picker: true } : page.disabled ? { disabled: true } : { mark: "__sh_press_t", width: 1247, height: 870 });
       if (dom === "pressDone") {
         if (page.opens && page.owner !== undefined) setTimeout(queuePopup, 100, page.owner, page.opens);
-        return answer({ errors: page.errors ?? [], ...(page.opens ? { tab: true } : {}) });
+        return answer({ delivered: page.pressDelivered ?? true, targetCurrent: !page.pressReplaced, errors: page.errors ?? [], ...(page.opens ? { tab: true } : {}) });
       }
       if (dom === "tabIntent") return answer(page.popup !== undefined);
       if (dom === "typeMark") {
@@ -274,9 +277,35 @@ test("a routed native click keeps its receipt when the follow-up page read times
 
 test("a single click on a tab behind is pressed where it is: the answer says so, and no app or window comes forward", async () => {
   const m = mac();
-  expect(await click(21)).toEqual({ ok: true, background: true });
-  expect(run(m, "press")).toEqual([["press", "__sh_press_t", "1247", "870"]]);
+  expect(await click(21)).toEqual({ ok: true, background: true, delivered: true });
+  expect(run(m, "press")).toEqual([["press", "__sh_press_t", "17", "49", "1247", "870"]]);
   expect({ app: m.app, activated: run(m, "activate"), asked: m.asked.filter((a) => a.startsWith("tabs.activate")) }).toEqual({ app: GHOSTTY, activated: [], asked: [] });
+});
+
+test("a helper press without a trusted target receipt is uncertain and cannot fall back to the mouse", async () => {
+  const m = mac({ pressDelivered: false });
+  try {
+    await expect(click(21)).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected", retryable: false });
+    await expect(click(21)).rejects.toThrow(/may already have happened/);
+    expect(run(m, "press")).toHaveLength(1);
+    expect(run(m, "click")).toEqual([]);
+    expect(run(m, "activate")).toEqual([]);
+  } finally {
+    await daemonRpc.rpc("snapshot", { tab: 21 });
+  }
+});
+
+test("an ambiguous accessibility match refuses the click rather than picking a window or falling back", async () => {
+  const m = mac({ press: { pressed: false, blocked: true, why: "the marked control was not unique" } });
+  await expect(click(21)).rejects.toMatchObject({ code: "stale_view", effect: "none" });
+  expect(run(m, "click")).toEqual([]);
+  expect(run(m, "activate")).toEqual([]);
+});
+
+test("the mouse does not take over when the original accessibility target no longer resolves", async () => {
+  const m = mac({ press: { pressed: false }, pressReplaced: true });
+  await expect(click(21)).rejects.toMatchObject({ code: "stale_view", effect: "none" });
+  expect(run(m, "click")).toEqual([]);
 });
 
 test("a tab behind another in its agent window is shown there for the press, and the window shows its own tab again after", async () => {
@@ -377,7 +406,7 @@ test("a press the page refused for want of focus answers with its error and a ne
   mac({ errors: [error] });
   const { next, ...rest } = (await click(21)) as { next?: string };
   expect({ rest, tools: ["activate", "real_input", "handoff"].filter((t) => new RegExp(`\\b${t}\\b`).test(next ?? "")) }).toEqual({
-    rest: { ok: true, background: true, pageErrors: [error] },
+    rest: { ok: true, background: true, delivered: true, pageErrors: [error] },
     tools: ["activate", "real_input", "handoff"],
   });
 });
@@ -646,7 +675,7 @@ test("a press whose page said a tab is opening answers with that tab", async () 
   const owner = Bun.spawn(["sleep", "60"]);
   try {
     mac({ owner: owner.pid, opens: { tab: 23, url: "http://127.0.0.1:47812/child.html" } });
-    expect(await runAs(owner.pid, () => invoke("real_input", { tab: 21, do: "click", ref: "#go" }, true))).toEqual({ ok: true, background: true, popup: { tab: 23, url: "http://127.0.0.1:47812/child.html" } });
+    expect(await runAs(owner.pid, () => invoke("real_input", { tab: 21, do: "click", ref: "#go" }, true))).toEqual({ ok: true, background: true, delivered: true, popup: { tab: 23, url: "http://127.0.0.1:47812/child.html" } });
   } finally {
     owner.kill();
     await owner.exited;

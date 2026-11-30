@@ -809,6 +809,52 @@ func markedElement(_ args: [String], usage: String, key: String) -> AXUIElement 
     return node
 }
 
+func pressTarget(_ args: [String]) -> AXUIElement? {
+    guard args.count == 5, let x = Double(args[1]), let y = Double(args[2]),
+          let w = Double(args[3]), let h = Double(args[4]),
+          x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else { fail("usage: input press MARK LEFT TOP W H", 2) }
+    requireAccess()
+    guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: BROWSER).first else { fail("\(BROWSER) is not running") }
+    let screens = NSScreen.screens.map { topDown($0.frame) }
+    let windows = windowsOfSize(AXUIElementCreateApplication(safari.processIdentifier), w, h).filter { window in
+        guard let r = frame(window) else { return false }
+        var screen: CGRect?
+        var largest: CGFloat = 0
+        for s in screens {
+            let overlap = s.intersection(r)
+            let area = overlap.width * overlap.height
+            if area > largest {
+                largest = area
+                screen = s
+            } else if area == largest {
+                screen = nil
+            }
+        }
+        guard let screen else { return false }
+        return abs(r.minX - screen.minX - x) < 1 && abs(r.minY - screen.minY - y) < 1
+    }
+    if windows.isEmpty { return nil }
+    var stack = windows.flatMap { webAreas($0) }
+    var match: AXUIElement?
+    while let next = stack.popLast() {
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(next, ["AXDOMClassList", kAXChildrenAttribute] as CFArray, [], &values) == .success,
+              let pair = values as? [Any], pair.count == 2 else {
+            printJSON(["pressed": false, "blocked": true, "why": "the background press target could not be verified"])
+            exit(0)
+        }
+        if let classes = pair[0] as? [String], classes.contains(args[0]) {
+            if let match, !CFEqual(match, next) {
+                printJSON(["pressed": false, "blocked": true, "why": "the marked control was not unique; nothing was pressed"])
+                exit(0)
+            }
+            match = next
+        }
+        if let children = pair[1] as? [AXUIElement] { stack.append(contentsOf: children) }
+    }
+    return match
+}
+
 // Presses the marked element (pressMark in extension/content.js) through
 // Safari's accessibility tree. WebKit clicks the element's middle for it:
 // mousedown, mouseup, and click, each isTrusted, with no pointer events.
@@ -818,7 +864,9 @@ func markedElement(_ args: [String], usage: String, key: String) -> AXUIElement 
 // markedElement), or WebKit offers it no press, which would report
 // success and click nothing.
 func press(_ args: [String]) {
-    let node = markedElement(args, usage: "press MARK W H", key: "pressed")
+    guard let node = pressTarget(args) else {
+        return printJSON(["pressed": false, "why": "the selected control is not in Safari's accessibility tree"])
+    }
     var names: CFArray?
     guard AXUIElementCopyActionNames(node, &names) == .success, (names as? [String])?.contains(kAXPressAction) == true else {
         return printJSON(["pressed": false, "why": "Safari offers no press on the element"])

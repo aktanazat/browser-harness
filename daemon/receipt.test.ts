@@ -357,8 +357,31 @@ test("an accessibility click reports after 300 ms from the click rather than the
     return Promise.resolve();
   }, { now: () => now }, () => ({ errors: now >= 290 ? ["late page error"] : [] }), inPage.RECEIPT_SPAN, -1);
   expect({ reply: await run("1", "mark", 500), settledAt: now }).toEqual({
-    reply: { errors: ["late page error"] }, settledAt: 300,
+    reply: { delivered: true, targetCurrent: false, errors: ["late page error"] }, settledAt: 300,
   });
+});
+
+test("a trusted accessibility click inside the marked control counts, but an unrelated click does not", async () => {
+  const start = CONTENT.indexOf("  function pressMark(");
+  const end = CONTENT.indexOf("  // Takes the class", start);
+  const pressMark = new Function("resolve", "asksPasskey", "slackControl", "picker", "clickBlocked", "presses", "outerWidth", "outerHeight",
+    `${CONTENT.slice(start, end)}\nreturn pressMark;`);
+  type Event = { isTrusted: boolean; composedPath: () => unknown[] };
+  let click: (event: Event) => void = () => {};
+  const node = {
+    localName: "button", scrollIntoView() {}, classList: { add() {} },
+    addEventListener(_name: string, listen: (event: Event) => void) { click = listen; },
+  };
+  const marks = new Map<string, { heard: Promise<number> }>();
+  const allows = () => false;
+  const { mark } = pressMark(() => node, allows, allows, allows, () => undefined, marks, 1100, 800)("#button");
+  const heard = marks.get(mark)?.heard;
+  if (!heard) throw new Error("the control did not get a receipt listener");
+  click({ isTrusted: true, composedPath: () => [{}] });
+  click({ isTrusted: false, composedPath: () => [{}, node] });
+  expect(await Promise.race([heard, Promise.resolve("not delivered")])).toBe("not delivered");
+  click({ isTrusted: true, composedPath: () => [{}, node] });
+  expect(await Promise.race([heard, Promise.resolve("not delivered")])).toEqual(expect.any(Number));
 });
 
 test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
