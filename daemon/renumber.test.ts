@@ -20,6 +20,7 @@ const tabs = new Map<number, Row>();
 const owned = new Set<number>();
 const tabNow = new Map<number, number>(); // an old tab id, and that tab's id now
 const windowNow = new Map<number, number>();
+const handedOver = new Set<number>();
 const reached: number[] = [];
 let nextTab = 300;
 let nextWindow = 30;
@@ -39,6 +40,7 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
     return { value: row };
   }
   if (op === "probe") return { value: [] };
+  if (op === "tabs.toHis") handedOver.add(Number(args[0]));
   const id = tabs.has(Number(args[0])) ? Number(args[0]) : tabNow.get(Number(args[0]));
   const row = id === undefined ? undefined : tabs.get(id);
   if (!row) return { error: `Tab '${String(args[0])}' was not found` };
@@ -112,7 +114,7 @@ function now(old: number): number {
 // and the windows come back later, every tab and window under a new id.
 // The window's page is found again by its proof (located in spaces.ts),
 // unless its page was closed before Safari quit (withoutPages).
-function relaunch(withoutPages = false): () => void {
+function relaunch(withoutPages = false): (aliases?: boolean) => void {
   for (const began = Date.now(); Date.now() === began; );
   const windows = new Map<number, number>();
   const back: Row[] = [];
@@ -124,16 +126,16 @@ function relaunch(withoutPages = false): () => void {
   }
   owned.clear();
   connectNew(extension());
-  return () => {
+  return (aliases = true) => {
     for (const row of back) tabs.set(row.id, row);
-    for (const [was, now] of windows) windowNow.set(was, now);
+    if (aliases) for (const [was, now] of windows) windowNow.set(was, now);
   };
 }
 
 
 connect(extension());
 loadTabs(join(mkdtempSync(join(tmpdir(), "renumber-")), "tabs.json"));
-const agent = Bun.spawn(["sleep", "60"]);
+const agent = Bun.spawn(["/bin/cat"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
 const as = (tool: string, args: Record<string, unknown>) => runAs(agent.pid, () => callTool(tool, args));
 const open = async (url = "https://a.example/") => {
   const t = await as("open", { url, background: true });
@@ -196,25 +198,26 @@ test("after Safari starts again, an agent's tabs it restores only later are foun
   expect(tabs.has(page.id)).toBe(false);
 });
 
-// 11-24: after Safari restarted, about a dozen tabs of finished agents
-// came back with no window page to claim them, stayed open as the user's,
-// and four went to his own window.
-test("after Safari starts again, a finished agent's tab restored with no window page closes once restoring is over, and his tabs stay", async () => {
+// 11-24: finished agents' tabs came back without their window marker.
+// Without proof of ownership, leave Safari's placement alone and drop the claim.
+test("after Safari restores an unmarked leftover, it stays in its restored window without an owner claim", async () => {
   const url = "https://leftover.example/";
-  await open(url);
+  const old = await open(url);
   const restore = relaunch(true);
-  restore();
+  restore(false);
   const his = { id: ++nextTab, url: "https://his.example/", windowId: ++nextWindow };
   tabs.set(his.id, his);
   const leftover = [...tabs.values()].find((t) => t.url === url)!;
   setSystemTime(new Date(Date.now() + 6 * 60_000));
   try {
-    await endTurn(agent.pid);
+    expect(await endTurn(agent.pid)).toMatchObject({ retained: 0 });
   } finally {
     setSystemTime();
   }
-  expect(tabs.has(leftover.id)).toBe(false);
-  expect(tabs.has(his.id)).toBe(true);
+  expect(tabs.get(leftover.id)?.windowId).toBe(leftover.windowId);
+  expect(tabs.get(his.id)?.windowId).toBe(his.windowId);
+  expect(handedOver.has(old)).toBe(false);
+  expect(handedOver.has(leftover.id)).toBe(false);
 });
 
 test("after Safari starts again, a restored address that more tabs show than the agent had stays open", async () => {
