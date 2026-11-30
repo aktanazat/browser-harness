@@ -96,6 +96,21 @@ test("with Safari not running, no tab is listed or opened, since asking for one 
   expect([checks.extension.status, checks.tabs.status, checks["round trip"].status]).toEqual(["skip", "skip", "skip"]);
 });
 
+test.each([
+  { code: "current-build", bridgePairing: "mismatch", extension: { connected: false, stuck: false, timeouts: {} } },
+  { code: "older-build", extension: { connected: true, stuck: false, timeouts: {} } },
+] as const)("a bridge pairing mismatch tells the operator to redeploy without calling the browser", async (health) => {
+  const asked: string[] = [];
+  const checks = await examine({
+    ...healthy(),
+    health: async () => health,
+    tabs: async () => { asked.push("tabs"); return 0; },
+    roundTrip: async () => { asked.push("round trip"); return 0; },
+  }, true);
+  expect(checks.extension).toMatchObject({ status: "fail", detail: expect.stringContaining("redeploy Browser Harness") });
+  expect(asked).toEqual([]);
+});
+
 test("a missing permission fails with the setting that grants it; Safari lacking a window, or a page in its front one, still proves Accessibility", async () => {
   const denied = await examine({
     ...healthy(),

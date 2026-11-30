@@ -17,6 +17,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { readBridgeKey } from "../daemon/bridge-pairing.ts";
 import { DAEMONS, LADYBIRD_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
 import { appRunning, Ladybird, type BidiEvent } from "./bidi.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
@@ -1051,8 +1052,8 @@ async function runBackground(api: object, userAgent: string): Promise<() => void
     return t;
   };
   const cancel = (t: ReturnType<typeof setTimeout>) => { timers.delete(t); clearTimeout(t); };
-  const run = new Function("browser", "chrome", "WebSocket", "navigator", "createImageBitmap", "OffscreenCanvas", "FileReader", "setTimeout", "setInterval", "clearTimeout", "clearInterval", sources.join("\n;\n"));
-  run(api, undefined, ExtensionSocket, { userAgent }, createImageBitmap, OffscreenCanvas, FileReader, later, every, cancel, cancel);
+  const run = new Function("browser", "chrome", "WebSocket", "navigator", "createImageBitmap", "OffscreenCanvas", "FileReader", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "getBridgeKey", sources.join("\n;\n"));
+  run(api, undefined, ExtensionSocket, { userAgent }, createImageBitmap, OffscreenCanvas, FileReader, later, every, cancel, cancel, readBridgeKey);
   return () => {
     unloaded = true;
     for (const t of timers) clearTimeout(t);

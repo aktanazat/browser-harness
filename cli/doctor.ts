@@ -18,6 +18,7 @@ import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
 import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
 import { TELL_SHOWN } from "../daemon/telegram.ts";
 import type { TabInfo } from "../daemon/tools.ts";
+import { BRIDGE_PAIR_REPAIR } from "../daemon/bridge-pairing.ts";
 import { daemonLoaded } from "./launchd.ts";
 
 const execFileAsync = promisify(execFile);
@@ -51,7 +52,13 @@ export type Check = { name: string; status: Status; detail: string; fix?: string
 // What the doctor reads of the daemon's /health (main.ts): the extension
 // as the bridge tells it (bridge.ts health), null from an older daemon
 // while it is not connected.
-export type Health = { pid?: number; stopping?: string; extension: { connected: boolean; stuck: boolean; reloadIgnored?: boolean; timeouts: Record<string, number>; connectedAt?: number } | null };
+export type Health = {
+  pid?: number;
+  code?: string;
+  stopping?: string;
+  bridgePairing?: "fixture" | "waiting" | "mismatch" | "paired";
+  extension: { connected: boolean; stuck: boolean; reloadIgnored?: boolean; timeouts: Record<string, number>; connectedAt?: number } | null;
+};
 // vault: the login vault as the daemon reaches it (vault.ts health); an
 // older daemon sends none.
 export type PasswordsStatus = { vault?: { ok: boolean; detail: string } };
@@ -294,8 +301,9 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   ]);
   const [running, health] = await Promise.all([probe.browserRunning(), probe.health()]);
   const up = health !== null && !health.stopping;
+  const mismatched = up && (health.bridgePairing === "mismatch" || (health.bridgePairing === undefined && health.code !== undefined));
   const extension = up ? health.extension : null;
-  const connected = running && extension?.connected === true;
+  const connected = running && !mismatched && extension?.connected === true;
   // Nothing that asks the daemon runs while it is down (a call waits 15 s
   // for it), no tab opens while the browser is not running (opening one would
   // start it), and no tab list is asked of an extension that is stuck: the
@@ -317,13 +325,14 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
       : { name: "browser", status: "warn", detail: `${BROWSER_NAME} is not running, so the checks that need it did not run`, fix: `open ${LADYBIRD ? "Ladybird Harness" : "Safari"}, then run browser doctor again` },
     daemonCheck(health, loaded, probe.deploying()),
     launchdCheck(loaded, health !== null),
-    !up || !running ? { name: "extension", status: "skip", detail: missing } : extensionCheck(extension),
+    mismatched ? { name: "extension", status: "fail", detail: BRIDGE_PAIR_REPAIR, fix: "run scripts/dev-install.sh from the Browser Harness checkout" }
+      : !up || !running ? { name: "extension", status: "skip", detail: missing } : extensionCheck(extension),
     tabs === undefined
       ? { name: "tabs", status: "skip", detail: missing }
       : "error" in tabs
         ? { name: "tabs", status: "fail", detail: tabs.error, fix: `${RELOAD}; if its tabs still do not list, ${EXTENSIONS}` }
         : { name: "tabs", status: "ok", detail: `${BROWSER_NAME} listed its ${tabs.value.tabs} tabs in ${tabs.value.ms} ms` },
-    versionCheck(keys),
+    mismatched ? { name: "extension version", status: "skip", detail: "needs a paired bridge" } : versionCheck(keys),
     !deep
       ? { name: "round trip", status: "skip", detail: "browser doctor --deep opens a hidden tab and times a round trip through its page" }
       : trip === undefined

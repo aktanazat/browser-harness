@@ -237,11 +237,13 @@ never changes the default.
 | 37335 | Ladybird's daemon, WebSocket, as 37333; the Ladybird bridge dials it |
 | 37336 | Ladybird's daemon, HTTP, as 37334 |
 
-local clients on these ports must use `127.0.0.1` or `localhost`,
-without a page's `Origin` or cross-site fetch metadata. task pages use
-their own origin under the same loopback check. only the extension's
-`safari-web-extension://` origin may take the `/` extension socket, and only
-the bridge's extension origin may take `/passwords`.
+Local clients use `127.0.0.1` or `localhost`, without a page's `Origin` or
+cross-site fetch metadata. Task pages use their own origin under the same
+loopback check. Safari and Ladybird prove their installation identity before
+the daemon sends browser work. Deploy the app and daemon together with
+`scripts/dev-install.sh`. If their versions do not match, `browser doctor`
+reports that the bridge needs to be redeployed. The bridge's extension
+origin remains required for `/passwords`.
 
 `GET /calls` sums the last 24 hours of the call log,
 `~/Library/Logs/browser-harness/calls-37334.jsonl`, and `browser status`

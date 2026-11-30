@@ -220,6 +220,7 @@
 				8854B89D30666DB500E7A747 /* Sources */,
 				8854B89E30666DB500E7A747 /* Frameworks */,
 				8854B89F30666DB500E7A747 /* Resources */,
+				A11CE00930666DB500E7A747 /* Pair Browser Bridge */,
 			);
 			buildRules = (
 			);
@@ -309,6 +310,20 @@
 			);
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A11CE00930666DB500E7A747 /* Pair Browser Bridge */ = {
+			isa = PBXShellScriptBuildPhase;
+			name = "Pair Browser Bridge";
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(BROWSER_HARNESS_PAIR_INPUT)",);
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bridge-pairing",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nif [ ! -f \"${SCRIPT_INPUT_FILE_0:-}\" ]; then\n  echo 'error: build with scripts/dev-install.sh, which provides the private bridge pairing file' >&2\n  exit 1\nfi\n/usr/bin/install -m 600 \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		8854B88230666DB400E7A747 /* Sources */ = {

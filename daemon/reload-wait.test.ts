@@ -10,12 +10,13 @@ import { join } from "node:path";
 // process of its own, as under launchd, with a stand-in extension that
 // connects again 13 s after it is asked to reload.
 
-const probes = [Bun.serve({ port: 0, fetch: () => new Response() }), Bun.serve({ port: 0, fetch: () => new Response() })];
+const probes = [Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })];
 const [wsPort, httpPort] = probes.map((s) => s.port);
 await Promise.all(probes.map((s) => s.stop(true)));
-const home = mkdtempSync(join(tmpdir(), "reload-wait-"));
+const home = mkdtempSync(join(tmpdir().startsWith("/private/var/tmp/") ? tmpdir() : "/private/var/tmp", "reload-wait-"));
+const fixtureToken = crypto.randomUUID();
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
-  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },
+  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort), BROWSER_HARNESS_FIXTURE_TOKEN: fixtureToken },
   stdout: "ignore",
   stderr: "inherit",
 });
@@ -33,7 +34,7 @@ const RECONNECT_MS = 13_000;
 // The wait is real time because the cut it guards against is Bun's own
 // timer in the daemon's process, which no fake clock here reaches.
 function extension(): void {
-  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/`, { headers: { origin: "safari-web-extension://stand-in" } });
+  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: { "x-browser-harness-fixture": fixtureToken } });
   ws.onmessage = (e) => {
     const { id, op } = JSON.parse(String(e.data)) as { id?: string; op: string };
     if (op === "reload") {

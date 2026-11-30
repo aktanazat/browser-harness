@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DAEMONS, isFixturePort } from "./front.ts";
+import { BRIDGE_PAIR_FILE, BRIDGE_PAIR_CLOSE, isPairNonce, pairNonce } from "./bridge-pairing.ts";
 import { listTools } from "./mcp-tools.ts";
 
 // Every CLI command and every MCP session starts a bun process, and each
@@ -183,5 +184,98 @@ test.each([false, true])("an offline extension needs the scratch daemon to autho
     fake?.kill();
     own.kill();
     await Promise.all([fake?.exited, own.exited]);
+  }
+});
+
+test.each(["safari", "ladybird"] as const)("%s requires its installed bridge proof before forwarding browser work", async (mode) => {
+  const scratch = await mkdtemp(join(home, "paired-"));
+  const state = join(scratch, ".local/share/browser-harness");
+  await mkdir(state, { recursive: true });
+  const file = join(state, BRIDGE_PAIR_FILE);
+  const provision = async () => {
+    const child = Bun.spawn([process.execPath, join(REPO, "daemon", "bridge-pairing.ts"), "provision", file], { stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).toBe(0);
+    expect(await new Response(child.stdout).text()).toBe("");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+  };
+  await provision();
+  const copy = join(scratch, BRIDGE_PAIR_FILE);
+  const origin = `safari-web-extension://${mode === "safari" ? "offline-safari" : "ladybird-harness"}`;
+  const BunSocket = WebSocket as typeof WebSocket & {
+    new (url: string, options: { headers: Record<string, string> }): WebSocket;
+  };
+  const ports = [0, 0].map(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }));
+  const [ws, rpc] = ports.map((server) => server.port);
+  ports.forEach((server) => server.stop(true));
+  const base = `http://127.0.0.1:${rpc}`;
+  const env = {
+    PATH: process.env.PATH, HOME: scratch, TMPDIR: scratch, BROWSER_HARNESS_MODE: mode,
+    BROWSER_HARNESS_WS: String(ws), BROWSER_HARNESS_HTTP_PORT: String(rpc), BROWSER_HARNESS_HTTP: base,
+  };
+  const own = Bun.spawn([process.execPath, join(REPO, "daemon/main.ts")], { cwd: REPO, env, stdout: "pipe", stderr: "pipe" });
+  let browser: WebSocket | undefined;
+  try {
+    await waitForLine(own.stdout, "extension+cdp");
+    const health = async () => (await fetch(`${base}/health`)).json();
+    const verifyRefused = async (suffix: string) => {
+      const socket = new BunSocket(`ws://127.0.0.1:${ws}/${suffix}`, { headers: { Origin: origin } });
+      const closed = Promise.withResolvers<CloseEvent>();
+      const offered: string[] = [];
+      socket.onclose = (event) => closed.resolve(event);
+      socket.onmessage = ({ data }) => {
+        const message = JSON.parse(String(data)) as { op: string; nonce?: string };
+        offered.push(message.op);
+        if (message.op === "pair") {
+          expect(isPairNonce(message.nonce)).toBe(true);
+          socket.send(JSON.stringify({ op: "pair", proof: pairNonce() }));
+        }
+      };
+      try {
+        expect(await closed.promise).toMatchObject({ code: BRIDGE_PAIR_CLOSE, reason: expect.stringContaining("redeploy Browser Harness") });
+        expect(offered).toEqual(suffix ? ["pair"] : []);
+        expect(await health()).toMatchObject({ bridgePairing: "mismatch", extension: { connected: false } });
+      } finally { socket.close(); }
+    };
+    await verifyRefused("");
+    await verifyRefused(`?pair=${pairNonce()}`);
+    await rm(file);
+    await provision();
+    await copyFile(file, copy);
+    const bundleProof = await Bun.file(copy).arrayBuffer();
+    const connected = Promise.withResolvers<void>();
+    const off = { addListener() {} };
+    const api = {
+      runtime: { onMessage: off, onConnect: off, onStartup: off, onInstalled: off, getURL: (name: string) => `safari-web-extension://offline-safari/${name}` },
+      tabs: { onUpdated: off, onRemoved: off, onAttached: off, onCreated: off, onActivated: off, query: async () => [] },
+      windows: { onFocusChanged: off, onRemoved: off, onCreated: off, getLastFocused: async () => ({}), getAll: async () => [] },
+      storage: { local: { get: async () => ({ daemonPort: ws }), set: async () => {} } },
+      alarms: { onAlarm: off, create() {} },
+    };
+    class Socket extends BunSocket {
+      constructor(url: string) {
+        super(url, { headers: { Origin: origin } });
+        browser = this;
+        this.addEventListener("close", (event) => connected.reject(new Error(event.reason || String(event.code))), { once: true });
+      }
+      override send(data: string) {
+        super.send(data);
+        if ((JSON.parse(data) as { op?: string }).op === "hello") connected.resolve();
+      }
+    }
+    const source = await Bun.file(join(REPO, "extension", "background.js")).text();
+    const load = new Function("browser", "WebSocket", "getBridgeKey", "fetch", "setTimeout", "setInterval", source);
+    load(api, Socket, mode === "ladybird" ? () => bundleProof : undefined, (url: string) => {
+      expect(url).toBe(`safari-web-extension://offline-safari/${BRIDGE_PAIR_FILE}`);
+      return Promise.resolve(new Response(bundleProof));
+    }, () => 0, () => 0);
+    await connected.promise;
+    expect(await health()).toMatchObject({ bridgePairing: "paired", extension: { connected: true } });
+    const tabs = await fetch(`${base}/rpc`, { method: "POST", body: JSON.stringify({ tool: "tabs", args: {} }) });
+    expect(await tabs.json()).toMatchObject({ ok: true });
+  } finally {
+    browser?.close();
+    own.kill();
+    await own.exited;
+    await rm(scratch, { recursive: true, force: true });
   }
 });

@@ -259,7 +259,10 @@ record_transition() {
 
 finish() {
   local status=$? now
-  [ -z "$tmp" ] || trash "$tmp" || true
+  case "$tmp" in
+    "$DATA"/.staged-app.*) rm -rf -- "$tmp" || true ;;
+    ?*) trash "$tmp" || true ;;
+  esac
   if [ "$status" != 0 ] && [ -n "$journaled" ]; then
     now="$(release_id "$(readlink "$CURRENT" 2>/dev/null || true)")"
     echo "deployment incomplete at $phase; current is ${now:-not selected}. Transition and recovery backups retained in $TRANSITION" >&2
@@ -602,12 +605,24 @@ while read -r m label base log <&3; do bun "$CHECKPOINTS" check "$DATA" "$base" 
 
 # The app is built before anything changes, so a failed build changes nothing.
 key="$(cat "$REL/.extension")"
+app_key="$key"
+pair_tool="$REL/daemon/bridge-pairing.ts"
+pair_file="$DATA/bridge-pairing"
+pair_args=()
+pair_resource="Contents/PlugIns/Safari Harness Extension.appex/Contents/Resources/bridge-pairing"
+pair_needs_install=false
+if [ -f "$pair_tool" ]; then
+  bun "$pair_tool" provision "$pair_file"
+  app_key="$key-$(bun "$pair_tool" fingerprint "$pair_file")"
+  bun "$pair_tool" verify "$pair_file" "$APP/$pair_resource" 2>/dev/null || pair_needs_install=true
+  pair_args=("BROWSER_HARNESS_PAIR_INPUT=$pair_file")
+fi
 app=""
 # The extension is installed again when it changed, or when the installed
 # app is missing or invalid.
 if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; } ||
-   [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
-  app="$DATA/apps/$key.zip"
+   [ "$pair_needs_install" = true ] || [ "$key" != "$(cat "$DATA/installed-extension" 2>/dev/null || true)" ] || ! codesign --verify --deep "$APP" 2>/dev/null; then
+  app="$DATA/apps/$app_key.zip"
   if [ ! -f "$app" ]; then
     # Products is made anew, so the app holds only this release's files,
     # none an earlier build left; Xcode reuses the rest.
@@ -625,7 +640,7 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
       read -r ascId ascIssuer < "$HOME/.appstoreconnect/safari-harness-signing"
       signing=(-authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_$ascId.p8" -authenticationKeyID "$ascId" -authenticationKeyIssuerID "$ascIssuer")
     fi
-    if ! (cd "$REL/Safari Harness" && xcodebuild -scheme "Safari Harness" -configuration Debug -derivedDataPath "$BUILD" -allowProvisioningUpdates ${signing[@]+"${signing[@]}"} build) >"$BUILD/build.log" 2>&1; then
+    if ! (cd "$REL/Safari Harness" && xcodebuild -scheme "Safari Harness" -configuration Debug -derivedDataPath "$BUILD" -allowProvisioningUpdates ${signing[@]+"${signing[@]}"} ${pair_args[@]+"${pair_args[@]}"} build) >"$BUILD/build.log" 2>&1; then
       grep -E "error:|errSec|failed with" "$BUILD/build.log" | head -20 || true
       echo "the app did not build" >&2
       exit 1
@@ -633,9 +648,21 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
     built="$BUILD/Build/Products/Debug/Safari Harness.app"
     # kept as a zip (which Safari never finds) for a rollback to install
     mkdir -p "$DATA/apps"
-    ditto -c -k --keepParent "$built" "$app.part"
+    (umask 077; ditto -c -k --keepParent "$built" "$app.part")
     mv "$app.part" "$app"
   fi
+fi
+
+staged_app=""
+if [ -n "$app" ]; then
+  tmp="$(mktemp -d "$DATA/.staged-app.XXXXXX")"
+  ditto -x -k "$app" "$tmp"
+  staged_app="$tmp/Safari Harness.app"
+fi
+if [ -f "$pair_tool" ]; then
+  pair_app="${staged_app:-$APP}"
+  bun "$pair_tool" verify "$pair_file" "$pair_app/$pair_resource"
+  codesign --verify --deep "$pair_app" || { echo "the paired Safari bundle did not verify; no release changed" >&2; exit 1; }
 fi
 
 # Xcode registers each copy of the app it builds, and a copy deleted later
@@ -751,9 +778,7 @@ rm -f "$DATA/deploying"
 # from: a job naming a release kept running that release after every deploy
 # (11-28: b9564d6 still ran after 106e311 went live). Every job is rewritten
 # first; a job loaded again has its bridge stopped (it has no RunAtLoad), so
-# each bridge that must start again (rewritten, its code or the extension's
-# files changed, or its daemon has no extension connected) starts once,
-# below, after Safari's extension step.
+# each bridge that needs this release starts before waiting on Safari.
 LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
 record_transition "browser bridges"
 ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.connectedAt "$LADYBIRD_BASE")"
@@ -768,28 +793,38 @@ for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
     launchctl bootstrap "gui/$(id -u)" "$plist"
     moved=1
   fi
-  changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/ladybird" "$REL/ladybird" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
+  bridge_changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/ladybird" "$REL/ladybird" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
   # A bridge whose daemon has no extension connected starts again too, which
   # until 11-29 only an extension reinstall did on the side.
   disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$ladybird_was" ] || echo 1)"
-  if [ -n "$moved" ] || [ -n "$changed" ] || [ -n "$disconnected" ]; then bridges+=("$label"); fi
+  if [ "$pair_needs_install" = true ] || [ -n "$moved" ] || [ -n "$bridge_changed" ] || [ -n "$disconnected" ]; then bridges+=("$label"); fi
 done
+
+ladybird_start_failed=false
+if browser_running ladybird; then
+  for label in ${bridges[@]+"${bridges[@]}"}; do
+    if launchctl kickstart -k "gui/$(id -u)/$label"; then
+      echo "ladybird: the bridge ($label) runs this release now"
+    else
+      ladybird_start_failed=true
+    fi
+  done
+else
+  bridges=()
+fi
 
 if [ -n "$app" ]; then
   record_transition "Safari app install"
   was="$(health .extension.connectedAt "$SAFARI_BASE")"
-  tmp="$(mktemp -d /private/var/tmp/sh-app.XXXXXX)"
-  ditto -x -k "$app" "$tmp"
   rm -f "$DATA/installed-extension"
-  rsync -a --delete "$tmp/Safari Harness.app/" "$APP/"
-  trash "$tmp"
+  rsync -a --delete "$staged_app/" "$APP/"
+  rm -rf -- "$tmp"
   tmp=""
   codesign --verify --deep "$APP" || { echo "extension: the installed Safari app could not be verified" >&2; exit 1; }
   lsregister -f "$APP"
   pluginkit -a "$APPEX"
   echo "$key" >"$DATA/installed-extension"
-  # The extension reconnects: Safari reloads it. Ladybird's bridges load
-  # the release's extension files, and start again below.
+  # Safari reloads the installed extension.
   if browser_running safari; then
     now=""
     for i in $(seq 1 60); do
@@ -805,16 +840,13 @@ else
   echo "extension: unchanged"
 fi
 
-record_transition "Ladybird bridge startup"
-if browser_running ladybird; then
-  for label in ${bridges[@]+"${bridges[@]}"}; do
-    launchctl kickstart -k "gui/$(id -u)/$label"
-    echo "ladybird: the bridge ($label) runs this release now"
-  done
-else
-  bridges=()
+if [ "$ladybird_start_failed" = true ]; then
+  record_transition "Ladybird bridge startup"
+  echo "the Ladybird bridge could not start; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2
+  exit 1
 fi
 if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
+  record_transition "Ladybird bridge startup"
   now=""
   for i in $(seq 1 60); do
     now="$(health .extension.connectedAt "$LADYBIRD_BASE")"
@@ -882,5 +914,7 @@ for r in $(ls -t "$RELEASES"); do
 done
 for zip in "$DATA"/apps/*.zip; do
   [ -f "$zip" ] || continue
-  grep -qxs "$(basename "$zip" .zip)" "$RELEASES"/*/.extension || trash "$zip"
+  app_source="$(basename "$zip" .zip)"
+  if [[ "$app_source" =~ ^(.+)-[a-f0-9]{16}$ ]]; then app_source="${BASH_REMATCH[1]}"; fi
+  grep -qxs "$app_source" "$RELEASES"/*/.extension || trash "$zip"
 done

@@ -40,14 +40,15 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
   return { error: `no ${op} here` };
 }
 
-const probes = [Bun.serve({ port: 0, fetch: () => new Response() }), Bun.serve({ port: 0, fetch: () => new Response() })];
+const probes = [Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })];
 const [wsPort, httpPort] = probes.map((s) => s.port);
 await Promise.all(probes.map((s) => s.stop(true)));
-const home = mkdtempSync(join(tmpdir(), "turn-end-"));
+const home = mkdtempSync(join(tmpdir().startsWith("/private/var/tmp/") ? tmpdir() : "/private/var/tmp", "turn-end-"));
+const fixtureToken = crypto.randomUUID();
 const state = join(home, ".local/share/browser-harness");
 mkdirSync(state, { recursive: true });
 const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
-  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort) },
+  env: { ...process.env, HOME: home, BROWSER_HARNESS_WS: String(wsPort), BROWSER_HARNESS_HTTP_PORT: String(httpPort), BROWSER_HARNESS_FIXTURE_TOKEN: fixtureToken },
   stdout: "pipe",
   stderr: "inherit",
 });
@@ -79,7 +80,7 @@ function logs(what: string): Promise<void> {
 }
 
 function connect(): WebSocket {
-  const socket = new WebSocket(`ws://127.0.0.1:${wsPort}/`, { headers: { origin: "safari-web-extension://stand-in" } });
+  const socket = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: { "x-browser-harness-fixture": fixtureToken } });
   socket.onopen = () => socket.send(JSON.stringify({ op: "hello", role: "extension", windowPlacement: true }));
   socket.onmessage = (e) => {
     const { id, op, args } = JSON.parse(String(e.data)) as { id?: string; op: string; args?: unknown[] };

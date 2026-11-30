@@ -7,6 +7,7 @@ const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chro
 
 const DEFAULT_PORT = 37333;
 let ws = null;
+let pairedSocket = null;
 let reconnectTimer = null;
 let backoff = 500;
 let port = DEFAULT_PORT;
@@ -40,6 +41,26 @@ let automationCopy = false;
 const OTHER_BROWSER_MS = 10_000;
 let reloadAsked = false;
 
+const PAIR_CLOSE = 4004;
+const PAIR_TIMEOUT = 4005;
+const PAIR_WAIT_MS = 10_000;
+const PAIR_REASON = "the browser bridge and daemon are not paired; redeploy Browser Harness";
+const PAIR_HEX = /^[0-9a-f]{64}$/;
+const pairingMode = typeof getBridgeKey === "function" ? "ladybird" : "safari";
+const pairBytes = (hex) => Uint8Array.from(hex.match(/../g), (byte) => parseInt(byte, 16));
+const pairHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const pairMessage = (role, client, daemon) => new TextEncoder().encode(`browser-harness/pair-v1:${role}:${pairingMode}:${client}:${daemon}`);
+
+async function answerPair(client, message) {
+  if (!PAIR_HEX.test(message.nonce) || !PAIR_HEX.test(message.proof)) return null;
+  const raw = pairingMode === "ladybird" ? getBridgeKey()
+    : await fetch(api.runtime.getURL("bridge-pairing")).then((response) => response.ok ? response.arrayBuffer() : null);
+  if (raw?.byteLength !== 32) return null;
+  const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  if (!await crypto.subtle.verify("HMAC", key, pairBytes(message.proof), pairMessage("daemon", client, message.nonce))) return null;
+  return pairHex(new Uint8Array(await crypto.subtle.sign("HMAC", key, pairMessage("browser", client, message.nonce))));
+}
+
 // Each socket's handlers act on that socket alone. They once used the
 // latest one: an old socket closing after its replacement opened dropped
 // the new one and opened a third, and a request's answer went out on
@@ -52,15 +73,22 @@ function connect() {
     // another wake-up may have connected while the port was read
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     port = p;
+    const client = pairHex(crypto.getRandomValues(new Uint8Array(32)));
     let sock;
     try {
-      sock = new WebSocket(`ws://127.0.0.1:${port}`);
+      sock = new WebSocket(`ws://127.0.0.1:${port}/?pair=${client}`);
     } catch {
       scheduleReconnect();
       return;
     }
     ws = sock;
-    sock.onopen = () => {
+    let phase = "challenge";
+    let pairTimer;
+    const rejectPair = (code = PAIR_CLOSE, reason = PAIR_REASON) => { try { sock.close(code, reason); } catch {} };
+    sock.onopen = () => { pairTimer = setTimeout(() => rejectPair(PAIR_TIMEOUT, "bridge pairing timed out"), PAIR_WAIT_MS); };
+    const connected = () => {
+      clearTimeout(pairTimer);
+      pairedSocket = sock;
       backoff = 500;
       messageMax = DEFAULT_MESSAGE_MAX;
       log("connected to daemon on", port);
@@ -72,6 +100,23 @@ function connect() {
     sock.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (phase === "challenge") {
+        if (msg.op !== "pair") return rejectPair();
+        phase = "proving";
+        return void answerPair(client, msg).then((proof) => {
+          if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+          if (proof === null) return rejectPair();
+          phase = "ack";
+          sock.send(JSON.stringify({ op: "pair", proof }));
+        }).catch(() => rejectPair());
+      }
+      if (phase === "ack") {
+        if (msg.op !== "paired") return rejectPair();
+        phase = "ready";
+        connected();
+        return;
+      }
+      if (phase !== "ready") return;
       if (msg.op === "tick") return tick();
       if (msg.op === "limit") {
         messageMax = msg.bytes;
@@ -110,15 +155,17 @@ function connect() {
       });
     };
     sock.onclose = (ev) => {
+      clearTimeout(pairTimer);
       if (ws !== sock) return;
       ws = null;
+      if (pairedSocket === sock) pairedSocket = null;
       closed = ev.code;
       clearTimeout(memoryTimer);
       memoryPolicy = { enabled: false, sites: [], excludedSites: [] };
       memoryRevision = -1;
       if (ev.code === 4002) automationCopy = true;
       else {
-        if (ev.code === 4003) backoff = OTHER_BROWSER_MS;
+        if (ev.code === 4003 || ev.code === PAIR_CLOSE) backoff = OTHER_BROWSER_MS;
         scheduleReconnect();
       }
     };
@@ -147,7 +194,7 @@ function send(obj) {
 // a request (asked) goes as an error for that request alone, saying how to
 // ask for less.
 function sendOn(sock, obj, asked) {
-  if (sock.readyState !== WebSocket.OPEN) return false;
+  if (pairedSocket !== sock || sock.readyState !== WebSocket.OPEN) return false;
   const text = JSON.stringify(obj);
   const bytes = overLimit(text);
   if (bytes === 0) {
