@@ -2321,11 +2321,12 @@ what an action reports).
   an emailed code can be read from one selected message without removing
   older messages. pass `from_selector: "<CSS selector>"` with `secret: "page"`.
   the selection must match exactly one message and contain exactly one code.
-  `secret: "env", env: "VAR"` types the value of VAR from the caller's
-  own environment, for a password kept in a vault: `mem-secret run VAR --
-  browser type <ref> '{{code}}' --tab N --secret env --env VAR`. Only a CLI
-  call's environment is read; through MCP, `repl`, or `browser do` the
-  call fails, since their environments are not the caller's.
+  A direct local `browser type <ref> '{{code}}' --tab N --secret env`
+  takes one `BROWSER_HARNESS_FILL` record. Provision it as JSON with
+  `origin` (the exact HTTPS origin) and `value` (the text to fill). Leave
+  the value out of command arguments. Only a field on that top-level
+  origin can receive it. MCP, browser REPL, native typing, remote hosts
+  and chained commands cannot use this fill.
 
 ## press
 
