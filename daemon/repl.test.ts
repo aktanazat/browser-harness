@@ -8,6 +8,7 @@ import { runAs } from "./owner.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
 import { PACE_TOOL } from "./pace.ts";
 import { ReplSession, type ReplResult } from "./repl.ts";
+import { urlMatch } from "./receipt.ts";
 import { callTool } from "./tools.ts";
 import { BrowserMemory } from "./browser-memory.ts";
 import { BROWSER_NAME } from "./front.ts";
@@ -304,15 +305,62 @@ test.each([
   ["the glob covers the whole url", "**/apply/frm", false],
   ["{} gives choices and * the rest of a part", "https://apply.example.edu/apply/{form,frm}?*", true],
   ["text without a wildcard is still enough when the url contains it", "/apply/frm?ebbbc633", true],
+  ["a bar is literal text, not two alternatives", "apply|frm", false],
 ])("page.waitForURL with a string: %s", async (_, pattern, met) => {
+  const arrived = "https://apply.example.edu/apply/frm?ebbbc633-1226";
+  let waits = 0;
   const invoke = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
     if (tool === "open") return { id: 7, url: String(args.url), title: "Awards and Honors" };
-    if (tool === "info") return { url: "https://apply.example.edu/apply/frm?ebbbc633-1226", title: "Awards and Honors", ready: "complete" };
+    if (tool === "wait") {
+      waits++;
+      return { found: urlMatch(arrived, String(args.url)), url: arrived };
+    }
+    if (tool === "info") return { url: arrived, title: "Awards and Honors", ready: "complete" };
     return { ok: true };
   };
   const repl = new ReplSession("test", { cwd: mkdtempSync(join(tmpdir(), "repl-test-")), invoke });
   const r = await repl.run(`await openTab('https://apply.example.edu/apply/frm?ebbbc633-1226')\nawait page.waitForURL(${JSON.stringify(pattern)}, { timeout: 300 })`);
   expect(r.error ?? "").toMatch(met ? /^$/ : /did not match/);
+  expect(waits).toBe(1);
+});
+
+test("load state, visibility, and regular-expression waits are observed once and report the new address", async () => {
+  const waited: Record<string, unknown>[] = [];
+  const reached = "https://fixture.test/Ready?changed=yes#part";
+  const repl = new ReplSession("wait-events", { cwd: tmpdir(), invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool === "wait") {
+      waited.push(args);
+      return { found: args.ready === true || args.visible === "role=button[name=\"Continue\"]" || typeof args.url === "string" && urlMatch(reached, args.url) };
+    }
+    if (tool === "info") return { url: reached, title: "Ready", ready: "complete" };
+    throw new Error(`unexpected ${tool}`);
+  } });
+  const result = await repl.run(`await openTab("https://fixture.test/first");
+    await page.waitForLoadState();
+    await page.locator('role=button[name="Continue"]').waitFor();
+    await page.waitForURL(/ready\\?changed=yes#/i);
+    page.url();`);
+  expect(result).toEqual({ output: reached });
+  expect(waited).toMatchObject([{ ready: true }, { visible: 'role=button[name="Continue"]' }, { url: "/ready\\?changed=yes#/i" }]);
+});
+
+test("waitForURL rechecks the current address after a redirect and takes one reading with a zero timeout", async () => {
+  const done = "https://fixture.test/arrived";
+  const redirected = "https://fixture.test/redirected";
+  let reads = 0;
+  let waited = 0;
+  const repl = new ReplSession("url-redirected", { cwd: tmpdir(), invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool === "wait") { waited++; return { found: true }; }
+    if (tool === "info") return { url: ++reads === 1 ? redirected : done };
+    throw new Error(`unexpected ${tool}`);
+  } });
+  expect(await repl.run(`await openTab("${redirected}"); await page.waitForURL("arrived"); page.url();`)).toEqual({ output: done });
+  expect(waited).toBe(2);
+  expect(await repl.run(`await page.waitForURL("arrived", { timeout: 0 }); page.url();`)).toEqual({ output: done });
+  expect(waited).toBe(2);
+  expect(reads).toBe(3);
 });
 
 // On 09-30 (01a0f14c) a named session attached a tab its agent had opened:

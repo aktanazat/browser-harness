@@ -5704,14 +5704,9 @@
   }
 
   // ---------- wait ----------
-  // Resolves once the page shows what the wait asks for. It listens for DOM
-  // changes instead of polling: Safari stops a content script's timers in a
-  // hidden tab, and runs that tab's own work in late batches, but a change
-  // the page makes wakes an observer in the same task. The extension asks
-  // every frame (waitInFrames in background.js), and the daemon owns the
-  // time limit: waitStop ends the wait with that id early. A newer wait ends
-  // an older one.
-  let pendingWait = null; // { id, done }
+  // Safari throttles timers in hidden tabs. DOM events and mutations wake a wait;
+  // the daemon owns its deadline and waitStop ends only the matching wait.
+  const pendingWaits = new Map();
   let actLook = null; // { token, lines }, the run's look before its action
 
   // The text of the page and of the frames in it that share its origin. A
@@ -5853,7 +5848,7 @@
   // local evidence to the same wait without deciding top-page conditions.
   function waitFor(selector, spec, id = null, monitor = null) {
     if (monitor && monitor.token !== frameToken) return { found: false };
-    pendingWait?.done(false);
+    pendingWaits.get(id)?.done(false);
     const want = spec ?? {};
     if (want.look != null) {
       actLook = { token: want.look, lines: linesOf(titled(pageText())) };
@@ -5863,7 +5858,7 @@
     // text that arrived during the action still counts (EOIR, 09-30).
     const after = want.after != null && actLook?.token === want.after ? actLook.lines : null;
     if (want.requireLook && after === null) return { found: false };
-    if (window !== window.top && (want.url != null || want.quiet)) return { found: false };
+    if (window !== window.top && (want.url != null || want.quiet || want.ready)) return { found: false };
     const start = Date.now();
     let last = start;
     const region = selector ?? "";
@@ -5884,6 +5879,7 @@
     };
     const gate = () => {
       if (want.url != null && !urlMatch(location.href, want.url)) return false;
+      if (want.ready && document.readyState !== "complete") return false;
       if (want.quiet && Date.now() < settleAt(start, last, false, QUIET_SPAN)) return false;
       if (want.quiet && (hear(Date.now() - PENDING_MS)?.pending ?? []).some((e) => keepRequest(e, location.href))) {
         last = Date.now();
@@ -5892,9 +5888,10 @@
       return true;
     };
     let change = null;
-    const local = (body) => {
+    const local = (body, target) => {
       change = null;
       if (selector && deepQuery(selector) === null) return null;
+      if (want.visible != null && (!target || !shown(target))) return null;
       if (!want.changed) return words(body);
       const lines = linesOf(regionText(region));
       const added = newLines(lastLook.get(region), lines).filter(reply);
@@ -5906,7 +5903,8 @@
       return { ...m, added: addedOf(added) };
     };
     const read = () => texts !== null || want.gone != null || want.any != null ? pageText() : "";
-    const met = () => gate() ? local(read()) : null;
+    const target = () => want.visible == null ? null : resolve(want.visible);
+    const met = () => gate() ? local(read(), target()) : null;
     // A wait met as it begins says so: Visible's text to go answered found
     // in 2 ms, though it had never shown (09-29). New lines found at once
     // came before the wait began, as a chat's reply may: that is no miss.
@@ -5919,7 +5917,8 @@
       let sampledChange = null;
       const measure = () => {
         const body = read();
-        return { local: unsecret(local(body)), gone: want.gone == null || !shows(body, want.gone), gate: gate(), children: window.length };
+        const element = target();
+        return { local: unsecret(local(body, element)), gone: want.gone == null || !shows(body, want.gone), gate: gate(), children: window.length, ...(want.visible == null ? {} : { target: !!element }) };
       };
       const observe = (initial) => {
         const sample = measure();
@@ -5954,10 +5953,17 @@
         clearTimeout(timer);
         off?.();
         navigation.removeEventListener("currententrychange", check);
-        if (pendingWait === mine) pendingWait = null;
+        if (want.ready) document.removeEventListener("readystatechange", check);
+        if (want.visible != null) {
+          document.removeEventListener("transitionend", check, true);
+          document.removeEventListener("load", check, true);
+          document.removeEventListener("animationend", check, true);
+          window.removeEventListener("resize", check);
+        }
+        if (pendingWaits.get(id) === mine) pendingWaits.delete(id);
         resolve(answer);
       };
-      const mine = { id, measure: monitor ? () => {
+      const mine = { measure: monitor ? () => {
         const evidence = observe(false);
         sampledChange = change;
         return evidence;
@@ -5965,9 +5971,16 @@
         if (found && sampledChange) lastLook.set(region, sampledChange);
         done({ found, ...(window === window.top && !found ? { meanwhile: meanwhileOf(before) } : {}) });
       } };
-      pendingWait = mine;
+      pendingWaits.set(id, mine);
       // the address can change with no change to the page (pushState)
       if (want.url != null) navigation.addEventListener("currententrychange", check);
+      if (want.ready) document.addEventListener("readystatechange", check);
+      if (want.visible != null) {
+        document.addEventListener("transitionend", check, true);
+        document.addEventListener("animationend", check, true);
+        document.addEventListener("load", check, true);
+        window.addEventListener("resize", check);
+      }
       const off = want.quiet ? watchDeadline(tick) : null;
       if (want.quiet && !monitor) arm();
       if (monitor) { observe(true); if (want.quiet) arm(); }
@@ -6273,8 +6286,8 @@
       return answer(result);
     },
     wait: waitFor,
-    waitSample: (id) => pendingWait?.id === id ? pendingWait.measure?.() ?? null : null,
-    waitStop: (id = null, found = false) => { if (pendingWait && (id === null || pendingWait.id === id)) pendingWait.done(found); return { ok: true }; },
+    waitSample: (id) => pendingWaits.get(id)?.measure?.() ?? null,
+    waitStop: (id = null, found = false) => { pendingWaits.get(id)?.done(found); return { ok: true }; },
     // open and goto wait, within their limit, while the page says it is
     // still loading, and say whether it still was (USCIS, 09-30).
     loaded: async (ms) => ({ loading: stillLoading() && !(await whenPage(() => !stillLoading(), ms)) }),
@@ -6509,7 +6522,7 @@
   window.__safariHarnessRetire = () => {
     if (privateCapture) restorePrivateCapture(privateCapture.mark);
     life.abort();
-    pendingWait?.done(false);
+    for (const wait of pendingWaits.values()) wait.done(false);
     pendingDownload?.(null);
     return { refSeq, refMap, refOf, fingerprints, secretFields, secretTexts, inputMarks };
   };

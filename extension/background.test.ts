@@ -2878,7 +2878,7 @@ async function sheerid() {
   return { b, tab, form };
 }
 
-type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number };
+type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number; target?: boolean };
 
 type WaitStateSender = { waitState(tab: Tab, frameId: number, monitor: { wait: string; token: string }, id: string, sample: WaitSample, initial: boolean): void };
 
@@ -2907,6 +2907,35 @@ function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, 
     fail() { reply.reject(new Error("the frame did not answer")); },
   };
 }
+
+test("a visibility wait uses the snapshot reference's frame, never the same ref in the top page", async () => {
+  const { b, tab, form } = await sheerid();
+  const targets: unknown[] = [];
+  tab.doc.does = (op) => {
+    if (op === "wait") throw new Error("a frame-pinned wait went to the top page");
+    return { ok: true };
+  };
+  form.does = (op, message) => {
+    if (op !== "wait") return { ok: true };
+    targets.push(message.args?.[1]);
+    return { found: true };
+  };
+  expect(await b.ask(tab, "wait", [null, { visible: "f5:12" }, "frame-ref"])).toEqual({ value: { found: true } });
+  expect(targets).toEqual([{ visible: "12" }]);
+});
+
+test("unprefixed visibility waits prefer a hidden top match over an already visible frame match", async () => {
+  const { b, tab, form } = await sheerid();
+  const top = watchPageWait(b, tab, tab.doc, 0, { target: true, local: null, gone: true, gate: true, children: 1 });
+  watchPageWait(b, tab, form, 5, { target: true, local: { found: true }, gone: true, gate: true, children: 0 });
+  let answer: Answer | undefined;
+  const pending = b.ask(tab, "wait", [null, { visible: "button.go" }]).then((value) => (answer = value));
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  top.update({ target: false });
+  await b.clock.advance(0);
+  expect(await pending).toEqual({ value: { found: true } });
+});
 
 test("a wait for text to go holds while an embedded frame still shows it, and ends once the frame no longer does", async () => {
   const { b, tab, form } = await sheerid();
