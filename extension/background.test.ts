@@ -175,8 +175,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   // or refuses every write to it (refuseWrites).
   let windowsStalled = false;
   // The size Safari gives a window opened on a page, whatever was asked
-  // (openWindowsAt), as on the Agents display on 11-29.
+  // (openWindowsAt), as on the Agents display on 11-29; and the least
+  // height it gives any window (keepWindowsAtLeast), 400 points.
   let openedAt: { width: number; height: number } | undefined;
+  let leastHeight = 0;
   let storageStalled = false;
   let writesRefused = false;
   let unreadLeft = unread?.times ?? 1;
@@ -409,19 +411,19 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         if (tabId !== undefined) {
           const moved = tabOf(tabId);
           moved.window = nextWindow++;
-          if (width !== undefined && height !== undefined) sizes.set(moved.window, { width, height });
+          if (width !== undefined && height !== undefined) sizes.set(moved.window, { width, height: Math.max(height, leastHeight) });
           return { id: moved.window, tabs: [row(moved)] };
         }
         const tab = { id: nextTab++, doc: new Doc(url ?? ""), window: nextWindow++ };
         tabs.set(tab.id, tab);
         if (openedAt) sizes.set(tab.window, { ...openedAt });
-        else if (width !== undefined && height !== undefined) sizes.set(tab.window, { width, height });
+        else if (width !== undefined && height !== undefined) sizes.set(tab.window, { width, height: Math.max(height, leastHeight) });
         browser.tabs.onCreated.fire({ id: tab.id, windowId: tab.window });
         copyIn(tab, tab.doc);
         return { id: tab.window, tabs: [row(tab)] };
       },
       update: async (id: number, { width, height, focused: focus }: { width?: number; height?: number; focused?: boolean } = {}) => {
-        if (width !== undefined && height !== undefined) sizes.set(id, { width, height });
+        if (width !== undefined && height !== undefined) sizes.set(id, { width, height: Math.max(height, leastHeight) });
         if (focus && focused !== id) {
           focused = id;
           browser.windows.onFocusChanged.fire(id);
@@ -602,6 +604,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     },
     stallWindows() { windowsStalled = true; },
     openWindowsAt(width: number, height: number) { openedAt = { width, height }; },
+    keepWindowsAtLeast(height: number) { leastHeight = height; },
     holdFocusRead() {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -2055,20 +2058,22 @@ test("an agent's window Safari opened at another size is set to the size asked",
 });
 
 // 11-29: check-live sized a tab beside its agent's page to 420 by 380 in
-// a window of its own, and the next run's did the same while the first
-// was still open: two windows of one size.
-test("a tab sized out of its agent's window gets a window of a size no other window has", async () => {
+// a window of its own, which Safari made 420 by 400, while a window of
+// 420 by 400 from its last run was still open: two windows of one size,
+// and the print sheet on the new one was never cancelled.
+test("a tab sized out of its agent's window gets a window of a size no other window has, at the size Safari gave it", async () => {
   const b = await start();
+  b.keepWindowsAtLeast(400);
   const left = b.open("https://example.org/");
-  b.size(left.window ?? 1, 420, 380);
+  b.size(left.window ?? 1, 420, 400);
   const made = b.request("windows.open", ["http://127.0.0.1:37334/space?id=1&name=agent", { width: 1001, height: 777 }]);
   await b.clock.advance(0);
   const { windowId } = (await made).value as { windowId: number };
   const tab = b.open("https://example.com/", true, windowId);
   const sized = b.request("window", [tab.id, { width: 420, height: 380 }]);
   await b.clock.advance(1000);
-  expect((await sized).value).toMatchObject({ size: { width: 420, height: 381 } });
-  expect(tab.window).not.toBe(windowId);
+  expect((await sized).value).toMatchObject({ size: { width: 420, height: 401 } });
+  expect([tab.window === windowId, b.sizeOf(tab.window ?? 1)]).toEqual([false, { width: 420, height: 401 }]);
 });
 
 // Safari took up to 8.5 s to list its windows, 34 times from 11-09 to

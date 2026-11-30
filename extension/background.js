@@ -286,6 +286,20 @@ async function untakenSize(dims, own) {
   return { width: dims.width, height };
 }
 
+// Safari may give a window another size than it was asked: on 11-29 it
+// opened every window on the Agents display at that display's size, and
+// it keeps a window at least 400 points high (420 by 380 came out 420 by
+// 400, beside another of 420 by 400). The window is set to the size asked,
+// then made taller while another window has the size it got.
+async function ownSize(id, asked, place = {}) {
+  let w = await api.windows.get(id);
+  if (w.width === asked.width && w.height === asked.height) return w;
+  w = await api.windows.update(id, { ...asked, ...place });
+  if (w.width === asked.width && w.height === asked.height) return w;
+  const own = await untakenSize({ width: w.width, height: w.height }, id);
+  return own.height === w.height ? w : api.windows.update(id, own);
+}
+
 function creationPosition(bounds, size) {
   if (!bounds) return {};
   const { area } = bounds;
@@ -2042,12 +2056,14 @@ async function handle(msg) {
       const was = await view();
       let sized;
       if (whole || alone) {
-        sized = await api.windows.update(t.windowId, { ...(await untakenSize(dims, t.windowId)), state: "normal" });
+        const untaken = await untakenSize(dims, t.windowId);
+        await api.windows.update(t.windowId, { ...untaken, state: "normal" });
+        sized = await ownSize(t.windowId, untaken);
       } else {
         const fresh = await untakenSize(dims);
         const w = await api.windows.create({ tabId, focused: false, ...fresh, ...creationPosition(bounds, fresh) });
         await markAgentWindow(w.id);
-        sized = await api.windows.get(w.id);
+        sized = await ownSize(w.id, fresh);
       }
       let viewport = await view();
       for (const end = Date.now() + VIEWPORT_MS; viewport && was && viewport.w === was.w && viewport.h === was.h && Date.now() < end;) {
@@ -2059,11 +2075,9 @@ async function handle(msg) {
       return { ok: true, windowId: sized.id, size: { width: sized.width, height: sized.height }, viewport };
     }
     // A window of an agent's own (daemon/spaces.ts), made behind the user's
-    // without focus, of a size no other window has: a caller cancelling its
-    // sheets, which sees windows only through Accessibility, finds it by size.
-    // On 11-29 Safari opened every one on the Agents display at that
-    // display's size, 2560 by 1410, whatever size it was asked for, and
-    // keeps a size set after; the window is set to its size again.
+    // without focus, of a size no other window has (ownSize): a caller
+    // cancelling its sheets, which sees windows only through Accessibility,
+    // finds it by size.
     case "windows.open": {
       const [url, size, bounds] = args;
       const dims = size ? await untakenSize({ width: Math.round(size.width), height: Math.round(size.height) }) : {};
@@ -2084,10 +2098,7 @@ async function handle(msg) {
       await markAgentWindow(tab.windowId);
       await ownTab(tab.id);
       if (!size) return { windowId: tab.windowId, tabId: tab.id };
-      let sized = await api.windows.get(tab.windowId);
-      if (sized.width !== dims.width || sized.height !== dims.height) {
-        sized = await api.windows.update(tab.windowId, { ...dims, ...creationPosition(bounds, dims) });
-      }
+      const sized = await ownSize(tab.windowId, dims, creationPosition(bounds, dims));
       return { windowId: tab.windowId, tabId: tab.id, size: { width: sized.width, height: sized.height } };
     }
     // The id a window the daemon knew before the extension reloaded has
