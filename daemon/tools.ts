@@ -49,7 +49,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
-import { read as webRead, search as webSearch, withText } from "./web-api.ts";
+import { formatResults, read as webRead, search as webSearch, withText } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4184,8 +4184,7 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => {
       const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"));
       const n = a.read === undefined ? 0 : num(a.read, "read");
-      const results = n > 0 ? await withText(found, n, 8000) : found.results;
-      return { engine: found.engine, results: results.map(({ site: _, ...r }) => r), ...(found.notes.length ? { notes: found.notes } : {}) };
+      return formatResults(found.engine, n > 0 ? await withText(found, n, 8000) : found.results, found.notes);
     },
   },
   web_fetch: {
@@ -4194,7 +4193,7 @@ export const TOOLS: Record<string, Tool> = {
     required: ["url"],
     run: async (a) => {
       const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"));
-      return { url: r.url, title: r.title, text: r.text, ...(r.truncated ? { truncated: true } : {}) };
+      return { url: r.url, title: r.title, text: r.text, ...(r.truncated ? { truncated: true } : {}), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}) };
     },
   },
   search_page: {

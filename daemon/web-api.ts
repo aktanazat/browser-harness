@@ -4,24 +4,35 @@
 // take a key for. Each provider's shape lives under its own prefix, so an
 // app's base-URL setting picks it: /brave, /tavily, /exa, /serpapi, /jina,
 // /firecrawl; /v1 is the harness's own. Every route needs the local key
-// (keyFile), sent the way that provider sends its key.
+// (apiKey), sent the way that provider sends its key.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { failureOf, HarnessError } from "./failures.ts";
+import { addressedNote, fence, shieldExtract } from "./injection.ts";
 import { callTool } from "./tools.ts";
 import type { SearchResult } from "./sites/google-search.ts";
 
 const KEY_FILE = join(homedir(), ".local/share/browser-harness/search-api-key");
 const READ_MAX = 20_000;
 const FETCH_MS = 8_000;
+// Bytes of a page a plain read takes in; past it the page is cut.
+const BODY_MAX = 4 * 1024 * 1024;
+const HOPS = 8;
+// The longest search-and-read waits for its pages' text: many API clients
+// give up at 60 s, and the search itself may wait up to 45 s.
+const TEXT_MS = 12_000;
 // A plain read with less text than this, or one that asks for script, is
 // read in Harness Browser instead.
 const THIN = 400;
 const SCRIPT_WALL = /enable javascript|javascript is (?:required|disabled)|please turn on javascript|requires javascript/i;
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15";
+// On every request the reader makes: the daemon refuses its own routes to
+// a request carrying it (main.ts), so no page can redirect, or rebind its
+// name, a read into the daemon's local data.
+export const READER_HEADER = "x-browser-harness-reader";
 
 // The local key, made once, 0600, outside the repository.
 export function apiKey(file = KEY_FILE): string {
@@ -52,40 +63,64 @@ function keyMatches(given: string | undefined, key: string): boolean {
 
 export type Hit = { title: string; url: string; site: string; snippet: string };
 export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number };
-export type Read = { url: string; title: string; text: string; via: "plain" | "browser"; ms: number; truncated?: true };
+export type Read = { url: string; title: string; text: string; via: "plain" | "browser"; ms: number; truncated?: true; addressedToAI?: number };
+export type ReadHit = Hit & { text?: string; error?: string; addressedToAI?: number };
 
 const siteOf = (url: string) => URL.parse(url)?.hostname.replace(/^www\./, "") ?? "";
 const hit = (r: SearchResult): Hit => ({ title: r.title, url: r.url, site: siteOf(r.url), snippet: r.snippet });
 
-let kitPromise: Promise<{ search(q: string, o: { limit?: number }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> }> | undefined;
+type Searcher = { search(q: string, o: { limit?: number }): Promise<{ engine: string; results: SearchResult[]; notes: string[] }> };
+let searcherPromise: Promise<Searcher> | undefined;
 
 // The daemon's own search: its tools called in process. Site modules load
 // on first use, as the CLI and MCP server never need them.
-function searcher() {
-  kitPromise ??= (async () => {
+function searcher(): Promise<Searcher> {
+  searcherPromise ??= (async () => {
     const [{ SiteKit }, { webSearch }] = await Promise.all([import("./sites/kit.ts"), import("./sites/web-search.ts")]);
     return webSearch(new SiteKit((tool, args) => callTool(tool, args, false, false)));
   })();
-  return kitPromise;
+  return searcherPromise;
 }
 
 export async function search(query: string, limit = 10): Promise<Searched> {
   const t = Date.now();
-  const found = await (await searcher()).search(query, { limit: Math.max(1, Math.min(10, limit)) });
-  return { query, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t };
+  const q = query.trim();
+  if (!q) throw new HarnessError("invalid_argument", "search needs a query");
+  const found = await (await searcher()).search(q, { limit: Math.max(1, Math.min(10, Math.floor(limit))) });
+  return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t };
 }
 
 // ---- reading a page ----
 
 const tags = (names: string): Record<string, true> => Object.fromEntries(names.split(" ").map((n) => [n, true]));
-const SKIP = tags("script style noscript template svg nav header footer aside form iframe button select canvas dialog");
+const SKIP = tags("script style noscript template svg nav aside form iframe button select canvas dialog");
+// a page's chrome, kept when it sits inside its main region or article
+const CHROME = tags("header footer");
 const BLOCK = tags("p div section article main br tr pre blockquote figcaption dd dt table ul ol");
+// Tags whose end tag a page may leave out: a hidden one of these is not
+// skipped, as nothing tells where it ends.
+const OPEN_ENDED = tags("p li dt dd tr td th option thead tbody tfoot colgroup caption rt rp optgroup");
 
-// The readable text of an HTML document: title, then the main or article
-// region when it holds most of the words, else the body, with headings as
-// markdown and list items as bullets; scripts, navigation, and chrome out.
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  laquo: "«", raquo: "»", bull: "•", middot: "·", copy: "©", reg: "®", trade: "™", deg: "°", times: "×", divide: "÷", euro: "€", pound: "£", yen: "¥",
+  cent: "¢", sect: "§", para: "¶", shy: "", zwj: "", zwnj: "", ensp: " ", emsp: " ", thinsp: " ", larr: "←", rarr: "→", uarr: "↑", darr: "↓",
+};
+function decode(s: string): string {
+  return s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+    const code = e[1] === "x" || e[1] === "X" ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1));
+    return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+  });
+}
+
+// The readable text of an HTML document: its title, then the main or
+// article region when it holds enough of the words, else the body, with
+// headings as markdown and list items as bullets; scripts, navigation, and
+// chrome out.
 export async function htmlText(html: string): Promise<{ title: string; text: string }> {
   let title = "";
+  let titles = 0;
   let inTitle = false;
   let skip = 0;
   let main = 0;
@@ -96,11 +131,12 @@ export async function htmlText(html: string): Promise<{ title: string; text: str
     if (main > 0) mainParts.push(s);
   };
   const rewriter = new HTMLRewriter()
-    .on("title", { element(e) { inTitle = true; e.onEndTag(() => { inTitle = false; }); }, text(t) { if (inTitle) title += t.text; } })
+    .on("head > title", { element(e) { if (titles++ === 0) { inTitle = true; e.onEndTag(() => { inTitle = false; }); } }, text(t) { if (inTitle) title += t.text; } })
     .on("*", {
       element(e) {
         const tag = e.tagName.toLowerCase();
-        if (SKIP[tag] || e.getAttribute("aria-hidden") === "true" || e.hasAttribute("hidden")) {
+        const hidden = !OPEN_ENDED[tag] && (e.getAttribute("aria-hidden") === "true" || e.hasAttribute("hidden"));
+        if (SKIP[tag] || (CHROME[tag] && main === 0) || hidden) {
           if (e.selfClosing || e.removed) return;
           try {
             e.onEndTag(() => { skip--; });
@@ -119,65 +155,143 @@ export async function htmlText(html: string): Promise<{ title: string; text: str
         else if (tag === "li") push("\n- ");
         else if (BLOCK[tag]) push("\n");
         else if (tag === "a" || tag === "td" || tag === "th") push(" ");
-        if (/^h[1-6]$/.test(tag) || tag === "p") e.onEndTag(() => { if (skip === 0) push("\n"); });
+        if (/^h[1-6]$/.test(tag) || tag === "p") {
+          try { e.onEndTag(() => { if (skip === 0) push("\n"); }); } catch { /* left open */ }
+        }
       },
       text(t) {
         if (skip === 0 && !inTitle && t.text) push(t.text);
       },
     });
   await rewriter.transform(new Response(html)).text();
-  const tidy = (parts: string[]) => parts.join("").replace(/[ \t\r\f\v]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const tidy = (parts: string[]) => decode(parts.join("")).replace(/[ \t\r\f\v]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   const body = tidy(all);
   const region = tidy(mainParts);
-  return { title: decode(title.trim()), text: decode(region.length >= body.length * 0.4 && region.length >= THIN ? region : body) };
-}
-
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
-function decode(s: string): string {
-  return s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (m, e: string) =>
-    e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1))) : ENTITIES[e.toLowerCase()] ?? m);
+  return { title: decode(title.trim()).replace(/\s+/g, " "), text: region.length >= body.length * 0.4 && region.length >= THIN ? region : body };
 }
 
 function cut(text: string, max: number): { text: string; truncated?: true } {
   return text.length <= max ? { text } : { text: text.slice(0, max), truncated: true };
 }
 
+// Whether host names this Mac, its network, or another private address.
+function privateHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || /\.(?:localhost|local|internal|lan|home)$/.test(h)) return true;
+  if (h.includes(":")) return h === "::1" || h === "::" || /^(?:fc|fd|fe[89ab])/.test(h) || h.startsWith("::ffff:");
+  const parts = h.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return !h.includes(".");
+  const [a, b] = parts.map(Number);
+  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+// The page's bytes, following redirects by hand so none leads a public
+// address into a private one; at most BODY_MAX bytes.
+async function plainFetch(start: URL): Promise<{ res: Response; url: URL; bytes: Uint8Array; truncated: boolean }> {
+  const allowPrivate = privateHost(start.hostname);
+  let url = start;
+  for (let hop = 0; ; hop++) {
+    if (!allowPrivate && privateHost(url.hostname)) throw new HarnessError("blocked", `the page sent the read to a private address (${url.host})`);
+    const res = await fetch(url.href, { redirect: "manual", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", [READER_HEADER]: "1" }, signal: AbortSignal.timeout(FETCH_MS) });
+    const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (to !== null) {
+      const next = URL.parse(to, url);
+      if (!next || !/^https?:$/.test(next.protocol) || hop >= HOPS) throw new HarnessError("unavailable", "the page redirected too many times or somewhere unreadable");
+      url = next;
+      continue;
+    }
+    const reader = res.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let truncated = false;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+      if (size >= BODY_MAX) {
+        truncated = true;
+        await reader.cancel();
+        break;
+      }
+    }
+    return { res, url, bytes: Buffer.concat(chunks), truncated };
+  }
+}
+
+// The text in the page's own charset; undefined when this process cannot
+// decode it, so the browser reads it instead.
+function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
+  const charset = (/charset=["']?([\w-]+)/i.exec(type)?.[1] ?? /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ?? "utf-8").toLowerCase();
+  try {
+    return new TextDecoder(charset, { fatal: charset === "utf-8" || charset === "utf8" }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 // A page's text: one plain request first, the way most pages answer
-// fastest; a page that is not HTML text, answers thin, or asks for script
-// is read in Harness Browser (map), which runs its scripts with the
-// owner's cookies.
+// fastest; a page that is not text, answers thin, asks for script, or is
+// in a charset this process cannot read goes to Harness Browser (map),
+// which runs its scripts with the owner's cookies. Lines a page addresses
+// to an AI are marked either way (injection.ts).
 export async function read(url: string, max = READ_MAX): Promise<Read> {
   const t = Date.now();
   const u = URL.parse(url);
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
   try {
-    const res = await fetch(u.href, { redirect: "follow", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5" }, signal: AbortSignal.timeout(FETCH_MS) });
-    const type = res.headers.get("content-type") ?? "";
-    if (res.ok && /text\/html|application\/xhtml/.test(type)) {
-      const { title, text } = await htmlText(await res.text());
-      if (text.length >= THIN && !SCRIPT_WALL.test(text.slice(0, 2000))) return { url: res.url, title, via: "plain", ms: Date.now() - t, ...cut(text, max) };
-    } else if (res.ok && /^text\/(plain|markdown)|application\/json/.test(type)) {
-      return { url: res.url, title: "", via: "plain", ms: Date.now() - t, ...cut(await res.text(), max) };
+    const got = await plainFetch(u);
+    const type = got.res.headers.get("content-type") ?? "";
+    const plain = got.res.ok ? decodeBytes(got.bytes, type) : undefined;
+    if (plain !== undefined && /text\/html|application\/xhtml/.test(type)) {
+      const page = await htmlText(plain);
+      if (page.text.length >= THIN && !SCRIPT_WALL.test(page.text.slice(0, 2000))) {
+        const shown = shieldExtract({ title: page.title, ...cut(page.text, max) });
+        return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
+      }
+    } else if (plain !== undefined && /^text\/(plain|markdown)|application\/json/.test(type)) {
+      const shown = shieldExtract({ title: "", ...cut(plain, max) });
+      return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown };
     }
-  } catch {
-    // the browser read below answers for it
+  } catch (e) {
+    if (e instanceof HarnessError && e.code === "blocked") throw e;
   }
-  const mapped = (await callTool("map", { urls: [u.href], maxBytes: max }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string }; error?: string }[] };
+  const mapped = (await callTool("map", { urls: [u.href], maxBytes: max }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string; addressedToAI?: number; truncated?: boolean }; error?: string }[] };
   const page = mapped.pages?.[0];
   if (!page?.value) throw new HarnessError("unavailable", `could not read ${u.href}${page?.error ? `: ${page.error}` : ""}`);
-  return { url: page.value.url ?? u.href, title: page.value.title ?? "", via: "browser", ms: Date.now() - t, ...cut(page.value.text ?? "", max) };
+  const v = page.value;
+  return { url: v.url ?? u.href, title: v.title ?? "", via: "browser", ms: Date.now() - t, ...cut(v.text ?? "", max), ...(v.truncated ? { truncated: true } : {}), ...(v.addressedToAI ? { addressedToAI: v.addressedToAI } : {}) };
 }
 
-// The top results' text with the search, read at once.
-export async function withText(found: Searched, count: number, max: number): Promise<(Hit & { text?: string; error?: string })[]> {
-  return Promise.all(found.results.map(async (r, i) => {
-    if (i >= count) return r;
-    try {
-      return { ...r, text: (await read(r.url, max)).text };
-    } catch (e) {
-      return { ...r, error: e instanceof Error ? e.message : String(e) };
-    }
-  }));
+// The top count results with their text, read at once; a page still
+// unread at TEXT_MS keeps its snippet and says so.
+export async function withText(found: Searched, count: number, max: number): Promise<ReadHit[]> {
+  const { promise: deadline, resolve } = Promise.withResolvers<"late">();
+  const timer = setTimeout(resolve, TEXT_MS, "late");
+  try {
+    return await Promise.all(found.results.map(async (r, i): Promise<ReadHit> => {
+      if (i >= count) return r;
+      const done = read(r.url, max).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
+      const first = await Promise.race([done, deadline]);
+      return first === "late" ? { ...r, error: `not read within ${TEXT_MS / 1000} s` } : first;
+    }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Search results as a model reads them: numbered, address on its own
+// line, snippet, and any page text fenced as the page's.
+export function formatResults(engine: string, results: ReadHit[], notes: string[]): string {
+  const places = results.reduce((n, r) => n + (r.addressedToAI ?? 0), 0);
+  const rows = results.map((r, i) => [
+    `${i + 1}. ${r.title}`,
+    `   ${r.url}`,
+    ...(r.snippet ? [`   ${r.snippet}`] : []),
+    ...(r.text ? [fence(r.text)] : r.error ? [`   (not read: ${r.error})`] : []),
+  ].join("\n"));
+  return [`results from ${engine}${places ? `; ${addressedNote(places)}` : ""}`, ...notes, "", rows.join("\n\n")].join("\n");
 }
 
 // ---- HTTP ----
@@ -190,7 +304,7 @@ function problem(e: unknown): Response {
     const at = e instanceof HarnessError && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : Date.now() + 5000;
     return json({ error: f.message }, 429, { "retry-after": String(Math.max(1, Math.ceil((at - Date.now()) / 1000))) });
   }
-  return json({ error: f.message }, f.code === "invalid_argument" ? 400 : 502);
+  return json({ error: f.message }, f.code === "invalid_argument" ? 400 : f.code === "blocked" ? 403 : 502);
 }
 
 const PREFIXES = ["/v1/", "/brave/", "/tavily/", "/exa/", "/serpapi/", "/jina/", "/firecrawl/"];
@@ -198,7 +312,13 @@ export const isApiPath = (path: string) => PREFIXES.some((p) => path.startsWith(
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
 
-export async function apiRoute(req: Request, url: URL, key = apiKey()): Promise<Response> {
+export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Promise<Response> {
+  let key: string;
+  try {
+    key = apiKey(keyFile);
+  } catch (e) {
+    return json({ error: `the search API key could not be read: ${e instanceof Error ? e.message : String(e)}` }, 500);
+  }
   let body: Record<string, unknown> | undefined;
   if (req.method === "POST") {
     try { body = (await req.json()) as Record<string, unknown>; } catch { return json({ error: "bad json" }, 400); }
@@ -219,11 +339,11 @@ export async function apiRoute(req: Request, url: URL, key = apiKey()): Promise<
       const found = await search(q.get("q") ?? "", num(q.get("count"), 10));
       return json({ type: "search", query: { original: found.query }, web: { type: "search", results: found.results.map((r) => ({ type: "search_result", title: r.title, url: r.url, description: r.snippet, meta_url: { hostname: r.site } })) } });
     }
-    // Tavily: POST /search {query, max_results, include_raw_content}
+    // Tavily: POST /search {query, max_results, include_raw_content}, POST /extract {urls}
     if (p === "/tavily/search") {
       const found = await search(String(body?.query ?? ""), num(body?.max_results, 5));
-      const rows = body?.include_raw_content ? await withText(found, found.results.length, READ_MAX) : found.results;
-      return json({ query: found.query, answer: null, images: [], results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: "text" in r ? r.text ?? null : null })), response_time: found.ms / 1000 });
+      const rows: ReadHit[] = body?.include_raw_content ? await withText(found, found.results.length, READ_MAX) : found.results;
+      return json({ query: found.query, answer: null, images: [], results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null })), response_time: found.ms / 1000 });
     }
     if (p === "/tavily/extract") {
       const urls = Array.isArray(body?.urls) ? body.urls.map(String) : typeof body?.urls === "string" ? [body.urls] : [];
@@ -234,30 +354,33 @@ export async function apiRoute(req: Request, url: URL, key = apiKey()): Promise<
     // Exa: POST /search {query, numResults, contents: {text}}, POST /contents {urls|ids}
     if (p === "/exa/search") {
       const found = await search(String(body?.query ?? ""), num(body?.numResults, 10));
-      const wantText = !!(body?.contents && typeof body.contents === "object" && "text" in body.contents) || body?.text === true;
-      const rows = wantText ? await withText(found, found.results.length, READ_MAX) : found.results;
-      return json({ requestId: crypto.randomUUID(), resolvedSearchType: "keyword", results: rows.map((r) => ({ id: r.url, url: r.url, title: r.title, ...("text" in r && r.text !== undefined ? { text: r.text } : {}), summary: r.snippet })) });
+      const contents = body?.contents && typeof body.contents === "object" ? (body.contents as Record<string, unknown>) : {};
+      const wantText = (contents.text !== undefined && contents.text !== false) || body?.text === true;
+      const rows: ReadHit[] = wantText ? await withText(found, found.results.length, READ_MAX) : found.results;
+      return json({ requestId: crypto.randomUUID(), resolvedSearchType: "keyword", results: rows.map((r) => ({ id: r.url, url: r.url, title: r.title, ...(r.text !== undefined ? { text: r.text } : {}), summary: r.snippet })) });
     }
     if (p === "/exa/contents") {
       const urls = [...(Array.isArray(body?.urls) ? body.urls : []), ...(Array.isArray(body?.ids) ? body.ids : [])].map(String);
-      const done = await Promise.all(urls.map((u) => read(u).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text }), () => null)));
-      return json({ requestId: crypto.randomUUID(), results: done.filter(Boolean) });
+      const done = await Promise.all(urls.map((u) => read(u).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
+      return json({ requestId: crypto.randomUUID(), results: done.flatMap(({ status: _, ...r }) => ("text" in r ? [r] : [])), statuses: done.map((d) => d.status) });
     }
     // SerpAPI: GET /search.json?q=&num=
     if (p === "/serpapi/search.json" || p === "/serpapi/search") {
       const found = await search(q.get("q") ?? "", num(q.get("num"), 10));
       return json({ search_metadata: { status: "Success", total_time_taken: found.ms / 1000 }, search_parameters: { q: found.query, engine: "google" }, organic_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, displayed_link: r.site, snippet: r.snippet, source: r.site })) });
     }
-    // Jina Reader: GET /r/<url>
-    if (p.startsWith("/jina/r/")) {
-      const target = decodeURIComponent(p.slice("/jina/r/".length)) + url.search;
-      const r = await read(target);
+    // Jina Reader: GET /<url> (r.jina.ai/<url>), or /r/<url>
+    if (p.startsWith("/jina/")) {
+      const rest = new URLSearchParams(q);
+      rest.delete("api_key");
+      const query = rest.size ? `?${rest}` : "";
+      const r = await read(decodeURIComponent(p.slice(p.startsWith("/jina/r/") ? "/jina/r/".length : "/jina/".length)) + query);
       return new Response(`Title: ${r.title}\n\nURL Source: ${r.url}\n\nMarkdown Content:\n${r.text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     // Firecrawl: POST /v1/scrape {url}
     if (p === "/firecrawl/v1/scrape" || p === "/firecrawl/v2/scrape") {
       const r = await read(String(body?.url ?? ""));
-      return json({ success: true, data: { markdown: r.text, metadata: { title: r.title, sourceURL: r.url, url: r.url, statusCode: 200 } } });
+      return json({ success: true, data: { markdown: r.text, metadata: { title: r.title, sourceURL: r.url, url: r.url } } });
     }
     return json({ error: `no route ${p}` }, 404);
   } catch (e) {
