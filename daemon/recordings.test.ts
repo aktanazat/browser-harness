@@ -1,8 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
+import { playbooksTool } from "./playbooks.ts";
 import { listPlaybooks, loadRecording, saveRecording } from "./recordings.ts";
 
 // Each test saves into a folder of its own.
@@ -51,11 +52,40 @@ test("a changed tool keeps its prior revision and rejects example text in the ne
   const second = saveRecording({ ...record, goal: "Find products" }, first);
   expect(() => saveRecording({ ...record, before: { selector: "#wrong-start" } }, second)).toThrow("verified start condition");
   expect(() => saveRecording({ ...record, verify: { selector: "#wrong-end" } }, second)).toThrow("verified end condition");
-  expect(listPlaybooks()).toMatchObject([{ name: second, revision: 2, revisions: [
+  expect(listPlaybooks().playbooks).toMatchObject([{ name: second, revision: 2, revisions: [
     { name: second, revision: 2, current: true },
     { name: first, revision: 1, current: false },
   ] }]);
   expect(loadRecording(first)).toMatchObject({ goal: "Search products", version: { revision: 1 } });
   expect(() => saveRecording({ ...record, goal: "Search pears" }, second, { query: "pears" })).toThrow("example value appeared");
   expect(readdirSync(dir)).toHaveLength(2);
+});
+
+test("a corrupt recording is reported without hiding healthy playbooks or blocking their updates", async () => {
+  const dir = scratch();
+  const healthy = run("https://catalog.example/");
+  const one = saveRecording(healthy);
+  const two = saveRecording(healthy, one);
+  const other = run("https://shop.example/");
+  const damaged = saveRecording(other);
+  const corrupt = join(dir, `${damaged}.json`);
+  writeFileSync(corrupt, '{"never-display":"private example"');
+  expect(await playbooksTool({ do: "list" })).toMatchObject({
+    playbooks: [{ name: two, revisions: [{ name: two }, { name: one }] }],
+    warnings: [{ name: damaged, message: "This recording could not be read." }],
+  });
+  const three = saveRecording(healthy, two);
+  expect(loadRecording(three)).toMatchObject({ version: { previous: two, revision: 3 } });
+  expect(() => loadRecording(damaged)).toThrow(`could not read recording ${damaged}`);
+  expect(readFileSync(corrupt, "utf8")).toBe('{"never-display":"private example"');
+  const damagedRevision = join(dir, `${one}-r4.json`);
+  writeFileSync(damagedRevision, "{");
+  expect(await playbooksTool({ do: "list" })).toMatchObject({ playbooks: [{ name: three, currentRevision: null,
+    revisions: [{ name: three, current: false }, { name: two, current: false }, { name: one, current: false }] }] });
+  const matched = await playbooksTool({ do: "run", url: healthy.url, goal: healthy.goal, vars: { query: "fixture" } },
+    async (tool) => { throw new Error(`unexpected browser call: ${tool}`); },
+    async () => { throw new Error("a damaged playbook must not reach the matcher"); });
+  expect(matched).toMatchObject({ ok: false, reason: expect.stringContaining("damaged recording") });
+  expect(() => saveRecording(healthy, three)).toThrow("repair the unreadable recording");
+  expect(readFileSync(damagedRevision, "utf8")).toBe("{");
 });

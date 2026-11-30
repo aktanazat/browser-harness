@@ -3125,8 +3125,12 @@ verified output. Selectors must identify 1–200 visible, nonnested rows with
 when another field in its row has text. Hidden content, form values,
 ambiguous fields, still-loading rows and wholly empty rows fail.
 
-`playbooks {do: "list"}` shows only the newest verified revision per tool,
-including its prior names, public parameters, output fields and gates.
+`playbooks {do: "list"}` returns `playbooks` and `warnings`. Each tool lists
+its readable verified revisions, public parameters, output fields and
+gates. An unreadable recording is named under `warnings` without hiding
+other tools or exposing the damaged file's contents. A tool with a damaged
+revision has no automatic default until it is repaired. Its readable,
+verified revisions can still run by name.
 The existing recordings directory is the only version store. A successful
 `learn from` appends an immutable revision; old names remain runnable.
 `playbooks {do: "cancel", tab}` discards unfinished learning, which also

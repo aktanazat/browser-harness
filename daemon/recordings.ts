@@ -200,6 +200,14 @@ function assertRevisionContract(next: AgentRecording, previous: AgentRecording):
     || next.applied.in !== previous.applied.in || marker(next.applied) !== marker(previous.applied))) throw new Error("a changed tool must retain its applied-input check");
 }
 
+const REVISION_SUFFIX = "-r";
+const revisionName = (tool: string, revision: number) => revision === 1 ? tool : `${tool}${REVISION_SUFFIX}${revision}`;
+
+function toolOfRecordingName(name: string): string {
+  const at = name.lastIndexOf(REVISION_SUFFIX);
+  return at > 0 && /^[1-9]\d*$/.test(name.slice(at + REVISION_SUFFIX.length)) ? name.slice(0, at) : name;
+}
+
 // Revisions are immutable recordings too. The catalog is derived from these
 // files, never from a mutable current-version index.
 export function saveRecording(raw: unknown, from?: string, example?: Record<string, string>): string {
@@ -207,7 +215,10 @@ export function saveRecording(raw: unknown, from?: string, example?: Record<stri
   assertAgentRecording(raw);
   if (raw.version !== undefined) throw new Error("revision metadata belongs to the recording store; use learn from a prior name");
   const prior = from === undefined ? undefined : loadPlaybook(from);
-  const latest = prior && listPlaybooks().find((p) => p.tool === prior.tool);
+  const catalog = prior && listPlaybooks();
+  const damaged = prior && catalog?.warnings.find(({ tool }) => tool === prior.tool);
+  if (damaged) throw new Error(`repair the unreadable recording ${damaged.name}.json before saving a new revision`);
+  const latest = prior && catalog?.playbooks.find((p) => p.tool === prior.tool);
   if (prior) {
     assertRevisionContract(raw, prior.recording);
     if (latest && latest.name !== prior.name) assertRevisionContract(raw, latest.recording);
@@ -222,7 +233,7 @@ export function saveRecording(raw: unknown, from?: string, example?: Record<stri
   for (let n = 0; ; n++) {
     const revision = nextRevision + n;
     if (!Number.isSafeInteger(revision)) throw new Error("the playbook revision number is too large");
-    const name = prior ? `${prior.tool}-r${revision}` : n === 0 ? base : `${base}-${n + 1}`;
+    const name = prior ? revisionName(prior.tool, revision) : n === 0 ? base : `${base}-${n + 1}`;
     const version = { tool: prior ? prior.tool : name, revision: prior ? revision : 1, ...(prior ? { previous: prior.name } : {}) };
     const recording = { ...raw, version };
     if (samples.length && containsSample({ name, recording }, samples)) throw new Error("an example value appeared in the recording metadata or name; no playbook was stored");
@@ -255,17 +266,20 @@ function fileOf(name: unknown): string {
 }
 
 export function loadRecording(name: unknown): Recording {
-  let rec: unknown;
+  let body: string;
   try {
-    rec = JSON.parse(readFileSync(fileOf(name), "utf8"));
+    body = readFileSync(fileOf(name), "utf8");
   } catch (e) {
     throw missing(e) ? new Error(`no recording named ${String(name)}; recordings lists them`) : e;
   }
+  let rec: unknown;
+  try { rec = JSON.parse(body); }
+  catch { throw new Error(`could not read recording ${String(name)}`); }
   if (!isRecording(rec)) throw new Error(`${String(name)} is not a recording`);
   return rec;
 }
 
-function storedRecordings(): { name: string; rec: Recording }[] {
+function recordingNames(): string[] {
   let files: string[];
   try {
     files = readdirSync(dataFile("recordings"));
@@ -273,13 +287,13 @@ function storedRecordings(): { name: string; rec: Recording }[] {
     if (missing(e)) return [];
     throw e;
   }
-  return files.filter((f) => f.endsWith(".json")).map((f) => ({ name: f.slice(0, -".json".length), rec: loadRecording(f.slice(0, -".json".length)) }));
+  return files.filter((file) => file.endsWith(".json")).sort().map((file) => file.slice(0, -".json".length));
 }
 
 function playbookOf(name: string, rec: Recording): SavedPlaybook {
   assertAgentRecording(rec);
   const { tool, revision } = rec.version ?? { tool: name, revision: 1 };
-  if (name !== (revision === 1 ? tool : `${tool}-r${revision}`)) throw new Error("the playbook revision does not match its recording name");
+  if (name !== revisionName(tool, revision)) throw new Error("the playbook revision does not match its recording name");
   return { name, tool, revision, recording: rec };
 }
 
@@ -287,19 +301,33 @@ export function loadPlaybook(name: unknown): SavedPlaybook {
   return playbookOf(recordingName(name), loadRecording(name));
 }
 
-export function listPlaybooks(): (SavedPlaybook & { revisions: RevisionSummary[] })[] {
+export function listPlaybooks() {
   const groups = new Map<string, SavedPlaybook[]>();
-  for (const { name, rec } of storedRecordings()) {
+  const warnings: { name: string; tool: string; message: string }[] = [];
+  const damaged = new Set<string>();
+  const warn = (name: string, message: string) => {
+    const tool = toolOfRecordingName(name);
+    damaged.add(tool);
+    warnings.push({ name, tool, message });
+  };
+  for (const name of recordingNames()) {
+    let rec: Recording;
+    try { rec = loadRecording(name); }
+    catch { warn(name, "This recording could not be read."); continue; }
     if (!("source" in rec) || rec.source !== "agent") continue;
     let saved: SavedPlaybook;
-    try { saved = playbookOf(name, rec); } catch { continue; }
+    try { saved = playbookOf(name, rec); }
+    catch { warn(name, "This recording failed playbook validation."); continue; }
     const group = groups.get(saved.tool);
     if (group) group.push(saved);
     else groups.set(saved.tool, [saved]);
   }
-  return [...groups.values()].map((group) => {
+  const playbooks = [...groups.values()].map((group) => {
     group.sort((a, b) => b.revision - a.revision);
     const current = group[0];
-    return { ...current, revisions: group.map(({ name, revision }) => ({ name, revision, current: name === current.name })) };
+    const currentRevision = damaged.has(current.tool) ? null : current.name;
+    const revisions: RevisionSummary[] = group.map(({ name, revision }) => ({ name, revision, current: name === currentRevision }));
+    return { ...current, currentRevision, revisions };
   }).sort((a, b) => Number(b.recording.startedAt ?? 0) - Number(a.recording.startedAt ?? 0) || a.tool.localeCompare(b.tool));
+  return { playbooks, warnings };
 }

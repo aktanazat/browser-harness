@@ -321,12 +321,14 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
           ...(value === undefined ? {} : { value }), ...(rows === undefined ? {} : { rows }) };
       });
     }
-    case "list":
-      return listPlaybooks().map(({ name, tool, revision, recording: rec, revisions }) => ({
-        name, tool, revision, currentRevision: name, revisions, goal: rec.goal, url: rec.url, params: rec.params, steps: rec.steps.length,
+    case "list": {
+      const { playbooks, warnings } = listPlaybooks();
+      return { warnings: warnings.map(({ name, message }) => ({ name, message })), playbooks: playbooks.map(({ name, tool, revision, currentRevision, recording: rec, revisions }) => ({
+        name, tool, revision, currentRevision, revisions, goal: rec.goal, url: rec.url, params: rec.params, steps: rec.steps.length,
         returnsResult: rec.resultSelector !== undefined, returnsRows: rec.output !== undefined, outputFields: Object.keys(rec.output?.fields ?? {}),
         gates: rec.steps.flatMap((s, i) => { const gate = gateOfStep(s); return gate ? [{ step: i + 1, gate }] : []; }),
-      }));
+      })) };
+    }
     case "restore":
     case "run": {
       const vars = fields(a.vars);
@@ -338,8 +340,8 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
         if (!rec.params.every((param) => Object.hasOwn(vars, param)) || !Object.keys(vars).every((param) => rec.params.includes(param))) return abstain("supply exactly the named playbook's public parameters");
         const result = await replay({ name: selected.name, vars: a.vars }, call);
         if (a.do === "restore") {
-          const current = listPlaybooks().find((p) => p.tool === selected.tool);
-          return { ...result, tool: selected.tool, revision: selected.revision, restored: result.ok, defaultUnchanged: true, currentRevision: current?.name,
+          const current = listPlaybooks().playbooks.find((p) => p.tool === selected.tool);
+          return { ...result, tool: selected.tool, revision: selected.revision, restored: result.ok, defaultUnchanged: true, currentRevision: current?.currentRevision,
             note: "this call selected and replayed the named revision only; the default was not changed, and a lasting replacement needs a fresh learn from session" };
         }
         return { ...result, tool: selected.tool, revision: selected.revision, matched: true };
@@ -351,8 +353,10 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
         if (!held[String(a.tab)] || Date.now() - held[String(a.tab)] > MAX_AGE) return abstain("the page context is not a recent background tab of this agent");
       }
       const url = playbookUrl(a.url ?? fields(await call("info", { tab: a.tab })).url);
-      const candidates = listPlaybooks().filter(({ recording: rec }) => rec.url === url
-        && rec.params.every((p) => Object.hasOwn(vars, p)) && Object.keys(vars).every((p) => rec.params.includes(p))).map(({ name, tool, revision, recording: rec }) => ({ name, tool, revision, rec }));
+      const matching = listPlaybooks().playbooks.filter(({ recording: rec }) => rec.url === url
+        && rec.params.every((p) => Object.hasOwn(vars, p)) && Object.keys(vars).every((p) => rec.params.includes(p)));
+      const candidates = matching.filter(({ currentRevision }) => currentRevision !== null).map(({ name, tool, revision, recording: rec }) => ({ name, tool, revision, rec }));
+      if (!candidates.length && matching.length) return abstain("a damaged recording prevents selecting the default; list the playbooks or choose a verified revision by name");
       if (!candidates.length) return abstain("no verified playbook matches this page and these parameter names");
       // Short neutral labels keep storage names out of the judge's task.
       // It compares intent only; every safety decision belongs to replay.

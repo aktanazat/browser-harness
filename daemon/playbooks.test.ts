@@ -117,12 +117,12 @@ test("an ambiguous result stops a learned lookup without claiming success", asyn
 test("a failed end check stores no playbook", async () => {
   fixture({ after: false });
   await expect(learn()).rejects.toThrow("the run is not verified");
-  expect(await playbooksTool({ do: "list" })).toEqual([]);
+  expect(await playbooksTool({ do: "list" })).toEqual({ playbooks: [], warnings: [] });
 });
 test("a failed action cannot be laundered by a later passing end check", async () => {
   fixture({ failedAction: true });
   await expect(learn()).rejects.toThrow("an action failed");
-  expect(await playbooksTool({ do: "list" })).toEqual([]);
+  expect(await playbooksTool({ do: "list" })).toEqual({ playbooks: [], warnings: [] });
 });
 test("learning cannot observe an owner tab even when it has a numeric id", async () => {
   const p = fixture();
@@ -199,7 +199,7 @@ test("a delayed search cannot publish or return the previous result rows", async
   await invoke("click", { tab: 7, ref: 2 }, true);
   const save = { do: "save", tab: 7, selector: "#results", output, applied, example: { q: "pears" } };
   await expect(invoke("playbooks", save, true)).rejects.toThrow("result rows did not change");
-  expect(await playbooksTool({ do: "list" })).toEqual([]);
+  expect(await playbooksTool({ do: "list" })).toEqual({ playbooks: [], warnings: [] });
   options.rows.after = "new result";
   const saved = await invoke("playbooks", save, true) as { name: string };
   expect(readFileSync(join(home, "recordings", `${saved.name}.json`), "utf8")).not.toContain("new result");
