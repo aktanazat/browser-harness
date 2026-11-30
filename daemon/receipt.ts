@@ -97,7 +97,7 @@ function recentLines(raw: RawReceipt): string[] {
 // WebKit refuses such a call with a NotAllowedError, and dialogs.js keeps
 // an unhandled rejection's message, which leaves the name out.
 const REFUSED = /document is not focused|NotAllowedError|not allowed by the user agent or the platform in the current context/i;
-const NEEDS_FRONT = "the page refused because Safari was not in front or the click was not real: a passkey or Touch ID request is his, so call handoff and let him press its button himself (another press behind his windows fails it again, and the site counts each try); for anything else (the clipboard, playback), activate, then real_input";
+const NEEDS_FRONT = "the page refused because Safari was not in front or the click was not real: for a passkey or Touch ID request, take the site's password way in instead (Try another way, Use a password) and fill it with passwords (another press behind his windows fails it again, and the site counts each try; hand off only if no other way in exists); for anything else (the clipboard, playback), activate, then real_input";
 
 const SITE_REFUSAL = /too many (attempts|requests|tries)|maximum (number of )?attempts|try again later|unusual (activity|traffic)|suspicious activity|automated (queries|requests|traffic)|are you a robot|temporarily (blocked|locked|restricted)|rate limit|something went wrong|error processing/i;
 const CHECK_FIRST = "the error does not show whether the action took effect; check the current page or transaction state without repeating the action";

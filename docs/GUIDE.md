@@ -28,10 +28,10 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 
 ## Sites and sign-in
 - The first call on a site returns `guide:` and `notes`: read them. Learned something the hard way: `learn {site, fact, source}`, one sentence, no secrets.
-- Sign in, in order: existing session; `passwords` `fill`; passkey: `handoff` before its button is pressed (your press fails it); texted or mailed code: `type {text:"{{code}}"}`.
+- Sign in, in order: existing session; `passwords` `fill`; a passkey or Touch ID offer: take the site's password way in ("Try another way", "Use a password") and complete it yourself; texted or mailed code: `type {text:"{{code}}"}`.
 - For an approved vault value, use `mem-secret run NAME -- browser type REF x --tab N --secret env --env NAME --origin https://example.com`. Use the intended site's exact HTTPS origin. Never put the value in the command.
 - Never type a password from memory or chat; never print a password, code, cookie or token; never sign him out.
-- Passkey, Touch ID, steps only he can take: `handoff`.
+- Steps only he can take (a code read off his card, consent): `handoff`. A passkey prompt is not one: the password way in is yours to finish.
 - If a bot check appears, wait briefly for it to clear. For a checkbox or press-and-hold, use `real_input` click (`holdMs` for press-and-hold). If the check requires dragging, report that it blocked the action.
 
 ## Care

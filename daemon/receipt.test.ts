@@ -114,12 +114,12 @@ test("a click that did nothing, or changed an element or two in place, lists wha
   expect([/likely ignored this/.test(unknown), /nothing failed/.test(unknown)]).toEqual([true, false]);
 });
 
-test("a page that refused for want of focus or a real click says what the step needs: Safari in front and a real click, or the user", () => {
-  const names = (next?: string) => ["activate", "real_input", "handoff"].filter((t) => new RegExp(`\\b${t}\\b`).test(next ?? ""));
+test("a page that refused for want of focus or a real click says what the step needs: Safari in front and a real click, or the password way in", () => {
+  const names = (next?: string) => ["activate", "real_input", "passwords"].filter((t) => new RegExp(`\\b${t}\\b`).test(next ?? ""));
   for (const error of ["unhandled rejection: The document is not focused.", "unhandled rejection: The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.", "NotAllowedError: denied"]) {
     // the page took the focus and still refused: that effect is no answer
     const got = effectOf({ ...QUIET, focus: "page", errors: [error] });
-    expect([error, got.pageErrors, names(got.next)]).toEqual([error, [error], ["activate", "real_input", "handoff"]]);
+    expect([error, got.pageErrors, names(got.next)]).toEqual([error, [error], ["activate", "real_input", "passwords"]]);
   }
   expect(effectOf({ ...QUIET, focus: "page", errors: ["TypeError: x is undefined"] }).next).not.toMatch(/\b(?:activate|real_input|handoff)\b/);
 });

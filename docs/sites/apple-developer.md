@@ -10,7 +10,7 @@ The user's developer account: identifiers and capabilities, the CloudKit console
 - Signed out, `appstoreconnect.apple.com` goes to `login?...&authResult=FAILED`, and developer.apple.com and the CloudKit console go to `idmsa.apple.com/IDMSWebAuth/signin?...`.
 - The sign-in form sits in an embedded frame, `#aid-auth-widget-iFrame`: "Email or Phone Number" (`#account_name_text_field`), `Continue`, and `Sign in with Passkey` (`#swp`). `snapshot` shows the frame's fields with refs.
 - With no existing session, use `passwords {do: "fill"}` to fill the email first. `Continue` shows the password field; fill again, then use `#sign-in`. Enter does not submit this form.
-- If Apple asks for a code, use `{{code}}` in the verification field. If a passkey is needed, use `handoff` before pressing "Sign in with Passkey" and let the user finish.
+- If Apple asks for a code, use `{{code}}` in the verification field. If a passkey prompt comes up, take the password way instead (fill and `#sign-in`); `handoff` only if no password way exists.
 
 ## CloudKit console
 - `https://icloud.developer.apple.com/dashboard/`. A "What's New" dialog comes up again and again (three times in one session): click `Continue to CloudKit Console` each time.

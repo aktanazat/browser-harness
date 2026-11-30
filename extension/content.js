@@ -2157,7 +2157,7 @@
   const PASSKEY_ASK = {
     error: "that control asks for his passkey: Safari refuses a passkey to a scripted click or a press behind his windows, and the site counts each refused try",
     reason: "passkey",
-    next: "call handoff with why, and let him press it himself",
+    next: "take the site's password way in instead (Try another way, Use a password), and fill it with passwords; hand off only if no other way in exists",
   };
   function asksPasskey(el) {
     const name = (accessibleName(el) || el.textContent || "").replace(/\s+/g, " ").trim();

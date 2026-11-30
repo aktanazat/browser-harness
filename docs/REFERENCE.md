@@ -688,9 +688,9 @@ minutes, and Google then showed its human check.
 - A page error saying the page refused for want of focus or a real click
   ("The document is not focused", a `NotAllowedError`), as a passkey,
   Touch ID, or clipboard call does in a tab the browser does not have in front
-  or after a scripted click, sets `next` even beside an effect: a passkey
-  or Touch ID request is his to press in a `handoff`; anything else
-  `activate`, then `real_input`.
+  or after a scripted click, sets `next` even beside an effect: for a passkey
+  or Touch ID request, take the site's password way in instead ("Try another
+  way", "Use a password"); anything else `activate`, then `real_input`.
 - One acting call runs on a tab at a time: `click`, `type`, `press`,
   `select`, `hover`, `goto`, `history`, `upload`, `eval`, `refill`,
   `card_fill`, and `dialog` or `passwords` when they act.
@@ -751,8 +751,11 @@ Signing in, in this order:
 2. Saved logins come through the `passwords` tool (`browser guide
    passwords`), which never shows the password: the copy kept on this
    Mac, with no Touch ID. Apple Passwords is never asked for one.
-3. A site that offers a passkey or Touch ID sign-in: `handoff` before
-   its button is pressed, and let the user start and complete it.
+3. A site that offers a passkey or Touch ID sign-in: prefer the password
+   way in and complete it yourself (`passwords fill`, then submit). The
+   site's own ways in — "Try another way", "Use a password", "Sign in with
+   a password", Skip or Not now on the prompt — reach it. A `handoff` for
+   a passkey is a last resort only when the site offers no other way in.
 4. A code the site sends, by text or by mail: ask the site to send it, then
    `type {tab, ref, text: "{{code}}"}`, which waits for the code, types it
    unseen, and says only where it came from (`browser guide reference
@@ -829,7 +832,8 @@ answer.
   everyone. When you can solve the check in a tab with `open {fresh:
   true}`, do that: it clears the host for every agent.
 - `handoff {tab, why}` is for other steps only the user can take in the tab,
-  such as a passkey or Touch ID prompt, a code read off his card, or consent.
+  a code read off his card, or consent. A passkey prompt is not one: the
+  password way in (above) is yours to finish.
 - To find a picture on a normal page, search Google Images in your own tab
   and read the results with `shot --annotate` and `extract`, or read the
   image's own address from a snapshot.
@@ -2484,15 +2488,19 @@ Safari Harness Bridge in Settings > Extensions.
   tab. When `done` is false, the answer's `hint` says to call it again on
   the same tab: that joins the same wait, with no second notice or alert.
   A block fails at once. Then carry on in the same tab.
-- A passkey is his to press: hand off before its button is pressed, and
-  let him press it. Safari lets a page ask for a passkey only from a real
-  press in a window he has in front, so a `click`, or a `real_input` press
-  while Safari is behind his windows, fails it ("The document is not
-  focused") and the site counts a failed try. Both refuse a control that
-  names a passkey, a security key or Touch ID, and a Continue or Try
-  again under a passkey heading, with `next` saying to hand off. The real
-  mouse with the tab in front (`activate`, then `real_input`) still
-  reaches it, where he has allowed that.
+- A passkey is his to press, so take the password way in instead of
+  pressing for him: the site's own ways in ("Try another way", "Use a
+  password", Skip or Not now on the prompt) reach it, and step 3 of the
+  sign-in order completes it with `passwords fill`. Safari lets a page
+  ask for a passkey only from a real press in a window he has in front, so
+  a `click`, or a `real_input` press while Safari is behind his windows,
+  fails it ("The document is not focused") and the site counts a failed
+  try. Both refuse a control that names a passkey, a security key or
+  Touch ID, and a Continue or Try again under a passkey heading, with
+  `next` saying to take the password way in. The real mouse with the tab
+  in front (`activate`, then `real_input`) still reaches it, where he has
+  allowed that. `handoff` for a passkey stays for a site that offers no
+  other way in.
 - `handoff {tab, why, background: true}` hands the tab over the same way
   and returns once the notice is up and his phone is alerted if he is
   away. Go on with other steps, then call it again with `background: true`
