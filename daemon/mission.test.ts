@@ -43,7 +43,7 @@ function safari() {
     "tabs.restore": ([url]) => {
       const t = { id: next++, url: String(url), title: "A page", windowId: next++, active: true };
       tabs.set(t.id, t);
-      return t;
+      return { ...t, keptProof: "6".repeat(32) };
     },
     "windows.open": ([url]) => {
       const t = { id: next++, url: String(url), title: "", windowId: next++, active: true };
@@ -67,6 +67,8 @@ function safari() {
       if (intent === false && presentations.get(id) === token) presentations.delete(id);
       return { shown: presentations.get(id) === token, tab: tabs.get(id) };
     },
+    "native.showKept": ([tab, token, proof]) => proof === "6".repeat(32)
+      ? ops["native.show"]([tab, true, token, true]) : { shown: false, unverified: true },
     "tabs.close": ([id]) => {
       tabs.delete(id as number);
       closing.get(id as number)?.();
@@ -1705,11 +1707,12 @@ test("reopening a signed recent page opens an active user tab without reviving i
   const page = await recentPage(old);
   const response = await reopenPage(page);
   expect(response.status).toBe(200);
-  const out = await response.json() as { ok: boolean; tab: number };
-  expect(out.ok).toBe(true);
+  const out = await response.json() as { ok: boolean; tab: number; shown?: boolean };
+  expect(out).toMatchObject({ ok: true, shown: true });
   fixtureTabs.add(out.tab);
   expect(out.tab).not.toBe(old);
   expect(s.tabs.get(out.tab)).toMatchObject({ url: "https://recovery.example/reopen", active: true });
+  expect(s.presentations.has(out.tab)).toBe(true);
   expect(tools.tabsOwnedBy(a.pid)).not.toContain(out.tab);
   const overview = await (await ask("http://127.0.0.1:37334/agents.json")).json() as Overview;
   expect(overview.recentTabs.find((entry) => entry.tab === old)).toBeUndefined();
@@ -1717,6 +1720,32 @@ test("reopening a signed recent page opens an active user tab without reviving i
   await endTurn(a.pid);
   expect(s.tabs.has(out.tab)).toBe(true);
   expect((await reopenPage(page)).status).toBe(404);
+});
+
+test("keeping a page leaves it offscreen until the owner's dashboard explicitly shows it", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://kept.example/?private=fixture#part");
+  const page = pageOf(tab);
+  await call(a.pid, "keep", { tab });
+  expect(s.presentations.has(tab)).toBe(false);
+  expect(tools.tabsOwnedBy(a.pid)).not.toContain(tab);
+  await endTurn(a.pid);
+  expect(s.tabs.has(tab)).toBe(true);
+  expect(s.presentations.has(tab)).toBe(false);
+
+  const inventory = await (await ask(`${page.origin}/agents.json`)).json() as Overview;
+  const kept = inventory.keptTabs.find((entry) => entry.tab === tab);
+  expect(kept).toBeDefined();
+  expect(JSON.stringify(kept)).not.toContain("private=fixture");
+  const show = (secret: string, origin = page.origin) => ask(`${page.origin}/agents/tabs/show`, {
+    method: "POST", headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ tab, secret }),
+  });
+  expect((await show("not-the-secret")).status).toBe(403);
+  expect((await show(kept!.showSecret, "https://outside.example")).status).toBe(403);
+  expect(s.presentations.has(tab)).toBe(false);
+  expect(await (await show(kept!.showSecret)).json()).toEqual({ ok: true, shown: true });
+  expect(s.presentations.has(tab)).toBe(true);
 });
 
 test.each([

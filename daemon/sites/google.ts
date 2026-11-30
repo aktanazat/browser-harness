@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseCsv } from "../csv.ts";
 import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
-import { BROWSER_NAME } from "../front.ts";
+import { BROWSER_NAME, WEBKIT } from "../front.ts";
 import { HarnessError } from "../failures.ts";
 import type { TabMetadata } from "../tabs-view.ts";
 
@@ -555,6 +555,12 @@ export function gmail(kit: SiteKit) {
     throw new HarnessError("stale_view", "could not verify the recipients in Gmail's reply editor; nothing was sent", { effect: "none" });
   }
 
+  async function leaveForOwner(tab: number): Promise<{ note?: string }> {
+    if (!WEBKIT) { await kit.invoke("activate", { tab }); return {}; }
+    await kit.invoke("keep", { tab });
+    return { note: "Open Kept pages on the agents dashboard to show this draft." };
+  }
+
   // A compose window prefilled in a new tab, ready once its Send button
   // shows: 5 s on 10-04, where waiting for quiet took 13 to 16 s.
   async function composeTab(actor: GoogleAccount, o: Compose): Promise<{ tab: number; url: string }> {
@@ -624,9 +630,9 @@ export function gmail(kit: SiteKit) {
           }
           if (sendNow) return pressSend(tab, async () => { await verify(); keep = true; }, SEND + tag);
           await verify();
-          await kit.invoke("activate", { tab });
+          const next = await leaveForOwner(tab);
           keep = true;
-          return { tab, url };
+          return { tab, url, ...next };
         },
       });
     } finally {
@@ -739,7 +745,10 @@ export function gmail(kit: SiteKit) {
         text: composeText(opts),
         bind: await filesHash(opts.files),
         approved: opts.approved,
-        send: () => composeTab(actor, opts),
+        send: async () => {
+          const page = await composeTab(actor, opts);
+          return { ...page, ...await leaveForOwner(page.tab) };
+        },
       });
     },
 

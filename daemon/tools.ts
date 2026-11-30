@@ -93,6 +93,7 @@ export async function listTabs(options: RequestOptions = {}): Promise<TabInfo[]>
   const changes = tabChanges;
   const tabs = (await bridge.request("tabs.list", [], undefined, options)) as TabInfo[];
   sighted(tabs);
+  if (changes === tabChanges) reconcileKeptTabs(tabs);
   lastListed = { at: Date.now(), tabs, changes };
   return tabs;
 }
@@ -526,10 +527,10 @@ export function recentlyClosedTabs(): RecentTab[] {
   }).sort((a, b) => b.closedAt - a.closedAt);
 }
 
-type Reopening = { by: "user"; opened: Promise<TabInfo> } | { by: "agent"; opened: Promise<{ tab: TabInfo; closed: Closed }> };
+type Reopening = { by: "user"; opened: Promise<TabInfo & { shown?: boolean }> } | { by: "agent"; opened: Promise<{ tab: TabInfo; closed: Closed }> };
 const reopening = new Map<number, Reopening>();
 
-export async function restoreClosedTab(tab: number): Promise<TabInfo> {
+export async function restoreClosedTab(tab: number): Promise<TabInfo & { shown?: boolean }> {
   if (pruneClosed()) save();
   const closed = closedTabs.get(tab);
   const url = resumeAddress(closed?.url);
@@ -539,11 +540,17 @@ export async function restoreClosedTab(tab: number): Promise<TabInfo> {
   if (restoring) return restoring.opened;
   if (closed.to !== undefined) throw new Error("This page has already been reopened.");
   const opened = (async () => {
-    const page = await bridge.request("tabs.restore", [url]) as TabInfo;
+    const { keptProof: proof, ...page } = await bridge.request("tabs.restore", [url]) as TabInfo & { keptProof?: string };
+    if (WEBKIT && !validKeptProof(proof)) {
+      await bridge.request("tabs.close", [page.id], undefined, { start: false }).catch(() => {});
+      throw new HarnessError("unavailable", "the browser did not verify the reopened page");
+    }
     closed.to = page.id;
     delete closed.agent;
+    tabChanges++;
+    if (proof) handOver.set(page.id, { proof, settled: true });
     save();
-    return page;
+    return WEBKIT ? { ...page, shown: await presentKeptTab(page.id) } : page;
   })().finally(() => reopening.delete(tab));
   reopening.set(tab, { by: "user", opened });
   return opened;
@@ -723,7 +730,7 @@ function remember(tab: number, owner: number | undefined, used = Date.now(), tas
 }
 
 function timeTabs() {
-  if (!harnessTabs.size && !handOver.size) {
+  if (!harnessTabs.size && !keptMovePending()) {
     clearInterval(sweeper);
     sweeper = undefined;
     return;
@@ -898,15 +905,19 @@ export function endUntrackedTurns(tracked: (owner: number) => boolean | undefine
 // agent hears of the popups it opens (keepers).
 async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: string }> {
   const id = followTab(tab);
+  move ||= WEBKIT;
   const proof = move && !handOver.has(id)
     ? await bridge.request("tabs.keepProof", [id], undefined, { start: false }).catch(() => null)
     : null;
   const target = followTab(id);
+  if (WEBKIT && !validKeptProof(proof) && !handOver.has(target)) {
+    throw new HarnessError("unavailable", "The browser could not verify this page to keep it. It remains with this task.", { effect: "none" });
+  }
   forget(target);
   unname(target);
   const keeper = currentOwner();
   if (keeper !== undefined) keptBy(target, keeper);
-  if (typeof proof === "string" && /^[a-f0-9]{32}$/.test(proof)) handOver.set(target, { owner: keeper, task: currentTask(), proof, ...(keeper === undefined ? { due: true } : {}) });
+  if (validKeptProof(proof)) handOver.set(target, { owner: keeper, task: currentTask(), proof, ...(keeper === undefined ? { due: true } : {}) });
   timeTabs();
   save();
   return move && !handOver.has(target) ? { ok: true, note: "The tab stays open, but the browser could not verify it for a move to the user's window." } : { ok: true };
@@ -916,19 +927,58 @@ async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: str
 // not look at: at the end of its keeper's turn, or its exit, a kept tab
 // still in an agent window goes to his own (background.js tabs.toHis).
 // Until then the agent may go on in it, as in any tab of its own.
-type KeptMove = { owner?: number; task?: string; proof: string; due?: true };
+type KeptMove = { owner?: number; task?: string; proof: string; due?: true; settled?: true };
 const handOver = new Map<number, KeptMove>();
 
+const validKeptProof = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+
+function keptMovePending(due = false): boolean {
+  for (const move of handOver.values()) if (!move.settled && (!due || move.due || move.owner === undefined || !alive(move.owner))) return true;
+  return false;
+}
+
+function reconcileKeptTabs(tabs: TabInfo[]): void {
+  if (!WEBKIT || !handOver.size || tabs.some((t) => typeof t.partial === "string")) return;
+  const open = new Set(tabs.map((t) => t.id));
+  let changed = false;
+  for (const [id, move] of handOver) {
+    if (move.settled && !open.has(id)) changed = handOver.delete(id) || changed;
+  }
+  if (changed) save();
+}
+
+export function keptTabProof(tab: number): string | undefined {
+  return WEBKIT ? handOver.get(tab)?.proof : undefined;
+}
+
+export async function presentKeptTab(tab: number): Promise<boolean> {
+  const move = handOver.get(tab);
+  if (!move || !WEBKIT) return false;
+  if (!move.settled) {
+    const result = await bridge.request("tabs.toHis", [tab, move.proof], undefined, { start: false }).catch(() => null);
+    if (result && typeof result === "object" && "windowId" in result && typeof result.windowId === "number" && handOver.get(tab) === move) {
+      move.settled = true;
+      delete move.due;
+      timeTabs();
+      save();
+    }
+  }
+  if (handOver.get(tab) !== move) return false;
+  const result = await bridge.request("native.showKept", [tab, randomUUID(), move.proof], undefined, { start: false }).catch(() => null);
+  return !!result && typeof result === "object" && "shown" in result && result.shown === true;
+}
+
 function markKeptMoves(owner: number, task: string | null | undefined): void {
-  for (const move of handOver.values()) if (inTurn(move, owner, task)) move.due = true;
+  for (const move of handOver.values()) if (!move.settled && inTurn(move, owner, task)) move.due = true;
 }
 
 async function moveKeptTabs(shown: Map<number, TabInfo>, partial: boolean): Promise<void> {
   let changed = false;
   for (const [tab, move] of [...handOver]) {
-    if (!move.due && move.owner !== undefined && alive(move.owner)) continue;
     const page = shown.get(tab);
     if (!page && partial) continue;
+    if (move.settled && page) continue;
+    if (!move.settled && !move.due && move.owner !== undefined && alive(move.owner)) continue;
     const reply = page && await bridge.request("tabs.toHis", [tab, move.proof], undefined, { start: false }).catch((e: unknown) => {
       note("kept tab not moved to the user's window", { tab, error: e instanceof Error ? e.message : String(e) });
       return undefined;
@@ -938,7 +988,10 @@ async function moveKeptTabs(shown: Map<number, TabInfo>, partial: boolean): Prom
     const moved = reported && "windowId" in reported && typeof reported.windowId === "number";
     if ((!page || moved || unverified) && handOver.get(tab) === move) {
       if (unverified) note("kept tab left open without moving", { tab, reason: "the browser no longer has proof of the original tab" });
-      handOver.delete(tab);
+      if (WEBKIT && page) {
+        move.settled = true;
+        delete move.due;
+      } else handOver.delete(tab);
       changed = true;
     }
   }
@@ -1001,7 +1054,7 @@ async function sweepOnce() {
   // sweep lists the tabs, which notes what they show and finds those a
   // Safari that started again restored (sighted).
   if (!bridge.connected) return;
-  if (!harnessTabs.size && ![...handOver.values()].some((move) => move.due || move.owner === undefined || !alive(move.owner))) return;
+  if (!harnessTabs.size && !keptMovePending(true)) return;
   const known = [...harnessTabs];
   const listed = await listTabs({ start: false }).catch(() => undefined);
   if (listed === undefined) return;
@@ -3865,13 +3918,11 @@ export const TOOLS: Record<string, Tool> = {
           loading.delete(t.id);
         }
       }
-      // A kept tab is the user's to close; one kept in front also shows him
-      // its dialogs.
-      const t = await openIn(group, space, address, !!a.background, !!a.background || !a.keep);
+      const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep);
       loading.add(t.id);
       try {
+        if (WEBKIT || !a.keep) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}) });
         const kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
-        if (!kept) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}) });
         if (t.file) return await fileOpened(t, !a.keep);
         let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
         if (kept?.note) result = beside(result, "note", kept.note);

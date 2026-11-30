@@ -520,13 +520,13 @@ test.each([{ unverified: false }, { unverified: true }])("a failed kept move ret
     await endTurn(keeper.pid);
     expect(page.windowId).toBe(opened.windowId);
     const saved = JSON.parse(readFileSync(checkpoint, "utf8")).handOver;
-    if (unverified) expect(saved).toEqual({});
+    if (unverified) expect(saved).toMatchObject({ [opened.id]: { settled: true } });
     else expect(saved).toMatchObject({ [opened.id]: { due: true } });
     await endTurn(keeper.pid);
     expect(page.windowId).toBe(unverified ? opened.windowId : 1);
     await endTurn(keeper.pid);
     expect(attempts).toBe(unverified ? 1 : 2);
-    expect(JSON.parse(readFileSync(checkpoint, "utf8")).handOver).toEqual({});
+    expect(JSON.parse(readFileSync(checkpoint, "utf8")).handOver).toMatchObject({ [opened.id]: { settled: true } });
   } finally {
     keeper.stdin.end();
     await keeper.exited;

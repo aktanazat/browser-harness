@@ -2237,7 +2237,15 @@ async function handle(msg) {
         const w = await api.windows.create({ url, focused: true });
         return w.tabs && w.tabs.length ? w.tabs : api.tabs.query({ windowId: w.id });
       });
-      return { id: tab.id, url: tab.url || url, ...(realTitle(tab) ? { title: tab.title } : {}), windowId: tab.windowId };
+      let proof;
+      if (api.harness) {
+        proof = await markKeptTab(tab.id, true).catch(() => null);
+        if (!proof) {
+          await api.tabs.remove(tab.id).catch(() => {});
+          throw new Error("the browser could not verify the reopened page");
+        }
+      }
+      return { id: tab.id, url: tab.url || url, ...(realTitle(tab) ? { title: tab.title } : {}), windowId: tab.windowId, ...(proof ? { keptProof: proof } : {}) };
     }
     case "tabs.close": {
       const [tabId, only, includePrefill] = args;
@@ -2535,6 +2543,10 @@ async function handle(msg) {
     case "native.show":
       if (!api.harness) throw new Error("native.show is Harness Browser's");
       return api.harness.show(args[0], args[1], args[2], args[3]);
+    case "native.showKept":
+      if (!api.harness) throw new Error("native.showKept is Harness Browser's");
+      if (typeof args[2] !== "string" || await keptProof(args[0]) !== args[2]) return { shown: false, unverified: true };
+      return api.harness.show(args[0], true, args[1], true);
     case "cookies.import":
       if (!api.harness) throw new Error("cookies.import is Harness Browser's");
       return api.harness.importCookies(args[0], args[1]);
@@ -3032,10 +3044,11 @@ async function keptProof(tab) {
   return (await api.storage.session?.get(key))?.[key];
 }
 
-async function markKeptTab(tab) {
-  if (!api.storage.session || !await ownsTab(tab)) return null;
+async function markKeptTab(tab, newlyRestored = false) {
+  if (!api.storage.session) return null;
   const previous = await keptProof(tab);
   if (typeof previous === "string") return previous;
+  if (!newlyRestored && !await ownsTab(tab)) return null;
   const proof = crypto.randomUUID().replaceAll("-", "");
   await api.storage.session.set({ [keptTabKey(tab)]: proof });
   return proof;
