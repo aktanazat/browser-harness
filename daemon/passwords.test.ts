@@ -6,12 +6,9 @@ import { connect } from "./fake-safari.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import { Passwords } from "./passwords.ts";
 import { tabSecrets } from "./redact.ts";
-import type { Vault } from "./vault.ts";
+import type { ChangeAccount, Vault } from "./vault.ts";
 
-// The passwords tool promises: logins, fills, codes, changes, and setup
-// codes read and write engram's vault alone, and a fill, code, or change
-// types what the vault keeps without handing it to the caller. A changed
-// password is kept before the page gets it.
+// Passwords stay in the vault and the document, not in tool replies.
 
 const SECRET = "correct horse battery staple";
 // RFC 6238's SHA-1 key ("12345678901234567890") and its 8-digit code at
@@ -30,6 +27,7 @@ type Kept = { username: string; password: string; otpauth?: string };
 // key, unless a test hands in others.
 function memoryVault(logins: Record<string, Kept[]> = { [SITE]: [{ username: USER, password: SECRET, otpauth: OTPAUTH }] }) {
   const kept = new Map(Object.entries(logins));
+  const proposals = new Map<string, ChangeAccount & { password: string }>();
   const vault: Vault = {
     logins: async (host) => (kept.get(host) ?? []).map((l) => ({ ...l, host })),
     keep: async (logins) => {
@@ -42,8 +40,10 @@ function memoryVault(logins: Record<string, Kept[]> = { [SITE]: [{ username: USE
     ready: async () => {},
     health: async () => ({ ok: true, detail: "kept in memory" }),
     copies: async (username, password) => [...kept].flatMap(([host, logins]) => (logins.some((l) => l.username === username && l.password === password) ? [host] : [])).sort(),
+    stage: async (id, account, _previous, password) => { proposals.set(id, { ...account, password }); },
+    discardChange: async (id) => { proposals.delete(id); },
   };
-  return { kept, vault };
+  return { kept, vault, proposals };
 }
 
 const scratch = (vault = memoryVault().vault) => new Passwords({ vault });
@@ -144,21 +144,20 @@ test("code on a page that asks how to send the code names the choices it shows a
   expect(page).toEqual({});
 });
 
-// 11-29: a changed password is kept in the vault alone, before the page
-// gets it, so no password the site takes lives only in the page.
-test("change keeps a new password in the vault, then types the kept current one and the new one, the tab's answers show neither, and fill types the new one", async () => {
-  const { kept, vault } = memoryVault();
+test("typing a proposed password does not replace the login before the site accepts it", async () => {
+  const { kept, vault, proposals } = memoryVault();
   const p = scratch(vault);
   const page = fakeTab(`https://${SITE}/account/password`);
   const changed = await p.change(7);
-  expect(changed).toEqual({ filled: ["current password", "new password", "confirm password"], username: USER, site: SITE, saved: true, ifRefused: expect.stringContaining("the vault no longer has the old password") });
+  expect(kept.get(SITE)).toEqual([{ username: USER, password: SECRET, otpauth: OTPAUTH }]);
+  expect(changed).toMatchObject({ filled: ["current password", "new password", "confirm password"], username: USER, site: SITE });
   expect(page.current).toBe(SECRET);
   expect(page.fresh).toBeString();
   expect(page.fresh).not.toBe(SECRET);
-  expect(kept.get(SITE)).toEqual([{ username: USER, password: page.fresh!, otpauth: OTPAUTH }]);
+  expect(proposals.get(changed.stagedChange)).toMatchObject({ site: SITE, origin: `https://${SITE}`, password: page.fresh });
   expect(await bridge.tab(7, "extract")).toEqual({ text: "... ..." });
   await scratch(vault).fill(7);
-  expect(page.password).toBe(page.fresh);
+  expect(page.password).toBe(SECRET);
 });
 
 test("a change form on the www spelling uses the login explicitly selected for that hostname", async () => {
@@ -207,138 +206,119 @@ test("change on a Mac whose vault cannot keep a password refuses before making o
   expect(page).toEqual({});
 });
 
-test("a changed password the vault does not keep is never typed, and the error says the old one still holds", async () => {
-  const p = scratch({ ...memoryVault().vault, keep: async () => Promise.reject(new Error("the vault refused: locked")) });
+test("change never types a password whose proposal write was not confirmed", async () => {
+  const { vault, kept } = memoryVault();
+  const p = scratch({ ...vault, stage: async () => Promise.reject(new Error("the vault refused: locked")) });
   const page = fakeTab(`https://${SITE}/account/password`);
-  const error = await p.change(7).catch((e: unknown) => e);
-  expect((error as Error).message).toBe(`the vault did not keep the new password for ${USER} on ${SITE} (the vault refused: locked), so nothing was typed: the site and the vault keep the old password`);
-  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "none" });
+  await expect(p.change(7)).rejects.toMatchObject({ code: "unavailable", effect: "none", message: expect.stringContaining("The saved password is unchanged") });
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
   expect(page).toEqual({});
 });
 
-// mem-secret stopped at its time limit after its write landed: the vault
-// holds the new password, so the page gets it.
-test("a keep that fails after its write landed still types the new password", async () => {
-  const memory = memoryVault().vault;
-  const p = scratch({ ...memory, keep: async (logins) => { await memory.keep(logins); throw new Error("the vault did not answer within 15 s"); } });
+test("a proposal written before a timeout leaves the working login active and the form untouched", async () => {
+  const { vault, kept, proposals } = memoryVault();
+  const p = scratch({ ...vault, stage: async (...args) => { await vault.stage(...args); throw new Error("the vault did not answer"); } });
   const page = fakeTab(`https://${SITE}/account/password`);
-  expect(await p.change(7)).toMatchObject({ filled: ["current password", "new password", "confirm password"], saved: true });
-  expect(page.fresh).toBe((await memory.logins(SITE))[0].password);
+  const failure = await p.change(7).catch((e: unknown) => e) as Error;
+  expect(failure.message).toContain([...proposals.keys()][0]);
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
+  expect(page).toEqual({});
 });
 
-// The tab moved on between the keep and the typing, and the page may have
-// taken some of it: the vault holds the new password, and the error says
-// so rather than the page's.
-test("typing that may have reached the page after the vault kept the new password says what the vault holds", async () => {
-  const { kept, vault } = memoryVault();
-  const p = scratch(vault);
+test("uncertain typing preserves both the working login and the pending proposal", async () => {
+  const { kept, vault, proposals } = memoryVault();
   fakeTab(`https://${SITE}/account/password`);
   spyOn(bridge, "tab").mockRejectedValue(new Error("the tab moved"));
-  const error = await p.change(7).catch((e: unknown) => e);
-  expect((error as Error).message).toBe(`typing the new password for ${USER} on ${SITE} into the page failed (the tab moved): the vault holds a new password the site may not have taken, and not the old one`);
-  expect(kept.get(SITE)?.[0].password).not.toBe(SECRET);
+  const error = await scratch(vault).change(7).catch((e: unknown) => e) as Error;
+  expect(error.message).toContain([...proposals.keys()][0]);
+  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "possibly_effected" });
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
 });
 
-// Review of 11-29: the page refused before any field took text, so the
-// site kept the old password while the vault held only the new one.
-test("typing that reached no field puts the old password back in the vault and says nothing changed, or says the vault holds the new one when that fails", async () => {
-  const { kept, vault } = memoryVault();
+test("typing that reaches no field discards the proposal without changing the saved login", async () => {
+  const { kept, vault, proposals } = memoryVault();
   fakeTab(`https://${SITE}/account/password`);
   spyOn(bridge, "tab").mockRejectedValue(new HarnessError("command_failed", "the frame is gone", { effect: "none" }));
-  const error = await scratch(vault).change(7).catch((e: unknown) => e);
-  expect((error as Error).message).toEndWith("before any field took it, and the vault was put back to the old password: nothing changed");
-  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "none" });
+  await expect(scratch(vault).change(7)).rejects.toMatchObject({ effect: "none", message: expect.stringContaining("the proposal was discarded") });
+  expect([...proposals.keys()]).toEqual([]);
   expect(kept.get(SITE)?.[0].password).toBe(SECRET);
-
-  let keeps = 0;
-  const stuck = scratch({ ...vault, keep: async (logins) => (++keeps === 1 ? vault.keep(logins) : Promise.reject(new Error("the vault refused: locked"))) });
-  const stuckError = await stuck.change(7).catch((e: unknown) => e);
-  expect((stuckError as Error).message).toEndWith("putting the old password back in the vault failed (the vault refused: locked): the vault holds a new password the site never took, and not the old one");
-  expect(failureOf(stuckError, { effectful: true })).toMatchObject({ effect: "possibly_effected" });
-  expect(kept.get(SITE)?.[0].password).not.toBe(SECRET);
-});
-
-// Review of 11-29: a keep that stalled and a read-back that failed were
-// reported as the old password kept, though the vault had the new one.
-test("a keep that fails and cannot be read back says the vault's state is unknown, and that it may have changed", async () => {
-  const memory = memoryVault();
-  let reads = 0;
-  const p = scratch({
-    ...memory.vault,
-    logins: async (host) => (++reads === 1 ? memory.vault.logins(host) : Promise.reject(new Error("mem-secret did not answer"))),
-    keep: async (logins) => { await memory.vault.keep(logins); throw new Error("the vault did not answer within 15 s"); },
-  });
-  const page = fakeTab(`https://${SITE}/account/password`);
-  const error = await p.change(7).catch((e: unknown) => e);
-  expect((error as Error).message).toContain("so what the vault holds is unknown");
-  expect(failureOf(error, { effectful: true })).toMatchObject({ effect: "possibly_effected", retryable: false });
-  expect(page).toEqual({});
 });
 
 // Review of 11-29, and USC's NetID login (10-19): one account kept for
 // several sites changed on one left the others with a password the site
 // no longer takes.
-test("change refuses a login kept with the same password for another site unless shared, which keeps the new password for each", async () => {
+test("change stages shared copies only when explicitly requested, leaving working logins active", async () => {
   const other = "sso.example.com";
-  const { kept, vault } = memoryVault({ [SITE]: [{ username: USER, password: SECRET }], [other]: [{ username: USER, password: SECRET }] });
+  const { kept, vault, proposals } = memoryVault({ [SITE]: [{ username: USER, password: SECRET }], [other]: [{ username: USER, password: SECRET }] });
   const p = scratch(vault);
   const url = `https://${SITE}/reset`;
   const page = fakeTab(url, { frame: 0, url, current: "none" });
   expect(await message(p.change(7))).toContain(`is also kept with the same password for ${other}`);
   expect(page).toEqual({});
   expect(kept.get(other)?.[0].password).toBe(SECRET);
-  expect(await p.change(7, undefined, undefined, true)).toMatchObject({ site: SITE, sharedWith: [other] });
-  expect(page.fresh).toBeString();
-  expect([kept.get(SITE)?.[0].password, kept.get(other)?.[0].password]).toEqual([page.fresh, page.fresh]);
+  const changed = await p.change(7, undefined, undefined, true);
+  expect(changed).toMatchObject({ site: SITE, sharedWith: [other] });
+  expect(proposals.get(changed.stagedChange)).toMatchObject({ hosts: [SITE, other], password: page.fresh });
+  expect([kept.get(SITE)?.[0].password, kept.get(other)?.[0].password]).toEqual([SECRET, SECRET]);
 });
 
-// Paradox's login is saved for login.paradoxplaza.com, and its reset page
-// is on paradoxinteractive.com (09-29): kept for the reset page's host,
-// the new password left the sign-in login holding the old one.
-test("change on a reset page on another host, given the login's site, updates that site's login and types into the reset page", async () => {
-  const { vault } = memoryVault();
+test("an unrelated reset form cannot stage a change to a named login", async () => {
+  const { kept, vault, proposals } = memoryVault();
   const p = scratch(vault);
-  const reset = "https://reset.example.org/new-password";
-  const page = fakeTab(reset, { frame: 0, url: reset, current: "none" });
-  expect(await p.change(7, undefined, SITE)).toMatchObject({ username: USER, site: SITE });
-  expect(page.fresh).toBeString();
-  const signIn = fakeTab(`https://${SITE}/signin`);
-  await scratch(vault).fill(7);
-  expect(signIn.password).toBe(page.fresh);
+  const url = "https://reset.example.org/new-password";
+  const page = fakeTab(url, { frame: 0, url, current: "none" });
+  await expect(p.change(7, undefined, SITE)).rejects.toMatchObject({ code: "blocked", effect: "none" });
+  expect(page).toEqual({});
+  expect([...proposals.keys()]).toEqual([]);
+  expect(kept.get(SITE)?.[0].password).toBe(SECRET);
+});
+
+test("the documented separate Paradox reset host can stage a change but does not alter the working login", async () => {
+  const site = "login.paradoxplaza.com";
+  const { kept, vault, proposals } = memoryVault({ [site]: [{ username: USER, password: SECRET }] });
+  const url = "https://beta-accounts.paradoxinteractive.com/reset";
+  const page = fakeTab(url, { frame: 0, url, current: "none" });
+  const changed = await scratch(vault).change(7, undefined, site);
+  expect(proposals.get(changed.stagedChange)).toMatchObject({ site, password: page.fresh });
+  expect(kept.get(site)?.[0].password).toBe(SECRET);
 });
 
 test("change on a form asking the current password refuses another site's login, so it is never typed there", async () => {
-  const p = scratch();
-  const page = fakeTab("https://reset.example.org/account/password");
-  expect(await message(p.change(7, undefined, SITE))).toStartWith("the form asks for the current password, which is filled only on the site it is saved for");
+  const site = "login.paradoxplaza.com";
+  const p = scratch(memoryVault({ [site]: [{ username: USER, password: SECRET }] }).vault);
+  const page = fakeTab("https://beta-accounts.paradoxinteractive.com/reset");
+  expect(await message(p.change(7, undefined, site))).toStartWith("the form asks for the current password, which is filled only on the site it is saved for");
   expect(page).toEqual({});
 });
 
 test("change refuses, keeping nothing, when the vault keeps several logins for the site, and username then picks the one", async () => {
   const other = { username: "other@example.com", password: "other password" };
-  const { kept, vault } = memoryVault({ [SITE]: [other, { username: USER, password: SECRET }] });
+  const { kept, vault, proposals } = memoryVault({ [SITE]: [other, { username: USER, password: SECRET }] });
   const p = scratch(vault);
   const url = `https://${SITE}/reset`;
   const page = fakeTab(url, { frame: 0, url, current: "none" });
   expect(await message(p.change(7))).toBe(`several saved logins for ${SITE}; pass username: ${other.username}, ${USER}`);
   expect(page).toEqual({});
-  expect(await p.change(7, USER)).toMatchObject({ username: USER, site: SITE });
-  expect(kept.get(SITE)?.find((l) => l.username === USER)?.password).toBe(page.fresh!);
+  const changed = await p.change(7, USER);
+  expect(proposals.get(changed.stagedChange)).toMatchObject({ username: USER, site: SITE, password: page.fresh });
+  expect(kept.get(SITE)?.find((l) => l.username === USER)?.password).toBe(SECRET);
   expect(kept.get(SITE)?.find((l) => l.username === other.username)?.password).toBe(other.password);
 });
 
 // A login kept only for another site may be another account, so change
 // names what is kept and keeps nothing; site and username then make a new
 // login for the page's host.
-test("change refuses, keeping nothing, when the vault keeps no login for the page's site, and site with username then keeps a new one", async () => {
-  const { kept, vault } = memoryVault();
+test("a new login is not available to fill until its change is confirmed", async () => {
+  const { kept, vault, proposals } = memoryVault();
   const p = scratch(vault);
   const url = "https://reset.example.org/password";
   const page = fakeTab(url, { frame: 0, url, current: "none" });
   expect(await message(p.change(7))).toContain("no login is kept for reset.example.org");
   expect(page).toEqual({});
-  expect(await p.change(7, USER, "reset.example.org")).toMatchObject({ username: USER, site: "reset.example.org", newLogin: true });
-  expect(kept.get("reset.example.org")).toEqual([{ username: USER, password: page.fresh! }]);
+  const changed = await p.change(7, USER, "reset.example.org");
+  expect(changed).toMatchObject({ username: USER, site: "reset.example.org", newLogin: true });
+  expect(proposals.get(changed.stagedChange)).toMatchObject({ password: page.fresh });
+  expect(kept.get("reset.example.org")).toBeUndefined();
 });
 
 // One uppercase letter and one digit, the rest lowercase: Safari's shape,

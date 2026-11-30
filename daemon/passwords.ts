@@ -7,13 +7,13 @@
 // keeps, and a changed password or a setup code is kept there alone, never
 // synced to his other devices.
 
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { bridge } from "./bridge.ts";
 import { HarnessError } from "./failures.ts";
 import { filledOf, type Navigated } from "./navigated.ts";
 import { qrCodes } from "./pdf.ts";
 import { keepSecret } from "./redact.ts";
-import { credentialHost, memSecretVault, totp, type Vault } from "./vault.ts";
+import { credentialHost, credentialSite, memSecretVault, totp, type Vault } from "./vault.ts";
 
 // "Sep 28, 8:40 PM": a time in the Mac's own time zone.
 export function localTime(at = new Date()): string {
@@ -121,6 +121,12 @@ export class Passwords {
   // An explicit host selects the saved account; otherwise use the form's host.
   private async changedLogin(host: string, username: string | undefined, entry: string | undefined): Promise<{ login: string; site: string; current?: string }> {
     const site = entry === undefined ? host : httpsHost(`https://${entry}`);
+    const destination = credentialHost(host);
+    const selected = credentialHost(site);
+    const paradoxReset = destination === "beta-accounts.paradoxinteractive.com" && selected === "login.paradoxplaza.com";
+    if (!paradoxReset && credentialSite(selected).domain !== credentialSite(destination).domain) {
+      throw new HarnessError("blocked", "the reset form is not on the selected login's site; no password was staged or filled", { effect: "none", retryable: false });
+    }
     const kept = await this.vault.logins(site);
     const fits = kept.filter((l) => username === undefined || l.username === username);
     if (fits.length > 1) throw new HarnessError("invalid_argument", `several saved logins for ${site}; pass username: ${fits.map((l) => l.username).join(", ")}`);
@@ -192,20 +198,8 @@ export class Passwords {
     return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: account || labelIssuer };
   }
 
-  // Changes the password of the login changedLogin names: makes a strong
-  // password, keeps it in the vault for the host the login is kept for,
-  // then types it into the tab's new-password fields, and the kept current
-  // one into an empty current-password field. It is kept before it is
-  // typed, as Safari saves the one it suggests, so no password the site
-  // takes lives only in the page: a vault that cannot keep it gets
-  // nothing made or typed, and typing that reached no field puts the old
-  // one back. A login the vault keeps with the same password for other
-  // hosts is one account used on several sites (USC's sign-on hosts,
-  // 10-19): changing one copy would leave the others with a password the
-  // site no longer takes, so it is refused unless shared, which keeps the
-  // new password for every copy in one save. The result never carries
-  // either password.
-  async change(tab: number, username?: string, entry?: string, shared = false): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string; sharedWith?: string[]; newLogin?: true; saved: true; ifRefused: string }> {
+  // The proposal is durable before typing. Fill still uses the saved password.
+  async change(tab: number, username?: string, entry?: string, shared = false): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string; sharedWith?: string[]; newLogin?: true; stagedChange: string; next: string }> {
     await this.vault.ready().catch((e: Error) => {
       throw new HarnessError("unavailable", `the vault cannot keep a new password (${e.message}), so none was made or typed`, { effect: "none", retryable: false, next: "fix what the login vault line of browser doctor names, then call change again" });
     });
@@ -216,7 +210,11 @@ export class Passwords {
     const { login, site, current: old } = await this.changedLogin(own, username, entry);
     let current: string | null = null;
     if (form.current === "empty") {
-      if (entry !== undefined && credentialHost(site) !== credentialHost(own)) throw new Error("the form asks for the current password, which is filled only on the site it is saved for; call change without site");
+      const saved = credentialHost(site);
+      const destination = credentialHost(own);
+      if (saved !== destination && (!destination.endsWith(`.${saved}`) || credentialSite(saved).domain !== credentialSite(destination).domain)) {
+        throw new HarnessError("blocked", "the form asks for the current password, which is filled only on the site it is saved for", { effect: "none", retryable: false });
+      }
       if (old === undefined) throw new Error(`the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`);
       current = old;
     }
@@ -224,14 +222,9 @@ export class Passwords {
     const sharedWith = hosts.filter((h) => h !== site);
     if (sharedWith.length && !shared) throw new HarnessError("invalid_argument", `the login ${login} for ${site} is also kept with the same password for ${sharedWith.join(", ")}; changing it here would leave those with a password the site no longer takes. If they are all one account behind one sign-on, call change again with shared: true; otherwise change it on each site's own page. No password was made, kept, or typed`);
     const secret = strongPassword(form.maxLength, form.rules);
-    const keepFor = (password: string) => this.vault.keep(hosts.map((host) => ({ host, username: login, password })));
-    await keepFor(secret).catch(async (e: Error) => {
-      // A keep stopped at its time limit may have written all the same.
-      const now = await this.vault.logins(site).catch((read: Error) => {
-        throw new HarnessError("unavailable", `the vault did not confirm keeping the new password for ${login} on ${site} (${e.message}), and reading it back failed (${read.message}), so what the vault holds is unknown: it may hold a new password that was never typed or returned. Nothing was typed`, { effect: "possibly_effected", retryable: false, next: "fix what the login vault line of browser doctor names; if fill on this site then no longer signs in, reset the password through the site's email link" });
-      });
-      if (now.some((l) => l.username === login && l.password === secret)) return;
-      throw new HarnessError("unavailable", `the vault did not keep the new password for ${login} on ${site} (${e.message}), so nothing was typed: the site and the vault keep the old password`, { effect: "none", retryable: false, next: "fix what the login vault line of browser doctor names, then call change again" });
+    const stagedChange = randomUUID().replaceAll("-", "");
+    await this.vault.stage(stagedChange, { site, origin: form.origin, username: login, hosts }, old, secret).catch((e: Error) => {
+      throw new HarnessError("unavailable", `the new password was not typed. The saved password is unchanged. The vault could not confirm pending change ${stagedChange}: ${e.message}`, { effect: "none", retryable: false });
     });
     keepSecret(tab, current, secret);
     const sent = [...(current ? ["current password"] : []), "new password", ...(form.fresh === 1 ? [] : ["confirm password"])];
@@ -240,15 +233,14 @@ export class Passwords {
       .then((res) => filledOf(res, sent, "new password"))
       .catch(async (e: unknown) => {
         const why = e instanceof Error ? e.message : String(e);
-        const next = "read the page; if its form is still there and filled, submit it, else reset the password through the site's email link and call change on its form";
-        // Typing that provably reached no field left the site on the old
-        // password, so the vault goes back to it.
-        if (e instanceof HarnessError && e.effect === "none" && old !== undefined) {
-          const back = await keepFor(old).then(() => undefined, (r: Error) => r.message);
-          if (back === undefined) throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}) before any field took it, and the vault was put back to the old password: nothing changed`, { effect: "none", retryable: false, next: "read the page, then call change again on its form" });
-          throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}) before any field took it, and putting the old password back in the vault failed (${back}): the vault holds a new password the site never took, and not the old one`, { effect: "possibly_effected", retryable: false, next: "reset the password through the site's email link and call change on its form" });
+        const unsent = e instanceof HarnessError && e.effect === "none";
+        if (unsent && await this.vault.discardChange(stagedChange).then(() => true, () => false)) {
+          throw new HarnessError("command_failed", `no password was typed (${why}); the proposal was discarded and the saved password is unchanged`, { effect: "none", retryable: false });
         }
-        throw new HarnessError("command_failed", `typing the new password for ${login} on ${site} into the page failed (${why}): the vault holds a new password the site may not have taken, and not the old one`, { effect: "possibly_effected", retryable: false, next });
+        throw new HarnessError("command_failed", `typing the new password did not finish (${why}); the saved password is unchanged and the proposal ${stagedChange} remains pending`, {
+          effect: unsent ? "none" : "possibly_effected", retryable: false,
+          next: "check whether the site accepted the new password before confirming or discarding the proposal",
+        });
       });
     return {
       ...filled,
@@ -256,8 +248,8 @@ export class Passwords {
       site,
       ...(sharedWith.length ? { sharedWith } : {}),
       ...(old === undefined ? { newLogin: true as const } : {}),
-      saved: true,
-      ifRefused: "the vault holds the new password now; the site takes it only once this form is submitted. If the site refuses it, the vault no longer has the old password: get a reset link from the site and call change on its form",
+      stagedChange,
+      next: `Submit the form and check that the site accepted the new password. Then the user can run browser password-change confirm ${stagedChange}. Until then fill uses the previous password.`,
     };
   }
 }

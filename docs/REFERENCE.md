@@ -2801,46 +2801,31 @@ makes the store, sealed to that key alone.
   send the code lists the choices it shows: click the authentication
   app's, then `code` again. A site whose key the copy lacks fails
   `not_content`: use the code it emails or texts.
-- `passwords {do: "change", tab}` changes the password on a
-  change-password, reset, or sign-up form. It first makes sure the vault
-  takes a write (making the copy on its first use, then writing the
-  `HARNESS_VAULT_PROBE` marker, no secret, through mem-secret); when it
-  cannot, it fails with nothing made or typed, naming why. It makes a
-  strong password in Safari's shape (shorter, without hyphens, when the
-  fields allow fewer than 20 characters), keeps it in the vault as the
-  password of the one login kept for the page's host, so `fill` can use it,
-  and types it into every new-password field. An empty current-password
-  field gets the old password. With several logins it names them and keeps
-  nothing: pass `username`. With none it names what the vault keeps for
-  the site and keeps nothing: pass `site`, the host the login is kept for
-  (Paradox resets on another site), or the page's own host with
-  `username` for a new login (this is how a new account's password is
-  made). Given another host as `site`, a form asking the current password
-  is refused. A login the vault keeps with the same username and
-  password for other hosts is one account used on several sites: `change`
-  refuses before making anything and names them; when they are one
-  account behind one sign-on (USC's login, netid, and you hosts), pass
-  `shared: true` to keep the new password for each, named in the
-  result's `sharedWith`.
+- `passwords {do: "change", tab}` stages a strong password in the vault
+  and types it into a change-password, reset, or sign-up form. The saved
+  password, including any shared copies, stays active. If the vault
+  cannot save the proposal, nothing is typed.
+  An empty current-password field gets the saved password only on its
+  own sign-in host or a subdomain allowed to use that login. Use
+  `username` to select an account or `site` and `username` to create one.
+  A reset form can propose a change for the same site or a known reset
+  relationship, such as Paradox's separate reset host. Use `shared: true`
+  only when the named copies are for one account behind one sign-on.
   A site that states rules the made password misses (Costco wants one
   of `!@#$&`) takes them as the new-password field's `passwordrules`
   attribute in Apple's syntax, set with `eval` before `change`
   (`minlength: 8; maxlength: 16; required: lower; required: [!@#$&]`):
   the password then has one character from each required set, an
   uppercase letter and a digit where allowed, and 20 characters where
-  the lengths allow. It keeps before it types, as Safari saves before it
-  fills: a vault that refuses the new password fails the call with
-  nothing typed, while the site and the vault keep the old one; one that
-  stalls and cannot be read back fails saying the vault's state is
-  unknown. Typing that reached no field puts the old password back in
-  the vault and fails saying nothing changed (or, when that fails too,
-  that the vault holds only the new one). Submit
-  the form next; the result's `ifRefused` says what the vault holds: if
-  the site refuses the new password, the vault already holds it, so
-  reset the password through the site's email link and call `change`
-  again on its form. The result names the fields filled, with `saved:
-  true`, never a password. A Flutter form gets each field once the page
-  has taken it, as `fill` does.
+  the lengths allow. Submit the form and verify the site accepted it.
+  The result's `stagedChange` identifies the proposal without revealing
+  either password. Once the site accepts it, run
+  `browser password-change confirm <id>` in an interactive terminal on
+  the Mac holding the vault. If the site rejects it or you abandon the
+  form, use `browser password-change discard <id>`. If the site outcome
+  is unclear, leave the proposal pending and check the site first.
+  Ordinary `fill` continues to use the previous saved password until
+  confirmation.
 - `passwords {do: "setup-code", tab}` turns on an authenticator-app
   code on an https page: with the site's QR code in view, it reads the
   code's key off a screenshot inside the daemon and keeps it in the vault

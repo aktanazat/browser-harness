@@ -8,19 +8,30 @@
 // it; on 11-13, that Apple Passwords never be asked for a password or a
 // code; on 11-29, that a changed password or a setup code be kept here
 // alone, so a rebuild from an export refuses to undo one unless told to
-// replace. 11-20: a change made on a Mac whose store did not exist yet
-// failed every fill after it; the first keep now makes the store, and
-// change proves it can keep one before it makes any
-// (passwords.ts).
+// The first keep makes the store. A proposed password is encrypted
+// separately until the user confirms it.
 
 import { createHmac } from "node:crypto";
+import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "tldts";
+import { tryLock } from "./flock.ts";
 import { memSecretStore } from "./mem-secret.ts";
 
 // otpauth: the login's verification-code key, an otpauth://totp/ URI.
 export type Login = { username: string; password: string; host: string; otpauth?: string };
+
+export type ChangeAccount = { site: string; origin: string; username: string; hosts: string[] };
+type Proposal = ChangeAccount & { password: string; previous: string | null };
+const CHANGE = "PASSWORD_CHANGE_";
+
+function changeKey(id: string): string {
+  if (!/^[a-f0-9]{32}$/.test(id)) throw new Error("invalid password change id");
+  return `${CHANGE}${id.toUpperCase()}`;
+}
+
+const fingerprint = (secret: string | undefined) => secret === undefined ? null : new Bun.CryptoHasher("sha256").update(secret).digest("hex");
 
 export type Vault = {
   // Searches the hostname, then parents up to its own registrable site.
@@ -37,6 +48,8 @@ export type Vault = {
   // Every host the vault keeps username for with password: the copies of
   // one login an account uses on several sites.
   copies(username: string, password: string): Promise<string[]>;
+  stage(id: string, account: ChangeAccount, previous: string | undefined, password: string): Promise<void>;
+  discardChange(id: string): Promise<void>;
 };
 
 // What a rebuild would undo of the logins kept: those it would drop, and
@@ -125,7 +138,11 @@ export function totp(uri: string, now = Date.now()): string {
   return String(n % 10 ** digits).padStart(digits, "0");
 }
 
-export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Login[], options?: { replace?: boolean }): Promise<void> } {
+export function memSecretVault(dir = LOGINS_DIR): Vault & {
+  rebuild(logins: Login[], options?: { replace?: boolean }): Promise<void>;
+  proposedChange(id: string): Promise<ChangeAccount>;
+  confirmChange(id: string): Promise<void>;
+} {
   const store = memSecretStore(dir, "vault");
 
   // The names and values logins are kept under.
@@ -155,15 +172,42 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
     return env;
   }
 
-  // Removes the names stale picks from those the store keeps.
-  async function write(set: Record<string, string>, stale: (kept: string[]) => string[]): Promise<void> {
-    const { names: kept = [] } = await store.open(true);
-    await store.call(["batch"], JSON.stringify({ version: 1, set, remove: stale(kept).filter((n) => !(n in set)) }));
+  async function batch(set: Record<string, string>, remove: string[] = []): Promise<void> {
+    await store.call(["batch"], JSON.stringify({ version: 1, set, remove }));
+  }
+
+  async function write(work: (kept: string[]) => Promise<void>): Promise<void> {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const lock = await open(join(dir, ".harness-write.lock"), "a", 0o600);
+    try {
+      if (!(await tryLock(lock.fd))) throw new Error("another operation is writing the login vault; nothing changed");
+      const { names: kept = [] } = await store.open(true);
+      await work(kept);
+    } finally {
+      await lock.close();
+    }
+  }
+
+  const decode = (entry: string): Proposal => JSON.parse(Buffer.from(entry, "base64").toString("utf8"));
+  const loginKeys = ({ hosts, username }: ChangeAccount) => hosts.map((host) => names(credentialHost(host), username).password);
+
+  async function readChange(id: string, kept: string[]): Promise<Proposal> {
+    const key = changeKey(id);
+    if (!kept.includes(key)) throw new Error("no pending password change with that id");
+    const entry = (await values([key])).get(key);
+    if (entry === undefined) throw new Error("no pending password change with that id");
+    return decode(entry);
+  }
+
+  async function unchanged(keys: string[], before: string | null, kept: string[]): Promise<void> {
+    const current = await values(keys.filter((key) => kept.includes(key)));
+    if (keys.some((key) => fingerprint(current.get(key)) !== before)) {
+      throw new Error("the saved login changed after the password proposal was prepared; no password was replaced");
+    }
   }
 
   // What replacing every login kept with set would undo, by name alone.
-  async function undone(set: Record<string, string>): Promise<Undone> {
-    const { names: all = [] } = await store.open(true);
+  async function undone(set: Record<string, string>, all: string[]): Promise<Undone> {
     const kept = all.filter((n) => n.startsWith("LOGIN_"));
     const users = kept.filter((n) => n.endsWith("_USERNAME"));
     const env = await values(kept);
@@ -212,7 +256,41 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
       }).sort();
     },
 
-    keep: (logins) => write(entries(logins), () => []),
+    keep: (logins) => write(() => batch(entries(logins))),
+
+    stage: (id, account, previous, password) => write(async (kept) => {
+      const why = refusal({ host: account.site, username: account.username, password });
+      if (why) throw new Error(why);
+      const key = changeKey(id);
+      const keys = new Set(loginKeys(account));
+      const existing = await values(kept.filter((name) => name.startsWith(CHANGE)));
+      for (const [name, value] of existing) {
+        if (name === key || loginKeys(decode(value)).some((k) => keys.has(k))) {
+          throw new Error(`this login already has password change ${name.slice(CHANGE.length).toLowerCase()} pending`);
+        }
+      }
+      const before = fingerprint(previous);
+      await unchanged([...keys], before, kept);
+      const proposal = Buffer.from(JSON.stringify({ ...account, password, previous: before })).toString("base64");
+      await batch({ [key]: proposal });
+    }),
+
+    async proposedChange(id) {
+      const { site, origin, username, hosts } = await readChange(id, (await store.call(["list"])).split("\n"));
+      return { site, origin, username, hosts };
+    },
+
+    confirmChange: (id) => write(async (kept) => {
+      const proposal = await readChange(id, kept);
+      await unchanged(loginKeys(proposal), proposal.previous, kept);
+      const logins = proposal.hosts.map((host) => ({ host, username: proposal.username, password: proposal.password }));
+      await batch(entries(logins), [changeKey(id)]);
+    }),
+
+    discardChange: (id) => write(async (kept) => {
+      await readChange(id, kept);
+      await batch({}, [changeKey(id)]);
+    }),
 
     // A store that only reads (its folder not writable, say) fails here,
     // through the same mem-secret batch a keep runs.
@@ -234,13 +312,13 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & { rebuild(logins: Logi
     // or a setup code lives in the vault alone, so a rebuild from an older
     // export would undo it: without replace, one that would drop or change
     // any login kept refuses, naming only how many.
-    rebuild: async (logins, { replace = false } = {}) => {
+    rebuild: (logins, { replace = false } = {}) => write(async (kept) => {
       const set = entries(logins);
       if (!replace) {
-        const { dropped, changed, kept } = await undone(set);
-        if (dropped || changed) throw new Error(`the rebuild would drop ${dropped} and change ${changed} of the ${kept} logins the vault keeps, which may include passwords changed or codes set up since the export; nothing was replaced. Pass --replace to replace them anyway`);
+        const { dropped, changed, kept: before } = await undone(set, kept);
+        if (dropped || changed) throw new Error(`the rebuild would drop ${dropped} and change ${changed} of the ${before} logins the vault keeps, which may include passwords changed or codes set up since the export; nothing was replaced. Pass --replace to replace them anyway`);
       }
-      await write(set, (kept) => kept.filter((n) => n.startsWith("LOGIN_")));
-    },
+      await batch(set, kept.filter((n) => n.startsWith("LOGIN_") && !(n in set)));
+    }),
   };
 }
