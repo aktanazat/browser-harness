@@ -3,13 +3,17 @@ import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { accessSync, constants } from "node:fs";
 
 const negative = process.argv.includes("--negative");
 const count = Number(process.argv[2] ?? (negative ? 1 : 10));
 assert(Number.isSafeInteger(count) && count > 0, "Pass a positive agent count");
 const release = join(homedir(), ".local/share/browser-harness/current");
 const cli = join(release, "cli/browser.ts");
-const watcher = spawn(join(import.meta.dir, "window-watch"), negative ? ["--capture-agents"] : [], { stdio: ["pipe", "pipe", "inherit"] });
+const observer = join(import.meta.dir, "window-watch");
+try { accessSync(observer, constants.X_OK); }
+catch { throw new Error("Build the observer first: xcrun swiftc -O scripts/window-watch.swift -o scripts/window-watch"); }
+const watcher = spawn(observer, negative ? ["--capture-agents"] : [], { stdio: ["pipe", "pipe", "inherit"] });
 const lines = createInterface({ input: watcher.stdout });
 const events = lines[Symbol.asyncIterator]();
 watcher.on("error", () => lines.close());

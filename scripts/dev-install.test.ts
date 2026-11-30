@@ -43,14 +43,6 @@ function release(id: string, format = 2, renamed = true, split = renamed): strin
   if (split) writeFileSync(join(path, "daemon/front.ts"), "export const DAEMONS = {};\n");
   return path;
 }
-function lstatExists(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
 function select(id: string, absolute = false): void {
   rmSync(current, { force: true });
   release(id);
@@ -230,26 +222,69 @@ test("a descendant containing the selected and running releases reaches checkpoi
   expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
 });
 
-// 11-27: Safari Harness became Browser Harness. Its data held every
-// release, checkpoint and saved page, its daemon still ran from the old
-// path while the first deploy of the new name ran, and a test had already
-// written a task file under the new name.
-test("the first deploy after the rename moves Safari Harness's data once over a stray new folder, links the old path to it, and keeps the Ladybird choice as a mode", () => {
+test("an installation from before the rename is refused without moving either data folder", () => {
   const old = join(home, ".local/share/safari-harness");
   renameSync(data, old);
-  writeFileSync(join(old, "browser.json"), JSON.stringify({ bundle: "org.ladybird.Ladybird.Harness", profilePath: "/profiles/main" }));
+  const settings = '{"bundle":"org.ladybird.Ladybird.Harness"}';
+  writeFileSync(join(old, "browser.json"), settings);
   mkdirSync(join(data, "tasks"), { recursive: true });
   writeFileSync(join(data, "tasks", "session-a"), "[]");
   mkdirSync(join(home, ".Trash"));
   running(join(old, "releases", installed));
-  expectAccepted(descendant);
-  expect(lstatSync(data).isDirectory()).toBe(true);
-  expect(readlinkSync(old)).toBe("browser-harness");
-  expect(existsSync(join(data, "tasks", "session-a"))).toBe(false);
-  expect(JSON.parse(readFileSync(join(data, "browser.json"), "utf8"))).toEqual({ bundle: "org.ladybird.Ladybird.Harness", profilePath: "/profiles/main", mode: "ladybird" });
-  expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
-  expectAccepted(descendant);
-  expect(readlinkSync(old)).toBe("browser-harness");
+  const result = invoke(descendant);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("upgrade through release 9c42a38");
+  expect(readlinkSync(join(old, "current"))).toBe(`releases/${short(installed)}`);
+  expect(readFileSync(join(old, "browser.json"), "utf8")).toBe(settings);
+  expect(readFileSync(join(data, "tasks", "session-a"), "utf8")).toBe("[]");
+  expect(existsSync(current)).toBe(false);
+});
+
+test("a one-daemon installation is refused before touching its stored tab ownership", () => {
+  writeFileSync(join(current, "daemon/front.ts"), "export const MODE = 'ladybird';\n");
+  writeFileSync(join(data, "browser.json"), '{"mode":"ladybird"}');
+  writeFileSync(join(data, "tabs-37334.json"), '{"4":{"kept":true}}');
+  expectRefused(descendant, "upgrade through release 9c42a38");
+  expect(readFileSync(join(data, "tabs-37334.json"), "utf8")).toBe('{"4":{"kept":true}}');
+  expect(existsSync(join(data, "tabs-37336.json"))).toBe(false);
+});
+
+test("a per-browser installation with an old Safari job gets the current job repair", () => {
+  const jobs = join(home, "Library/LaunchAgents");
+  mkdirSync(jobs, { recursive: true });
+  const old = '<?xml version="1.0"?><plist version="1.0"><dict></dict></plist>';
+  const job = join(jobs, "at.aktan.browser-harness.daemon.plist");
+  writeFileSync(job, old);
+  expectRefused(descendant, "run browser daemon install safari before deploying");
+  expect(readFileSync(job, "utf8")).toBe(old);
+});
+
+test.each([37333, 47500])("a Ladybird bridge on port %i is checked without changing the job", (port) => {
+  const jobs = join(home, "Library/LaunchAgents");
+  mkdirSync(jobs, { recursive: true });
+  const job = join(jobs, `dev.aktan.browser-harness.ladybird-bridge-${port}.plist`);
+  const contents = `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array>${["bun", "bridge.ts", "--state", "/fixture", "--daemon-port", String(port)].map(arg => `<string>${arg}</string>`).join("")}</array></dict></plist>`;
+  writeFileSync(job, contents);
+  if (port === 37333) expectRefused(descendant, "run ladybird/install-app.sh --bridge 37335 before deploying");
+  else expectAccepted(descendant);
+  expect(readFileSync(job, "utf8")).toBe(contents);
+});
+
+test.each([
+  [["input"], "release has unlisted Swift helper scripts/forgotten.swift"],
+  [[], "release declares no runtime Swift helpers"],
+] as const)("a new release with an incomplete runtime helper inventory is refused (%s)", (helpers, error) => {
+  git("checkout", "--quiet", "--detach", descendant);
+  mkdirSync(join(home, ".Trash"));
+  for (const folder of ["extension", "Safari Harness"]) {
+    mkdirSync(join(checkout, folder));
+    writeFileSync(join(checkout, folder, "test.js"), "// fixture\n");
+  }
+  writeFileSync(join(checkout, "scripts", "forgotten.swift"), "print(1)");
+  writeFileSync(join(checkout, "package.json"), JSON.stringify({ browserHarnessRuntimeHelpers: helpers, browserHarnessDeveloperHelpers: [] }));
+  git("add", "extension", "Safari Harness", "scripts/forgotten.swift", "package.json");
+  git("commit", "--quiet", "-m", "helper inventory fixture");
+  expectRefused(git("rev-parse", "HEAD"), error);
 });
 
 test.each([7, 12, 40])("redeploying the same commit resolves a %i-character release id", length => {
@@ -584,10 +619,7 @@ test("a deploy of a commit on origin/master logs no warning and records that it 
   expect(JSON.parse(readFileSync(join(releases, short(descendant), ".upstream"), "utf8"))).toMatchObject({ ahead: 0 });
 });
 
-// The links kept for agents started before the rename go once no process
-// names the old paths; kept forever, they would hide a caller of the old
-// names.
-test("a deploy removes the links from Safari Harness's paths once no process uses them", () => {
+test("a deploy removes unused aliases left by the old installer", () => {
   git("update-ref", "refs/remotes/origin/master", descendant);
   const old = join(home, ".local/share/safari-harness");
   const command = join(home, ".bun/bin/safari");
@@ -595,7 +627,8 @@ test("a deploy removes the links from Safari Harness's paths once no process use
   symlinkSync("browser-harness", old);
   symlinkSync(join(current, "cli/browser.ts"), command);
   expect(deployThrough(descendant)).toMatchObject({ code: 0, err: "" });
-  expect([existsSync(old), lstatExists(old), lstatExists(command)]).toEqual([false, false, false]);
+  expect(() => lstatSync(old)).toThrow("ENOENT");
+  expect(() => lstatSync(command)).toThrow("ENOENT");
 });
 
 // I-3 (11-06): omp's entry for the harness had no timeout, so omp gave up on
