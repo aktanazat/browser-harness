@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { bridge } from "./bridge.ts";
 import { browserMemory, browserRecallQuery, maskText, type MemoryPolicy, type ResearchReceipt } from "./browser-memory.ts";
 import { browserMemoryPage } from "./browser-memory-page.ts";
@@ -51,15 +51,30 @@ function recall(args: Record<string, unknown>) {
   return { ...(query ? search({ ...args, query, scope: args.scope ?? "public" }) : { pages: [], total: 0 }), trust: BROWSER_MEMORY_TRUST };
 }
 
-function view(args: Record<string, unknown> = {}) {
+function viewStatus() {
   const status = browserMemory.status();
   const error = captureError ?? status.error ?? (status.config.enabled && !bridge.connected ? "Safari is disconnected; saved pages are still available." : undefined);
+  return { ...status, ...(error ? { error } : {}) };
+}
+
+function view(args: Record<string, unknown> = {}, status = viewStatus()) {
   return {
     trust: BROWSER_MEMORY_TRUST,
-    status: { ...status, ...(error ? { error } : {}) },
+    status,
     ...search(args),
     ...(typeof args.id === "string" ? { page: browserMemory.detail(args.id) } : {}),
   };
+}
+
+function dashboard(req: Request, url: URL, args: Record<string, unknown>): Response {
+  const status = viewStatus();
+  const version = browserMemory.dashboardRevision();
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const etag = `"${createHash("sha256").update(JSON.stringify([token, url.search, status, version, day.getTime()])).digest("base64url")}"`;
+  const cache = { ...headers, etag };
+  if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: cache });
+  return Response.json(view(args, status), { headers: cache });
 }
 
 const refreshPolicy = () => { void synchronize(false, true); };
@@ -252,7 +267,7 @@ export async function browserMemoryRoute(req: Request, url: URL): Promise<Respon
       if (req.headers.get("origin") !== null || !String(args.query ?? "").trim()) return response({ error: "a local recall query is required" }, 403);
       return response(recall(args));
     }
-    if (req.method === "GET" && url.pathname === "/memory/api") return response(view(args));
+    if (req.method === "GET" && url.pathname === "/memory/api") return dashboard(req, url, args);
     if (req.method !== "POST" || url.pathname !== "/memory/api") return response({ error: "method not allowed" }, 405);
     if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return response({ error: "send JSON" }, 415);
     if (Number(req.headers.get("content-length") ?? 0) > 32_768) return response({ error: "request too large" }, 413);

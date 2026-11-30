@@ -151,6 +151,23 @@ function publicPage(row: Omit<PageRow, "body" | "hash" | "revision">): MemoryPag
     ...(row.noteEditedAt === null ? {} : { noteEditedAt: row.noteEditedAt }) };
 }
 
+function applyScope(row: PageRow, scope: MemorySearch["scope"]): PageRow {
+  if (scope === "public" && row.observation === "agent_research") {
+    row.note = "";
+    row.noteEditedAt = null;
+    row.reason = null;
+    row.session = null;
+    row.agent = null;
+    row.lead = null;
+    if (row.summarySource === "user") { row.summary = ""; row.summarySource = "none"; row.summaryEditedAt = null; }
+  }
+  return row;
+}
+
+function preview(body: string, start = 0): string {
+  return `${start ? "…" : ""}${body.slice(start, start + 600)}${body.length > start + 600 ? "…" : ""}`;
+}
+
 function queryParts(value: string, now: number): { words: string[]; since?: number; until?: number } {
   if (typeof value !== "string" || value.length > 300) throw new Error("search must be at most 300 characters");
   let text = value.toLowerCase().trim();
@@ -348,6 +365,13 @@ export class BrowserMemory {
       ...(this.serviceError || failed ? { error: this.serviceError ?? failed?.error } : {}), provider: "omp", model: MODEL };
   }
 
+  dashboardRevision(): string {
+    this.ensureOpen();
+    const version = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
+    const local = this.db.query<{ changes: number }, []>("SELECT total_changes() changes").get()!.changes;
+    return `${version}:${local}`;
+  }
+
   configure(partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard): MemoryStatus {
     this.ensureOpen();
     const removedText = this.db.transaction(() => {
@@ -385,6 +409,7 @@ export class BrowserMemory {
     const offset = options.offset ?? 0;
     if (!Number.isFinite(limit) || limit < 1) throw new Error("search limit must be a positive number");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("search offset must be a nonnegative integer");
+    const size = Math.min(100, Math.floor(limit));
     const where: string[] = [READABLE_SCOPE];
     const params: SQLQueryBindings[] = [];
     if (options.site !== undefined && options.site !== "") { where.push("site=?"); params.push(host(options.site)); }
@@ -393,6 +418,15 @@ export class BrowserMemory {
     const parsed = queryParts(query, this.now());
     if (query && !parsed.words.length && parsed.since === undefined) return { pages: [], total: 0 };
     if (parsed.since !== undefined) { where.push("visitedAt>=? AND visitedAt<?"); params.push(parsed.since, parsed.until ?? this.now()); }
+    if (!parsed.words.length) {
+      const filter = `WHERE ${where.join(" AND ")}`;
+      return this.db.transaction(() => {
+        const total = this.db.query<{ total: number }, SQLQueryBindings[]>(`SELECT count(*) total FROM pages ${filter}`).get(...params)!.total;
+        const rows = this.db.query<PageRow, SQLQueryBindings[]>(`SELECT ${COLUMNS}, substr(body,1,601) body FROM pages ${filter} ORDER BY visitedAt DESC, id LIMIT ? OFFSET ?`)
+          .all(...params, size, offset);
+        return { pages: rows.map((row) => ({ ...publicPage(applyScope(row, options.scope)), excerpt: preview(row.body) })), total };
+      })();
+    }
     const fields = ["title", "summary", "note", "body"] as const;
     const expressions = fields.map((field) => options.scope === "public" && (field === "note" || field === "summary")
       ? `CASE WHEN observation='agent_research'${field === "summary" ? " AND summarySource='user'" : ""} THEN '' ELSE ${field} END` : field);
@@ -406,15 +440,7 @@ export class BrowserMemory {
     const patterns = parsed.words.map((word) => new RegExp(`(?:^|[^\\p{L}\\p{N}_])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}_])`, "u"));
     const ranked: { page: MemoryPage; score: number }[] = [];
     for (const row of rows) {
-      if (options.scope === "public" && row.observation === "agent_research") {
-        row.note = "";
-        row.noteEditedAt = null;
-        row.reason = null;
-        row.session = null;
-        row.agent = null;
-        row.lead = null;
-        if (row.summarySource === "user") { row.summary = ""; row.summarySource = "none"; row.summaryEditedAt = null; }
-      }
+      applyScope(row, options.scope);
       const text = fields.map((field) => row[field].toLowerCase());
       let score = 0, bodyIndex = -1, relevant = true;
       for (const pattern of patterns) {
@@ -429,12 +455,10 @@ export class BrowserMemory {
         if (!matched) { relevant = false; break; }
       }
       if (!relevant) continue;
-      const start = Math.max(0, bodyIndex - 100);
-      const excerpt = `${start ? "…" : ""}${row.body.slice(start, start + 600)}${row.body.length > start + 600 ? "…" : ""}`;
-      ranked.push({ page: { ...publicPage(row), excerpt }, score });
+      ranked.push({ page: { ...publicPage(row), excerpt: preview(row.body, Math.max(0, bodyIndex - 100)) }, score });
     }
     ranked.sort((a, b) => b.score - a.score || b.page.visitedAt - a.page.visitedAt || a.page.id.localeCompare(b.page.id));
-    return { pages: ranked.slice(offset, offset + Math.min(100, Math.floor(limit))).map((entry) => entry.page), total: ranked.length };
+    return { pages: ranked.slice(offset, offset + size).map((entry) => entry.page), total: ranked.length };
   }
 
   detail(id: string): (MemoryPage & { body: string }) | null {
@@ -447,21 +471,20 @@ export class BrowserMemory {
   edit(id: string, changes: { summary?: string; note?: string }): MemoryPage | null {
     this.ensureOpen();
     this.prune();
-    const row = this.row(id);
-    if (!row) return null;
+    const metadata = this.db.query<Omit<PageRow, "body" | "hash" | "revision">, [string]>(`SELECT ${COLUMNS} FROM pages WHERE id=? AND ${READABLE_SCOPE}`);
     if (!changes || typeof changes !== "object" || Array.isArray(changes) || Object.keys(changes).some((key) => key !== "summary" && key !== "note")) throw new Error("edit accepts only summary or note");
     const summary = changes.summary === undefined ? undefined : cleanText(changes.summary, MAX_SUMMARY);
     const note = changes.note === undefined ? undefined : cleanText(changes.note, MAX_NOTE);
-    this.db.transaction(() => {
+    return this.db.transaction(() => {
+      if (!metadata.get(id)) return null;
       if (summary !== undefined) {
         this.cancelJobs(new Set([id]));
         this.db.query("UPDATE pages SET summary=?, summarySource=?, summaryEditedAt=?, state='ready', error=NULL, revision=? WHERE id=?").run(summary, summary ? "user" : "none", this.now(), randomUUID(), id);
       }
       if (note !== undefined) this.db.query("UPDATE pages SET note=?, noteEditedAt=? WHERE id=?").run(note, this.now(), id);
-    })();
-    this.compact();
-    const edited = this.row(id);
-    return edited ? publicPage(edited) : null;
+      const edited = metadata.get(id);
+      return edited ? publicPage(edited) : null;
+    }).immediate();
   }
 
   forget(selection: { id?: string; site?: string; all?: boolean }): MemoryStatus {
@@ -749,6 +772,7 @@ let instance: BrowserMemory | undefined;
 const memory = () => instance ??= new BrowserMemory({ jobOwner: `daemon:${httpPort()}` });
 export const browserMemory = {
   status: () => memory().status(),
+  dashboardRevision: () => memory().dashboardRevision(),
   policy: () => memory().policy(),
   watchPolicy: (changed: () => void) => memory().watchPolicy(changed),
   configure: (partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard) => memory().configure(partial, guard),
