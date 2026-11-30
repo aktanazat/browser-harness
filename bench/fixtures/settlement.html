@@ -6,8 +6,7 @@
 <button id="idle">Idle</button><button id="noop">Nothing</button><p id="out">Before</p><div id="motion">Motion</div>
 <script>
   const mode = new URL(location.href).searchParams.get("mode");
-  let act = () => {};
-  let interval;
+  let pending, interval;
   const reject = () => { field.value = "rewritten"; choice.value = "A"; };
   const schedule = () => {
     if (mode === "sync") reject();
@@ -16,7 +15,10 @@
     else if (mode === "idle") (window.requestIdleCallback ?? (fn => setTimeout(fn, 150)))(reject);
     else if (mode === "string") setTimeout("document.querySelector('#field').value='rewritten';document.querySelector('#choice').value='A'", 200);
     else if (mode === "fetch" || mode === "body") fetch(`/answer?mode=${mode}`).then(r => r.text()).then(reject);
-    else if (mode === "interval") interval = setInterval(reject, 150);
+    else if (mode === "interval") {
+      clearInterval(interval);
+      interval = setInterval(() => { clearInterval(interval); reject(); }, 150);
+    }
     else if (mode === "channel") {
       const channel = new MessageChannel();
       channel.port1.onmessage = reject;
@@ -49,7 +51,7 @@
     else if (mode === "ws") socket.send("validate");
     else if (mode === "iframe") frames[0].postMessage("validate", "*");
     else if (mode === "prefetch") earlier.then(reject);
-    else if (mode === "preexisting") act = reject;
+    else if (mode === "preexisting") pending?.input();
     else if (!mode.startsWith("quiet")) setTimeout(reject, Number(mode));
   };
   let socket, earlier;
@@ -74,11 +76,26 @@
     addEventListener("message", e => { if (e.data === "no") reject(); });
   }
   window.prepare = () => {
-    if (mode === "preexisting") setTimeout(() => act(), 200);
+    clearInterval(interval);
+    if (mode === "preexisting") {
+      window.preexistingCrossed = false;
+      const elapsed = new Promise(done => setTimeout(done, 200));
+      const input = Promise.withResolvers();
+      const work = pending = { input: input.resolve };
+      Promise.all([elapsed, input.promise]).then(() => {
+        if (pending !== work) return;
+        window.preexistingCrossed = true;
+        reject();
+      });
+    }
     if (mode === "prefetch") earlier = fetch("/answer?mode=prefetch").then(r => r.text());
     return mode;
   };
-  prepare();
+  let unrelated;
+  window.startUnrelated = () => new Promise(done => {
+    unrelated = setInterval(() => { field.value = "background"; done(true); }, 50);
+  });
+  window.stopUnrelated = () => { clearInterval(unrelated); return field.value; };
   field.oninput = choice.oninput = schedule;
   idle.onclick = () => setTimeout("document.querySelector('#out').textContent='After'", 200);
 </script>

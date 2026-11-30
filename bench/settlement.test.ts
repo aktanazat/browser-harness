@@ -36,17 +36,20 @@ const page = (mode: string) => `http://127.0.0.1:${server.port}/?mode=${mode}`;
 // A frame callback and a script's animation are left to
 // bench/waits-safari.ts: the bench's web view is not shown, and on some runs
 // it never draws the page's frame.
-const modes = ["sync", "microtask", "0", "50", "150", "200", "string", "idle", "fetch", "body", "xhr", "img", "preexisting", "prefetch", "transition", "interval", "channel", "import", "crypto", "idb"];
+const modes = ["sync", "microtask", "0", "50", "150", "200", "275", "string", "idle", "fetch", "body", "xhr", "img", "preexisting", "prefetch", "transition", "interval", "channel", "import", "crypto", "idb"];
 const rows: Row[] = modes.map(mode => (
   {
     name: `type and both selects preserve rejection by ${mode}`, page: page(mode),
     steps: [
+      { pageEval: "prepare()" },
       { op: "type", args: ["#field", "sample"], answer: { value: { ok: true, kept: false } } },
       { op: "element", args: ["#field", "value"], answer: { value: { value: "rewritten" } } },
+      ...(mode === "preexisting" ? [{ pageEval: "window.preexistingCrossed", answer: { value: true } }] : []),
       { pageEval: "prepare()" },
       { op: "select", args: ["#choice", "B"], answer: { value: { ok: true, value: "B", receipt: { states: [] } } } },
       { op: "eval", args: ["document.querySelector('#choice').value"], answer: { value: { result: "A" } } },
       { op: "eval", args: ["document.querySelector('#choice').value='B'"] },
+      { op: "element", args: ["#choice", "value"], answer: { value: { value: "B" } } },
       { pageEval: "prepare()" },
       { op: "select", args: ["#choice", "B"], answer: { value: { ok: true, value: "B", receipt: { states: [{ who: 'combobox "Choice"', before: ['value="B"', "2 options"], after: ['value="A"', "2 options"] }] } } } },
       { op: "eval", args: ["document.querySelector('#choice').value"], answer: { value: { result: "A" } } },
@@ -55,6 +58,12 @@ const rows: Row[] = modes.map(mode => (
 ));
 rows.push({ name: "idle-looking click includes the string timer's drawing", page: page("quiet"), steps: [
   { op: "click", args: ["#idle"], answer: { value: { ok: true, receipt: { changed: 1, said: ["After"] } } } },
+] });
+rows.push({ name: "an unrelated earlier timer does not replace the selected value", page: page("quiet-unrelated"), steps: [
+  { pageEval: "startUnrelated()", answer: { value: true } },
+  { op: "select", args: ["#choice", "B"], answer: { value: { ok: true, value: "B" } } },
+  { op: "element", args: ["#choice", "value"], answer: { value: { value: "B" } } },
+  { pageEval: "stopUnrelated()", answer: { value: "background" } },
 ] });
 rows.push({ name: "quiet type retains the value", page: page("quiet"), steps: [
   { op: "type", args: ["#field", "sample"], answer: { value: { ok: true, kept: true } } },
