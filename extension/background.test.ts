@@ -295,7 +295,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       inventoryReads++;
       const rows = [...tabs.values()].map((tab) => ({ id: tab.id, windowId: tab.window ?? 1, url: tab.doc.url, title: "", active: actives.get(tab.window ?? 1) === tab.id }));
       return { tabs: rows, windows: [...new Set(rows.map((tab) => tab.windowId))], last: focused };
-    } } : undefined,
+    }, async show(tab: number) { return { shown: true, tab }; } } : undefined,
     runtime: { onMessage, onInstalled: hook(), onStartup: hook(), onConnect: hook(), reload: () => { reloadsAsked.push(clock.now); } },
     alarms: { onAlarm: hook(), create: () => {}, clear: async () => true },
     tabs: {
@@ -2008,6 +2008,16 @@ test("a kept-tab move needs browser proof and verifies the destination", async (
   expect(sameTab.id).toBe(kept.id);
   expect((await resumed.request("tabs.toHis", [sameTab.id, proof])).value).toEqual({ windowId: 1 });
   expect(sameTab.window).toBe(1);
+});
+
+test("a retained page can be shown only with its own stored browser proof", async () => {
+  const b = await start(undefined, undefined, undefined, true);
+  const opened = (await b.request("tabs.restore", ["https://example.test/kept"])).value as { id: number; keptProof: string };
+  const foreign = b.open("https://example.test/foreign");
+  expect(opened.keptProof).toBeString();
+  expect((await b.request("tabs.keepProof", [opened.id])).value).toBe(opened.keptProof);
+  expect((await b.request("native.showKept", [foreign.id, "fixture", opened.keptProof])).value).toEqual({ shown: false, unverified: true });
+  expect((await b.request("native.showKept", [opened.id, "fixture", opened.keptProof])).value).toEqual({ shown: true, tab: opened.id });
 });
 
 // 11-18: nothing recorded where the six Slack tabs were put, so the next

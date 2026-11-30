@@ -31,7 +31,7 @@ import { note } from "./journal.ts";
 import { alive, currentOwner, watchOwner } from "./owner.ts";
 import { rexTabOf, rexTitle, showRexTab, type RexTab } from "./rex.ts";
 import { closeManagedWindow, inspectUntrackedWindows, managedWindows, spaceById, spaceEnded, type ManagedWindow } from "./spaces.ts";
-import { closeTabsOf, codeFrom, consoleRead, netRead, recentlyClosedTabs, recentTabs, resolveTab, restoreClosedTab, screenshot, tabsOpenedBy, tabsOwnedBy, tabUrl, TOOLS, type RecentTab, type TabInfo } from "./tools.ts";
+import { closeTabsOf, codeFrom, consoleRead, keptTabProof, netRead, presentKeptTab, recentlyClosedTabs, recentTabs, resolveTab, restoreClosedTab, screenshot, tabsOpenedBy, tabsOwnedBy, tabUrl, TOOLS, type RecentTab, type TabInfo } from "./tools.ts";
 import { localRequest } from "./requests.ts";
 import { unsecret } from "./redact.ts";
 import { SAVED_CHARS } from "./save.ts";
@@ -865,7 +865,8 @@ type Summary = { id: string; owner: number | null; process: string | null; rex: 
 // that are open, in its windows or not.
 type WindowSummary = ManagedWindow & { closeSecret: string };
 type RecentTabSummary = RecentTab & { reopenSecret: string };
-export type Overview = { now: number; agents: (Summary & { last: Call | null; tasks: { id: string; name: string }[]; tabs: number | null })[]; windows: WindowSummary[] | null; recentTabs: RecentTabSummary[] };
+type KeptTabSummary = { tab: number; title: string; showSecret: string };
+export type Overview = { now: number; agents: (Summary & { last: Call | null; tasks: { id: string; name: string }[]; tabs: number | null })[]; windows: WindowSummary[] | null; recentTabs: RecentTabSummary[]; keptTabs: KeptTabSummary[] };
 
 function summaryOf(a: Agent): Summary {
   const status = statusOf(a);
@@ -1015,6 +1016,12 @@ async function overview(): Promise<Overview> {
     agents: rows.sort((x, y) => Number(over(x.status)) - Number(over(y.status)) || y.since - x.since),
     windows: tabs === undefined ? null : (await managedWindows(tabs)).map(publicWindow),
     recentTabs: recentlyClosedTabs().map(publicRecentTab),
+    keptTabs: tabs?.flatMap((tab) => {
+      const proof = keptTabProof(tab.id);
+      if (!proof) return [];
+      const title = cut(redact(tab.title?.trim() || URL.parse(tab.url ?? "")?.hostname || "Untitled", []), 120);
+      return [{ tab: tab.id, title, showSecret: secretOf(`kept-tab:${tab.id}:${proof}`) }];
+    }) ?? [],
   };
 }
 
@@ -1094,11 +1101,20 @@ async function tabReopen(req: Request): Promise<Response> {
   if (expiresAt <= Date.now()) return problem(410, "This page's five-minute recovery period has ended.");
   try {
     const tab = await restoreClosedTab(body.tab);
-    return json({ ok: true, tab: tab.id });
+    return json({ ok: true, tab: tab.id, ...(tab.shown === undefined ? {} : { shown: tab.shown, ...(tab.shown || !keptTabProof(tab.id) ? {} : { kept: true }) }) });
   } catch (error) {
     if (error instanceof HarnessError && error.code === "stale_view") return problem(409, error.message);
     return expiresAt <= Date.now() ? problem(410, "This page's five-minute recovery period has ended.") : problem(503, "Safari could not reopen this page. Try again.");
   }
+}
+
+async function tabShow(req: Request): Promise<Response> {
+  const body = await bodyOf(req);
+  if (!body || typeof body.tab !== "number" || !Number.isSafeInteger(body.tab) || body.tab <= 0) return problem(400, "send JSON: {tab, secret}");
+  const proof = keptTabProof(body.tab);
+  if (!proof || !matches(body.secret, `kept-tab:${body.tab}:${proof}`)) return problem(403, "Reload the agents page before showing this page.");
+  if (!await presentKeptTab(body.tab)) return problem(409, "Harness Browser could not show this page. It may have closed.");
+  return json({ ok: true, shown: true });
 }
 
 async function control(owner: number | undefined, action: unknown, from: string, window?: number): Promise<Response> {
@@ -1512,6 +1528,7 @@ const SCRIPT = String.raw`
       const out = await res.json().catch(() => ({}));
       row.reopened = res.ok && out.ok === true;
       if (!row.reopened) say(out.error || "Safari could not reopen this page. Try again.");
+      else if (out.shown === false) say(out.kept ? "Page reopened. Find it under Kept pages." : "Page reopened, but Harness Browser could not show it.");
     } catch {
       say("The harness is not answering.");
     }
@@ -1743,9 +1760,38 @@ const SCRIPT = String.raw`
     back.focus();
   }
 
+  function renderKeptTabs(tabs) {
+    byId("kept").hidden = tabs.length === 0;
+    draw(byId("kept-tabs"), JSON.stringify(tabs), () => tabs.map((tab) => {
+      const row = make("li");
+      const title = make("span", "title", tab.title);
+      const button = make("button", "", "Show");
+      button.type = "button";
+      button.dataset.key = "kept-tab:" + tab.tab;
+      button.setAttribute("aria-label", "Show " + tab.title);
+      row.append(title, button);
+      button.addEventListener("click", async () => {
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+          const res = await fetch("/agents/tabs/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tab: tab.tab, secret: tab.showSecret }) });
+          const out = await res.json().catch(() => ({}));
+          say(res.ok && out.shown === true ? "" : out.error || "Harness Browser could not show this page.");
+        } catch {
+          say("The harness is not answering.");
+        } finally {
+          button.disabled = false;
+          poll();
+        }
+      });
+      return row;
+    }));
+  }
+
   function renderAgents(o) {
     renderWindows(o.windows);
     renderRecentTabs(o.recentTabs, o.now);
+    renderKeptTabs(o.keptTabs ?? []);
     const list = byId("agents");
     const shown = new Set(o.agents.map((a) => a.id || String(a.owner)));
     for (const key of rows.keys()) if (!shown.has(key)) rows.delete(key);
@@ -1864,6 +1910,7 @@ function agentsPage(): Response {
     `<p id="note" class="note" aria-live="polite"></p>`,
     `<section aria-labelledby="windows-title"><h2 id="windows-title">Windows</h2><ul id="windows" class="agents windows"></ul></section>`,
     `<section aria-labelledby="recent-title"><h2 id="recent-title" tabindex="-1">Recently closed</h2><ul id="recent-tabs" class="rows recent"></ul></section>`,
+    `<section id="kept" aria-labelledby="kept-title" hidden><h2 id="kept-title">Kept pages</h2><ul id="kept-tabs" class="rows"></ul></section>`,
     `<ul id="agents" class="agents"></ul>`,
   ].join(""));
 }
@@ -1892,6 +1939,7 @@ const ROUTES: Record<string, (req: Request, url: URL) => Response | Promise<Resp
   "POST /agents/control": (req) => agentsControl(req),
   "POST /agents/windows/close": (req) => windowClose(req),
   "POST /agents/tabs/reopen": (req) => tabReopen(req),
+  "POST /agents/tabs/show": (req) => tabShow(req),
 };
 
 // The answer to one of this file's routes; undefined for any other request.

@@ -200,7 +200,7 @@ function replyBrowser() {
       state.writes.push("upload");
       return { files: ["fixture.txt"] };
     }
-    if (tool === "activate") { state.writes.push("activate"); return {}; }
+    if (tool === "keep") { state.writes.push("keep"); return { ok: true }; }
     if (tool === "click") {
       if (args.ref === ".ams") page.reply = true;
       else state.writes.push("send");
@@ -363,8 +363,19 @@ test("an approved openReplyComposer fills the verified editor but never presses 
   const draft = await mail.openReplyComposer(0, ID, opts);
   kit.run++;
   expect(await mail.openReplyComposer(0, ID, { ...opts, approved: draft.draftId })).toMatchObject({ result: { tab: 3 } });
-  expect(state.writes).toEqual(["body", "activate"]);
+  expect(state.writes).toEqual(["body", "keep"]);
   expect(state.closed).toEqual([2]);
+});
+
+test("Gmail keeps an explicitly approved new composer for the owner without showing it or pressing Send", async () => {
+  const { mail, state, kit } = replyBrowser();
+  const options = { account: 0, to: "team@example.test", subject: "Hello", body: "Draft only" };
+  const draft = await mail.openComposer(options);
+  expect(draft.status).toBe("draft");
+  expect(state.writes).toEqual([]);
+  kit.run++;
+  expect(await mail.openComposer({ ...options, approved: draft.draftId })).toMatchObject({ result: { note: expect.stringContaining("Kept pages") } });
+  expect(state.writes).toEqual(["keep"]);
 });
 
 test("Gmail leaves a reply open for inspection if its attachment never finishes", async () => {
