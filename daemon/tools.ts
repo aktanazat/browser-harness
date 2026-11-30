@@ -29,7 +29,7 @@ import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
 import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret, type Redacted } from "./redact.ts";
 import { tabsView } from "./tabs-view.ts";
-import { feedHint, feedPages, type FeedDeps, type Fetched } from "./feed.ts";
+import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type NetEntry } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { afterStep, checkpoint, refill } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
@@ -2038,7 +2038,7 @@ function withFields(page: { url: string; title: string; tables: RowsSource[]; tr
 // requests go from the page only: the extension's would carry no sign-in.
 const FEED_DEPS: FeedDeps = {
   entries: async (tab) => ((await relay(tab, "netRead")) as { entries: NetEntry[] }).entries,
-  body: (tab, e) => bridge.tab(tab, "netBody", [{ url: e.url, t: e.t }], undefined, e.frame) as Promise<{ text: string; truncated: boolean; arriving: boolean }>,
+  body: keptNetBody,
   pageUrl: async (tab) => ((await relay(tab, "tabInfo")) as { url?: string }).url ?? "",
   pageText: async (tab) => ((await relay(tab, "extract", [{ maxBytes: 60_000 }])) as { text?: string }).text ?? "",
   scroll: (tab) => gathering(tab, "extract", { scroll: true, maxBytes: 1000 }, 8000),
@@ -2505,18 +2505,12 @@ export async function netStop(opts: { tab?: number } = {}) {
   return relay(tab, "net", [false]);
 }
 
-type NetEntry = { url: string; method?: string; kind?: string; status?: number; t: number; frame?: number; body?: string; error?: string };
-
-// The requests the page made, or with url only those whose address has
-// that part (a|b: either, or /regex/, as wait's url), each with its index
-// in the whole list, which body takes. A path such as "/api/" has no
-// pattern in it and stays a part. urls gives a line per request and no
-// bodies: on 11-17 a read with no filter answered 52 KB, mostly the
-// starts of bodies, when the agent wanted the addresses.
+// Filtered lists retain the current index for older callers; the request
+// ID is stable as the live log changes. `urls` never returns body previews.
 const netMatch = (href: string, url: string) => (/^\/[^\\^$.*+?()[\]{}|]*\/[dgimsuvy]*$/.test(url) ? href.includes(url) : urlMatch(href, url));
 function netShown(read: { entries: NetEntry[] }, url: string | undefined, urls = false) {
   const kept = read.entries.flatMap((e, index) => (url === undefined || netMatch(e.url, url) ? [{ index, ...e }] : []));
-  if (urls) return { requests: kept.map((e) => `${e.index} ${e.method ?? e.kind ?? "GET"} ${e.error === undefined ? (e.status ?? "pending") : "failed"} ${e.url}`) };
+  if (urls) return { requests: kept.map((e) => `${e.request ?? e.index} ${e.method ?? e.kind ?? "GET"} ${e.error === undefined ? (e.status ?? "pending") : "failed"} ${e.url}`) };
   return url === undefined ? read : { entries: kept };
 }
 
@@ -2525,21 +2519,17 @@ export async function netRead(opts: { tab?: number; url?: string; urls?: boolean
   return netShown((await relay(tab, "netRead")) as { entries: NetEntry[] }, opts.url, opts.urls);
 }
 
-// One request's whole body, as the page's world keeps it (dialogs.js):
-// body is the request's place in the list read gives (from its end when
-// below 0), or part of its url, naming the latest request with it. To read
-// a server action's answer whole, an agent patched the page's fetch
-// through eval (USCIS, 09-30).
+function keptNetBody(tab: number, entry: NetEntry): ReturnType<FeedDeps["body"]> {
+  const key = entry.request === undefined ? { url: entry.url, t: entry.t } : { request: entry.request };
+  return bridge.tab(tab, "netBody", [key], undefined, entry.frame) as ReturnType<FeedDeps["body"]>;
+}
+
 export async function netBody(opts: { tab?: number; body: unknown; do?: unknown }) {
   if (opts.do !== undefined && opts.do !== "read") throw new Error("body goes with do: read");
-  const which = opts.body;
-  if (typeof which !== "number" && typeof which !== "string") throw new Error("body is a request's index in the list, or part of its url");
   const tab = await resolveTab(opts.tab);
-  const { entries } = (await relay(tab, "netRead")) as { entries: { url: string; t: number; frame?: number; body?: string }[] };
-  const byIndex = typeof which === "number" || /^-?\d+$/.test(which);
-  const entry = byIndex ? entries.at(Number(which)) : entries.findLast((e) => e.url.includes(String(which)));
-  if (!entry) throw new Error(byIndex ? `no request at ${which}: the list has ${entries.length}` : `no request in the list has ${which} in its url`);
-  const kept = (await bridge.tab(tab, "netBody", [{ url: entry.url, t: entry.t }], undefined, entry.frame)) as { text: string; truncated: boolean; arriving: boolean };
+  const entries = await FEED_DEPS.entries(tab);
+  const { entry } = selectNetEntry(entries, opts.body);
+  const kept = await keptNetBody(tab, entry);
   const note = kept.truncated ? `the body runs past ${kept.text.length} characters; this is its start` : kept.arriving ? "the body is still arriving; this is what came so far" : undefined;
   const { body: _, ...request } = entry;
   return { ...request, text: kept.text, ...(note === undefined ? {} : { note }) };
@@ -4281,7 +4271,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   net: {
     desc: "Fetch/XHR requests since page load, in all frames, each with its body's start. start clears; stop ends. pages: JSON list's next pages.",
-    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "url part (a|b: either), or /regex/" }, urls: { type: "boolean", description: "a line each, no bodies" }, body: { description: "index or url part: its whole body" }, pages: { type: "number", description: "max 20" }, continue: { type: "string", description: "handle to read on" } },
+    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "url part (a|b: either), or /regex/" }, urls: { type: "boolean", description: "a line each, no bodies" }, body: { description: "request ID (preferred), current index, or url part: its whole body" }, pages: { type: "number", description: "max 20" }, continue: { type: "string", description: "handle to read on" } },
     unlisted: { maxBytes: { type: "number", description: "rows kept in the reply, default 20000; past it the whole is saved" } },
     required: ["tab"],
     run: async (a) => {

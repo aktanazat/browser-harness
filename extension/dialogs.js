@@ -256,6 +256,8 @@
   // start of a text or JSON body, read from a copy of the response, so the
   // page gets its own untouched. A failure in here never reaches the page.
   const net = (state.net = { on: true, log: [] });
+  const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
+  let nextRequest = 0;
   const LOG_MAX = 100;
   const URL_MAX = 500;
   const BODY_MAX = 300;
@@ -298,6 +300,7 @@
   const failures = [];
   const record = (entry, start, cancelled = false) => {
     if (!net.on) return false;
+    entry.request = requestPrefix + ++nextRequest;
     entry.ms = Math.round(performance.now() - start);
     entry.t = Date.now();
     net.log.push(entry);
@@ -449,13 +452,24 @@
     kept.length = 0;
     swap(ours, plain);
   });
-  // net's body (netBody in content.js asks, with the request's address and
-  // the time the log wrote it): the kept text, or why there is none. The
-  // answer goes back within the ask.
+  // New callers use a request ID; old ones can use an unambiguous address and time.
   document.addEventListener("__sh_net_body_ask", (e) => {
     let ask;
     try { ask = JSON.parse(e.detail); } catch { return; }
-    const k = kept.findLast((x) => x.entry.url === ask.url && x.entry.t === ask.t);
+    let entry;
+    if (typeof ask.request === "string") {
+      entry = net.log.find((row) => row.request === ask.request);
+    } else {
+      for (const row of net.log) {
+        if (row.url !== ask.url || row.t !== ask.t) continue;
+        if (entry) {
+          tell("__sh_net_body_answer", { error: "that address and time are ambiguous: read the network log again and use the request ID" });
+          return;
+        }
+        entry = row;
+      }
+    }
+    const k = entry && kept.find((body) => body.entry === entry);
     tell("__sh_net_body_answer", k
       ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
       : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" });

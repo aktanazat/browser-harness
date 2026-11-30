@@ -41,11 +41,19 @@ const KEPT: Record<string, { text: string; truncated: boolean; arriving: boolean
   "0 https://portal.example/api/post/list 55": { text: ROWS, truncated: false, arriving: false },
   "0 https://portal.example/rows?page=2 60": { text: ROWS, truncated: false, arriving: false },
 };
+const first = { url: "https://portal.example/busy", kind: "fetch", method: "GET", status: 200, t: 1000, frame: 3, request: "req:frame-1" };
+const second = { ...first, request: "req:frame-2" };
+let busy = [first, second];
+
 function answer(op: string, args: unknown[]): { value?: unknown; error?: string } {
-  const [tab, dom, [key], , frame] = args as [number, string, [{ url: string; t: number }], number, number];
-  if (op !== "relay" || (tab !== 1 && tab !== 2)) return { value: [] };
-  if (dom === "netRead") return { value: { entries: tab === 1 ? LOG : PAGE_LOG } };
+  const [tab, dom, [key], , frame] = args as [number, string, [{ url?: string; t?: number; request?: string }], number, number];
+  if (op !== "relay" || (tab !== 1 && tab !== 2 && tab !== 3)) return { value: [] };
+  if (dom === "netRead") return { value: { entries: tab === 1 ? LOG : tab === 2 ? PAGE_LOG : busy } };
   if (dom === "tabInfo") return { value: { url: "https://portal.example/app" } };
+  if (tab === 3 && frame === 3 && key.request !== undefined) {
+    const entry = busy.find((row) => row.request === key.request);
+    return entry ? { value: { text: entry === first ? "first" : "second", truncated: false, arriving: false } } : { error: "body expired" };
+  }
   const kept = KEPT[`${frame} ${key.url} ${key.t}`];
   return kept ? { value: kept } : { error: "that request's body is not kept" };
 }
@@ -107,4 +115,18 @@ test("urls lists one line per request with no bodies, and url takes either of a|
   // a path with no pattern in it is a part, not /feed/ as a regex
   expect(await callTool("net", { tab: 1, url: "/feed/", urls: true })).toEqual({ requests: [] });
   expect(await callTool("net", { tab: 2, urls: true })).not.toHaveProperty("readers");
+});
+
+test("a displayed request id survives list movement but cannot select a replacement when evicted", async () => {
+  const { entries } = await callTool("net", { tab: 3 }) as { entries: { request: string }[] };
+  const { requests } = await callTool("net", { tab: 3, urls: true }) as { requests: string[] };
+  expect(requests[1]?.split(" ")[0]).toBe(second.request);
+  expect(entries.map((entry) => entry.request)).toEqual([first.request, second.request]);
+  try {
+    busy = [second];
+    expect(await callTool("net", { tab: 3, body: second.request })).toMatchObject({ request: second.request, text: "second" });
+    await expect(callTool("net", { tab: 3, body: first.request })).rejects.toThrow("request is no longer in this tab's log");
+  } finally {
+    busy = [first, second];
+  }
 });

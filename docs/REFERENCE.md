@@ -2580,24 +2580,26 @@ workers.
 
 `net {tab, url}` lists only the requests whose address has that part
 (`a|b`: either; `/v[0-9]+/`: a pattern, while a plain path such as `/api/`
-stays a part), each with its `index` in the whole list. `net {tab, urls:
-true}` answers a line per request, `index method status address`, with no
-bodies or readers; it takes `url` too. `net {tab, body}` returns one request's
-whole text or JSON response: `body` is its place in the list (from the end
-below 0: `-1` is the latest) or part of its url (the latest request with
-it). The answer is the request's entry with the body as `text`. The page
+stays a part). `net {tab, urls: true}` returns one line per request:
+`request-id method status address`, with no bodies, and also accepts `url`.
+Pass the `request` ID to `net {tab, body}` to read that exact response. The
+ID does not change as new requests arrive. If the log no longer has it,
+the call fails instead of choosing another response. A numeric index
+(`-1` for latest) or a URL part (latest matching address) selects from the
+current list, not a previous result. The answer is the request's entry
+with the body as `text`. The page
 keeps the whole bodies of the responses its log lists, each up to 90,000
 characters and 2 million characters in all, the oldest let go first; a
 longer one comes back cut there with a `note` saying so, and one still
 arriving comes back as far as it came, with a note. A body no longer kept:
-the call says so; `fetch` its url to ask again. CLI: `browser net --url
-offer-acceptance --tab N`, then `browser net read --body -1 --tab N`.
+the call says so. CLI: `browser net read --urls --tab N`, then
+`browser net read --body <request-id> --tab N`.
 
 `net {tab, pages: N}` reads the JSON list behind the page, and its next N
 pages (at most 20 a call), as rows. It picks, among the successful JSON GETs
 the top page made with fetch or XHR to its own site, the reply whose array
 of objects holds the most texts the page shows (an `edges[]` of `{node}`
-reads as its nodes); `body` (an index or url part) names one instead. The
+reads as its nodes); `body` can name a request instead. The
 pager is learned from the response you selected or the one that best
 matches the page. Related requests must keep the same filters and differ
 only in the pager value (and a conventional cache timestamp, if present).
