@@ -167,6 +167,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   // The headers a server answers a fetch of each address with that serves
   // a file (serveFile); any other fetch reads a data: address.
   const served = new Map<string, Headers>();
+  const responses = new Map<string, (init?: RequestInit) => Response>();
   // Every address the extension fetched, in order.
   const fetched: string[] = [];
   const onMessage = new Hook<[unknown, Sender]>();
@@ -521,8 +522,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
 
   new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", "getBridgeKey", SOURCE)(
     browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
-    RasterCanvas, RasterReader, async (url: string) => {
+    RasterCanvas, RasterReader, async (url: string, init?: RequestInit) => {
       fetched.push(url);
+      const response = responses.get(url);
+      if (response) return response(init);
       return served.has(url) ? { ok: true, url, headers: served.get(url) } : { blob: async () => new Blob([Buffer.from(url.split(",")[1], "base64")]) };
     },
     async (blob: Blob) => ({ ...rasterOf(Buffer.from(await blob.arrayBuffer())), close() {} }),
@@ -622,6 +625,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       served.set(url, new Headers(headers));
       return blank;
     },
+    respond(url: string, response: (init?: RequestInit) => Response) { responses.set(url, response); },
     // The tab that shows doc.
     showing(doc: Doc): Tab {
       const tab = [...tabs.values()].find((t) => t.doc === doc);
@@ -1151,6 +1155,46 @@ test.each(loads)("%s of a ready page that stays put answers without moving the c
   load(b, page.url).then((a) => { answer = a; });
   await b.clock.advance(0);
   expect(answer?.value).toMatchObject({ url: page.url, title: "Account" });
+});
+
+test("plain GET fallback stops reading a binary response after the requested prefix", async () => {
+  const b = await start();
+  const url = "https://fixture.invalid/file";
+  let chunks = 0;
+  let cancelled = false;
+  let credentials: RequestCredentials | undefined;
+  b.respond(url, (init) => {
+    credentials = init?.credentials;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        controller.enqueue(Uint8Array.of(65 + chunks++));
+        if (chunks === 64) controller.close();
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 }), { headers: { "Content-Type": "application/octet-stream", "Content-Length": "64" } });
+  });
+  const answer = await b.request("fetchLimited", [url, 3, true]);
+  expect(answer).toEqual({ value: {
+    status: 200, url, type: "application/octet-stream", data: "QUJD", truncated: true, total: 64,
+  }, error: undefined });
+  expect({ chunks, cancelled, credentials }).toEqual({ chunks: 4, cancelled: true, credentials: "omit" });
+});
+
+test("plain GET fallback preserves split UTF-8, exact totals at EOF and unknown totals when cut", async () => {
+  const b = await start();
+  const url = "https://fixture.invalid/text";
+  b.respond(url, () => {
+    const bytes = [...new TextEncoder().encode("Aé🙂B")];
+    return new Response(new ReadableStream({
+      pull(controller) { if (bytes.length) controller.enqueue(Uint8Array.of(bytes.shift()!)); else controller.close(); },
+    }), { headers: { "Content-Type": "text/plain" } });
+  });
+  for (const [limit, rest] of [[2, { text: "Aé", truncated: true }], [5, { text: "Aé🙂B", truncated: false, total: 5 }]] as const) {
+    const answer = await b.request("fetchLimited", [url, limit, false]);
+    expect(answer).toEqual({ value: { status: 200, url, type: "text/plain", ...rest }, error: undefined });
+  }
+  b.respond(url, () => new Response(null, { status: 429 }));
+  expect((await b.request("fetchLimited", [url, 2, false])).value).toEqual({ status: 429, url, type: null, text: "", truncated: false });
 });
 
 test("goto does not return the previous page's title before its new title arrives", async () => {
