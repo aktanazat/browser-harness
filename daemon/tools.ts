@@ -3769,20 +3769,6 @@ function cardSecrets(card: Record<string, unknown>): string[] {
   return [number, groups.join(" "), groups.join("-"), typeof card.csc === "string" ? card.csc : ""].filter((s) => s !== "");
 }
 
-// A model's third eval on one site in a task is told to save its script as
-// a reader, once: on 10-22 two agents each wrote their own Instagram post
-// collector, about 13 evals between them, and neither saved it.
-const evalsOn = new Map<string, number>();
-function readerHint(tab: unknown, result: unknown): unknown {
-  const owner = currentOwner();
-  const host = pageHost(harnessTabs.get(followTab(Number(tab)))?.url ?? "");
-  if (!fromModel() || owner === undefined || !host) return result;
-  const key = JSON.stringify([taskKey(owner, currentTask()), host]);
-  const n = (evalsOn.get(key) ?? 0) + 1;
-  evalsOn.set(key, n);
-  return n === 3 ? beside(result, "hint", `a third eval on ${host}: save a script you run again as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; run it with eval {tab, reader: "<name>"}`) : result;
-}
-
 // An eval's value is its code's, which says nothing of the page it ran
 // on, so a model's eval has the page's title and address judged as map's
 // are (readTab in map.ts), and only a wall or an error goes with the
@@ -4144,7 +4130,7 @@ export const TOOLS: Record<string, Tool> = {
       if (a.reader !== undefined) return judgedEval(a.tab, await runReader(a.tab as number | undefined, str(a.reader, "reader"), timeoutMs, source));
       const expression = a.file === undefined ? str(a.expression, "expression") : await codeFrom(a.file);
       await slackSend(await resolveTab(a.tab), { tool: "eval", code: expression }, a);
-      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, timeoutMs, source }).then((result) => judgedEval(a.tab, readerHint(a.tab, result)));
+      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, timeoutMs, source }).then((result) => judgedEval(a.tab, result));
     }),
   },
   fetch: {
@@ -4972,7 +4958,7 @@ function goneWhy(e: unknown, tab: unknown): unknown {
 // September, agents spent 31 turns doing it by hand. Only a page unchanged
 // since load can be reloaded safely. Arbitrary eval is an action: it may
 // change script state or submit, even if it times out.
-const ASKED_AGAIN: Record<string, true> = { snapshot: true, extract: true, data: true, info: true, wait: true, fetch: true };
+const ASKED_AGAIN: Record<string, true> = { snapshot: true, extract: true, info: true, wait: true, fetch: true };
 const HELD = /did not answer.*; reload it with goto and retry$/;
 
 async function revived(tool: string, args: Record<string, unknown>): Promise<unknown> {

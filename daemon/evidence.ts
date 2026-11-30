@@ -572,17 +572,6 @@ export class ConditionalCaptures {
     for (const [key, entry] of this.entries) if (entry.caller === caller) this.drop(key);
   }
 
-  renumberTab(from: number, to: number): void {
-    if (from === to) return;
-    this.forgetTab(to);
-    const moved = [...this.entries].filter(([, entry]) => entry.tab === from);
-    for (const [key, entry] of moved) {
-      this.entries.delete(key);
-      entry.tab = to;
-      this.entries.set(baselineKey(to, entry.caller, entry.variant), entry);
-    }
-  }
-
   clear(): void {
     this.generation++;
     this.entries.clear();

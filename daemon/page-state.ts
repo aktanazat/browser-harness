@@ -377,7 +377,7 @@ function pageReadOf(tool: string, value: Record<string, unknown>): Record<string
   }
   return undefined;
 }
-const PAGE_WRAPPERS: Record<string, true> = { click: true, type: true, press: true, select: true, hover: true, upload: true, history: true, scroll: true, wait: true, real_input: true };
+const PAGE_WRAPPERS: Record<string, true> = { click: true, type: true, press: true, select: true, hover: true, upload: true, history: true, wait: true, real_input: true };
 
 // Whether a read's arguments take part of the page, which says nothing of
 // the whole page's state; so does an action's snapshot of words or of

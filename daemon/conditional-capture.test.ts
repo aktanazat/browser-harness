@@ -331,13 +331,6 @@ test.each(cleanupCases)("a fresh image is returned after $name", async ({ clean 
   expect(next.evidence.path).not.toBe(first.evidence.path);
 });
 
-test("tab renumbering preserves the real document baseline under its new tab id", async () => {
-  const captures = new ConditionalCaptures(), out = join(temporary(), "renumbered.png");
-  const first = await captures.save(capture(), scope, out, true);
-  captures.renumberTab(scope.tab, 44);
-  expect(await captures.save(capture(), { ...scope, tab: 44 }, out, true)).toEqual({ unchanged: true, previous: first });
-});
-
 test("a forgotten tab cannot be repopulated by a save that was already queued", async () => {
   const captures = new ConditionalCaptures(), out = join(temporary(), "pending.png");
   const pending = captures.save(capture(), scope, out, true);
