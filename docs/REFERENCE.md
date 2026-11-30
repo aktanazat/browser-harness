@@ -2671,8 +2671,10 @@ an owned tab on that site, or open its root in a background tab. Pass
 `--format raw` for unmodified HTML or JSON, or `--format json` to ask for
 JSON as many pages' own scripts do (`Accept: application/json`,
 `X-Requested-With: XMLHttpRequest`; GitHub's page data answers 406
-without the second) and refuse anything else; `--max-bytes` defaults to
-50,000 and accepts at most 2,000,000.
+without the second). JSON mode requires valid, complete JSON. Increase
+`--max-bytes` if it was cut off, or use `--format raw` to see partial
+or malformed text. `--max-bytes` defaults to 50,000 and accepts at most
+2,000,000.
 
 The reply includes status, content type, final address, `source: "page"`,
 and `auth: "unverified"` unless `--expect` matched the response. A
@@ -2770,9 +2772,10 @@ when the page needs clicks.
   background tab on `/robots.txt`. If that page redirects to another
   origin, the command does not clear it. The result names the storage
   cleared, your tabs that closed, and the cookie counts without values.
-  Failures appear under `notReached`, with any cookie count that could not
-  be confirmed shown as `null`. Private profiles and partitioned cookies
-  are outside this command's scope.
+  Failures, including any database deletion left blocked or unconfirmed,
+  appear under `notReached`. Close the tab holding a blocked database
+  open before clearing again. Any unconfirmed cookie count is `null`.
+  Private profiles and partitioned cookies are outside the clear's scope.
 - `cookies` returns cookie values: use it only when the task needs one,
   and never put a value in a reply or a file.
 

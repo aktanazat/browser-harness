@@ -2623,7 +2623,6 @@ export async function clearSite(opts: { tab?: unknown; url?: string }) {
   const why = `by a cookies clear of ${hostname}`;
   const notReached: string[] = [];
   const tabsClosed: number[] = [];
-  let originCleared = false;
   let temporary: number | undefined;
   if (owned.length === 0) {
     try {
@@ -2635,15 +2634,18 @@ export async function clearSite(opts: { tab?: unknown; url?: string }) {
       notReached.push(`${origin}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  let originCleared = owned.length !== 0;
   for (const tab of owned) {
     let cleared = false;
     try {
       if (tab !== temporary && !mine(tab)) throw new Error("the tab no longer belongs to this task");
-      const page = await bridge.request("storage.clear", [tab, origin], 30000) as { origin?: string } | null;
+      const page = await bridge.request("storage.clear", [tab, origin], 30000) as { origin?: string; databases?: unknown[] } | null;
       if (page?.origin !== origin) throw new Error("the page did not confirm the requested origin");
+      if (!Array.isArray(page.databases)) throw new Error("the extension did not confirm database removal; reload the extension before trying again");
+      if (page.databases.some((outcome) => outcome !== "deleted")) throw new Error("the extension did not confirm that all databases were removed");
       cleared = true;
-      originCleared = true;
     } catch (error) {
+      originCleared = false;
       notReached.push(`${origin}, tab ${tab}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (tab === temporary || (cleared && mine(tab))) {
@@ -2790,10 +2792,18 @@ export async function authenticatedRead(opts: { tab?: number; url: string; forma
   if (!type || !/^(?:text\/|application\/(?:json|[^;]+\+json)\b)/i.test(type) || response.text === undefined) throw new HarnessError("not_content", /^application\/pdf\b/i.test(type ?? "") ? "this response is a PDF, not text: pdf {do: \"read\", url} (CLI browser pdf read URL) reads its text" : "this response is not readable text; use download for a file");
   const html = /^text\/html\b/i.test(type) ? await readableHtml(response.text) : undefined;
   if (html && (html.login || html.shell || /\b(?:sign in|log in|login|just a moment|verify you are human|captcha)\b/i.test(html.title))) throw new HarnessError("unavailable", "the site returned a sign-in, challenge, or loading page instead of the requested content");
-  if (format === "json" && !/[/+]json\b/i.test(type)) throw new HarnessError("not_content", "this response is not JSON");
-  if (/[/+]json\b/i.test(type)) {
+  const json = /^[\w-]+\/(?:json|[\w!#$&^_.+-]+\+json)\s*(?:;|$)/i.test(type);
+  if (format === "json") {
+    if (!json) throw new HarnessError("not_content", "this response is not JSON");
+    if (response.truncated) throw new HarnessError("not_content", "the JSON response was truncated", { next: "increase maxBytes or read in raw format to see the partial response" });
+  }
+  if (json) {
     let body: unknown;
-    try { body = JSON.parse(response.text); } catch {}
+    try {
+      body = JSON.parse(response.text);
+    } catch {
+      if (format === "json") throw new HarnessError("not_content", "the site returned malformed JSON", { next: "read in raw format to inspect the response" });
+    }
     if (body && typeof body === "object" && !Array.isArray(body)) {
       const error = (body as Record<string, unknown>).error ?? (body as Record<string, unknown>).message;
       if (typeof error === "string" && /\b(?:unauthorized|unauthenticated|not authenticated|sign in|log in|login required)\b/i.test(error)) throw new HarnessError("unavailable", "the site returned a sign-in error instead of the requested content");

@@ -38,7 +38,10 @@ test("a read opens one owned tab, reuses it, and ignores a hidden sign-in dialog
           const url = String(input[0]);
           const accept = (input[1] as { headers?: Record<string, string> } | undefined)?.headers?.accept;
           const text = url.endsWith("/visible-login") ? signIn : url.endsWith("/title-only") ? titleOnly : dashboard;
-          value = !url.endsWith("/api/rows") ? { status: 200, url, type: "text/html", text }
+          value = url.endsWith("/api/malformed") ? { status: 200, url, type: "application/json", text: '{"rows":oops}' }
+            : url.endsWith("/api/truncated") ? { status: 200, url, type: "application/json", text: '{"rows":[1', truncated: true }
+            : url.endsWith("/api/signed-out") ? { status: 200, url, type: "application/json", text: '{"message":"Unauthorized"}', truncated: true }
+            : !url.endsWith("/api/rows") ? { status: 200, url, type: "text/html", text }
             : accept === "application/json" ? { status: 200, url, type: "application/json", text: '{"rows":[1]}' } : { status: 400, url, type: "application/json", text: "{}" };
         } else if (action === "eval") value = { result: true };
       }
@@ -55,6 +58,12 @@ test("a read opens one owned tab, reuses it, and ignores a hidden sign-in dialog
     await expect(runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/visible-login`, expect: "Active orders" }))).rejects.toThrow("sign-in, challenge, or loading page");
     await expect(runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/title-only`, expect: "Active orders" }))).rejects.toThrow("sign-in, challenge, or loading page");
     expect(await runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/api/rows`, format: "json" }))).toMatchObject({ format: "json", content: '{"rows":[1]}' });
+    const readJson = (path: string, format: "json" | "raw") => runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/api/${path}`, format, expect: "rows" }));
+    await expect(readJson("malformed", "json")).rejects.toThrow("malformed JSON");
+    await expect(readJson("truncated", "json")).rejects.toThrow("JSON response was truncated");
+    expect(await readJson("malformed", "raw")).toMatchObject({ format: "raw", content: '{"rows":oops}' });
+    expect(await readJson("truncated", "raw")).toMatchObject({ format: "raw", content: '{"rows":[1', truncated: true });
+    await expect(readJson("signed-out", "raw")).rejects.toThrow("sign-in error");
     await expect(runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/api/rows`, format: "raw" }))).rejects.toThrow("HTTP 400");
     await expect(runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/incidental`, format: "json" }))).rejects.toThrow("not JSON");
     await expect(runAs(agent.pid, () => callTool("authenticated_read", { tab: first.tab, url: `${origin}/visible-login`, format: "json" }))).rejects.toThrow("sign-in, challenge, or loading page");

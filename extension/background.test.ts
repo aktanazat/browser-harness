@@ -2008,7 +2008,7 @@ test("an action whose page's copy of content.js reports in as it runs answers wi
 });
 
 // What a page's origin keeps, as the page's own script sees it.
-function stored(world: Record<string, unknown>, url: string) {
+function stored(world: Record<string, unknown>, url: string, outcome = "success") {
   const local = new Map([["user", "1"]]);
   const session = new Map([["step", "phone"]]);
   const databases = new Set(["accounts"]);
@@ -2019,7 +2019,14 @@ function stored(world: Record<string, unknown>, url: string) {
     document: { cookie: "" },
     localStorage: { clear: () => local.clear() },
     sessionStorage: { clear: () => session.clear() },
-    indexedDB: { databases: async () => [...databases].map((name) => ({ name, version: 1 })), deleteDatabase: (name: string) => databases.delete(name) },
+    indexedDB: { databases: async () => [...databases].map((name) => ({ name, version: 1 })), deleteDatabase: (name: string) => {
+      const request = new EventTarget();
+      queueMicrotask(() => {
+        if (outcome === "success") databases.delete(name);
+        request.dispatchEvent(new Event(outcome));
+      });
+      return request;
+    } },
     caches: { keys: async () => [...caches], delete: async (key: string) => caches.delete(key) },
     navigator: { serviceWorker: { getRegistrations: async () => [...workers].map((w) => ({ unregister: async () => workers.delete(w) })) } },
   });
@@ -2056,8 +2063,19 @@ test("clearing a page's storage empties its origin's local and session storage, 
   const b = await start();
   const tab = b.open("https://www.tiktok.com/signup");
   const sizes = stored(tab.doc.world, "https://www.tiktok.com");
-  expect(await b.request("storage.clear", [tab.id, "https://www.tiktok.com"])).toEqual({ value: { origin: "https://www.tiktok.com" } });
+  expect(await b.request("storage.clear", [tab.id, "https://www.tiktok.com"])).toEqual({ value: { origin: "https://www.tiktok.com", databases: ["deleted"] } });
   expect(sizes()).toEqual([0, 0, 0, 0, 0]);
+});
+
+test.each(["blocked", "error"])("storage clear reports a database that returns %s without claiming it was removed", async (outcome) => {
+  const b = await start();
+  const tab = b.open("https://store.example.test/");
+  const sizes = stored(tab.doc.world, tab.doc.url, outcome);
+  const result = await b.request("storage.clear", [tab.id, "https://store.example.test"]);
+  expect(result.value).toBeUndefined();
+  expect(result.error).toContain(outcome === "blocked" ? "1 blocked" : "1 failed");
+  if (outcome === "blocked") expect(result.error).toContain("close the tab holding the database open");
+  expect(sizes()).toEqual([0, 0, 1, 0, 0]);
 });
 
 test("a clear against an old origin leaves the current document's storage intact", async () => {

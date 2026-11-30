@@ -22,6 +22,7 @@ let nextWindow = 0;
 // reads, which here is all of them.
 let jar = 5;
 let refuseCookieClear = false;
+let databaseOutcome: "blocked" | "legacy" | "deleted" = "deleted";
 function answer(op: string, args: unknown[]): unknown {
   if (op === "windows.open") return { windowId: ++nextWindow, tabId: 900 + nextWindow };
   if (op === "tabs.open") {
@@ -38,8 +39,10 @@ function answer(op: string, args: unknown[]): unknown {
   if (op === "storage.clear") {
     const origin = new URL(showing.find((t) => t.id === args[0])?.url ?? "").origin;
     if (origin !== args[1]) throw new Error("the tab is no longer on the requested origin");
+    if (databaseOutcome === "blocked") throw new Error("database removal was not confirmed (1 blocked, 0 failed); close the tab holding the database open before clearing again");
+    if (databaseOutcome === "legacy") return { origin };
     jar = 0;
-    return { origin };
+    return { origin, databases: [databaseOutcome] };
   }
   if (op === "cookies.count") return jar;
   if (op === "cookies.clear") {
@@ -179,5 +182,25 @@ test("a cookie-store refusal preserves the receipt for storage that was already 
     expect(showing).toEqual([]);
   } finally {
     refuseCookieClear = false;
+  }
+});
+
+test.each([
+  ["blocked", "close the tab holding the database open"],
+  ["legacy", "reload the extension"],
+] as const)("a %s database receipt prevents an origin-wide success or clearing its remaining cookies", async (outcome, advice) => {
+  showing = [];
+  jar = 5;
+  databaseOutcome = outcome;
+  const tab = await opened(process.pid, "https://fixture.example/");
+  sent.length = 0;
+  try {
+    expect(await runAs(process.pid, () => callTool("cookies", { do: "clear", tab }))).toMatchObject({
+      ok: false, originsCleared: [], tabsClosed: [], cookiesLeft: 5, notReached: [expect.stringContaining(advice)],
+    });
+    expect(changes()).toEqual(["storage.clear"]);
+  } finally {
+    databaseOutcome = "deleted";
+    await runAs(process.pid, () => callTool("close", { tab }));
   }
 });
