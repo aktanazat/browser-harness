@@ -369,7 +369,7 @@ test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
     const typeField = new Function("realFields", "nativeInputAt", "whenPage", "keeps", "focusedNow", "RECEIPT_SPAN", "Date", "hear", "document",
       `${CONTENT.slice(start, end)}\nreturn typeField;`);
     let now = 240;
-    const el = { value: "words", classList: { remove() {} } };
+    const el = { isConnected: true, value: "words", classList: { remove() {} } };
     const run = typeField(
       new Map([["mark", { el, boxes: [], before: "", since: 0 }]]), new WeakMap([[el, 0]]),
       async (_test: () => boolean, ms: number) => { now += ms; if (busy && now >= 400) el.value = "rejected"; },

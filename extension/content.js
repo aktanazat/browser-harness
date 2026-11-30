@@ -1928,7 +1928,8 @@
     if (el.matches(":disabled")) return "disabled";
     for (let node = el; node; node = node.assignedSlot ?? parentOf(node)) {
       if (node.inert) return "inert";
-      if (node.getAttribute("aria-disabled") === "true") return "disabled";
+      if (node.getAttribute("aria-disabled") === "true" ||
+          (node !== el && node.localName !== "fieldset" && node.matches(":disabled"))) return "disabled";
     }
     return null;
   }
@@ -3088,7 +3089,10 @@
 
   function typingRefusal(el) {
     if (!el.isConnected) return "that field left the page; re-run snapshot";
-    if (!el.isContentEditable && el.localName !== "textarea" && !(el.localName === "input" && SCRIPTED_INPUTS.has(el.type))) return "that control is not a text field";
+    if (!el.isContentEditable && el.localName !== "textarea" && !(el.localName === "input" && SCRIPTED_INPUTS.has(el.type))) {
+      const kind = el.localName === "input" ? `${el.type} input` : el.localName;
+      return `that is a ${kind}, not a text field: click it, or choose its option with select`;
+    }
     if (el.readOnly || el.getAttribute("aria-readonly") === "true") return "that field is read-only";
     const reason = controlRestriction(el);
     return reason ? `that field is ${reason}, so the page would ignore text typed into it` : null;
