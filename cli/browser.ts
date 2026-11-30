@@ -225,7 +225,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser repl <code>|--file path --close    run, then end the session it ran in
 
   browser do "<task>" [--tab N] [--steps 30] [--model m]
-                                             run the agent loop (local model); prints its session
+                                             read the selected tab with the local model; prints its session
   browser session list | show <id>           agent sessions, newest first; one's transcript
   browser session resume <id> ["<prompt>"]   go on with a session
   browser session steer <id> "<text>"        tell a running session now (cuts in)
@@ -639,10 +639,11 @@ function showEvent(ev: AgentEvent) {
   else if (ev.type === "error") console.error(`\x1b[31m! ${ev.text}\x1b[0m`);
 }
 
-async function runAndReport(rec: SessionRecord, argv: string[]) {
+async function runAndReport(rec: SessionRecord, argv: string[], tab?: number) {
   const { runSession } = await import("../daemon/sessions.ts");
   const done = await runSession(rec, {
     apiKey: process.env.BROWSER_MODEL_KEY, maxSteps: Number(flag("steps", argv) ?? 30),
+    tab,
     onEvent: showEvent,
   });
   if (done.status !== "done") console.error(`session ${done.id} ${done.status}; go on with: browser session resume ${done.id} "<prompt>"`);
@@ -1056,15 +1057,16 @@ async function main() {
     const task = rest.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, rest)).join(" ");
     if (!task) fail("usage: browser do \"<task>\" [--tab N] [--steps N] [--model m]", 2);
     const { newSession } = await import("../daemon/sessions.ts");
-    const tab = flag("tab", rest);
+    const selected = flag("tab", rest);
+    const tab = selected === undefined ? undefined : await resolveTab(selected, async () => rowsOf(await invoke("tabs", {})));
     const rec = await newSession(task, {
-      tab: tab === undefined ? undefined : await resolveTab(tab, async () => rowsOf(await invoke("tabs", {}))),
+      tab,
       host,
       model: flag("model", rest) ?? process.env.BROWSER_MODEL ?? "gemma4:12b-mlx",
       baseUrl: process.env.BROWSER_MODEL_BASE ?? "http://127.0.0.1:11434/v1",
     });
     console.error(`\x1b[2msession ${rec.id} · steer it: browser session steer ${rec.id} "<text>"\x1b[0m`);
-    return runAndReport(rec, rest);
+    return runAndReport(rec, rest, tab);
   }
 
   if (cmd === "imessage" || cmd === "contacts") {

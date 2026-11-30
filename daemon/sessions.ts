@@ -24,6 +24,7 @@ export type SessionRecord = {
   baseUrl: string;
   answer?: string;
   messages: ChatMsg[];
+  readOnly?: true;
 };
 
 const recordPath = (id: string) => join(SESSIONS_DIR, `${id}.json`);
@@ -87,6 +88,7 @@ export async function newSession(task: string, opts: { tab?: number; host: strin
     id: crypto.randomUUID().replaceAll("-", "").slice(0, 8), task, created: now, updated: now, status: "running",
     host: opts.host, model: opts.model, baseUrl: opts.baseUrl,
     messages: firstMessages(task, opts.tab),
+    readOnly: true,
   };
   await save(rec);
   return rec;
@@ -146,6 +148,7 @@ async function lockSession(id: string): Promise<FileHandle> {
 // every step. Ctrl-C leaves it stopped, ready to resume.
 export async function runSession(rec: SessionRecord, opts: {
   apiKey?: string;
+  tab?: number;
   maxSteps: number;
   onEvent: (ev: AgentEvent) => void;
   onStart?: () => void;
@@ -157,6 +160,7 @@ export async function runSession(rec: SessionRecord, opts: {
   try {
     const current = await loadSession(rec.id);
     if (current.created !== rec.created || current.updated !== rec.updated) throw new Error(`session ${rec.id} changed; load it again before resuming`);
+    if (current.readOnly !== true) throw new Error("this session used a broader set of tools and cannot be resumed; start a new browser do task");
     if (await opts.shouldStop?.()) throw new Error(`session ${rec.id} continuation was paused or removed before starting`);
     if (opts.prompt) rec.messages.push({ role: "user", content: opts.prompt });
     rec.status = "running";
@@ -175,6 +179,7 @@ export async function runSession(rec: SessionRecord, opts: {
       const cfg: AgentConfig = {
         baseUrl: rec.baseUrl,
         model: rec.model,
+        tab: opts.tab,
         apiKey: opts.apiKey,
         maxSteps: opts.maxSteps,
         onEvent: opts.onEvent,

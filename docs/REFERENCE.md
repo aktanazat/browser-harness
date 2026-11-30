@@ -895,7 +895,8 @@ tab, up to its timeout; then solve what is left.
 Before asking the user for a fact about himself (his address, an account, a
 preference, an earlier decision), look in his notes: `mem-find "<question>"`
 searches engram memory, and `browsing_history` finds pages he visited.
-`browser do` gives its agent both, as `memory_search` and `browsing_history`.
+`browser do` gets neither. With `--tab`, it reads only the page you
+choose. Use a direct browser command to open a page or approve an action.
 
 ## Messages
 
@@ -3433,8 +3434,10 @@ browser session resume <id> "and now compare prices"
 browser session delete <id>
 ```
 
-Its agent can read the site guides (`site_guide`) and the user's notes
-(`memory_search`, `memory_read`) besides the browser tools.
+Use `browser do "<task>" --tab N` to let the model read the page at the
+selected address. The loop cannot open other pages or change the tab.
+Resuming a session does not grant another page read. Older transcripts
+remain viewable but cannot be resumed.
 
 ## host
 
