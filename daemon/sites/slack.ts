@@ -11,7 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { failureOf, HarnessError, rateLimited } from "../failures.ts";
-import { NotSignedIn, draftOrSend, wroteOutside, type SiteKit } from "./kit.ts";
+import { NotSignedIn, draftOrSend, isSiteContinuation, nextSitePage, pagePoint, wroteOutside, type SiteKit } from "./kit.ts";
 import { BROWSER_NAME } from "../front.ts";
 
 const SITE = "Slack";
@@ -333,6 +333,23 @@ function client(kit: SiteKit, workspace: Workspace) {
     wroteOutside();
     return slot.file_id;
   };
+
+  async function readMessages(channel: string, opts: { limit?: number; oldest?: string; latest?: string; cursor?: string }, ts?: string) {
+    const range = ts === undefined ? { oldest: opts.oldest, latest: opts.latest } : {};
+    const source = JSON.stringify(["slack", workspace.teamId, workspace.userId, channel, ts, range]);
+    if (opts.cursor !== undefined && !isSiteContinuation(opts.cursor)) throw new Error("use the nextCursor returned by this Slack reader; start again if you have an older cursor");
+    const point = pagePoint(opts.cursor, source);
+    if (point.offset !== 0) throw new Error("that continuation no longer identifies this results page; start the read again");
+    const r = await api<{ messages: RawMessage[]; has_more?: boolean }>(ts === undefined ? "conversations.history" : "conversations.replies", {
+      channel, ts, ...range, limit: limit(opts.limit, 50, 1000), cursor: point.cursor,
+    });
+    const next = r.response_metadata?.next_cursor?.trim();
+    const messages: ReturnType<typeof message>[] = [];
+    for (const raw of r.messages) {
+      if (ts === undefined || point.cursor === undefined || raw.ts !== ts) messages.push(message(raw));
+    }
+    return { messages, hasMore: !!r.has_more || !!next, nextCursor: nextSitePage(source, next, point.cursor) ?? null };
+  }
   return {
     workspace,
 
@@ -341,14 +358,12 @@ function client(kit: SiteKit, workspace: Workspace) {
       return { channels: r.channels.map(channel), nextCursor: r.response_metadata?.next_cursor || null };
     },
 
-    async history(channel: string, opts: { limit?: number; oldest?: string; latest?: string; cursor?: string } = {}) {
-      const r = await api<{ messages: RawMessage[]; has_more?: boolean }>("conversations.history", { channel, limit: limit(opts.limit, 50, 1000), oldest: opts.oldest, latest: opts.latest, cursor: opts.cursor });
-      return { messages: r.messages.map(message), hasMore: !!r.has_more, nextCursor: r.response_metadata?.next_cursor || null };
+    history(channel: string, opts: { limit?: number; oldest?: string; latest?: string; cursor?: string } = {}) {
+      return readMessages(channel, opts);
     },
 
-    async replies(channel: string, ts: string, opts: { limit?: number; cursor?: string } = {}) {
-      const r = await api<{ messages: RawMessage[]; has_more?: boolean }>("conversations.replies", { channel, ts, limit: limit(opts.limit, 50, 1000), cursor: opts.cursor });
-      return { messages: r.messages.map(message), hasMore: !!r.has_more, nextCursor: r.response_metadata?.next_cursor || null };
+    replies(channel: string, ts: string, opts: { limit?: number; cursor?: string } = {}) {
+      return readMessages(channel, opts, ts);
     },
 
     async search(query: string, opts: { count?: number; page?: number } = {}) {
@@ -680,19 +695,20 @@ function client(kit: SiteKit, workspace: Workspace) {
       });
     },
 
-    // A channel's latest messages with each thread's replies after its
-    // parent, kept when match (a RegExp, or text matched case-insensitively)
-    // is in the text: one call for a history loop plus a replies call per
-    // thread.
-    async scan(channel: string, opts: { limit?: number; match?: RegExp | string; threads?: boolean } = {}) {
+    async scan(channel: string, opts: { limit?: number; match?: RegExp | string; threads?: boolean; cursor?: string } = {}) {
       const re = opts.match === undefined ? null : opts.match instanceof RegExp ? new RegExp(opts.match.source, opts.match.flags.replace(/[gy]/g, "")) : new RegExp(opts.match.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-      const top = await api<{ messages: RawMessage[] }>("conversations.history", { channel, limit: limit(opts.limit, 50, 1000) });
-      const raw: RawMessage[] = [];
+      const top = await readMessages(channel, opts);
+      const messages: ReturnType<typeof message>[] = [];
+      const threads: { ts: string; nextCursor: string | null }[] = [];
+      const add = (m: ReturnType<typeof message>) => { if (!re || re.test(m.text)) messages.push(m); };
       for (const m of top.messages) {
-        raw.push(m);
-        if (opts.threads !== false && m.reply_count) raw.push(...(await api<{ messages: RawMessage[] }>("conversations.replies", { channel, ts: m.ts, limit: 1000 })).messages.slice(1));
+        add(m);
+        if (opts.threads === false || !m.replyCount) continue;
+        const reply = await readMessages(channel, { limit: 1000 }, m.ts);
+        for (const child of reply.messages) if (child.ts !== m.ts) add(child);
+        if (reply.hasMore) threads.push({ ts: m.ts, nextCursor: reply.nextCursor });
       }
-      return { messages: raw.filter((m) => !re || re.test(m.text ?? "")).map(message) };
+      return { messages, nextCursor: top.nextCursor, threads, hasMore: top.hasMore || threads.length > 0 };
     },
   };
 }

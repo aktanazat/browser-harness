@@ -51,3 +51,34 @@ test("LinkedIn rechecks who will send and does not resend an unconfirmed message
   expect(await message(confirmed.draftId)).toMatchObject({ status: "sent", result: { conversationId: "2-fixture", messageId: "message_7" } });
   expect(wrote).toHaveLength(2);
 });
+
+test.each(["people", "companies"] as const)("LinkedIn %s search offers the next page after a short result page", async kind => {
+  const offsets: number[] = [];
+  const invoke: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const { path, method } = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]);
+    const url = new URL(path, "https://www.linkedin.com");
+    if (method !== "GET" || url.pathname !== "/search/dash/clusters") throw new Error("unexpected fixture request");
+    const start = Number(url.searchParams.get("start"));
+    const id = start === 0 ? "first" : "last";
+    offsets.push(start);
+    const urn = `urn:li:${kind === "people" ? "fsd_profile" : "fsd_company"}:${id}`;
+    return { result: { status: 200, url: url.href, body: {
+      data: { paging: { start, count: 10, total: start < 100 ? 11 : 1000 }, elements: start < 100 ? [{ items: [{ itemUnion: { "*entityResult": urn } }] }] : [] },
+      included: [{ entityUrn: urn, title: { text: id } }],
+    } } };
+  };
+  const site = linkedin(new SiteKit(invoke));
+  const search = kind === "people" ? site.searchPeople : site.searchCompanies;
+  const initial = await search("Example");
+  expect(initial).toMatchObject({ results: [{ id: "first" }], nextStart: 10, total: 11 });
+  const last = await search("Example", { start: initial.nextStart });
+  expect(last).toMatchObject({ results: [{ id: "last" }], total: 11 });
+  expect(last).not.toHaveProperty("nextStart");
+  const empty = await search("Example", { start: 100 });
+  expect(empty.results).toEqual([]);
+  expect(empty).not.toHaveProperty("nextStart");
+  expect(offsets).toEqual([0, 10, 100]);
+});

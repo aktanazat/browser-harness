@@ -207,9 +207,11 @@ function searchHits(bag: Bag): Included[] {
 
 function searchPage<T>(bag: Bag, start: number, count: number, hit: (e: Included) => T): Search<T> {
   const results = searchHits(bag).map(hit);
-  const total = (bag.env.data?.paging as { total?: number } | undefined)?.total ?? results.length;
-  const next = start + count;
-  return { results, total, ...(results.length === count && next < total ? { nextStart: next } : {}) };
+  const paging = bag.env.data?.paging as { total?: number; count?: number } | undefined;
+  const total = paging?.total ?? results.length;
+  const size = typeof paging?.count === "number" && Number.isSafeInteger(paging.count) && paging.count > 0 ? paging.count : count;
+  const next = start + size;
+  return { results, total, ...(results.length > 0 && next > start && next < total ? { nextStart: next } : {}) };
 }
 
 function person(e: Included): PersonHit {

@@ -39,9 +39,13 @@ function pagePrefix(rows: { id: string }[], offset: number): string {
   return hash.digest("base64url");
 }
 
+export function isSiteContinuation(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(PAGE_CUT);
+}
+
 export function pagePoint(cursor: string | undefined, source: string): PagePoint {
   if (cursor === undefined) return { offset: 0 };
-  if (typeof cursor !== "string" || !cursor.startsWith(PAGE_CUT)) throw movedPage();
+  if (!isSiteContinuation(cursor)) throw movedPage();
   try {
     const [key, raw, offset, prefix, count] = JSON.parse(Buffer.from(cursor.slice(PAGE_CUT.length), "base64url").toString());
     if (key === pageKey(source) && (raw === null || typeof raw === "string") &&
@@ -55,6 +59,10 @@ export function pagePoint(cursor: string | undefined, source: string): PagePoint
 
 function encodeSitePage(source: string, raw: string | undefined, offset: number, prefix: string | null, count?: number): string {
   return PAGE_CUT + Buffer.from(JSON.stringify([pageKey(source), raw ?? null, offset, prefix, count ?? null])).toString("base64url");
+}
+
+export function nextSitePage(source: string, next: string | undefined, cursor?: string): string | undefined {
+  return next && next !== cursor ? encodeSitePage(source, next, 0, null) : undefined;
 }
 
 export function takeSitePage<T extends { id: string }>(
@@ -72,7 +80,8 @@ export function takeSitePage<T extends { id: string }>(
     seen?.add(row.id);
     items.push(row);
   }
-  return { items, ...(next && next !== cursor ? { continuation: encodeSitePage(source, next, 0, null) } : {}) };
+  const continuation = nextSitePage(source, next, cursor);
+  return { items, ...(continuation ? { continuation } : {}) };
 }
 
 // The reset a response names, in epoch ms: Retry-After, in seconds or as a
