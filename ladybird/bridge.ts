@@ -13,7 +13,7 @@
 //   bun ladybird/bridge.ts [--browser attach|launch|headless] [--profile-path DIR | --profile NAME]
 //                          [--driver-port 4470] [--daemon-port 37335]
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -182,6 +182,43 @@ function injected(src: string, world: string): string {
 }`;
 }
 
+const stateObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function readState(path: string): Record<string, unknown> | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if (stateObject(error) && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch {}
+  if (!stateObject(value)) throw new Error(`invalid Ladybird state at ${path}; the file was left intact`);
+  return value;
+}
+
+function writeState(path: string, data: Record<string, unknown>): void {
+  const part = `${path}.${crypto.randomUUID()}.new`;
+  const text = JSON.stringify(data);
+  try {
+    writeFileSync(part, text, { flag: "wx", mode: 0o600, flush: true });
+    renameSync(part, path);
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
+}
+
+function browserIds(path: string): { tab: number; win: number } {
+  const data = readState(path);
+  if (data === undefined) return { tab: 1, win: 1 };
+  const { tab, win } = data;
+  const valid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+  if (!valid(tab) || !valid(win)) throw new Error(`invalid Ladybird IDs at ${path}; the file was left intact`);
+  return { tab, win };
+}
+
 class Browser {
   readonly tabs = new Map<number, Tab>();
   readonly frames = new Map<string, Frame>();
@@ -200,8 +237,8 @@ class Browser {
   // Ids go on from where the bridge's last run left them (idsFile): the
   // extension's storage and the daemon keep tabs by id across runs, and a
   // new tab with an old one's id would take that tab's owner and marks.
-  #nextTab = 1;
-  #nextWin = 1;
+  #nextTab: number;
+  #nextWin: number;
   #nextFrame = new Map<number, number>();
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
@@ -209,15 +246,13 @@ class Browser {
     message: new Ev(), port: new Ev(), frameGone: new Ev(), actionClicked: new Ev(),
   };
 
-  constructor(readonly lb: Ladybird, readonly idsFile: string) {
-    if (!existsSync(idsFile)) return;
-    const ids = JSON.parse(readFileSync(idsFile, "utf8")) as { tab: number; win: number };
+  constructor(readonly lb: Ladybird, readonly idsFile: string, ids: { tab: number; win: number }) {
     this.#nextTab = ids.tab;
     this.#nextWin = ids.win;
   }
 
   #saveIds() {
-    writeFileSync(this.idsFile, JSON.stringify({ tab: this.#nextTab, win: this.#nextWin }));
+    writeState(this.idsFile, { tab: this.#nextTab, win: this.#nextWin });
   }
 
   async start() {
@@ -623,7 +658,31 @@ type Extension = { api: { runtime: { onStartup: Ev }; storage: { local: { set(it
 // and start.js in the extension's.
 type Preloads = { page: string; shim: string };
 
-function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; reload: () => void }): Extension {
+function storageArea(path?: string) {
+  let data = (path === undefined ? undefined : readState(path)) ?? {};
+  const keep = (next: Record<string, unknown>) => {
+    if (path !== undefined) writeState(path, next);
+    data = next;
+  };
+  return {
+    async get(keys?: string | string[] | Record<string, unknown> | null) {
+      if (keys == null) return structuredClone(data);
+      if (typeof keys === "string") keys = [keys];
+      const out: Record<string, unknown> = Array.isArray(keys) ? {} : { ...keys };
+      for (const k of Array.isArray(keys) ? keys : Object.keys(keys)) if (Object.hasOwn(data, k)) out[k] = structuredClone(data[k]);
+      return out;
+    },
+    async set(items: Record<string, unknown>) { keep({ ...data, ...structuredClone(items) }); },
+    async remove(keys: string | string[]) {
+      const next = { ...data };
+      for (const k of typeof keys === "string" ? [keys] : keys) delete next[k];
+      keep(next);
+    },
+    async clear() { keep({}); },
+  };
+}
+
+function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; preloads: Preloads; reload: () => void }): Extension {
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
@@ -718,28 +777,6 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
   b.events.port.addListener(onPort);
   b.events.frameGone.addListener(onFrameGone);
 
-  // storage.local, kept in a file; storage.session in memory.
-  const area = (persist: boolean) => {
-    let data: Record<string, unknown> = {};
-    const loaded = persist ? Bun.file(ctx.storageFile).json().then((d) => { data = d as Record<string, unknown>; }, () => {}) : Promise.resolve();
-    let saving = Promise.resolve();
-    const save = () => { if (persist) saving = saving.then(() => Bun.write(ctx.storageFile, JSON.stringify(data)).then(() => {})); return saving; };
-    return {
-      async get(keys?: string | string[] | Record<string, unknown> | null) {
-        await loaded;
-        if (keys == null) return structuredClone(data);
-        if (typeof keys === "string") keys = [keys];
-        const out: Record<string, unknown> = Array.isArray(keys) ? {} : { ...keys };
-        for (const k of Array.isArray(keys) ? keys : Object.keys(keys)) if (k in data) out[k] = structuredClone(data[k]);
-        return out;
-      },
-      async set(items: Record<string, unknown>) { await loaded; Object.assign(data, structuredClone(items)); await save(); },
-      async remove(keys: string | string[]) { await loaded; for (const k of typeof keys === "string" ? [keys] : keys) delete data[k]; await save(); },
-      async clear() { await loaded; data = {}; await save(); },
-    };
-  };
-  const local = area(true);
-
   const registered = new Map<string, { id: string; matches: string[]; js: string[]; world?: string; runAt?: string; allFrames?: boolean; preload: string }>();
 
   const cookiesWhere = async (filter: { url?: string; domain?: string; name?: string }) =>
@@ -779,7 +816,7 @@ function makeApi(b: Browser, ctx: { storageFile: string; preloads: Preloads; rel
       async clear(name: string) { const had = alarms.has(name); clearTimeout(alarms.get(name)); alarms.delete(name); return had; },
       onAlarm: ev.alarm,
     },
-    storage: { local, session: area(false) },
+    storage: { local: ctx.local, session: storageArea() },
     tabs: {
       async get(id: number) { return b.tabObject(b.tab(id)); },
       async query(q: { active?: boolean; windowId?: number; currentWindow?: boolean; lastFocusedWindow?: boolean; url?: string } = {}) {
@@ -1035,9 +1072,12 @@ async function main() {
   mkdirSync(values.state!, { recursive: true });
   const browser = values.browser;
   if (browser !== "attach" && browser !== "launch" && browser !== "headless") throw new Error(`--browser is attach, launch or headless, not ${browser}`);
+  const idsFile = join(values.state!, "ids.json");
+  const ids = browserIds(idsFile);
+  const storage = storageArea(join(values.state!, "storage.json"));
   const lb = await Ladybird.launch({ port: Number(values["driver-port"]), browser, profilePath: values["profile-path"], profile: values.profile });
   console.log(`[ladybird] session ${lb.session}, ${lb.userAgent}`);
-  const b = new Browser(lb, join(values.state!, "ids.json"));
+  const b = new Browser(lb, idsFile, ids);
   await b.start();
   await lb.call("ladybird:setAction", { title: "Safari Harness" });
 
@@ -1046,13 +1086,12 @@ async function main() {
   await lb.call("script.addPreloadScript", { functionDeclaration: preloads.page });
   await lb.call("script.addPreloadScript", { functionDeclaration: preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
 
-  const storageFile = join(values.state!, "storage.json");
   let current: Extension | null = null;
   let unload: (() => void) | null = null;
   const load = async (startup: boolean) => {
     unload?.();
     current?.dispose();
-    current = makeApi(b, { storageFile, preloads, reload: () => void load(false) });
+    current = makeApi(b, { local: storage, preloads, reload: () => void load(false) });
     await current.api.storage.local.set({ daemonPort: Number(values["daemon-port"]) });
     unload = await runBackground(current.api, lb.userAgent);
     if (startup) (current.api.runtime.onStartup as Ev).emit();
