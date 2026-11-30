@@ -5,24 +5,43 @@ import { join } from "node:path";
 
 test.each(["reported only", "admitted", "follow"] as const)("the benchmark scores the %s answer path correctly", async (mode) => {
   const scratch = mkdtempSync(join(tmpdir(), "bh-agent-turn-proof-"));
+  let origin: string | undefined;
+  const daemon = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/fixture" && request.method === "PUT") {
+        const base = new URL(await request.text());
+        if (base.protocol !== "http:" || base.hostname !== "127.0.0.1" || !base.port) throw Error("Expected the fixture address");
+        origin = base.origin;
+        return new Response(null, { status: 204 });
+      }
+      const { tool, args: { urls, what, follow } } = await request.json();
+      if (new URL(request.url).pathname !== "/rpc" || tool !== "map" || what !== "extract"
+        || !origin || urls.some((url: string) => new URL(url).origin !== origin)) throw Error("Unexpected fixture action");
+      const headers = { "user-agent": "Synthetic fixture Version/19.0 Safari/605.1.15" };
+      const page = async (url: string) => ({
+        ok: true, url, value: { text: await fetch(url, { headers }).then(r => r.text()) },
+      });
+      const pages = await Promise.all((urls as string[]).map(page));
+      if (follow) {
+        if (follow.match !== "a.vendor" || urls.length !== 1) throw Error("Unexpected fixture follow");
+        const [listing] = pages;
+        const links = [...listing.value.text.matchAll(/<a class="vendor" href="([^"]+)"/g)];
+        return Response.json({ ok: true, value: { pages: [{
+          ...listing, items: await Promise.all(links.map(([, path]) => page(new URL(path, listing.url).href))),
+        }] } });
+      }
+      return Response.json({ ok: true, value: { pages } });
+    },
+  });
   try {
     const model = join(scratch, "fixture-model.ts");
     const cli = join(scratch, "fixture-cli.ts");
     writeFileSync(cli, `
-      const [tool, body] = process.argv.slice(-2);
-      if (tool !== "map") throw Error("Unexpected fixture action: " + tool);
-      const { urls, what, follow } = JSON.parse(body);
-      if (what !== "extract" || urls.some(url => new URL(url).origin !== process.env.BROWSER_BENCH_ORIGIN)) throw Error("unexpected fixture URLs");
-      const headers = {"user-agent": "Synthetic fixture Version/19.0 Safari/605.1.15"};
-      const page = async url => ({ ok: true, url, value: { text: await fetch(url, {headers}).then(r => r.text()) } });
-      const pages = await Promise.all(urls.map(page));
-      if (follow) {
-        if (follow.match !== "a.vendor" || urls.length !== 1) throw Error("unexpected fixture follow");
-        const listing = pages[0];
-        const links = [...listing.value.text.matchAll(/<a class="vendor" href="([^"]+)"/g)];
-        listing.items = await Promise.all(links.map(([, path]) => page(new URL(path, listing.url).href)));
-      }
-      console.log(JSON.stringify({ pages }));
+      const base = new URL(process.env.BROWSER_BENCH_ORIGIN);
+      await fetch(${JSON.stringify(new URL("/fixture", daemon.url).href)}, { method: "PUT", body: base.origin });
+      process.env.BROWSER_HARNESS_HTTP = ${JSON.stringify(daemon.url.origin)};
+      await import(${JSON.stringify(join(import.meta.dir, "..", "cli", "browser.ts"))});
     `);
     writeFileSync(model, `
       import { appendFileSync } from "node:fs";
@@ -71,6 +90,7 @@ test.each(["reported only", "admitted", "follow"] as const)("the benchmark score
       ? { code: 1, result: { task, correct: false, browserCalls: 0 } }
       : { code: 0, result: { task, correct: true, browserCalls: 1, commands: ["map"] } });
   } finally {
+    daemon.stop(true);
     rmSync(scratch, { force: true, recursive: true });
   }
 });
