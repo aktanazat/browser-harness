@@ -23,7 +23,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
-import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, type TurnPreparation } from "./tools.ts";
+import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TurnPreparation } from "./tools.ts";
 import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
@@ -34,7 +34,7 @@ import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from 
 import { loadSpaces } from "./spaces.ts";
 import { loadsFile, openLoads } from "./loads.ts";
 import { fromAutomation, ownsLocalSocket } from "./automation.ts";
-import { failureOf, HarnessError, type Failure } from "./failures.ts";
+import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
 import { openMissionHistory } from "./mission.ts";
@@ -286,7 +286,8 @@ const rpcServer = Bun.serve({
       });
     }
     if (url.pathname === "/calls") return Response.json(lastDay());
-    if (url.pathname === "/rpc" && req.method === "POST") {
+    const routeInput = url.pathname === "/rpc/input";
+    if ((url.pathname === "/rpc" || routeInput) && req.method === "POST") {
       if (stopping) {
         const error = `the browser daemon is restarting (${stopping}); try again in a moment`;
         return Response.json({ ok: false, restarting: true, error, failure: failureOf(new HarnessError("unavailable", error, { retryable: true, effect: "none", next: "wait for the daemon to finish restarting" })) }, { status: 503 });
@@ -301,6 +302,10 @@ const rpcServer = Bun.serve({
         const failure = failureOf(new HarnessError("invalid_argument", "missing tool"));
         return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
       }
+      if (routeInput && (model !== true || (tool !== "click" && tool !== "type"))) {
+        const failure = failureOf(new HarnessError("invalid_argument", "input routing takes a model click or type"));
+        return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
+      }
       if (task !== undefined && (typeof task !== "string" || task.length === 0)) {
         const failure = failureOf(new HarnessError("invalid_argument", "task must be a nonempty string"));
         return Response.json({ ok: false, error: failure.message, failure }, { status: 400 });
@@ -308,7 +313,8 @@ const rpcServer = Bun.serve({
       inFlight++;
       const t = Date.now();
       let owner: number | undefined;
-      let reply: { ok: true; value: unknown } | { ok: false; error: string; failure: Failure };
+      const referral: { native?: { tab: number; site: string; origin: string; effect: "none" } } = {};
+      let reply: ({ ok: true; value: unknown } & typeof referral) | { ok: false; error: string; failure: Failure };
       try {
         // A call works for the agent above its caller, or for the caller
         // itself when it owns its calls: a named REPL session (rpc.ts).
@@ -319,8 +325,19 @@ const rpcServer = Bun.serve({
         const trustedOwner = listing && pid !== undefined && await isCurrentUser(pid) &&
           await ownsLocalSocket(pid, peerPort, srv.port ?? 0) ? owner : undefined;
         const terminal = trustedOwner !== undefined && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
-        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, () => callTool(tool, args ?? {}, model === true, news !== false), task, verbatim === true, { owner: trustedOwner, terminal }));
-        reply = { ok: true, value };
+        const call = () => callTool(tool, args ?? {}, model === true, news !== false);
+        const dispatch = async () => {
+          if (!routeInput) return call();
+          try {
+            return await routeModelInput(call);
+          } catch (e) {
+            if (!(e instanceof NativeInputRequired)) throw e;
+            referral.native = { tab: e.tab, site: e.site, origin: e.origin, effect: "none" };
+            return null;
+          }
+        };
+        const value = await watched(owner, tool, args ?? {}, () => runAs(owner, dispatch, task, verbatim === true, { owner: trustedOwner, terminal }));
+        reply = { ok: true, value, ...referral };
       } catch (e) {
         const failure = failureOf(e, { effectful: affectsPage(tool, args ?? {}) });
         reply = { ok: false, error: failure.message, failure };
@@ -328,7 +345,7 @@ const rpcServer = Bun.serve({
         if (--inFlight === 0) for (const wake of idle) wake();
       }
       const text = JSON.stringify(reply);
-      logCall({ t, ms: Date.now() - t, owner, task, tool, args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
+      logCall({ t, ms: Date.now() - t, owner, task, tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
       return new Response(text, { headers: { "content-type": "application/json;charset=utf-8" } });
     }
     // The caller drains first, then releases the exact resources it was

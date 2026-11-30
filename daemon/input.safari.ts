@@ -14,7 +14,7 @@ import { runAs, watchOwner } from "./owner.ts";
 import * as daemonRpc from "./rpc.ts";
 import * as spaces from "./spaces.ts";
 import { rowsOf } from "./tabs-view.ts";
-import { callTool } from "./tools.ts";
+import { callTool, routeModelInput } from "./tools.ts";
 
 // Bun's preload sees only the first file of a run (scripts/test-mode.ts).
 if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/input.safari.ts");
@@ -61,6 +61,8 @@ type Page = {
   sendButton?: string;
   nativeFailure?: string;
   documentChanged?: boolean;
+  moveAtAdmission?: string;
+  legacyRouting?: true;
   probes?: Record<string, unknown>[];
   probeError?: string;
   snapshotUnavailable?: true;
@@ -80,6 +82,7 @@ type Mac = {
   // text the helper typed or set, in order
   typed: (string | undefined)[];
   asked: string[];
+  calls: string[];
   // the text of the field typed into; a Return sends it, as a chat does
   field: string;
   // the code boxes' characters, a box each
@@ -115,13 +118,16 @@ function mac(page: Page = {}): Mac {
     for (const t of tabs) if (t.windowId === windowId) t.active = t.id === id;
     return windowId;
   };
-  const m: Mac = { app: GHOSTTY, helper: [], typed: [], asked: [], field: "", boxes: [], shows: (windowId) => tabs.find((t) => t.windowId === windowId && t.active)?.id };
+  const m: Mac = { app: GHOSTTY, helper: [], typed: [], asked: [], calls: [], field: "", boxes: [], shows: (windowId) => tabs.find((t) => t.windowId === windowId && t.active)?.id };
   connect({
     send(data: string) {
       const { id, op, args } = JSON.parse(data);
       const answer = (value: unknown) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
       if (op === "tabs.list") return answer(tabs.map((t) => ({ ...t, ...(t.windowId === 1 && t.active ? { front: true } : {}), ...(t.windowId === frontWindow && t.active ? { shown: true } : {}) })));
-      if (op === "tabs.url") return answer(tabs.find((t) => t.id === args[0])?.url ?? null);
+      if (op === "tabs.url") {
+        m.asked.push(`tabs.url ${args[0]}`);
+        return answer(tabs.find((t) => t.id === args[0])?.url ?? null);
+      }
       if (op === "windows.frame") return answer({ left: 17, top: 49, width: 1247, height: 870, state: "normal" });
       m.asked.push(`${op === "relay" ? args[1] : op} ${args[0]}`);
       if (op === "tabs.select") return (show(args[0]), answer({ ok: true }));
@@ -227,7 +233,10 @@ function mac(page: Page = {}): Mac {
     return {};
   });
   spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, 7]]));
-  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}, model, routed) => {
+    m.calls.push(routed ? `route ${tool}` : tool);
+    if (routed && page.legacyRouting) throw new daemonRpc.InputRoutingUnsupported();
+    if (tool === "action_admit" && page.moveAtAdmission && args.routeOrigin !== undefined) tabs[3].url = page.moveAtAdmission;
     if (tool === "snapshot" && page.snapshotUnavailable) throw new HarnessError("timeout", "the page stopped answering snapshots");
     if (tool === "native_preflight") {
       m.asked.push(`nativePreflight ${String(args.tab)}`);
@@ -239,7 +248,8 @@ function mac(page: Page = {}): Mac {
           : { focus: "native-editable" }),
       };
     }
-    return watched(page.owner, tool, args, () => runAs(page.owner, () => callTool(tool, args, undefined, daemonRpc.takesNews())));
+    const call = () => callTool(tool, args, model, daemonRpc.takesNews());
+    return watched(page.owner, tool, args, () => runAs(page.owner, () => routed ? routeModelInput(call) : call()));
   });
   return m;
 }
@@ -593,6 +603,7 @@ test("on a site marked for real input, a model's click on a ref is pressed for r
   await mark("court.example", true);
   expect(await invoke("click", { tab: 21, ref: "#submit" }, true)).toMatchObject({ ok: true, background: true, note: expect.stringContaining("court.example") });
   expect({ pressed: run(m, "press").length, scripted: scripted(m) }).toEqual({ pressed: 1, scripted: [] });
+  expect(m.calls.filter((tool) => tool === "real_site" || tool.startsWith("route "))).toEqual(["route click"]);
   await invoke("click", { tab: 21, ref: "#submit" });
   await mark("court.example", false);
   await invoke("click", { tab: 21, ref: "#submit" }, true);
@@ -608,6 +619,56 @@ test("on a site not marked, a model's click is scripted alone: one the page igno
   expect(await invoke("click", { tab: 20, ref: "#go" }, true)).toMatchObject({ ok: true, effect: "none" });
   expect(await invoke("click", { tab: 20, ref: "#go" }, true)).toMatchObject({ ok: true, effect: { added: 2 } });
   expect({ scripted: scripted(m), real: [...run(m, "press"), ...run(m, "click")] }).toEqual({ scripted: ["click 20", "click 20"], real: [] });
+  expect(m.calls).toEqual(["route click", "route click"]);
+});
+
+test("a redirect after the no-effect referral sends neither native nor scripted input", async () => {
+  const m = mac({ moveAtAdmission: "https://elsewhere.example/" });
+  await mark("court.example", true);
+  await expect(invoke("click", { tab: 21, ref: "#go" }, true)).rejects.toMatchObject({ code: "stale_view", effect: "none" });
+  expect(scripted(m)).toEqual([]);
+  expect(run(m, "press")).toEqual([]);
+  expect(run(m, "click")).toEqual([]);
+  expect(m.calls.filter((tool) => tool === "real_site" || tool.startsWith("route "))).toEqual(["route click"]);
+});
+
+test("a supported old daemon still routes a marked site through the legacy lookup", async () => {
+  const m = mac({ legacyRouting: true });
+  await mark("example.com", true);
+  expect(await invoke("click", { tab: 4, ref: "#go" }, true)).toMatchObject({ ok: true });
+  expect(scripted(m)).toEqual([]);
+  expect(run(m, "click")).toHaveLength(1);
+  expect(m.calls.slice(0, 2)).toEqual(["route click", "real_site"]);
+});
+
+test("routing leaves the ordinary daemon action result unchanged", async () => {
+  const m = mac();
+  expect(await invoke("type", { tab: 20, ref: "#name", text: "Ada" }, true)).toMatchObject({ ok: true, kept: true, typed: "3 chars" });
+  expect(m.calls).toEqual(["route type"]);
+  expect(scripted(m)).toEqual(["type 20"]);
+});
+
+test("an agent can click the same native target six times without being told it repeatedly failed", async () => {
+  const m = mac({ owner: process.pid });
+  await mark("court.example", true);
+  for (let i = 0; i < 6; i++) {
+    await invoke("snapshot", { tab: 21 }, true);
+    expect(await invoke("click", { tab: 21, ref: "#go" }, true)).toMatchObject({ ok: true });
+  }
+  expect(scripted(m)).toEqual([]);
+  expect(run(m, "press")).toHaveLength(6);
+});
+
+test("model clicks on an already observed ordinary tab do not make another browser address request", async () => {
+  const m = mac();
+  await mark("court.example", true);
+  await daemonRpc.rpc("tab_host", { tab: 20 });
+  const addressReads = () => m.asked.filter((op) => op === "tabs.url 20").length;
+  expect(addressReads()).toBe(1);
+  await invoke("click", { tab: 20, ref: "#go" }, true);
+  await invoke("type", { tab: 20, ref: "#go", text: "Ada" }, true);
+  expect(addressReads()).toBe(1);
+  expect(scripted(m)).toEqual(["click 20", "type 20"]);
 });
 
 test("a run with real: true sends its clicks and typing on refs as real input, with nothing scripted", async () => {

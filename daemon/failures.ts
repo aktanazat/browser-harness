@@ -41,6 +41,12 @@ export class HarnessError extends Error {
   }
 }
 
+export class NativeInputRequired extends HarnessError {
+  constructor(readonly tab: number, readonly site: string, readonly origin: string) {
+    super("stale_view", `${site} requires native input; no scripted input was sent`, { effect: "none", retryable: false });
+  }
+}
+
 // host's rate limit, as the site named it, or as the back-off the harness
 // keeps when it named none (pace.ts).
 export function rateLimited(host: string, resetAt: number, guessed = false): HarnessError {

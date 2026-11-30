@@ -1856,7 +1856,11 @@
   // Only a refusal before the first event may be tried again. Scroll-driven
   // layout and a foreground fade can settle without changing the DOM, so the
   // final check also runs at the end of the existing short wait.
+  const wrongRouteOrigin = { error: "the tab changed origin before input; read it again", failure: UNSENT };
+  const onRouteOrigin = (origin) => origin === undefined || window !== window.top || URL.parse(location.href)?.origin === origin;
+
   function expectedClick(el, opts, prior) {
+    if (!onRouteOrigin(opts?.routeOrigin)) return wrongRouteOrigin;
     if (opts?.expectedDocument && opts.expectedDocument !== frameToken) return { error: "the target document changed before the click; re-run snapshot", failure: UNSENT };
     if (opts?.expectedTarget && (!prior?.isConnected || el !== prior)) return { error: "the target changed before the click; re-run snapshot", failure: UNSENT };
     return null;
@@ -3170,6 +3174,7 @@
   const onFillOrigin = (origin) => window === window.top && location.origin === origin;
 
   async function typeText(ref, text, opts = {}, origin) {
+    if (!onRouteOrigin(opts.routeOrigin)) return wrongRouteOrigin;
     if (origin !== undefined && !onFillOrigin(origin)) return wrongFillOrigin;
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
@@ -3179,6 +3184,7 @@
     if (lineBreak && slackControl(el, "texty_input")) return slackRefused();
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (!(await focusField(el))) return { ...untaken("the field"), failure: UNSENT };
+    if (!onRouteOrigin(opts.routeOrigin)) return wrongRouteOrigin;
     if (origin !== undefined && !onFillOrigin(origin)) return wrongFillOrigin;
     const afterFocus = typingRefusal(el);
     if (afterFocus) return { error: afterFocus, failure: UNSENT };
