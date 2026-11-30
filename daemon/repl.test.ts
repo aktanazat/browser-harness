@@ -591,7 +591,7 @@ test("an approved send still running when its run timed out is not sent again by
     if (tool === "open") return { id: 1, url: String(args.url) };
     if (tool === "pace") return PACE_TOOL.run(args);
     if (tool !== "eval") return { ok: true };
-    const method = /\/api\/([\w.]+)/.exec(String(args.expression))?.[1];
+    const method = [...String(args.expression).matchAll(/\/api\/([\w.]+)/g)].at(-1)?.[1];
     if (method === undefined) return { result: { lastActiveTeamId: "T1", teams: [{ teamId: "T1", name: "Acme", domain: "acme", url: "https://acme.slack.com/", userId: "U1", signedIn: true, lastActive: true }] } };
     await gate.promise;
     posts.push(method);

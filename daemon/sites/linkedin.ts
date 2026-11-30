@@ -11,7 +11,7 @@
 // apart across every agent (pace.ts); LinkedIn flags bursts hard, and this
 // is the owner's real account.
 
-import { rateLimited } from "../failures.ts";
+import { HarnessError, rateLimited } from "../failures.ts";
 import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.linkedin.com";
@@ -35,8 +35,8 @@ const QUERIES = {
 } as const;
 type Query = keyof typeof QUERIES;
 
-type Job = { method: string; path: string; body: string | null; query: string | null; discover: string[] };
-type Reply = { signedOut?: boolean; status: number; url: string; retryAfter?: string | null; body: unknown; ids?: Record<string, string> };
+type Job = { method: string; path: string; body: string | null; query: string | null; discover: string[]; actor?: string };
+type Reply = { signedOut?: boolean; actorChanged?: boolean; status: number; url: string; retryAfter?: string | null; body: unknown; ids?: Record<string, string> };
 
 // Runs in the tab. Plain script: nothing leaves but the response and the
 // query ids, which hold no secrets.
@@ -64,8 +64,18 @@ const run = async (job) => {
     path = path.replace("QUERY_ID", ids[job.query]);
   }
   const headers = { "csrf-token": csrf(), accept: "application/vnd.linkedin.normalized+json+2.1", "x-restli-protocol-version": "2.0.0", "x-li-lang": "en_US" };
+  if (job.method !== "GET") {
+    const meUrl = ${JSON.stringify(ORIGIN + API + "/me")};
+    const profile = await fetch(meUrl, { credentials: "include", headers, cache: "no-store" });
+    if (profile.status === 429) return { status: 429, url: profile.url, retryAfter: profile.headers.get("retry-after"), body: null };
+    const current = profile.ok && profile.url === meUrl ? await profile.json().catch(() => null) : null;
+    const profiles = Array.isArray(current?.included) ? current.included.filter((p) => typeof p?.$type === "string" && p.$type.split(".").pop() === "MiniProfile") : [];
+    if (!job.actor || profiles.length !== 1 || profiles[0].entityUrn !== "urn:li:fs_miniProfile:" + job.actor || headers["csrf-token"] !== csrf()) {
+      return { actorChanged: true, status: 0, url: "", body: null };
+    }
+  }
   if (job.body !== null) headers["content-type"] = "application/json; charset=UTF-8";
-  const r = await fetch(${JSON.stringify(ORIGIN + API)} + path, { method: job.method, credentials: "include", headers, body: job.body === null ? undefined : job.body });
+  const r = await fetch(${JSON.stringify(ORIGIN + API)} + path, { method: job.method, credentials: "include", headers, body: job.body === null ? undefined : job.body, ...(path === "/me" ? { cache: "no-store" } : {}) });
   const t = await r.text();
   let body = t.slice(0, 500);
   try { body = JSON.parse(t); } catch {}
@@ -347,17 +357,17 @@ const threadOf = (conversation: string): string => {
 const uuid = () => crypto.randomUUID();
 
 export function linkedin(kit: SiteKit) {
-  // Query ids found this session, and the owner's profile id.
+  // Query ids found this session.
   const ids = new Map<string, string>();
-  let myId = "";
 
-  async function call(method: string, path: string, opts: { body?: string; query?: Query } = {}): Promise<unknown> {
+  async function call(method: string, path: string, opts: { body?: string; query?: Query; actor?: string } = {}): Promise<unknown> {
     await kit.tab(ORIGIN, PARK_URL);
     await kit.turn(ORIGIN, PACE_MIN_MS + Math.random() * PACE_JITTER_MS);
     const query = opts.query ?? null;
     const known = query ? ids.get(QUERIES[query]) : undefined;
-    const job: Job = { method, path: known ? path.replace("QUERY_ID", known) : path, body: opts.body ?? null, query: known ? null : query && QUERIES[query], discover: Object.values(QUERIES) };
-    const r = await kit.eval<Reply>(ORIGIN, `(async () => {${PAGE}\nreturn run(${JSON.stringify(job)});})()`);
+    const job: Job = { method, path: known ? path.replace("QUERY_ID", known) : path, body: opts.body ?? null, query: known ? null : query && QUERIES[query], discover: Object.values(QUERIES), actor: opts.actor };
+    const r = await kit.eval<Reply>(ORIGIN, `(async () => {${PAGE}\nreturn run(${JSON.stringify(job)});})()`, { read: method === "GET" });
+    if (r.actorChanged) throw new HarnessError("invalid_argument", "could not verify the approved LinkedIn sender; make a new draft", { effect: "none" });
     if (r.ids) for (const [name, id] of Object.entries(r.ids)) ids.set(name, id);
     if (r.signedOut || r.status === 401 || r.status === 403 || /\/(login|uas\/login|authwall)/.test(r.url)) throw new NotSignedIn(SITE, r.signedOut ? "no session cookie" : r.status ? `HTTP ${r.status}` : "redirected to sign in");
     if (r.url.includes("/checkpoint/")) throw new Error("LinkedIn is challenging this account (redirected to a checkpoint); stop and sign in by hand before trying again");
@@ -374,17 +384,23 @@ export function linkedin(kit: SiteKit) {
 
   const get = (path: string): Promise<Bag> => call("GET", path).then((b) => new Bag(b as Envelope));
   const graphql = (query: Query, variables: { [key: string]: RestliValue }): Promise<Bag> => call("GET", `/graphql?queryId=QUERY_ID&variables=${restli(variables)}`, { query }).then((b) => new Bag(b as Envelope));
-  const send = (path: string, body: unknown): Promise<unknown> => call("POST", path, { body: JSON.stringify(body) });
+  const send = (actor: string, path: string, body: unknown): Promise<unknown> => call("POST", path, { actor, body: JSON.stringify(body) });
+  const unconfirmed = (action: string) => new HarnessError("effect_unknown", `LinkedIn did not confirm the ${action}`, { next: "check LinkedIn before making a new draft; do not repeat this send" });
+
+  function writeValue<T>(body: unknown): T | undefined {
+    const envelope = body as { value?: T; data?: { value?: T } } | null;
+    return envelope?.data?.value ?? envelope?.value;
+  }
 
   async function me(): Promise<Me> {
     const bag = await get("/me");
-    const mini = bag.first("MiniProfile");
-    if (!mini) throw new NotSignedIn(SITE, "the session's member was not found");
+    const profiles = bag.all("MiniProfile");
+    const mini = profiles.length === 1 ? profiles[0] : undefined;
+    const id = idOf(mini?.entityUrn, "fs_miniProfile");
+    if (!mini || !id) throw new NotSignedIn(SITE, "the session's member was not found");
     const publicId = (mini.publicIdentifier as string) ?? "";
-    myId = idOf(mini.entityUrn, "fs_miniProfile");
-    return { id: myId, publicId, name: `${mini.firstName ?? ""} ${mini.lastName ?? ""}`.trim(), headline: (mini.occupation as string) ?? "", url: `${ORIGIN}/in/${publicId}/` };
+    return { id, publicId, name: `${mini.firstName ?? ""} ${mini.lastName ?? ""}`.trim(), headline: (mini.occupation as string) ?? "", url: `${ORIGIN}/in/${publicId}/` };
   }
-  const mailbox = async (): Promise<string> => profileUrn(myId || (await me()).id);
 
   async function profileByIdentity(idOrUrl: string): Promise<{ bag: Bag; raw: Included }> {
     const identity = memberIdentity(idOrUrl);
@@ -397,8 +413,8 @@ export function linkedin(kit: SiteKit) {
   const search = (keywords: string, type: "PEOPLE" | "COMPANIES", start: number, count: number): Promise<Bag> => get(`/search/dash/clusters?decorationId=com.linkedin.voyager.dash.deco.search.SearchClusterCollection-175&origin=GLOBAL_SEARCH_HEADER&q=all&query=${restli({ keywords, flagshipSearchIntent: "SEARCH_SRP", queryParameters: { resultType: [type] }, includeFiltersInResponse: false })}&start=${start}&count=${count}`);
 
   // The conversations the mailbox has with these members, if any.
-  async function conversationWith(recipientUrn: string): Promise<string> {
-    const bag = await graphql("conversationsWith", { mailboxUrn: await mailbox(), recipients: [recipientUrn] });
+  async function conversationWith(box: string, recipientUrn: string): Promise<string> {
+    const bag = await graphql("conversationsWith", { mailboxUrn: box, recipients: [recipientUrn] });
     const found = (bag.env.data?.data as { messengerConversationsByRecipients?: { "*elements"?: string[] } } | undefined)?.messengerConversationsByRecipients?.["*elements"] ?? [];
     return found[0] ?? "";
   }
@@ -451,17 +467,19 @@ export function linkedin(kit: SiteKit) {
 
     // The inbox as the messaging page lists it; reading it marks nothing seen.
     async getInbox(opts: { limit?: number } = {}): Promise<{ conversations: Conversation[] }> {
-      const box = await mailbox();
+      const { id } = await me();
+      const box = profileUrn(id);
       const bag = await graphql("inbox", { mailboxUrn: box, category: "INBOX", count: opts.limit ?? 20 });
       const list = (bag.env.data?.data as { messengerConversationsByCategory?: { "*elements"?: string[] } } | undefined)?.messengerConversationsByCategory;
-      const conversations = (list?.["*elements"] ?? []).map((u) => bag.get(u)).filter((c): c is Included => !!c).map((c) => conversation(bag, c, myId));
+      const conversations = (list?.["*elements"] ?? []).map((u) => bag.get(u)).filter((c): c is Included => !!c).map((c) => conversation(bag, c, id));
       return { conversations };
     },
 
     // One conversation's messages, newest first; nothing is marked read.
     async getConversation(conversationId: string, opts: { limit?: number } = {}): Promise<Thread> {
       const id = threadOf(conversationId);
-      const box = await mailbox();
+      const { id: member } = await me();
+      const box = profileUrn(member);
       const urn = `urn:li:msg_conversation:(${box},${id})`;
       const bag = await graphql("messages", { conversationUrn: urn, deliveredAt: Date.now(), countBefore: opts.limit ?? 20, countAfter: 0 });
       const page = (bag.env.data?.data as { messengerMessagesByAnchorTimestamp?: { "*elements"?: string[] } } | undefined)?.messengerMessagesByAnchorTimestamp;
@@ -470,7 +488,7 @@ export function linkedin(kit: SiteKit) {
       // This query answers with a conversation stub, so the people in the
       // thread are whoever sent something in the page.
       const senders = new Set(raw.map((m) => m["*sender"] as string).filter(Boolean));
-      const participants = [...senders].map((u) => participant(bag, u)).filter((p) => p.id !== myId);
+      const participants = [...senders].map((u) => participant(bag, u)).filter((p) => p.id !== member);
       return { id, url: `${ORIGIN}/messaging/thread/${id}/`, participants, messages: raw.map((m) => message(bag, m)) };
     },
 
@@ -480,24 +498,26 @@ export function linkedin(kit: SiteKit) {
     // from the owner's account is not a test.
     // conversationId: a thread from getInbox; to: a member's public id or
     // profile url (their existing conversation is used, or a new one starts).
-    sendMessage(opts: { conversationId?: string; to?: string; text: string; approved?: string | boolean }) {
+    async sendMessage(opts: { conversationId?: string; to?: string; text: string; approved?: string | boolean }) {
       const thread = opts.conversationId ? threadOf(opts.conversationId) : "";
       const recipient = opts.to ? memberIdentity(opts.to) : "";
       if (!thread && !recipient) throw new Error("sendMessage needs a conversationId or a recipient in to");
       if (!opts.text.trim()) throw new Error("sendMessage needs text");
+      const actor = await me();
       return draftOrSend(kit, {
         site: SITE,
         action: "message",
+        from: `${actor.name || actor.publicId} (${actor.id})`,
         to: thread ? `conversation ${thread}` : recipient,
         text: opts.text,
         approved: opts.approved,
         send: async () => {
-          const box = await mailbox();
+          const box = profileUrn(actor.id);
           let conversationUrn = thread ? `urn:li:msg_conversation:(${box},${thread})` : "";
           let recipientUrn = "";
           if (!thread) {
             recipientUrn = profileUrn(idOf((await profileByIdentity(recipient)).raw.entityUrn, "fsd_profile"));
-            conversationUrn = await conversationWith(recipientUrn);
+            conversationUrn = await conversationWith(box, recipientUrn);
           }
           // The app's sendMessageToConversationAPI / sendFirstMessageToRecipientsAPI bodies.
           const body = {
@@ -507,22 +527,27 @@ export function linkedin(kit: SiteKit) {
             dedupeByClientGeneratedToken: false,
             ...(conversationUrn ? {} : { hostRecipientUrns: [recipientUrn] }),
           };
-          const reply = (await send("/voyagerMessagingDashMessengerMessages?action=createMessage", body)) as { value?: { entityUrn?: string; backendUrn?: string; backendConversationUrn?: string } };
-          const sent = reply.value ?? {};
-          return { conversationId: threadId(sent.entityUrn) || idOf(sent.backendConversationUrn, "messagingThread") || thread, messageId: idOf(sent.backendUrn, "messagingMessage") };
+          const reply = await send(actor.id, "/voyagerMessagingDashMessengerMessages?action=createMessage", body);
+          const sent = writeValue<{ entityUrn?: string; backendUrn?: string; backendConversationUrn?: string }>(reply);
+          const conversationId = threadId(sent?.entityUrn) || idOf(sent?.backendConversationUrn, "messagingThread") || thread;
+          const messageId = idOf(sent?.backendUrn, "messagingMessage");
+          if (!conversationId || !messageId) throw unconfirmed("message");
+          return { conversationId, messageId };
         },
       });
     },
 
     // note: at most 300 characters, and LinkedIn drops it for accounts
     // without Premium.
-    sendInvitation(publicIdOrUrl: string, opts: { note?: string; approved?: string | boolean } = {}) {
+    async sendInvitation(publicIdOrUrl: string, opts: { note?: string; approved?: string | boolean } = {}) {
       const identity = memberIdentity(publicIdOrUrl);
       const note = opts.note?.trim() ?? "";
       if (note.length > NOTE_MAX) throw new Error(`an invitation note is at most ${NOTE_MAX} characters (this one is ${note.length})`);
+      const actor = await me();
       return draftOrSend(kit, {
         site: SITE,
         action: "invitation",
+        from: `${actor.name || actor.publicId} (${actor.id})`,
         to: identity,
         text: note ? `connect with ${identity}: ${note}` : `connect with ${identity} (no note)`,
         approved: opts.approved,
@@ -530,8 +555,11 @@ export function linkedin(kit: SiteKit) {
           const { raw } = await profileByIdentity(identity);
           const urn = profileUrn(idOf(raw.entityUrn, "fsd_profile"));
           // The app's verifyQuotaAndCreateDashRequestV2 body.
-          await send("/voyagerRelationshipsDashMemberRelationships?action=verifyQuotaAndCreateV2", { invitee: { inviteeUnion: { memberProfile: urn } }, recipe: "com.linkedin.voyager.dash.deco.relationships.InvitationCreationResultWithInvitee", ...(note ? { customMessage: note } : {}) });
-          return { invited: identity, id: idOf(urn, "fsd_profile") };
+          const result = await send(actor.id, "/voyagerRelationshipsDashMemberRelationships?action=verifyQuotaAndCreateV2", { invitee: { inviteeUnion: { memberProfile: urn } }, recipe: "com.linkedin.voyager.dash.deco.relationships.InvitationCreationResultWithInvitee", ...(note ? { customMessage: note } : {}) });
+          const value = writeValue<{ invitationUrn?: string; entityUrn?: string }>(result);
+          const invitation = value?.invitationUrn ?? value?.entityUrn;
+          if (typeof invitation !== "string" || !/^urn:li:(?:fsd?_)?invitation:[^,\s()]+$/.test(invitation)) throw unconfirmed("invitation");
+          return { invited: identity, id: idOf(urn, "fsd_profile"), invitation };
         },
       });
     },

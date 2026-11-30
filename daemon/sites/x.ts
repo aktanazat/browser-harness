@@ -9,7 +9,7 @@
 // answers 404 without it. Nothing here marks notifications or messages
 // seen: the web app posts those cursors separately, and we never do.
 
-import { rateLimited } from "../failures.ts";
+import { HarnessError, rateLimited } from "../failures.ts";
 import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://x.com";
@@ -22,14 +22,15 @@ type Op = { queryId: string; features: Record<string, boolean>; toggles: Record<
 // key and the animation key computed from its loading animation.
 type Tx = { keyBytes: number[]; animationKey: string };
 
-type GraphqlJob = { kind: "graphql"; name: string; hint: string; variables: Record<string, unknown>; mutation: boolean; op: Op | null; tx: Tx | null };
-type RestJob = { kind: "rest"; method: string; path: string; query: Record<string, string>; body: string | null; tx: Tx | null };
-type Reply = { signedOut?: boolean; status: number; headers?: Record<string, string>; body: unknown; op?: Op; tx?: Tx };
+type GraphqlJob = { kind: "graphql"; name: string; hint: string; variables: Record<string, unknown>; mutation: boolean; op: Op | null; tx: Tx | null; actor?: string };
+type RestJob = { kind: "rest"; method: string; path: string; query: Record<string, string>; body: string | null; tx: Tx | null; actor?: string };
+type Reply = { signedOut?: boolean; actorChanged?: boolean; status: number; headers?: Record<string, string>; body: unknown; op?: Op; tx?: Tx };
 
 // Runs in the tab. Plain script: no template literals, nothing leaves but
 // the response (and the op / tx records, which hold no secrets).
 const PAGE = String.raw`
 const cookie = (name) => (document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]+)")) || [])[1] || "";
+const activeId = () => decodeURIComponent(cookie("twid")).replace(/^u=/, "");
 const scripts = [...document.scripts];
 const inline = scripts.filter((s) => !s.src).map((s) => s.textContent || "");
 const text = async (url) => (await fetch(url)).text();
@@ -102,10 +103,11 @@ const txId = async (tx, method, path) => {
   const bytes = [...tx.keyBytes, ...[0, 1, 2, 3].map((i) => (now >> (i * 8)) & 0xff), ...hash.slice(0, 16), 3];
   return btoa(String.fromCharCode(rnd, ...bytes.map((b) => b ^ rnd))).replace(/=+$/, "");
 };
-const send = async (tx, method, path, query, body) => {
+const send = async (tx, method, path, query, body, actor) => {
   const qs = Object.entries(query).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&");
   const headers = { authorization: "Bearer " + (await bearer()), "x-csrf-token": cookie("ct0"), "x-twitter-auth-type": "OAuth2Session", "x-twitter-active-user": "yes", "x-client-transaction-id": await txId(tx, method, path) };
   if (body !== null) headers["content-type"] = body.startsWith("{") ? "application/json" : "application/x-www-form-urlencoded";
+  if (method !== "GET" && (!actor || activeId() !== actor)) return { actorChanged: true, status: 0, body: null };
   const r = await fetch("https://x.com" + path + (qs ? "?" + qs : ""), { method, credentials: "include", headers, body: body === null ? undefined : body });
   const t = await r.text();
   const limits = {};
@@ -116,12 +118,12 @@ const run = async (job) => {
   if (!cookie("twid")) return { signedOut: true, status: 0, body: null };
   const out = {};
   const tx = job.tx || (out.tx = await txSetup());
-  if (job.kind === "rest") return Object.assign(await send(tx, job.method, job.path, job.query, job.body), out);
+  if (job.kind === "rest") return Object.assign(await send(tx, job.method, job.path, job.query, job.body, job.actor), out);
   const op = job.op || (out.op = await findOp(job.name, job.hint));
   if (!op) throw new Error("x.com's web app no longer defines the " + job.name + " operation");
   const path = "/i/api/graphql/" + op.queryId + "/" + job.name;
   const reply = job.mutation
-    ? await send(tx, "POST", path, {}, JSON.stringify({ variables: job.variables, features: op.features, queryId: op.queryId }))
+    ? await send(tx, "POST", path, {}, JSON.stringify({ variables: job.variables, features: op.features, queryId: op.queryId }), job.actor)
     : await send(tx, "GET", path, { variables: JSON.stringify(job.variables), features: JSON.stringify(op.features), fieldToggles: JSON.stringify(op.toggles) }, null);
   return Object.assign(reply, out);
 };
@@ -285,6 +287,7 @@ export function x(kit: SiteKit) {
     const read = job.kind === "graphql" ? !job.mutation : job.method === "GET";
     await kit.turn(SITE, 1000, bucket);
     const r = await kit.eval<Reply>(ORIGIN, `(async () => {${PAGE}\nreturn run(${JSON.stringify(job)});})()`, { read });
+    if (r.actorChanged) throw new HarnessError("invalid_argument", "the signed-in X account changed; make a new draft", { effect: "none" });
     if (r.signedOut || r.status === 401) throw new NotSignedIn(SITE, r.signedOut ? "no session cookie" : "HTTP 401");
     // Search answers 404 to about one transaction key in eight, every time
     // that key is used (10-31: 1 of 8 fresh keys), so a kept key failed
@@ -297,15 +300,17 @@ export function x(kit: SiteKit) {
     if (r.op && job.kind === "graphql") ops.set(job.name, r.op);
     const limit = await kit.limited(SITE, r.status, (name) => r.headers?.[name], bucket);
     if (limit) throw rateLimited(limit.host, limit.resetAt, limit.guessed);
-    const body = r.body as { errors?: { message?: string; code?: number }[]; data?: unknown } | string;
-    const errors = typeof body === "object" && body.errors?.length ? body.errors.map((e) => e.message ?? String(e.code)).join("; ") : "";
+    const body = r.body as { errors?: { message?: string; code?: number }[]; data?: unknown } | string | null;
+    const errors = body && typeof body === "object" && Array.isArray(body.errors) ? body.errors.map((e) => e.message ?? String(e.code)).join("; ") : "";
     if (r.status < 200 || r.status >= 300) throw new Error(`x.com answered HTTP ${r.status}${errors ? `: ${errors}` : typeof body === "string" ? `: ${body.slice(0, 200)}` : ""}`);
-    if (typeof body === "object" && errors && body.data === undefined) throw new Error(`x.com refused the request: ${errors}`);
+    if (body && typeof body === "object" && errors && body.data === undefined) throw new Error(`x.com refused the request: ${errors}`);
     return body;
   }
 
-  const graphql = (name: string, hint: string, variables: Record<string, unknown>, mutation = false) => call({ kind: "graphql", name, hint, variables, mutation, op: ops.get(name) ?? null, tx });
-  const rest = (method: string, path: string, query: Record<string, string> = {}, body: string | null = null) => call({ kind: "rest", method, path, query, body, tx });
+  const graphql = (name: string, hint: string, variables: Record<string, unknown>, actor?: string) => call({ kind: "graphql", name, hint, variables, mutation: actor !== undefined, actor, op: ops.get(name) ?? null, tx });
+  const rest = (method: string, path: string, query: Record<string, string> = {}, body: string | null = null, actor?: string) => call({ kind: "rest", method, path, query, body, actor, tx });
+
+  const unconfirmed = (action: string) => new HarnessError("effect_unknown", `X did not confirm the ${action}`, { next: "check X before making a new draft; do not repeat this send" });
 
   async function userByHandle(handle: string): Promise<User> {
     const h = handleOf(handle);
@@ -322,6 +327,14 @@ export function x(kit: SiteKit) {
     return id;
   };
 
+  const account = async () => {
+    const id = await myId();
+    const result = (await graphql("UserByRestId", "Profile", { userId: id, withSafetyModeUserFields: true })) as { data?: { user?: { result?: RawUser } } };
+    const raw = result.data?.user?.result;
+    if (raw?.rest_id !== id) throw new NotSignedIn(SITE, "the session's user was not found");
+    return user(raw);
+  };
+
   async function page(name: string, hint: string, variables: Record<string, unknown>, count: number): Promise<Timeline> {
     const t = timeline(await graphql(name, hint, variables));
     // The home feed ignores count; trim to what was asked and keep the server's cursor.
@@ -335,12 +348,7 @@ export function x(kit: SiteKit) {
 
   return {
     // ----- reads -----
-    async getMe(): Promise<User> {
-      const body = (await graphql("UserByRestId", "Profile", { userId: await myId(), withSafetyModeUserFields: true })) as { data?: { user?: { result?: RawUser } } };
-      const raw = body.data?.user?.result;
-      if (!raw?.rest_id) throw new NotSignedIn(SITE, "the session's user was not found");
-      return user(raw);
-    },
+    getMe: account,
 
     getUser: (handle: string): Promise<User> => userByHandle(handle),
 
@@ -429,69 +437,85 @@ export function x(kit: SiteKit) {
     },
 
     // ----- writes: drafts until approved -----
-    post(text: string, opts: { replyTo?: string; approved?: string | boolean } = {}) {
+    async post(text: string, opts: { replyTo?: string; approved?: string | boolean } = {}) {
       const replyTo = opts.replyTo ? tweetId(opts.replyTo) : undefined;
+      const actor = await account();
       return draftOrSend(kit, {
         site: SITE,
         action: replyTo ? "reply" : "post",
+        from: `@${actor.handle} (${actor.id})`,
         ...(replyTo ? { to: `https://x.com/i/status/${replyTo}` } : {}),
         text,
         approved: opts.approved,
         send: async () => {
-          const body = (await graphql("CreateTweet", "Compose", { tweet_text: text, ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo, exclude_reply_user_ids: [] } } : {}), dark_request: false, media: { media_entities: [], possibly_sensitive: false }, semantic_annotation_ids: [] }, true)) as { data?: { create_tweet?: { tweet_results?: { result?: RawTweet } } } };
-          const t = body.data?.create_tweet?.tweet_results?.result ? tweet(body.data.create_tweet.tweet_results.result) : null;
-          if (!t) throw new Error("x.com accepted the post but did not return it");
+          const body = (await graphql("CreateTweet", "Compose", { tweet_text: text, ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo, exclude_reply_user_ids: [] } } : {}), dark_request: false, media: { media_entities: [], possibly_sensitive: false }, semantic_annotation_ids: [] }, actor.id)) as { data?: { create_tweet?: { tweet_results?: { result?: RawTweet } } } };
+          const raw = body?.data?.create_tweet?.tweet_results?.result;
+          const t = raw ? tweet(raw) : null;
+          if (!t?.id) throw unconfirmed("post");
           return t;
         },
       });
     },
 
-    like(idOrUrl: string, opts: { approved?: string | boolean } = {}) {
+    async like(idOrUrl: string, opts: { approved?: string | boolean } = {}) {
       const id = tweetId(idOrUrl);
+      const actor = await account();
       return draftOrSend(kit, {
         site: SITE,
         action: "like",
+        from: `@${actor.handle} (${actor.id})`,
         to: `https://x.com/i/status/${id}`,
         text: `like post ${id}`,
         approved: opts.approved,
-        send: async () => { await graphql("FavoriteTweet", "Compose", { tweet_id: id }, true); return { liked: id }; },
+        send: async () => {
+          const body = await graphql("FavoriteTweet", "Compose", { tweet_id: id }, actor.id) as { data?: { favorite_tweet?: unknown } };
+          if (body?.data?.favorite_tweet !== "Done") throw unconfirmed("like");
+          return { liked: id };
+        },
       });
     },
 
-    follow(handle: string, opts: { approved?: string | boolean } = {}) {
+    async follow(handle: string, opts: { approved?: string | boolean } = {}) {
       const h = handleOf(handle);
+      const actor = await account();
       return draftOrSend(kit, {
         site: SITE,
         action: "follow",
+        from: `@${actor.handle} (${actor.id})`,
         to: `@${h}`,
         text: `follow @${h}`,
         approved: opts.approved,
         send: async () => {
           const u = await userByHandle(h);
-          await rest("POST", "/i/api/1.1/friendships/create.json", {}, `include_profile_interstitial_type=1&skip_status=1&user_id=${u.id}`);
-          return { followed: `@${u.handle}`, id: u.id };
+          const result = await rest("POST", "/i/api/1.1/friendships/create.json", {}, `include_profile_interstitial_type=1&skip_status=1&user_id=${u.id}`, actor.id) as { id_str?: string; following?: boolean; follow_request_sent?: boolean };
+          if (result?.id_str !== u.id || (result.following !== true && result.follow_request_sent !== true)) throw unconfirmed("follow");
+          return { followed: `@${u.handle}`, id: u.id, ...(result.following !== true ? { requested: true as const } : {}) };
         },
       });
     },
 
     // conversationOrHandle: a conversation id from getDmInbox, or a handle for a one-to-one chat.
-    sendDm(conversationOrHandle: string, text: string, opts: { approved?: string | boolean } = {}) {
+    async sendDm(conversationOrHandle: string, text: string, opts: { approved?: string | boolean } = {}) {
       const target = conversationOrHandle.trim();
       const isConversation = /^\d+(-\d+)?$/.test(target);
+      const actor = await account();
       return draftOrSend(kit, {
         site: SITE,
         action: "dm",
+        from: `@${actor.handle} (${actor.id})`,
         to: isConversation ? `conversation ${target}` : `@${handleOf(target)}`,
         text,
         approved: opts.approved,
         send: async () => {
           let conversation = target;
           if (!isConversation) {
-            const [mine, theirs] = [BigInt(await myId()), BigInt((await userByHandle(target)).id)];
+            const [mine, theirs] = [BigInt(actor.id), BigInt((await userByHandle(target)).id)];
             conversation = mine < theirs ? `${mine}-${theirs}` : `${theirs}-${mine}`;
           }
-          const body = (await rest("POST", "/i/api/1.1/dm/new2.json", { ext: "mediaColor,altText,mediaStats,highlightedLabel,voiceInfo,editControl", include_ext_alt_text: "true", include_reply_count: "1", tweet_mode: "extended", include_groups: "true", include_inbox_timelines: "true", supports_reactions: "true" }, JSON.stringify({ conversation_id: conversation, recipient_ids: false, text, cards_platform: "Web-12", include_cards: 1, include_quote_count: true, dm_users: false }))) as { entries?: { message?: { id?: string } }[] };
-          return { conversation, messageId: body.entries?.[0]?.message?.id ?? "" };
+          const body = (await rest("POST", "/i/api/1.1/dm/new2.json", { ext: "mediaColor,altText,mediaStats,highlightedLabel,voiceInfo,editControl", include_ext_alt_text: "true", include_reply_count: "1", tweet_mode: "extended", include_groups: "true", include_inbox_timelines: "true", supports_reactions: "true" }, JSON.stringify({ conversation_id: conversation, recipient_ids: false, text, cards_platform: "Web-12", include_cards: 1, include_quote_count: true, dm_users: false }), actor.id)) as { entries?: { message?: { id?: string } }[] };
+          const messageId = body?.entries?.[0]?.message?.id;
+          if (typeof messageId !== "string" || !/^\d+$/.test(messageId)) throw unconfirmed("message");
+          return { conversation, messageId };
         },
       });
     },

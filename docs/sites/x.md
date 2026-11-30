@@ -30,6 +30,7 @@ The `x` global (also `twitter`) reads X through the browser's session, from one 
 - `x.getDmInbox()`: the message inbox: each conversation with its participants, unread flag, and last message.
 - `x.getNotifications({count, cursor})`: recent notifications: kind, who, text, and the post concerned.
 - `x.post(text, {replyTo})`, `x.like(idOrUrl)`, `x.follow(handle)`, `x.sendDm(conversationOrHandle, text)`: drafts only until approved: each returns the exact action with a `draftId` and sends nothing; once the user has approved that draft, call it again, in a later call, with the same arguments and `approved: "<draftId>"`. A draft sends once.
+  The draft names the signed-in sender. If X cannot confirm that sender before the write, it stops. If X cannot confirm the result, check X before making another draft.
 
 ```js
 const { tweets, nextCursor } = await x.search("from:X", { count: 10, product: "Latest" });
