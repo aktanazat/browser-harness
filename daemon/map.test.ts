@@ -6,7 +6,7 @@ import { bridge } from "./bridge.ts";
 import { paced, seenLater, settledVisit } from "./checks.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
-import { followPages, mapPages, type Listing, type Page } from "./map.ts";
+import { followPages, mapPages, pagedPages, type Listing, type Page } from "./map.ts";
 import { checkLearned, learnCheck } from "./notes.ts";
 import { runAs } from "./owner.ts";
 import { met, walled } from "./reads.ts";
@@ -946,6 +946,51 @@ test("a map whose pages run long answers within 60 s with the pages it read, nam
   const mine = opened.slice(before);
   expect(mine.length).toBe(3);
   expect(closed.filter((t) => mine.includes(t)).sort()).toEqual(mine.sort());
+});
+
+test("map does not dispatch an action if navigation answers after the deadline", async () => {
+  jest.useFakeTimers();
+  const url = "https://fixture.example/slow-load", open = Promise.withResolvers<object>(), closed = Promise.withResolvers<void>();
+  const actions: string[] = [];
+  const run = mapPages({ urls: [url], what: "eval", expression: "activate()" }, async (tool) => {
+    if (tool === "open") return open.promise;
+    if (tool === "close") { closed.resolve(); return { ok: true }; }
+    actions.push(tool);
+    return { result: true, source: { url } };
+  });
+  jest.advanceTimersByTime(50_000);
+  const answer = await run;
+  open.resolve({ id: 1, url });
+  await closed.promise;
+  expect(actions).toEqual([]);
+  expect(answer).toMatchObject({ urls: [url], pages: [{ ok: false, failure: { effect: "none" } }] });
+});
+
+test.each([false, true])("paged map reports page two but offers it again only if the action was not dispatched (dispatched: %s)", async (sent) => {
+  jest.useFakeTimers();
+  const first = "https://fixture.example/one", next = "https://fixture.example/two";
+  const pending = Promise.withResolvers<object>(), entered = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
+  let url = first;
+  const answer = pagedPages({ urls: [first], pages: 2, what: "eval", expression: "activate()" }, async (tool, args) => {
+    if (tool === "open") return { id: 1, url };
+    if (tool === "close") { closed.resolve(); return { ok: true }; }
+    if (tool === "goto") {
+      url = String(args.url);
+      if (!sent) { entered.resolve(); return pending.promise; }
+      return { id: 1, url };
+    }
+    if (args.read) return { result: { next } };
+    if (url === first) return { result: "first", source: { url } };
+    entered.resolve();
+    return pending.promise;
+  });
+  await entered.promise;
+  jest.advanceTimersByTime(50_000);
+  const page = await waited(answer);
+  pending.resolve({ id: 1, url: next, result: "second", source: { url: next } });
+  await closed.promise;
+  expect(page.pages).toMatchObject([{ url: first, ok: true }, { url: next, ok: false, failure: { effect: sent ? "possibly_effected" : "none" } }]);
+  expect(page.next).toEqual(sent ? undefined : [next]);
 });
 
 // A page the answer names unfinished ends after it: with save, its read

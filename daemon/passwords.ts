@@ -192,12 +192,8 @@ export class Passwords {
     if (account && username !== undefined && account !== username) throw new Error("the QR names a different account than the requested username; no key was kept");
     if (!account && username === undefined) throw new Error("the QR has no account label; confirm the login by passing username");
     const selected = username ?? account;
-    const kept = await this.vault.logins(site);
-    const login = kept.find((l) => l.username === selected);
-    if (!login) throw new HarnessError("not_content", "the QR names a different account than the logins kept for this site; no key was kept", { next: "open authenticator setup for the login you intend to use" });
-    if (login.otpauth !== undefined && !replace) throw new HarnessError("invalid_argument", `the vault already keeps a verification-code key for ${login.username} on ${login.host}, so the new one was not kept`, { next: "if the site has replaced its authenticator key, call setup-code again with replace: true" });
-    await this.vault.keep([{ ...login, otpauth: uri }]);
-    return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: login.username };
+    await this.vault.setAuthenticator(site, selected, uri, replace);
+    return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: selected };
   }
 
   // The proposal is durable before typing. Fill still uses the saved password.

@@ -1,8 +1,10 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { httpPort } from "./front.ts";
+import { alive } from "./owner.ts";
 import { redactUrl, tabSecrets, unsecret } from "./redact.ts";
 
 export type MemoryConfig = { enabled: boolean; researchEnabled: boolean; sites: string[]; excludedSites: string[]; retentionDays: 7 | 30 | 90; summarize: boolean };
@@ -14,11 +16,12 @@ export type MemoryPage = {
 };
 export type MemoryStatus = { config: MemoryConfig; configRevision: string; total: number; pending: number; error?: string; provider: "omp"; model: string };
 type SettingsGuard = { revision?: string; scope?: unknown };
+export type MemoryPolicy = { config: MemoryConfig; configRevision: string; generation: number };
 export type MemorySearch = { query?: string; site?: string; session?: string; limit?: number; offset?: number; scope?: "public" };
 export type ResearchTask = { session: string; agent: string; lead?: string };
 type SummaryPage = { url: string; title: string; body: string };
 type Summarizer = (page: SummaryPage, signal: AbortSignal) => Promise<string>;
-export type BrowserMemoryOptions = { directory?: string; now?: () => number; summarize?: Summarizer };
+export type BrowserMemoryOptions = { directory?: string; now?: () => number; summarize?: Summarizer; jobOwner?: string };
 type PageRow = Omit<MemoryPage, "error" | "summaryEditedAt" | "noteEditedAt" | "reason" | "partial" | "scope" | "session" | "agent" | "lead"> & {
   body: string; hash: string; revision: string; error: string | null; summaryEditedAt: number | null; noteEditedAt: number | null;
   scope: string; reason: string | null; partial: number | null; session: string | null; agent: string | null; lead: string | null;
@@ -27,6 +30,7 @@ export type ResearchReceipt = { id: string; url: string; readAt: number; partial
 type ResearchCandidate = { receipt: ResearchReceipt; owner: number; generation: number; title: string; body: string };
 type Job = { id: string; revision: string; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
 
+const DATABASE_NAME = "observations.sqlite";
 const DEFAULTS: MemoryConfig = { enabled: false, researchEnabled: false, sites: [], excludedSites: [], retentionDays: 30, summarize: false };
 const MODEL = "claude-haiku-4-5";
 const DAY = 86_400_000;
@@ -51,7 +55,7 @@ const PAGE_SCHEMA = `CREATE TABLE pages (
   state TEXT NOT NULL CHECK(state IN ('pending','ready','failed')), error TEXT,
   summarySource TEXT NOT NULL DEFAULT 'none' CHECK(summarySource IN ('none','provider','user')), summaryEditedAt INTEGER, noteEditedAt INTEGER,
   observation TEXT NOT NULL DEFAULT 'viewed' CHECK(observation IN ('viewed','agent_research')),
-  scope TEXT NOT NULL DEFAULT '', reason TEXT, partial INTEGER CHECK(partial IN (0,1)), session TEXT, agent TEXT, lead TEXT,
+  scope TEXT NOT NULL DEFAULT '', reason TEXT, partial INTEGER CHECK(partial IN (0,1)), session TEXT, agent TEXT, lead TEXT, summaryOwner TEXT,
   CHECK((observation='viewed' AND scope='') OR (observation='agent_research' AND scope='public')),
   UNIQUE(url,observation,scope))`;
 const STOP_WORDS = new Set("what did do i read viewed view visited visit see saw about on in the a an of for from was were me my at please find show page pages website websites is are to and with remember can you help tell look looking search searching article articles that this these those it we our need want using use recent recently latest earlier before after something anything how when where which".split(" "));
@@ -100,6 +104,19 @@ function normalizedUrl(value: string): { url: string; site: string } | null {
   const url = cleanText(parsed.href, 8_192);
   if (url.length > 2_048) return null;
   return { url, site: parsed.hostname };
+}
+
+function allowsView(config: MemoryConfig, site: string): boolean {
+  return config.enabled && config.sites.includes(site) && !config.excludedSites.includes(site);
+}
+
+function allowsResearch(config: MemoryConfig, url: string): boolean {
+  const normalized = normalizedUrl(url);
+  if (!normalized || !config.researchEnabled || config.excludedSites.includes(normalized.site)) return false;
+  const parsed = URL.parse(url);
+  if (!parsed || parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !normalized.site.includes(".") || normalized.site.includes(":") ||
+      /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(normalized.site)) return false;
+  return parsed.search === "";
 }
 
 function configWith(current: MemoryConfig, partial: unknown): MemoryConfig {
@@ -215,26 +232,29 @@ export class BrowserMemory {
   private readonly db: Database;
   private readonly now: () => number;
   private readonly summarize: Summarizer;
-  private config: MemoryConfig;
-  private configRevision = randomUUID();
+  private readonly directory: string;
+  private readonly jobOwner: string;
   private queue: Job[] = [];
   private active: Job | undefined;
   private running = false;
   private closed = false;
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private serviceError: string | undefined;
-  private generation = 0;
+  private watcher: FSWatcher | undefined;
+  private policyChanged: (() => void) | undefined;
   private readonly candidates = new Map<string, ResearchCandidate>();
 
   constructor(options: BrowserMemoryOptions = {}) {
     this.now = options.now ?? Date.now;
     this.summarize = options.summarize ?? ompSummary;
-    const directory = resolve(options.directory ?? join(homedir(), ".local/share/browser-harness/browser-memory"));
+    const jobScope = `${options.jobOwner ?? randomUUID()}:`;
+    this.jobOwner = `${jobScope}${process.pid}`;
+    const directory = this.directory = resolve(options.directory ?? join(homedir(), ".local/share/browser-harness/browser-memory"));
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const folder = lstatSync(directory);
     if (!folder.isDirectory() || folder.isSymbolicLink()) throw new Error("browser memory needs a private regular directory");
     chmodSync(directory, 0o700);
-    const path = join(directory, "observations.sqlite");
+    const path = join(directory, DATABASE_NAME);
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       try {
         const file = lstatSync(path + suffix);
@@ -244,87 +264,123 @@ export class BrowserMemory {
         if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") throw error;
       }
     }
-    if (!existsSync(path)) closeSync(openSync(path, "wx", 0o600));
+    try { closeSync(openSync(path, "wx", 0o600)); }
+    catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EEXIST") throw error;
+    }
     this.db = new Database(path, { create: true, strict: true });
     try {
       this.db.exec("PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL;");
       const secure = this.db.query<{ secure_delete: number }, []>("PRAGMA secure_delete").get();
       const journal = this.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get();
       if (secure?.secure_delete !== 1 || journal?.journal_mode !== "truncate") throw new Error("browser memory could not enable secure deletion");
-      this.db.exec("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)");
-      const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(pages)").all();
-      if (!columns.length) this.db.exec(PAGE_SCHEMA);
-      else if (!columns.some((column) => column.name === "observation")) {
-        this.db.transaction(() => {
-          this.db.exec("ALTER TABLE pages RENAME TO pages_legacy");
-          this.db.exec(PAGE_SCHEMA);
+      const rebuilt = this.db.transaction(() => {
+        this.db.exec("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, revision TEXT NOT NULL, generation INTEGER NOT NULL)");
+        const columnsOf = (table: "settings" | "pages") => this.db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map(({ name }) => name);
+        if (!columnsOf("settings").includes("revision")) {
+          this.db.exec("ALTER TABLE settings ADD COLUMN revision TEXT NOT NULL DEFAULT ''; ALTER TABLE settings ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
+        }
+        const revision = randomUUID();
+        this.db.query("INSERT OR IGNORE INTO settings(id,value,revision,generation) VALUES(1,?,?,0)").run(JSON.stringify(DEFAULTS), revision);
+        this.db.query("UPDATE settings SET revision=? WHERE revision=''").run(revision);
+        const columns = columnsOf("pages");
+        const legacy = columns.length !== 0 && !columns.includes("observation");
+        if (legacy) this.db.exec("ALTER TABLE pages RENAME TO pages_legacy");
+        if (!columns.length || legacy) this.db.exec(PAGE_SCHEMA);
+        if (legacy) {
           this.db.exec(`INSERT INTO pages(id,url,site,title,body,visitedAt,hash,revision,summary,note,state,error,summarySource,summaryEditedAt,noteEditedAt)
             SELECT id,url,site,title,body,visitedAt,hash,revision,summary,note,state,error,summarySource,summaryEditedAt,noteEditedAt FROM pages_legacy`);
           this.db.exec("DROP TABLE pages_legacy");
-        })();
-        this.compact();
-      } else if (!columns.some((column) => column.name === "session")) {
-        this.db.transaction(() => this.db.exec("ALTER TABLE pages ADD COLUMN session TEXT; ALTER TABLE pages ADD COLUMN agent TEXT; ALTER TABLE pages ADD COLUMN lead TEXT"))();
-      }
-      this.db.exec("CREATE INDEX IF NOT EXISTS pages_visited ON pages(visitedAt); CREATE INDEX IF NOT EXISTS pages_site ON pages(site); PRAGMA user_version=2");
-      const saved = this.db.query<{ value: string }, []>("SELECT value FROM settings WHERE id=1").get();
-      this.config = saved ? configWith(DEFAULTS, JSON.parse(saved.value)) : structuredClone(DEFAULTS);
-      this.db.query("INSERT OR IGNORE INTO settings(id,value) VALUES(1,?)").run(JSON.stringify(this.config));
-      this.db.query("UPDATE pages SET state='failed', error='summary interrupted; page text is still available' WHERE state='pending'").run();
-      this.expire();
+        } else if (columns.length) {
+          if (!columns.includes("session")) this.db.exec("ALTER TABLE pages ADD COLUMN session TEXT; ALTER TABLE pages ADD COLUMN agent TEXT; ALTER TABLE pages ADD COLUMN lead TEXT");
+          if (!columns.includes("summaryOwner")) this.db.exec("ALTER TABLE pages ADD COLUMN summaryOwner TEXT");
+        }
+        this.db.exec("CREATE INDEX IF NOT EXISTS pages_visited ON pages(visitedAt); CREATE INDEX IF NOT EXISTS pages_site ON pages(site); PRAGMA user_version=3");
+        this.recoverSummaries(jobScope);
+        this.expire(this.policy().config);
+        return legacy;
+      }).immediate();
+      if (rebuilt) this.compact();
     } catch (error) {
       this.db.close();
       throw error;
     }
     this.pruneTimer = setInterval(() => {
-      try { this.expire(); this.pruneCandidates(); }
-      catch { this.serviceError = "browser memory could not remove expired pages"; }
+      try {
+        this.prune();
+        this.recoverSummaries();
+        this.pruneCandidates();
+        this.reconcileSummary();
+        this.policyChanged?.();
+      } catch { this.serviceError = "browser memory could not remove expired pages"; }
     }, 60_000);
     this.pruneTimer.unref();
   }
 
+  policy(): MemoryPolicy {
+    this.ensureOpen();
+    const row = this.db.query<{ value: string; revision: string; generation: number }, []>("SELECT value,revision,generation FROM settings WHERE id=1").get()!;
+    return { config: configWith(DEFAULTS, JSON.parse(row.value)), configRevision: row.revision, generation: row.generation };
+  }
+
+  watchPolicy(changed: () => void): void {
+    this.policyChanged = changed;
+    if (this.watcher) return;
+    this.watcher = watch(this.directory, { persistent: false }, (_, name) => {
+      if (this.closed || (name !== null && name !== DATABASE_NAME)) return;
+      try {
+        this.reconcileSummary();
+        changed();
+      } catch { this.serviceError = "browser memory could not refresh shared state"; }
+    });
+    this.watcher.once("error", () => {
+      this.watcher?.close();
+      this.watcher = undefined;
+    });
+  }
+
   status(): MemoryStatus {
     this.ensureOpen();
-    this.expire();
+    const { config, configRevision } = this.prune();
     const counts = this.db.query<{ total: number; pending: number }, []>("SELECT count(*) total, coalesce(sum(state='pending'),0) pending FROM pages").get();
     const failed = this.db.query<{ error: string }, []>("SELECT error FROM pages WHERE state='failed' AND error IS NOT NULL ORDER BY visitedAt DESC LIMIT 1").get();
-    return { config: structuredClone(this.config), configRevision: this.configRevision, total: counts?.total ?? 0, pending: counts?.pending ?? 0,
+    return { config, configRevision, total: counts?.total ?? 0, pending: counts?.pending ?? 0,
       ...(this.serviceError || failed ? { error: this.serviceError ?? failed?.error } : {}), provider: "omp", model: MODEL };
   }
 
   configure(partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard): MemoryStatus {
     this.ensureOpen();
-    const next = configWith(this.config, partial);
-    if (guard) {
-      if (guard.revision !== undefined && guard.revision !== this.configRevision) throw new Error("Memory settings changed. Reset your edits and review the current settings before saving.");
-      const retention = next.retentionDays < this.config.retentionDays ? next.retentionDays : null;
-      const removed = this.config.sites.filter((site) => !next.sites.includes(site));
-      const excluded = next.excludedSites.filter((site) => !this.config.excludedSites.includes(site));
-      if ((retention !== null || removed.length || excluded.length) &&
-          (guard.revision === undefined || JSON.stringify(guard.scope) !== JSON.stringify([retention, removed, excluded]))) {
-        throw new Error("This change can delete saved pages. Confirm the deletion in the memory settings page.");
+    const removedText = this.db.transaction(() => {
+      const { config, configRevision } = this.policy();
+      const next = configWith(config, partial);
+      const retention = next.retentionDays < config.retentionDays ? next.retentionDays : null;
+      const removedSites = config.sites.filter((site) => !next.sites.includes(site));
+      const excluded = next.excludedSites.filter((site) => !config.excludedSites.includes(site));
+      if (guard) {
+        if (guard.revision !== undefined && guard.revision !== configRevision) throw new Error("Memory settings changed. Reset your edits and review the current settings before saving.");
+        if ((retention !== null || removedSites.length || excluded.length) &&
+            (guard.revision === undefined || JSON.stringify(guard.scope) !== JSON.stringify([retention, removedSites, excluded]))) {
+          throw new Error("This change can delete saved pages. Confirm the deletion in the memory settings page.");
+        }
       }
-    }
-    if (JSON.stringify(next) !== JSON.stringify(this.config)) {
-      const shorterRetention = next.retentionDays < this.config.retentionDays;
-      this.invalidateReceipts();
-      this.cancelJobs();
+      if (JSON.stringify(next) === JSON.stringify(config)) return false;
+      this.db.query("UPDATE settings SET value=?, revision=?, generation=generation+1 WHERE id=1").run(JSON.stringify(next), randomUUID());
       this.db.query("UPDATE pages SET state=?, error=? WHERE state='pending'").run(next.summarize ? "failed" : "ready", next.summarize ? "summary cancelled after settings changed; page text is still available" : null);
-      this.db.query("UPDATE settings SET value=? WHERE id=1").run(JSON.stringify(next));
-      this.config = next;
-      this.configRevision = randomUUID();
       const removed = this.db.query<{ id: string; site: string; observation: string }, []>("SELECT id, site, observation FROM pages").all()
         .filter((row) => next.excludedSites.includes(row.site) || (row.observation === "viewed" && !next.sites.includes(row.site))).map((row) => row.id);
       this.removeRows(removed);
-      const expired = shorterRetention && this.expire();
-      if (removed.length || expired) this.compact();
-    }
+      const expired = retention !== null && this.expire(next);
+      this.candidates.clear();
+      this.cancelJobs();
+      return removed.length > 0 || expired;
+    }).immediate();
+    if (removedText) this.compact();
     return this.status();
   }
 
   list(options: MemorySearch = {}): { pages: MemoryPage[]; total: number } {
     this.ensureOpen();
-    this.expire();
+    this.prune();
     const limit = options.limit ?? 20;
     const offset = options.offset ?? 0;
     if (!Number.isFinite(limit) || limit < 1) throw new Error("search limit must be a positive number");
@@ -383,14 +439,14 @@ export class BrowserMemory {
 
   detail(id: string): (MemoryPage & { body: string }) | null {
     this.ensureOpen();
-    this.expire();
+    this.prune();
     const row = this.row(id);
     return row ? { ...publicPage(row), body: row.body } : null;
   }
 
   edit(id: string, changes: { summary?: string; note?: string }): MemoryPage | null {
     this.ensureOpen();
-    this.expire();
+    this.prune();
     const row = this.row(id);
     if (!row) return null;
     if (!changes || typeof changes !== "object" || Array.isArray(changes) || Object.keys(changes).some((key) => key !== "summary" && key !== "note")) throw new Error("edit accepts only summary or note");
@@ -411,73 +467,76 @@ export class BrowserMemory {
   forget(selection: { id?: string; site?: string; all?: boolean }): MemoryStatus {
     this.ensureOpen();
     if (!selection || typeof selection !== "object" || Object.keys(selection).some((key) => !["id", "site", "all"].includes(key)) || Number(selection.id !== undefined) + Number(selection.site !== undefined) + Number(selection.all === true) !== 1) throw new Error("choose one page, one exact host, or all pages to forget");
-    this.invalidateReceipts();
-    let rows: { id: string }[];
-    if (selection.all === true) rows = this.db.query<{ id: string }, []>("SELECT id FROM pages").all();
-    else if (selection.site !== undefined) rows = this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE site=?").all(host(selection.site));
-    else rows = this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE id=?").all(selection.id ?? "");
-    this.removeRows(rows.map((row) => row.id));
-    if (rows.length) this.compact();
+    const removed = this.db.transaction(() => {
+      this.db.query("UPDATE settings SET generation=generation+1 WHERE id=1").run();
+      const rows = selection.all === true ? this.db.query<{ id: string }, []>("SELECT id FROM pages").all()
+        : selection.site !== undefined ? this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE site=?").all(host(selection.site))
+        : this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE id=?").all(selection.id ?? "");
+      this.removeRows(rows.map((row) => row.id));
+      this.candidates.clear();
+      return rows.length;
+    }).immediate();
+    if (removed) this.compact();
     return this.status();
   }
 
   eligible(url: string): boolean {
     this.ensureOpen();
     const normalized = normalizedUrl(url);
-    return !!normalized && this.config.enabled && this.config.sites.includes(normalized.site) && !this.config.excludedSites.includes(normalized.site);
+    return !!normalized && allowsView(this.policy().config, normalized.site);
   }
 
-  async capture(input: { url: string; title: string; body: string; visitedAt?: number }): Promise<MemoryPage | null> {
-    this.ensureOpen();
-    this.expire();
+  async capture(input: { url: string; title: string; body: string; visitedAt?: number }, generation?: number): Promise<MemoryPage | null> {
     const normalized = normalizedUrl(input.url);
-    if (!normalized || !this.eligible(normalized.url)) return null;
+    if (!normalized) return null;
     const body = cleanText(input.body, MAX_BODY);
     if (!body) return null;
     const title = cleanText(input.title, 512);
     const supplied = input.visitedAt ?? this.now();
     if (!Number.isSafeInteger(supplied) || supplied < 0) throw new Error("visit time must be milliseconds since the epoch");
     const visitedAt = Math.min(supplied, this.now());
-    if (visitedAt <= this.now() - this.config.retentionDays * DAY) return null;
-    const hash = createHash("sha256").update(body).digest("hex");
-    const previous = this.db.query<PageRow, [string]>("SELECT * FROM pages WHERE url=? AND observation='viewed' AND scope=''").get(normalized.url);
-    if (previous?.hash === hash) {
-      this.db.query("UPDATE pages SET visitedAt=max(visitedAt,?), title=? WHERE id=?").run(visitedAt, title, previous.id);
-      const refreshed = this.row(previous.id);
-      return refreshed ? publicPage(refreshed) : null;
-    }
-    const id = previous?.id ?? randomUUID();
-    const revision = randomUUID();
-    if (previous) this.cancelJobs(new Set([id]));
-    this.db.query(`INSERT INTO pages(id,url,site,title,body,visitedAt,hash,revision,state) VALUES(?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(url,observation,scope) DO UPDATE SET title=excluded.title, body=excluded.body, visitedAt=excluded.visitedAt, hash=excluded.hash,
-      revision=excluded.revision, summary='', summarySource='none', summaryEditedAt=NULL, state=excluded.state, error=NULL`).run(id, normalized.url, normalized.site, title, body, visitedAt, hash, revision, this.config.summarize ? "pending" : "ready");
-    const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC, id LIMIT -1 OFFSET ?").all(MAX_PAGES);
-    this.removeRows(overflow.map((row) => row.id));
-    if (this.config.summarize && this.row(id)) this.enqueue(id, revision);
-    const captured = this.row(id);
-    return captured ? publicPage(captured) : null;
+    let job: { id: string; revision: string } | undefined;
+    const captured = this.db.transaction(() => {
+      const policy = this.policy();
+      const { config } = policy;
+      if ((generation !== undefined && generation !== policy.generation) || !allowsView(config, normalized.site) || visitedAt <= this.now() - config.retentionDays * DAY) return null;
+      this.expire(config);
+      const hash = createHash("sha256").update(body).digest("hex");
+      const previous = this.db.query<PageRow, [string]>("SELECT * FROM pages WHERE url=? AND observation='viewed' AND scope=''").get(normalized.url);
+      if (previous?.hash === hash) {
+        this.db.query("UPDATE pages SET visitedAt=max(visitedAt,?), title=? WHERE id=?").run(visitedAt, title, previous.id);
+        return this.row(previous.id);
+      }
+      const id = previous?.id ?? randomUUID();
+      const revision = randomUUID();
+      if (previous) this.cancelJobs(new Set([id]));
+      this.db.query(`INSERT INTO pages(id,url,site,title,body,visitedAt,hash,revision,state,summaryOwner) VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(url,observation,scope) DO UPDATE SET title=excluded.title, body=excluded.body, visitedAt=excluded.visitedAt, hash=excluded.hash,
+        revision=excluded.revision, summary='', summarySource='none', summaryEditedAt=NULL, state=excluded.state, summaryOwner=excluded.summaryOwner, error=NULL`)
+        .run(id, normalized.url, normalized.site, title, body, visitedAt, hash, revision, config.summarize ? "pending" : "ready", config.summarize ? this.jobOwner : null);
+      this.trim();
+      const row = this.row(id);
+      if (config.summarize && row) job = { id, revision };
+      return row;
+    }).immediate();
+    if (job) this.enqueue(job.id, job.revision);
+    const row = job ? this.row(job.id) : captured;
+    return row ? publicPage(row) : null;
   }
 
   researchEligible(url: string): boolean {
-    this.ensureOpen();
-    const normalized = normalizedUrl(url);
-    if (!normalized || !this.config.researchEnabled || this.config.excludedSites.includes(normalized.site)) return false;
-    const parsed = URL.parse(url);
-    if (!parsed || parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !normalized.site.includes(".") || normalized.site.includes(":") ||
-        /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(normalized.site)) return false;
-    return parsed.search === "";
+    return allowsResearch(this.policy().config, url);
   }
 
   researchGeneration(): number {
     this.ensureOpen();
-    return this.generation;
+    return this.db.query<{ generation: number }, []>("SELECT generation FROM settings WHERE id=1").get()!.generation;
   }
 
-  holdResearch(input: { url: string; title: string; body: string; partial: boolean; readAt?: number }, owner: number, generation = this.generation): ResearchReceipt | null {
-    this.ensureOpen();
-    this.pruneCandidates();
-    if (!Number.isSafeInteger(owner) || owner < 1 || generation !== this.generation || !this.researchEligible(input.url) || typeof input.partial !== "boolean") return null;
+  holdResearch(input: { url: string; title: string; body: string; partial: boolean; readAt?: number }, owner: number, generation?: number): ResearchReceipt | null {
+    const policy = this.policy();
+    this.pruneCandidates(policy.generation);
+    if (!Number.isSafeInteger(owner) || owner < 1 || (generation !== undefined && generation !== policy.generation) || !allowsResearch(policy.config, input.url) || typeof input.partial !== "boolean") return null;
     const normalized = normalizedUrl(input.url);
     const body = cleanText(input.body, MAX_BODY);
     if (!normalized || !body) return null;
@@ -493,7 +552,7 @@ export class BrowserMemory {
       this.candidates.delete(oldest[0]);
     }
     const receipt: ResearchReceipt = { id: randomUUID(), url: normalized.url, readAt, partial: input.partial || input.body.length > MAX_BODY, scope: "public", expiresAt: readAt + RECEIPT_MS };
-    this.candidates.set(receipt.id, { receipt, owner, generation, title: cleanText(input.title, 512), body });
+    this.candidates.set(receipt.id, { receipt, owner, generation: policy.generation, title: cleanText(input.title, 512), body });
     return { ...receipt };
   }
 
@@ -501,63 +560,65 @@ export class BrowserMemory {
     for (const [id, candidate] of this.candidates) if (candidate.owner === owner) this.candidates.delete(id);
   }
 
-  private candidate(receipt: string, owner: number): ResearchCandidate {
-    this.ensureOpen();
-    this.pruneCandidates();
+  private candidate(receipt: string, owner: number, policy: MemoryPolicy): ResearchCandidate {
+    this.pruneCandidates(policy.generation);
     const candidate = this.candidates.get(receipt);
-    if (!candidate || candidate.owner !== owner || candidate.generation !== this.generation) throw new Error("that read receipt is expired, forgotten, or belongs to another caller; read the source again");
-    if (!this.researchEligible(candidate.receipt.url)) throw new Error("agent research saving is off or this site is excluded");
+    if (!candidate || candidate.owner !== owner) throw new Error("that read receipt is expired, forgotten, or belongs to another caller; read the source again");
+    if (!allowsResearch(policy.config, candidate.receipt.url)) throw new Error("agent research saving is off or this site is excluded");
     return candidate;
   }
 
   researchSource(receipt: string, owner: number, reason: string): { url: string; title: string; body: string } {
     researchReason(reason);
-    const candidate = this.candidate(receipt, owner);
+    const candidate = this.candidate(receipt, owner, this.policy());
     return { url: candidate.receipt.url, title: candidate.title, body: candidate.body };
   }
 
   saveResearch(receipt: string, owner: number, reason: string, task?: ResearchTask): MemoryPage {
     const why = researchReason(reason);
-    const candidate = this.candidate(receipt, owner);
-    const { url, readAt, partial } = candidate.receipt;
-    const site = URL.parse(url)!.hostname;
-    const hash = createHash("sha256").update(candidate.body).digest("hex");
-    const previous = this.db.query<PageRow, [string]>("SELECT * FROM pages WHERE url=? AND observation='agent_research' AND scope='public'").get(url);
-    if (previous?.hash === hash) {
-      this.db.query("UPDATE pages SET visitedAt=max(visitedAt,?), reason=?, partial=?, session=?, agent=?, lead=? WHERE id=?").run(readAt, why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null, previous.id);
-      return publicPage(this.row(previous.id)!);
-    }
-    const id = previous?.id ?? randomUUID();
-    const revision = randomUUID();
-    if (previous) this.cancelJobs(new Set([id]));
-    this.db.query(`INSERT INTO pages(id,url,site,title,body,visitedAt,hash,revision,state,observation,scope,reason,partial,session,agent,lead) VALUES(?,?,?,?,?,?,?,?,?,'agent_research','public',?,?,?,?,?)
-      ON CONFLICT(url,observation,scope) DO UPDATE SET title=excluded.title,body=excluded.body,visitedAt=excluded.visitedAt,hash=excluded.hash,
-      revision=excluded.revision,summary='',summarySource='none',summaryEditedAt=NULL,state=excluded.state,error=NULL,reason=excluded.reason,partial=excluded.partial,
-      session=excluded.session,agent=excluded.agent,lead=excluded.lead`)
-      .run(id, url, site, candidate.title, candidate.body, readAt, hash, revision, this.config.summarize ? "pending" : "ready", why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null);
-    const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC,id LIMIT -1 OFFSET ?").all(MAX_PAGES);
-    this.removeRows(overflow.map((row) => row.id));
-    if (this.config.summarize && this.row(id)) this.enqueue(id, revision);
-    const saved = this.row(id);
-    if (!saved) throw new Error("this source is outside memory retention");
-    return publicPage(saved);
+    let job: { id: string; revision: string } | undefined;
+    const saved = this.db.transaction(() => {
+      const policy = this.policy();
+      const { config } = policy;
+      const candidate = this.candidate(receipt, owner, policy);
+      const { url, readAt, partial } = candidate.receipt;
+      const site = URL.parse(url)!.hostname;
+      const hash = createHash("sha256").update(candidate.body).digest("hex");
+      const previous = this.db.query<PageRow, [string]>("SELECT * FROM pages WHERE url=? AND observation='agent_research' AND scope='public'").get(url);
+      if (previous?.hash === hash) {
+        this.db.query("UPDATE pages SET visitedAt=max(visitedAt,?), reason=?, partial=?, session=?, agent=?, lead=? WHERE id=?").run(readAt, why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null, previous.id);
+        return this.row(previous.id)!;
+      }
+      const id = previous?.id ?? randomUUID();
+      const revision = randomUUID();
+      if (previous) this.cancelJobs(new Set([id]));
+      this.db.query(`INSERT INTO pages(id,url,site,title,body,visitedAt,hash,revision,state,summaryOwner,observation,scope,reason,partial,session,agent,lead) VALUES(?,?,?,?,?,?,?,?,?,?,'agent_research','public',?,?,?,?,?)
+        ON CONFLICT(url,observation,scope) DO UPDATE SET title=excluded.title, body=excluded.body, visitedAt=excluded.visitedAt, hash=excluded.hash,
+        revision=excluded.revision,summary='',summarySource='none',summaryEditedAt=NULL,state=excluded.state,summaryOwner=excluded.summaryOwner,error=NULL,reason=excluded.reason,partial=excluded.partial,
+        session=excluded.session,agent=excluded.agent,lead=excluded.lead`)
+        .run(id, url, site, candidate.title, candidate.body, readAt, hash, revision, config.summarize ? "pending" : "ready", config.summarize ? this.jobOwner : null, why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null);
+      this.trim();
+      const row = this.row(id);
+      if (!row) throw new Error("this source is outside memory retention");
+      if (config.summarize) job = { id, revision };
+      return row;
+    }).immediate();
+    if (job) this.enqueue(job.id, job.revision);
+    return publicPage(job ? this.row(job.id) ?? saved : saved);
   }
 
-  private invalidateReceipts(): void {
-    this.generation++;
-    this.candidates.clear();
-  }
-
-  private pruneCandidates(): void {
-    for (const [id, candidate] of this.candidates) if (candidate.receipt.expiresAt <= this.now()) this.candidates.delete(id);
+  private pruneCandidates(generation = this.researchGeneration()): void {
+    const now = this.now();
+    for (const [id, candidate] of this.candidates) if (candidate.generation !== generation || candidate.receipt.expiresAt <= now) this.candidates.delete(id);
   }
 
   close(): void {
     if (this.closed) return;
-    this.invalidateReceipts();
+    this.candidates.clear();
+    this.watcher?.close();
     clearInterval(this.pruneTimer);
     this.cancelJobs();
-    this.db.query("UPDATE pages SET state='failed', error='summary interrupted; page text is still available' WHERE state='pending'").run();
+    this.db.query("UPDATE pages SET state='failed', error='summary interrupted; page text is still available' WHERE state='pending' AND summaryOwner=?").run(this.jobOwner);
     this.closed = true;
     this.db.close();
   }
@@ -570,10 +631,42 @@ export class BrowserMemory {
     return this.db.query<PageRow, [string]>(`SELECT * FROM pages WHERE id=? AND ${READABLE_SCOPE}`).get(id);
   }
 
-  private expire(): boolean {
-    const rows = this.db.query<{ id: string }, [number]>("SELECT id FROM pages WHERE visitedAt<=?").all(this.now() - this.config.retentionDays * DAY);
-    this.removeRows(rows.map((row) => row.id));
-    return rows.length !== 0;
+  private prune(): MemoryPolicy {
+    return this.db.transaction(() => {
+      const policy = this.policy();
+      this.expire(policy.config);
+      return policy;
+    }).immediate();
+  }
+
+  private expire(config: MemoryConfig): boolean {
+    const removed = this.db.query<{ id: string }, [number]>("DELETE FROM pages WHERE visitedAt<=? RETURNING id").all(this.now() - config.retentionDays * DAY);
+    if (removed.length) this.cancelJobs(new Set(removed.map(({ id }) => id)));
+    return removed.length !== 0;
+  }
+
+  private trim(): void {
+    const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC, id LIMIT -1 OFFSET ?").all(MAX_PAGES);
+    this.removeRows(overflow.map((row) => row.id));
+  }
+
+  private reconcileSummary(): void {
+    const job = this.active;
+    if (!job || this.closed) return;
+    const row = this.db.query<{ state: PageRow["state"] }, [string, string]>("SELECT state FROM pages WHERE id=? AND revision=?").get(job.id, job.revision);
+    if (row?.state !== "pending") this.cancelJobs(new Set([job.id]));
+  }
+
+  private recoverSummaries(scope?: string): void {
+    const owners = this.db.query<{ summaryOwner: string | null }, []>("SELECT DISTINCT summaryOwner FROM pages WHERE state='pending'").all();
+    const interrupt = this.db.query("UPDATE pages SET state='failed', error='summary interrupted; page text is still available' WHERE state='pending' AND summaryOwner IS ?");
+    for (const { summaryOwner } of owners) {
+      if (summaryOwner !== null && (scope === undefined || !summaryOwner.startsWith(scope))) {
+        const pid = Number(summaryOwner.slice(summaryOwner.lastIndexOf(":") + 1));
+        if (Number.isSafeInteger(pid) && pid > 1 && alive(pid)) continue;
+      }
+      interrupt.run(summaryOwner);
+    }
   }
 
   private removeRows(ids: string[]): void {
@@ -604,7 +697,7 @@ export class BrowserMemory {
 
   private enqueue(id: string, revision: string): void {
     if (this.queue.length + Number(this.active !== undefined) >= MAX_PENDING) {
-      this.db.query("UPDATE pages SET state='failed', error='summary queue is full; page text is still available' WHERE id=? AND revision=?").run(id, revision);
+      this.db.query("UPDATE pages SET state='failed', error='summary queue is full; page text is still available' WHERE id=? AND revision=? AND state='pending'").run(id, revision);
       return;
     }
     this.queue.push({ id, revision, controller: new AbortController() });
@@ -619,7 +712,7 @@ export class BrowserMemory {
         if (!job) break;
         this.active = job;
         const row = this.row(job.id);
-        if (!row || row.revision !== job.revision || job.controller.signal.aborted) { this.active = undefined; continue; }
+        if (row?.state !== "pending" || row.revision !== job.revision || job.controller.signal.aborted) { this.active = undefined; continue; }
         job.timer = setTimeout(() => {
           job.controller.abort();
           if (!this.closed) {
@@ -631,14 +724,15 @@ export class BrowserMemory {
         try {
           const summary = await this.summarize({ url: row.url, title: row.title, body: row.body }, job.controller.signal);
           if (this.closed || job.controller.signal.aborted) continue;
-          this.expire();
-          const current = this.row(job.id);
-          if (!current || current.revision !== job.revision || !this.config.summarize || !(current.observation === "agent_research" ? this.researchEligible(current.url) : this.eligible(current.url))) continue;
           if (typeof summary !== "string" || summary.length > MAX_SUMMARY || summary.trim().split(/\s+/).length > 120) throw new Error("invalid summary");
           const cleaned = cleanText(summary, MAX_SUMMARY);
-          this.db.query("UPDATE pages SET summary=?, summarySource=?, state='ready', error=NULL WHERE id=? AND revision=?").run(cleaned, cleaned ? "provider" : "none", job.id, job.revision);
+          this.db.transaction(() => {
+            const { config } = this.policy();
+            this.expire(config);
+            this.db.query("UPDATE pages SET summary=?, summarySource=?, state='ready', error=NULL WHERE id=? AND revision=? AND state='pending'").run(cleaned, cleaned ? "provider" : "none", job.id, job.revision);
+          }).immediate();
         } catch {
-          if (!this.closed && !job.controller.signal.aborted) this.db.query("UPDATE pages SET state='failed', error='summary provider failed; page text is still available' WHERE id=? AND revision=?").run(job.id, job.revision);
+          if (!this.closed && !job.controller.signal.aborted) this.db.query("UPDATE pages SET state='failed', error='summary provider failed; page text is still available' WHERE id=? AND revision=? AND state='pending'").run(job.id, job.revision);
         } finally {
           clearTimeout(job.timer);
           if (!this.closed && job.controller.signal.aborted) this.db.query("UPDATE pages SET state='failed', error='summary cancelled or timed out; page text is still available' WHERE id=? AND revision=? AND state='pending'").run(job.id, job.revision);
@@ -652,16 +746,18 @@ export class BrowserMemory {
 }
 
 let instance: BrowserMemory | undefined;
-const memory = () => instance ??= new BrowserMemory();
+const memory = () => instance ??= new BrowserMemory({ jobOwner: `daemon:${httpPort()}` });
 export const browserMemory = {
   status: () => memory().status(),
+  policy: () => memory().policy(),
+  watchPolicy: (changed: () => void) => memory().watchPolicy(changed),
   configure: (partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard) => memory().configure(partial, guard),
   list: (options?: MemorySearch) => memory().list(options),
   detail: (id: string) => memory().detail(id),
   edit: (id: string, changes: { summary?: string; note?: string }) => memory().edit(id, changes),
   forget: (selection: { id?: string; site?: string; all?: boolean }) => memory().forget(selection),
   eligible: (url: string) => memory().eligible(url),
-  capture: (input: { url: string; title: string; body: string; visitedAt?: number }) => memory().capture(input),
+  capture: (input: { url: string; title: string; body: string; visitedAt?: number }, generation?: number) => memory().capture(input, generation),
   researchEligible: (url: string) => memory().researchEligible(url),
   researchGeneration: () => instance?.researchGeneration(),
   holdResearch: (input: { url: string; title: string; body: string; partial: boolean; readAt?: number }, owner: number, generation: number) => memory().holdResearch(input, owner, generation),

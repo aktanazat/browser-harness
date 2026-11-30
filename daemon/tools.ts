@@ -2905,8 +2905,23 @@ const DOWNLOADS = join(homedir(), "Downloads");
 // PDF without .pdf gets it: on 09-29 GEICO's page was saved as
 // "edgecustomer.geico.com" and a PDF as "download".
 function nameOf(f: FilePayload, fallbackUrl: string): string {
-  const fromHeader = f.disposition ? /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(f.disposition)?.[1] : undefined;
-  let name = f.name || (fromHeader ? decodeURIComponent(fromHeader) : "");
+  let plain = "", encoded = "";
+  if (!f.name && f.disposition) {
+    for (const [, parameter, quoted, token] of f.disposition.matchAll(/(?:^|;)\s*([^;=\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/g)) {
+      const value = quoted?.replace(/\\(["\\])/g, "$1") ?? token?.trim() ?? "";
+      switch (parameter.toLowerCase()) {
+        case "filename": plain ||= value; break;
+        case "filename*": {
+          const extended = /^utf-8'[^']*'(.*)$/i.exec(value);
+          if (extended) {
+            try { encoded ||= decodeURIComponent(extended[1]); } catch {}
+          }
+          break;
+        }
+      }
+    }
+  }
+  let name = f.name || encoded || plain;
   if (!name) {
     try { name = decodeURIComponent(basename(new URL(f.url ?? fallbackUrl).pathname)); } catch { name = ""; }
   }
@@ -2984,18 +2999,22 @@ async function saveFile(f: FilePayload, url: string, out: string | undefined, fo
     if (await botCheck(f, url)) throw new Error(`${url || "the link"} answered a bot check${went}, not a .${asked} file; nothing was saved. Safari passes many checks by itself in a tab: open the site's front page, wait until it shows the site, solve the check if it stands (browser guide reference bot checks), then ask for the file again`);
     throw new Error(`${url || "the link"} answered a web page${went}, not a .${asked} file; nothing was saved. A sign-in page is the usual cause: download it with the tab of a page signed in to that site, or give out a name ending in .html to keep the page`);
   }
-  if (file !== undefined) await mkdir(dirname(file), { recursive: true });
+  const kind = file !== undefined && extname(file) ? extname(file).slice(1).toLowerCase() : asked;
   const data = Buffer.from(f.data, "base64");
+  const wrongKind = kind !== undefined && !/json|^txt$/.test(kind) && /^(?:application|text)\/(?:[\w.+-]+\+)?json\b/i.test(f.type);
+  if (wrongKind) {
+    const name = file === undefined ? nameOf(f, url) : basename(file);
+    const path = await writeUnique(file === undefined ? into ?? folder : dirname(file), `${prefix ?? ""}${name}.rejected.json`, data);
+    return { ok: false as const, path, name: basename(path), size: f.size, type: f.type, warning: `the site answered JSON, not a .${kind} file; that is most often an error, and it reads: ${data.toString("utf8", 0, 200)}` };
+  }
   let path: string;
   if (file === undefined) path = await writeUnique(into ?? folder, (prefix ?? "") + nameOf(f, url), data);
   else {
+    await mkdir(dirname(file), { recursive: true });
     await writeFile(file, data);
     path = file;
   }
-  const saved = { path, name: basename(path), size: f.size, type: f.type };
-  const kind = file !== undefined && extname(file) ? extname(file).slice(1).toLowerCase() : asked;
-  if (kind === undefined || /json|^txt$/.test(kind) || !/^(?:application|text)\/(?:[\w.+-]+\+)?json\b/i.test(f.type)) return saved;
-  return { ok: false as const, ...saved, warning: `the site answered JSON, not a .${kind} file; that is most often an error, and it reads: ${data.toString("utf8", 0, 200)}` };
+  return { path, name: basename(path), size: f.size, type: f.type };
 }
 
 // Whether a web page a fetch answered is a bot check, judged as a tab's is
@@ -3270,6 +3289,7 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
     let keep = asked !== undefined;
     try {
       const saved = await download({ tab, url, out });
+      if ("ok" in saved && saved.ok === false) throw new Error(asked === undefined ? saved.warning : `${saved.warning}; the response was saved separately to ${saved.path}`);
       const read = await pdfRead(saved.path, opts.maxBytes, saved.note);
       const scan = read.text === "" && !read.truncated;
       keep ||= scan;

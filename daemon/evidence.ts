@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { constants, copyFileSync, linkSync, lstatSync, renameSync, unlinkSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, realpath, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as Zlib from "node:zlib";
+import { withLockedDirectory } from "./flock.ts";
 import { redacted, redactUrl } from "./redact.ts";
 
 // node:zlib loads with the first PNG decoded: every process that imports
@@ -317,17 +318,55 @@ async function writeNew(path: string, bytes: Uint8Array | string): Promise<void>
   try { await file.writeFile(bytes); } finally { await file.close(); }
 }
 
-async function publish(path: string, data: string | { cloneFrom: string }): Promise<void> {
+function regularOutput(path: string): boolean {
   try {
-    const stat = await lstat(path);
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("capture output must be a regular file, not a link");
-  } catch (error) { if (!missing(error)) throw error; }
-  const temporary = join(dirname(path), `.capture-${randomUUID()}.tmp`);
+    if (!lstatSync(path).isFile()) throw new Error("capture output must be a regular file, not a link");
+    return true;
+  } catch (error) { if (missing(error)) return false; throw error; }
+}
+
+async function publishCapture(output: string, image: string, pointer: string, receipt: string): Promise<void> {
+  const temporary = join(dirname(output), `.capture-${randomUUID()}.tmp`);
+  const stagedPointer = join(dirname(pointer), `.capture-${randomUUID()}.tmp`);
+  const previous = `${temporary}.previous`;
   try {
-    if (typeof data === "string") await writeNew(temporary, data);
-    else await copyFile(data.cloneFrom, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    await rename(temporary, path);
-  } finally { await unlink(temporary).catch((error: unknown) => { if (!missing(error)) throw error; }); }
+    await copyFile(image, temporary, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    await writeNew(stagedPointer, `${JSON.stringify({ receipt })}\n`);
+    await withLockedDirectory(dirname(output), () => {
+      regularOutput(pointer);
+      const existed = regularOutput(output);
+      if (existed) {
+        try { linkSync(output, previous); }
+        catch (error) {
+          if (!(error instanceof Error && "code" in error && ["EPERM", "ENOTSUP", "EXDEV"].includes(String(error.code)))) throw error;
+          copyFileSync(output, previous, constants.COPYFILE_EXCL);
+        }
+      }
+      let keepPrevious = false;
+      try {
+        renameSync(temporary, output);
+        try { renameSync(stagedPointer, pointer); }
+        catch (error) {
+          try {
+            if (existed) renameSync(previous, output);
+            else unlinkSync(output);
+          } catch (rollback) {
+            keepPrevious = existed;
+            throw new AggregateError([error, rollback], existed ? `capture rollback failed; original output is at ${previous}` : "capture rollback could not remove the new output");
+          }
+          throw error;
+        }
+      } finally {
+        if (existed && !keepPrevious) {
+          try { unlinkSync(previous); }
+          catch (error) { if (!missing(error)) console.warn("[browser-harness] could not clear prior capture output:", error); }
+        }
+      }
+    });
+  } finally {
+    await removeFile(temporary);
+    await removeFile(stagedPointer);
+  }
 }
 async function readRegular(path: string, maximum = MAX_BYTES): Promise<Buffer> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -405,7 +444,6 @@ async function savePreparedCapture(capture: PreparedCapture, out?: string): Prom
     const bundle = join(sidecar, `capture-${randomUUID()}`);
     await mkdir(bundle, { mode: 0o700 });
     const generated: string[] = [];
-    let published = false;
     const sha256 = digest(bytes), path = join(bundle, `image-${sha256}.png`);
     try {
       const receipts: TileReceipt[] = [];
@@ -426,12 +464,9 @@ async function savePreparedCapture(capture: PreparedCapture, out?: string): Prom
       const receipt = join(bundle, `capture-${digest(document)}.json`);
       generated.push(receipt);
       await writeNew(receipt, document);
-      await publish(output, { cloneFrom: path });
-      published = true;
-      await publish(join(sidecar, "latest.json"), `${JSON.stringify({ receipt })}\n`);
+      await publishCapture(output, path, join(sidecar, "latest.json"), receipt);
       return { path: asked, ...(screens === undefined ? {} : { screens }), ...(cut ? { cut: CUT } : {}), evidence: resultEvidence(manifest, receipt) };
     } catch (error) {
-      if (published && digest(await readRegular(output)) === sha256) await removeFile(output);
       for (const file of generated) await removeFile(file);
       await removeEmptyDirectory(bundle);
       await removeEmptyDirectory(sidecar);

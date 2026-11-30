@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
-import { DRAFT_MS, outcome, refill, saveDraft, type Draft, type Look } from "./drafts.ts";
+import { afterStep, DRAFT_MS, outcome, refill, saveDraft, type Draft, type Look } from "./drafts.ts";
 import { connect } from "./fake-safari.ts";
 import * as phone from "./phone.ts";
 import { keepSecret, tabSecrets } from "./redact.ts";
@@ -205,12 +205,20 @@ test("a click that sends a form on keeps it for the user alone, no secret in it 
 
 test("a draft is gone a day after its last save: refill finds none, and no file of it is left", async () => {
   const at = Date.now();
-  saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace")]), at);
+  await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace")]), at);
   looks = [look({})];
   expect(await refill(TAB, at + DRAFT_MS - 1)).toMatchObject({ ok: true, filled: 2 });
-  saveDraft(TAB, step([text("first_name", "Grace"), text("last_name", "Hopper")], false, "https://other.example"), at + DRAFT_MS);
+  await saveDraft(TAB, step([text("first_name", "Grace"), text("last_name", "Hopper")], false, "https://other.example"), at + DRAFT_MS);
   expect(sites().map((s) => s.origin)).toEqual(["https://other.example"]);
   await expect(refill(TAB, at + DRAFT_MS)).rejects.toThrow(`nothing to refill: no form on this page of ${SITE} was saved in the last day`);
+});
+
+test("refill deletes a future-dated draft after the clock moved backwards", async () => {
+  const at = Date.now();
+  await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace")]), at);
+  looks = [look({})];
+  await expect(refill(TAB, at - 1)).rejects.toThrow("nothing to refill");
+  expect(readdirSync(folder())).toEqual([]);
 });
 
 test("a form's last step that went through deletes its draft; one the page sent back emptied keeps it", async () => {
@@ -225,11 +233,26 @@ test("a form's last step that went through deletes its draft; one the page sent 
   expect(readdirSync(folder())).toEqual([]);
 });
 
-test("a later step adds to its form's draft, and a newer radio choice replaces the older", () => {
+test("a completed submission leaves a newer draft from the same millisecond available to refill", async () => {
   const at = Date.now();
-  saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace"), radio("contact", "email")]), at);
-  saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace"), radio("contact", "phone")]), at + 1);
-  saveDraft(TAB, step([text("cover", "I build engines.")], true), at + 2);
+  const first = await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace")], true), at);
+  if (!first || "unsaved" in first) throw new Error("fixture did not save the first draft");
+  const result = Promise.withResolvers<Look[]>();
+  spyOn(bridge, "request").mockImplementationOnce(() => result.promise);
+  const completed = afterStep(TAB, first, { ok: true });
+  await saveDraft(TAB + 1, step([text("first_name", "Grace"), text("last_name", "Hopper")]), at);
+  result.resolve([look({ url: `${SITE}/thanks`, title: "Application received" })]);
+  expect(await completed).toEqual({ ok: true });
+  looks = [look({})];
+  expect(await refill(TAB + 1)).toMatchObject({ filled: 2 });
+  expect(refills[0].drafts[0].fields).toMatchObject([{ value: "Grace" }, { value: "Hopper" }]);
+});
+
+test("a later step adds to its form's draft, and a newer radio choice replaces the older", async () => {
+  const at = Date.now();
+  await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace"), radio("contact", "email")]), at);
+  await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Lovelace"), radio("contact", "phone")]), at + 1);
+  await saveDraft(TAB, step([text("cover", "I build engines.")], true), at + 2);
   expect(sites().map((s) => s.drafts.map((d) => d.fields.map((f) => f.label)))).toEqual([[["first_name", "last_name", "phone", "cover"]]]);
 });
 
@@ -250,7 +273,7 @@ test("a draft goes back only to the page its form was on: another company's appl
 });
 
 test("refill refuses when more than one frame shows the same saved form", async () => {
-  saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Sample")]));
+  await saveDraft(TAB, step([text("first_name", "Ada"), text("last_name", "Sample")]));
   looks = [look({ frame: 4 }), look({ frame: 5 })];
   await expect(refill(TAB)).rejects.toThrow("nothing to refill");
   expect(refills).toEqual([]);
@@ -264,7 +287,7 @@ test.each([true, false])("a final click does not delete its draft on an inconclu
 });
 
 test("a click on a form that keeps no draft looks at nothing and deletes nothing, and a last step that went through deletes its own form's draft alone", async () => {
-  saveDraft(8, step([text("order", "A-1"), text("reason", "too big")], false, SITE, "/returns"));
+  await saveDraft(8, step([text("order", "A-1"), text("reason", "too big")], false, SITE, "/returns"));
   form = step([text("name", "Ada"), text("street", "1 Analytical Way")], true, SITE, "/checkout");
   looks = [look({ page: "/checkout", ...ERROR })];
   await callTool("click", { tab: TAB, ref: "Place order" });
@@ -281,23 +304,23 @@ test("a click on a form that keeps no draft looks at nothing and deletes nothing
   expect(names()).toEqual([["order", "reason"]]);
 });
 
-test("however many clicks go into a form's draft, it keeps whole fields of 30,000 characters at most, the last click's first", () => {
+test("however many clicks go into a form's draft, it keeps whole fields of 30,000 characters at most, the last click's first", async () => {
   const at = Date.now();
-  for (let c = 0; c < 40; c++) saveDraft(TAB, step(Array.from({ length: 200 }, (_, i) => text(`c${c}f${i}`, "a.".repeat(2000)))), at + c);
+  for (let c = 0; c < 40; c++) await saveDraft(TAB, step(Array.from({ length: 200 }, (_, i) => text(`c${c}f${i}`, "a.".repeat(2000)))), at + c);
   const kept = sites().flatMap((s) => s.drafts.flatMap((d) => d.fields.map((f) => ("value" in f ? [f.value].flat().join("").length : 0))));
   expect(kept.reduce((n, c) => n + c, 0)).toBe(28_000);
   expect(names()).toEqual([["c39f0", "c39f1", "c39f2", "c39f3", "c39f4", "c39f5", "c39f6"]]);
 });
 
-test("past 30,000 characters or 200 fields, a draft drops the fields it has held longest, never the last click's, and keeps each one's place", () => {
+test("past 30,000 characters or 200 fields, a draft drops the fields it has held longest, never the last click's, and keeps each one's place", async () => {
   const at = Date.now();
   const long = (c: string) => `${c}.`.repeat(2500);
-  saveDraft(TAB, step([text("a", long("a")), text("b", long("b"))]), at);
-  saveDraft(TAB, step([text("c", long("c")), text("d", long("d"))]), at + 1);
-  saveDraft(TAB, step([text("e", long("e")), text("a", long("n")), text("f", long("f")), text("g", long("g"))]), at + 2);
+  await saveDraft(TAB, step([text("a", long("a")), text("b", long("b"))]), at);
+  await saveDraft(TAB, step([text("c", long("c")), text("d", long("d"))]), at + 1);
+  await saveDraft(TAB, step([text("e", long("e")), text("a", long("n")), text("f", long("f")), text("g", long("g"))]), at + 2);
   expect(sites()[0].drafts[0].fields.map((f) => ("value" in f ? `${f.name}=${String(f.value)[0]}` : f.name))).toEqual(["a=n", "c=c", "d=d", "e=e", "f=f", "g=g"]);
-  saveDraft(TAB, step(Array.from({ length: 150 }, (_, i) => text(`x${i}`, "v")), false, SITE, "/many"), at + 3);
-  saveDraft(TAB, step(Array.from({ length: 100 }, (_, i) => text(`y${i}`, "v")), false, SITE, "/many"), at + 4);
+  await saveDraft(TAB, step(Array.from({ length: 150 }, (_, i) => text(`x${i}`, "v")), false, SITE, "/many"), at + 3);
+  await saveDraft(TAB, step(Array.from({ length: 100 }, (_, i) => text(`y${i}`, "v")), false, SITE, "/many"), at + 4);
   expect(names()[0]).toEqual([...Array.from({ length: 100 }, (_, i) => `x${i + 50}`), ...Array.from({ length: 100 }, (_, i) => `y${i}`)]);
 });
 

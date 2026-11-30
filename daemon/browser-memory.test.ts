@@ -73,6 +73,61 @@ test("stale settings cannot erase pages saved under a newer site selection", asy
   expect(memory.detail(page.id)?.body).toBe(input.body);
 });
 
+test("a second open store honors shared retention and research settings", async () => {
+  const directory = folder();
+  const first = store({ directory });
+  first.configure({ enabled: true, researchEnabled: true, sites: ["example.com"] });
+  const second = store({ directory });
+  const revised = first.configure({ retentionDays: 90, researchEnabled: false });
+  const page = required(await first.capture({ ...input, visitedAt: NOW - 45 * DAY }));
+  expect(second.status()).toMatchObject({ total: 1, config: revised.config, configRevision: revised.configRevision });
+  expect(second.detail(page.id)?.body).toBe(input.body);
+  expect(second.holdResearch({ ...input, partial: false }, 123)).toBeNull();
+});
+
+test("forget in another store invalidates both pending reads and receipts under verification", () => {
+  const directory = folder(), writer = store({ directory }), reader = store({ directory });
+  writer.configure({ researchEnabled: true });
+  reader.configure({ researchEnabled: true });
+  const epoch = reader.researchGeneration();
+  const current = reader.holdResearch({ ...input, partial: false }, 123);
+  if (!current) throw new Error("fixture did not hold a read receipt");
+  expect(reader.researchSource(current.id, 123, "Compare costs").body).toBe(input.body);
+  writer.forget({ all: true });
+  expect(() => reader.saveResearch(current.id, 123, "Compare costs")).toThrow("expired, forgotten");
+  expect(reader.holdResearch({ ...input, partial: false }, 123, epoch)).toBeNull();
+  expect(writer.list().total).toBe(0);
+});
+
+test("opening and closing another store does not interrupt a live summary", async () => {
+  const directory = folder(), provider = Promise.withResolvers<string>();
+  const first = store({ directory, summarize: () => provider.promise });
+  first.configure({ enabled: true, sites: ["example.com"], summarize: true });
+  const page = required(await first.capture(input));
+  const second = store({ directory });
+  expect(second.detail(page.id)?.state).toBe("pending");
+  second.close();
+  expect(first.detail(page.id)?.state).toBe("pending");
+  provider.resolve("A short summary.");
+  await provider.promise;
+  expect(first.detail(page.id)).toMatchObject({ state: "ready", summary: "A short summary." });
+});
+
+test("starting over after an unclean peer exit keeps its page and marks its summary interrupted", async () => {
+  const directory = folder();
+  const script = `
+    import { BrowserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
+    const peer = new BrowserMemory({ directory: ${JSON.stringify(directory)}, now: () => ${NOW}, jobOwner: "exited", summarize: () => new Promise(() => {}) });
+    peer.configure({ enabled: true, sites: ["example.com"], summarize: true });
+    await peer.capture(${JSON.stringify(input)});
+    process.exit(0);
+  `;
+  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "inherit" });
+  expect(await child.exited).toBe(0);
+  const surviving = store({ directory });
+  expect(surviving.list().pages).toMatchObject([{ url: input.url, state: "failed", error: expect.stringContaining("interrupted") }]);
+});
+
 test("a current settings save deletes only sites named in its confirmation", async () => {
   const memory = store();
   const settings = memory.configure({ enabled: true, sites: ["example.com", "other.example.com"] });

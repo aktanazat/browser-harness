@@ -3,6 +3,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as transport from "./mem-secret.ts";
+import { Passwords } from "./passwords.ts";
+import * as pdf from "./pdf.ts";
 import { memSecretVault, totp } from "./vault.ts";
 
 // The vault as the daemon reaches it: the real mem-secret, on scratch
@@ -203,6 +205,42 @@ test.each([
 const account = { site: "id.example.test", origin: "https://id.example.test", username: "fixture@example.test", hosts: ["id.example.test", "login.example.test"] };
 const change = "a".repeat(32);
 const second = "b".repeat(32);
+
+const authenticator = "otpauth://totp/Example:fixture@example.test?secret=GEZDGNBVGY3TQOJQ&issuer=Example";
+
+test.each(["before", "during"] as const)("authenticator setup preserves a password confirmed %s setup", (when) => withFixtureVault(async (vault) => {
+  const before = { host: account.site, username: account.username, password: "before" };
+  await vault.keep([before]);
+  await vault.stage(change, { ...account, hosts: [account.site] }, before.password, "after");
+  const logins = vault.logins.bind(vault);
+  let confirmed = false;
+  const confirm = async () => { await vault.confirmChange(change); confirmed = true; };
+  if (when === "before") await confirm();
+  const staleRead = spyOn(vault, "logins").mockImplementationOnce(async (host) => {
+    const saved = await logins(host);
+    if (!confirmed) await confirm();
+    return saved;
+  });
+  const qr = spyOn(pdf, "qrCodes").mockResolvedValue([authenticator]);
+  try {
+    expect(await new Passwords({ vault }).setUpCode(account.origin, Buffer.alloc(0))).toMatchObject({ account: account.username });
+    if (!confirmed) await confirm();
+    expect(await logins(account.site)).toEqual([{ ...before, password: "after", otpauth: authenticator }]);
+  } finally {
+    qr.mockRestore();
+    staleRead.mockRestore();
+  }
+}));
+
+test("invalid authenticator setup cannot replace the working key", () => withFixtureVault(async (vault) => {
+  const login = { host: account.site, username: account.username, password: "fixture password", otpauth: authenticator };
+  await vault.keep([login]);
+  const qr = spyOn(pdf, "qrCodes").mockResolvedValue([authenticator.replace(/secret=[^&]+/, "secret=")]);
+  try {
+    await expect(new Passwords({ vault }).setUpCode(account.origin, Buffer.alloc(0), true)).rejects.toThrow("verification-code key");
+    expect(await vault.logins(account.site)).toEqual([login]);
+  } finally { qr.mockRestore(); }
+}));
 
 test("pending passwords stay separate from every working copy until a single confirmation", () => withFixtureVault(async (vault) => {
   const initial = account.hosts.map((host) => ({ host, username: account.username, password: "before" }));

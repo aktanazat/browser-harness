@@ -1,5 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
@@ -14,7 +15,7 @@ import * as unanswered from "./unanswered.ts";
 // failed"), the ref's link goes to link, and the page is a GitHub file
 // page, read as its line numbers. An address in images answers that JPEG,
 // or 404 when it maps to null.
-let served = { url: "", type: "", body: Buffer.alloc(0) };
+let served: { url: string; type: string; body: Buffer; disposition?: string } = { url: "", type: "", body: Buffer.alloc(0) };
 let refuse: string | undefined;
 let link = "";
 const fetched: string[] = [];
@@ -31,7 +32,7 @@ connect({
     const reply = image === null ? { error: "download failed: HTTP 404" }
       : image ? { value: { name: "", type: "image/jpeg", size: image.length, disposition: null, url: String(args[0]), status: 200, data: image.toString("base64") } }
       : op === "fetchFile" && refuse !== undefined ? { error: refuse }
-      : op === "fetchFile" ? { value: { name: "", type: served.type, size: served.body.length, disposition: null, url: served.url, status: 200, data: served.body.toString("base64") } }
+      : op === "fetchFile" ? { value: { name: "", type: served.type, size: served.body.length, disposition: served.disposition ?? null, url: served.url, status: 200, data: served.body.toString("base64") } }
       : op === "fetchLimited" && refuse?.startsWith("download failed: HTTP ") ? { value: {
         status: Number(refuse.split(" ").at(-1)), url: args[0], type: null, ...(args[2] ? { data: "" } : { text: "" }), truncated: false,
       } }
@@ -50,7 +51,7 @@ connect({
   close() {},
 });
 
-const dir = mkdtempSync("/private/var/tmp/download-test-");
+const dir = mkdtempSync(join(tmpdir(), "download-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const IMAGE = "https://files.slack.com/files-pri/T1-F1/download/image.png";
@@ -106,16 +107,42 @@ test("a download by ref whose second fetch fails too says both failed and where 
   refuse = undefined;
 });
 
-// The key that came by url was application/json, saved as a .p8 (AkylUsage).
-test("JSON in place of the kind of file out names is kept, and the answer is not ok and quotes it", async () => {
+test("JSON rejected in place of a requested file is saved separately and quoted", async () => {
   refuse = undefined;
   const error = JSON.stringify({ resultCode: 35, userString: "This key was already downloaded." });
   served = { url: KEY_URL, type: "application/json", body: Buffer.from(error) };
   const out = join(dir, "AuthKey_X.p8");
-  expect(await download({ url: KEY_URL, out }, dir)).toEqual({ ok: false, path: out, name: "AuthKey_X.p8", size: error.length, type: "application/json", warning: `the site answered JSON, not a .p8 file; that is most often an error, and it reads: ${error}` });
-  expect(readFileSync(out, "utf8")).toBe(error);
+  const result = await download({ url: KEY_URL, out }, dir);
+  expect(result).toMatchObject({ ok: false, name: "AuthKey_X.p8.rejected.json", size: error.length, type: "application/json", warning: `the site answered JSON, not a .p8 file; that is most often an error, and it reads: ${error}` });
+  expect(existsSync(out)).toBe(false);
+  expect(readFileSync(result.path, "utf8")).toBe(error);
   const asked = join(dir, "answer.json");
   expect(await download({ url: KEY_URL, out: asked }, dir)).not.toHaveProperty("warning");
+});
+
+test("a rejected PDF does not overwrite an existing file, and PDF read reports the download warning", async () => {
+  const url = "https://fixture.example/published.pdf", out = join(dir, "published.pdf");
+  const original = "%PDF-1.7 original fixture";
+  writeFileSync(out, original);
+  served = { url, type: "application/problem+json", body: Buffer.from('{"error":"Report not ready"}') };
+  const rejected = await download({ url, out }, dir);
+  expect(rejected).toMatchObject({ ok: false, warning: expect.stringContaining("Report not ready") });
+  expect(readFileSync(out, "utf8")).toBe(original);
+  await expect(pdf({ do: "read", url, out })).rejects.toThrow(`the response was saved separately to ${join(dir, "published.pdf.rejected (1).json")}`);
+  expect(readFileSync(out, "utf8")).toBe(original);
+});
+
+test.each([
+  ['attachment; filename="Rates 100%.csv"', "Rates 100%.csv"],
+  ['attachment; filename="fallback.csv"; filename*=UTF-8\'en\'caf%C3%A9.csv', "café.csv"],
+  ['attachment; filename="backup.csv"; filename*=UTF-8\'\'bad%QQ.csv', "backup.csv"],
+  ["attachment; filename*=unknown''unused.csv", "fallback.csv"],
+])("download chooses the usable filename from %s", async (disposition, name) => {
+  const url = "https://fixture.example/fallback.csv", body = Buffer.from("rate,100\n");
+  served = { url, type: "text/csv", body, disposition };
+  const saved = await download({ url }, mkdtempSync(join(dir, "names-")));
+  expect(saved.name).toBe(name);
+  expect(readFileSync(saved.path)).toEqual(body);
 });
 
 // On 10-22 an agent fetched ten product images through ten map calls in
