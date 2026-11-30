@@ -73,8 +73,46 @@ test("search stops paging when a page brings no new posts and gives no cursor", 
 });
 
 // The cursor is fetched from the owner's signed-in tab.
-test("search refuses a cursor that is not a Reddit search fragment, asking Reddit nothing", async () => {
+test.each(["/etc", "https://other.example/svc/shreddit/search/?cursor=C1", "//other.example/svc/shreddit/search/?cursor=C1", "/svc/shreddit/r/x/comments/"])("search refuses a cursor outside the Reddit search endpoint: %s", async (cursor) => {
   const asked: Job[] = [];
-  await expect(site(() => ({}), asked).search("claude", { cursor: "https://evil.example/steal" })).rejects.toThrow("not a cursor from reddit.search");
+  await expect(site(() => ({}), asked).search("claude", { cursor })).rejects.toThrow();
   expect(asked).toHaveLength(0);
+});
+
+test("search consumes the rest of an overfilled Reddit page before asking for the next page", async () => {
+  const asked: Job[] = [];
+  const row = (id: string) => ({ ...post(id), link: "" });
+  const read = site((job) => job.url?.includes("cursor=next")
+    ? { results: [row("4")] }
+    : { results: [row("1"), row("2"), row("3")], next: "/svc/shreddit/search/?cursor=next" }, asked);
+  const first = await read.search("machine", { limit: 2 });
+  expect(first.results.map(r => r.id)).toEqual(["1", "2"]);
+  expect(first.nextCursor).toBeDefined();
+  const last = await read.search("machine", { cursor: first.nextCursor, limit: 2 });
+  expect(last.results.map(r => r.id)).toEqual(["3", "4"]);
+  expect(last.nextCursor).toBeUndefined();
+  await expect(read.search("different", { cursor: first.nextCursor, limit: 2 })).rejects.toThrow(/start the read again/);
+  expect(asked.map(job => new URL(job.url!).searchParams.get("cursor"))).toEqual([null, null, "next"]);
+});
+
+test("a smaller resumed Reddit page can advance after it runs out of unread rows", async () => {
+  const rows = [post("1"), post("2"), post("3")];
+  const read = site(job => job.url?.includes("cursor=next")
+    ? { results: [post("4")] }
+    : { results: rows, next: "/svc/shreddit/search/?cursor=next" });
+  const first = await read.search("machine", { limit: 2 });
+  rows.pop();
+  const aligned = await read.search("machine", { limit: 2 });
+  expect(aligned.nextCursor).toBeDefined();
+  await expect(read.search("different", { cursor: aligned.nextCursor })).rejects.toThrow(/start the read again/);
+  const tail = await read.search("machine", { cursor: first.nextCursor, limit: 2 });
+  expect(tail.results.map(r => r.id)).toEqual(["4"]);
+  expect(tail.nextCursor).toBeUndefined();
+});
+
+test("a Reddit result page cannot send the next request to another origin", async () => {
+  const asked: Job[] = [];
+  const read = site(() => ({ results: [post("1")], next: "https://other.example/svc/shreddit/search/?cursor=C1" }), asked);
+  await expect(read.search("fixture", { limit: 2 })).rejects.toThrow(/not a cursor from reddit\.search/);
+  expect(asked.map(job => new URL(job.url!).origin)).toEqual(["https://www.reddit.com"]);
 });
