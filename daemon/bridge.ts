@@ -173,6 +173,7 @@ type WireMessage = {
   closed?: unknown;
   on?: boolean;
   windowPlacement?: unknown;
+  draftCheckpoint?: unknown;
   kind?: unknown;
   from?: unknown;
   to?: unknown;
@@ -239,7 +240,7 @@ type Run = { misses: number; since: number; last: number; ids: Set<string>; tria
 // started and the code its last socket closed with, whether it wants
 // ticks, and the new ids a reload gave the tabs. A socket waiting to take
 // over is heard only once it has.
-type Said = { ua?: string; started?: number; closed?: number; ticks: boolean; windowPlacement?: boolean; renumbered?: TabEvent };
+type Said = { ua?: string; started?: number; closed?: number; ticks: boolean; windowPlacement?: boolean; draftCheckpoint?: boolean; renumbered?: TabEvent };
 
 // The requests a tab's page answers, the tab first among their arguments:
 // its content script (relay), its own world's script (evalPage),
@@ -319,7 +320,7 @@ export class Bridge {
   private reloaded = new WeakMap<ExtSocket, number>();
   private drops: Partial<Record<DropCause, number>> = {};
   private pageStarted: number | undefined;
-  public extensionInfo: { ua?: string; connectedAt?: number; started?: number; closed?: number; windowPlacement?: boolean } | null = null;
+  public extensionInfo: { ua?: string; connectedAt?: number; started?: number; closed?: number; windowPlacement?: boolean; draftCheckpoint?: boolean } | null = null;
   public onTab: (event: TabEvent) => void = () => {};
   public onMemory: (tab: number, url: string, revision: number) => void = () => {};
   public onConnect: () => void = () => {};
@@ -400,7 +401,7 @@ export class Bridge {
   // that started since the last one's is noted: Safari loaded the extension
   // again, where a socket that dropped keeps its page.
   private hello(said: Said) {
-    this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, windowPlacement: said.windowPlacement };
+    this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, windowPlacement: said.windowPlacement, draftCheckpoint: said.draftCheckpoint };
     if (said.windowPlacement) for (const wake of this.waitingForPlacement) wake();
     if (said.started === undefined) return;
     if (this.pageStarted !== undefined && said.started !== this.pageStarted) note("restarted", { started: new Date(said.started).toISOString() });
@@ -460,6 +461,7 @@ export class Bridge {
         said.started = typeof msg.started === "number" ? msg.started : undefined;
         said.closed = typeof msg.closed === "number" ? msg.closed : undefined;
         said.windowPlacement = msg.windowPlacement === true;
+        said.draftCheckpoint = msg.draftCheckpoint === true;
         from.send(JSON.stringify({ op: "limit", bytes: MESSAGE_MAX }));
       } else said.ticks = msg.on === true;
       this.said.set(from, said);

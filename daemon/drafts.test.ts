@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -19,15 +19,40 @@ let form: unknown = null;
 let looks: unknown[] = [];
 const asked: unknown[] = [];
 const refills: { frame: unknown; drafts: Draft[] }[] = [];
+const traffic: { op: string; ref: unknown; frame: unknown; options: unknown }[] = [];
+const effects: { op: string; before?: string[][] }[] = [];
+let oldContent: "initial" | "resume" | "uncertain" | undefined;
+let lostDraftReply: "initial" | "resume" | undefined;
+const feature = (draftCheckpoint = true) => bridge.handleMessage(JSON.stringify({ op: "hello", draftCheckpoint }));
 connect({
   send(data: string) {
     const { id, op, args } = JSON.parse(data) as { id: string; op: string; args: unknown[] };
+    if (id === undefined) return;
     let value: unknown = { ok: true };
     if (op === "probe") {
       asked.push(args[2]);
       value = looks;
-    } else if (args[1] === "formDraft") value = form;
-    else if (args[1] === "refill") {
+    } else if (op === "relay" && ["formDraft", "draftClick", "draftEnter", "click", "press"].includes(String(args[1]))) {
+      const verb = String(args[1]);
+      const [ref, options] = args[2] as [unknown, { draftToken?: string }?];
+      traffic.push({ op: verb, ref, frame: args[4], options });
+      if (verb === "formDraft") value = form;
+      else if (verb === "draftClick" || verb === "draftEnter") {
+        if (oldContent === "uncertain") {
+          queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: `unknown op ${verb}`, failure: { code: "effect_unknown", effect: "possibly_effected" } })));
+          return;
+        }
+        if (oldContent === (options?.draftToken ? "resume" : "initial")) {
+          queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: `unknown op ${verb}` })));
+          return;
+        }
+        if (lostDraftReply === (options?.draftToken ? "resume" : "initial")) {
+          value = { ok: true, draftUnconfirmed: true, navigated: { url: `${SITE}/another` } };
+        } else if (form && !options?.draftToken) {
+          value = { draftOffer: { token: "fixture-offer", frame: 6, draft: form }, healed: { ref: "f6:2", now: "f6:3" } };
+        } else effects.push({ op: verb, ...(options?.draftToken ? { before: existsSync(folder()) && statSync(folder()).isDirectory() ? names() : [] } : {}) });
+      } else effects.push({ op: verb });
+    } else if (args[1] === "refill") {
       const [drafts] = args[2] as [Draft[]];
       refills.push({ frame: args[4], drafts });
       value = { filled: drafts[0].fields.length };
@@ -44,6 +69,11 @@ beforeEach(() => {
 });
 afterEach(() => {
   mock.restore();
+  feature(false);
+  oldContent = undefined;
+  lostDraftReply = undefined;
+  traffic.length = 0;
+  effects.length = 0;
   form = null;
   looks = [];
   asked.length = 0;
@@ -70,6 +100,77 @@ const folder = () => join(home, "form-drafts");
 const sites = () => readdirSync(folder()).map((name) => JSON.parse(readFileSync(join(folder(), name), "utf8")) as { origin: string; drafts: Draft[] });
 const names = () => sites().flatMap((s) => s.drafts.map((d) => d.fields.map((f) => f.name)));
 const ERROR = { present: 3, empty: 3, alerts: "Something went wrong. Please try again." };
+
+test("ordinary ref clicks and Enter each cost one page request and leave no draft", async () => {
+  feature();
+  await callTool("click", { tab: TAB, ref: "#details", noWaitAfter: true });
+  await callTool("press", { tab: TAB, key: "Enter", noWaitAfter: true });
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick", "draftEnter"]);
+  expect(effects).toEqual([{ op: "draftClick" }, { op: "draftEnter" }]);
+  expect(existsSync(folder())).toBe(false);
+});
+
+test("a prepared frame submission is delivered once, only after its scrubbed draft is on disk", async () => {
+  feature();
+  keepSecret(8, "private-fixture-value");
+  form = step([text("first_name", "Ada"), text("last_name", "Lovelace"), text("internal_id", "private-fixture-value")]);
+  const result = await callTool("click", { tab: TAB, ref: "f6:Submit", noWaitAfter: true });
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick", "draftClick"]);
+  expect(traffic[1]).toMatchObject({ ref: "Submit", frame: 6, options: { draftToken: "fixture-offer" } });
+  expect(effects).toEqual([{ op: "draftClick", before: [["first_name", "last_name"]] }]);
+  expect(result).toMatchObject({ ok: true, healed: { ref: "f6:2", now: "f6:3" } });
+  expect(result).not.toHaveProperty("draftOffer");
+});
+
+test("a former content script explicitly declining the new verb still checkpoints before the existing action", async () => {
+  feature();
+  oldContent = "initial";
+  form = step([text("first_name", "Ada"), text("last_name", "Lovelace")]);
+  await callTool("click", { tab: TAB, ref: "Submit", noWaitAfter: true });
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick", "formDraft", "click"]);
+  expect(effects).toEqual([{ op: "click" }]);
+  expect(names()).toEqual([["first_name", "last_name"]]);
+});
+
+test("an unwritable draft is reported alongside the existing click behavior", async () => {
+  feature();
+  form = step([text("first_name", "Ada"), text("last_name", "Lovelace")]);
+  writeFileSync(folder(), "fixture blocks draft directory");
+  expect(await callTool("click", { tab: TAB, ref: "Submit" })).toMatchObject({ ok: true, note: expect.stringContaining("were not saved") });
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick", "draftClick"]);
+  expect(effects).toEqual([{ op: "draftClick", before: [] }]);
+});
+
+test("a script replacement after preparation never falls back to an unbound click", async () => {
+  feature();
+  oldContent = "resume";
+  form = step([text("first_name", "Ada"), text("last_name", "Lovelace")]);
+  await expect(callTool("click", { tab: TAB, ref: "Submit" })).rejects.toThrow("unknown op draftClick");
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick", "draftClick"]);
+  expect(effects).toEqual([]);
+  expect(names()).toEqual([["first_name", "last_name"]]);
+});
+
+test("a typed uncertain result never retries even when its wording matches an unsupported verb", async () => {
+  feature();
+  oldContent = "uncertain";
+  await expect(callTool("click", { tab: TAB, ref: "Next" })).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected" });
+  expect(traffic.map(({ op }) => op)).toEqual(["draftClick"]);
+  expect(existsSync(folder())).toBe(false);
+});
+
+test("navigation without a confirmed submit keeps the prepared draft and reports that input is unconfirmed", async () => {
+  feature();
+  lostDraftReply = "resume";
+  form = step([text("first_name", "Ada"), text("last_name", "Lovelace")], true);
+  looks = [look({ url: `${SITE}/thanks`, title: "Application received" })];
+  const result = await callTool("click", { tab: TAB, ref: "Submit" });
+  expect(result).toMatchObject({ navigated: { url: `${SITE}/another` }, delivery: "unconfirmed", note: expect.stringContaining("before repeating") });
+  expect(result).not.toHaveProperty("draftUnconfirmed");
+  expect(effects).toEqual([]);
+  expect(asked).toEqual([]);
+  expect(names()).toEqual([["first_name", "last_name"]]);
+});
 
 test("a click that sends a form on keeps it for the user alone, no secret in it nor its page's address, and refill gives it back to its own site's frame", async () => {
   keepSecret(TAB, "m3mb3r-4471");

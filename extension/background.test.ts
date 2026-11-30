@@ -985,6 +985,21 @@ test("an action whose page navigates while it runs is not sent again", async () 
   expect(next.ran).toEqual([]);
 });
 
+test("navigation before a draft-capable request answers does not confirm input", async () => {
+  const b = await start();
+  const tab = b.open("https://forms.fixture.invalid/start");
+  const before = tab.doc;
+  const next = new Doc("https://forms.fixture.invalid/redirected");
+  before.does = () => {
+    b.navigate(tab, next);
+    return never();
+  };
+  const answer = await b.ask(tab, "draftClick", ["#send"]);
+  expect(answer.value).toMatchObject({ draftUnconfirmed: true, navigated: { url: next.url } });
+  expect(before.ran).toEqual(["draftClick"]);
+  expect(next.ran).toEqual([]);
+});
+
 test.each(["click", "type"])("routed %s does not run on the next origin", async (op) => {
   const b = await start();
   const tab = b.open("https://plain.example/");
@@ -1453,6 +1468,28 @@ test("a stale ref, a cover's close controls, or a heal in an embedded frame name
   expect((await b.ask(tab, "click", ["f5:3"])).error).toBe("stale ref f5:3; re-run snapshot");
   frame.does = () => ({ error: 'that target is covered by dialog "Offer"; its close controls are [7] button "Close", [8] link "No thanks"', failure: { code: "stale_view", effect: "none" } });
   expect((await b.ask(tab, "click", ["f5:3"])).error).toBe('that target is covered by dialog "Offer"; its close controls are [f5:7] button "Close", [f5:8] link "No thanks"');
+});
+
+test("a draft offer found in an embedded frame names that frame for the exact follow-up", async () => {
+  const b = await start();
+  const tab = b.open("https://form.fixture.invalid/");
+  tab.doc.does = () => ({ error: "nothing on the page matches the requested field" });
+  const child = b.frame(tab, 5, "https://embedded.fixture.invalid/");
+  const draft = { form: "contact", fields: [] };
+  let submitted = 0;
+  child.does = (_op, msg) => {
+    const opts = msg.args?.[1] as { draftToken?: string } | undefined;
+    if (opts?.draftToken !== "fixture-stage") return { draftOffer: { token: "fixture-stage", draft }, healed: { ref: "2", now: "3" } };
+    submitted++;
+    return { ok: true };
+  };
+  const offer = (await b.ask(tab, "draftEnter", ["#input"])).value;
+  expect(offer).toEqual({ draftOffer: { token: "fixture-stage", draft, frame: 5 }, healed: { ref: "f5:2", now: "f5:3" } });
+  expect(submitted).toBe(0);
+  expect((await b.request("relay", [tab.id, "draftEnter", ["#input", { draftToken: "fixture-stage" }], 30_000, 5])).value).toEqual({ ok: true });
+  expect(submitted).toBe(1);
+  expect(tab.doc.ran).toEqual(["draftEnter"]);
+  expect(child.ran).toEqual(["draftEnter", "draftEnter"]);
 });
 
 test("a stitched snapshot uses one line budget and keeps only the printed refs across a reload", async () => {

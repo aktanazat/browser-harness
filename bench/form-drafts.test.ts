@@ -57,6 +57,76 @@ const SENT_AND_SAID = `(async () => {
 
 benchRows("form drafts", [
   {
+    name: "a draft-capable click refuses a renamed ref before any event",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        document.body.innerHTML = '<button id="action" type="button">Save draft</button>';
+        const button = document.querySelector("button");
+        let clicks = 0;
+        button.addEventListener("click", () => { clicks++; });
+        const run = (op, ...args) => window.__safariHarnessRun({ id: op, op, args });
+        await run("snapshot", {});
+        button.textContent = "Discard changes";
+        const refused = await run("draftClick", "1", { noWaitAfter: true });
+        const afterRefusal = clicks;
+        await run("draftClick", "#action", { noWaitAfter: true });
+        return { afterRefusal, clicks, refused: refused.failure?.effect };
+      })()`],
+      answer: { value: { ok: true, result: {
+        afterRefusal: 0, clicks: 1, refused: "none",
+      } } },
+    }],
+  },
+  {
+    name: "a draft-capable ordinary click answers and reports the page's confirm",
+    page: "confirm.html",
+    untouched: true,
+    steps: [
+      { adopt: true },
+      { op: "draftClick", args: ["Delete"], answer: { value: { ok: true, dialogs: [{ type: "confirm", message: "Delete the draft?", answer: false }] } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Kept") } } },
+    ],
+  },
+  {
+    name: "a prepared form submits once; replacing the button or moving focus never sends the staged input",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        document.body.innerHTML = '<form id="application"><label>First <input id="first" name="first_name" value="Ada"></label><label>Last <input id="last" name="last_name" value="Lovelace"></label><button id="send" type="submit">Submit</button></form>';
+        let submits = 0;
+        document.querySelector("form").addEventListener("submit", (event) => {
+          event.preventDefault();
+          submits++;
+        });
+        const run = (op, ref, draftToken) => window.__safariHarnessRun({ id: op, op, args: [ref, { draftToken, noWaitAfter: true }] });
+        const prepared = (await run("draftClick", "#send")).value.draftOffer;
+        const before = submits;
+        const accepted = await run("draftClick", "#send", prepared.token);
+        const replay = await run("draftClick", "#send", prepared.token);
+        const pendingClick = (await run("draftClick", "#send")).value.draftOffer;
+        const button = document.getElementById("send");
+        button.replaceWith(button.cloneNode(true));
+        const replaced = await run("draftClick", "#send", pendingClick.token);
+        document.getElementById("first").focus();
+        const pendingEnter = (await run("draftEnter", null)).value.draftOffer;
+        document.getElementById("last").focus();
+        const blurred = await run("draftEnter", null, pendingEnter.token);
+        return {
+          names: prepared.draft.fields.map(({ name }) => name),
+          before, submits, accepted: accepted.value?.ok,
+          refused: [replay, replaced, blurred].map((answer) => [answer.failure?.code, answer.failure?.effect]),
+        };
+      })()`],
+      answer: { value: { ok: true, result: {
+        names: ["first_name", "last_name"], before: 0, submits: 1, accepted: true,
+        refused: Array(3).fill(["stale_view", "none"]),
+      } } },
+    }],
+  },
+  {
     name: "a draft taken as Next is clicked holds the step's filled fields, and not its password or a field typed as a secret",
     page: "form-steps.html",
     steps: [
