@@ -1,3 +1,4 @@
+// page: ^/products/
 const found = {};
 const walk = (v) => {
   if (Array.isArray(v)) return v.forEach(walk);

@@ -1,3 +1,4 @@
+// page: ^/shop(/|$)
 const text = (el) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 ({
   heading: text(document.querySelector("[class*=Header_stats]")),

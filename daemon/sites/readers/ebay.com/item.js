@@ -1,3 +1,4 @@
+// page: ^/itm/
 const text = (el) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 const value = (s) => text(document.querySelector(`${s} .ux-labels-values__values`));
 const shipping = /^(.*?)\.? See details\s*for shipping(?:Located in: (.*))?/.exec(value(".ux-labels-values--shipping"));

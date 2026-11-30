@@ -1,3 +1,4 @@
+// page: ^/listings/
 const l = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.listing;
 ({
   id: l.id,

@@ -16,6 +16,6 @@ Public listings. Notes from hunts on 10-16 and 10-23.
 - Full-size images: the `url_large` picture, `l_` in the file name (1000x1333 on 10-23); `m_` is 550 wide.
 
 ## Readers
-Shipped with the harness; they read `__INITIAL_STATE__`, so they run in the page's world by themselves. Run with `eval {tab, reader}` or `map {urls, what: "eval", reader}`.
+Shipped with the harness; they read `__INITIAL_STATE__`, so they run in the page's world by themselves. A plain `extract` or `map` of such a page answers with its reader's data (`as: "text"` reads the words); `eval {tab, reader}` runs one by name.
 - `search` on a search page: `total`, `more`, and `rows` (id, url, title, brand, price, original price, size, status, seller, listed, large image).
 - `listing` on a /listing/ page: title, brand, price, original price, size, status, description, seller, listed, likes, and large images.

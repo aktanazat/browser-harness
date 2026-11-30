@@ -1,3 +1,4 @@
+// page: ^/listing/
 const x = window.__INITIAL_STATE__.$_listing_details.listingDetails;
 ({
   id: x.id,

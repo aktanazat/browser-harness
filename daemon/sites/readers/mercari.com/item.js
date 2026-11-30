@@ -1,3 +1,4 @@
+// page: ^/(us/)?item/
 const text = (id) => ((document.querySelector(`[data-testid=ItemInfo] [data-testid="${id}"]`) ?? document.querySelector(`[data-testid="${id}"]`))?.innerText ?? "").replace(/\s+/g, " ").trim();
 const ld = JSON.parse(document.querySelector('script[type="application/ld+json"]').textContent);
 ({

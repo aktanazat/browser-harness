@@ -19,7 +19,7 @@ import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamil
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
 import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
-import { firstNotes, learn, pageHost, readerFor, readersOn, realInputSite, realInputSites } from "./notes.ts";
+import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
 import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_WAIT_CHECK, pagedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
@@ -1914,12 +1914,13 @@ function withReader<T extends { url: string; incomplete?: Incomplete }>(page: T)
 // the addresses of its pictures. Text past maxBytes is read whole, up to
 // SAVED_CHARS, for the saved folder (fit); a secret's source and a read
 // with save: false keep only what the reply shows.
-export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; fields?: unknown }) {
+export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; fields?: unknown; site_reader?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const strict = "strict_selector" in opts && opts.strict_selector === true;
   const whole = strict || opts.save === false ? undefined : SAVED_CHARS;
   const limit = opts.maxBytes || 20000;
   const gathers = opts.expand === true || opts.scroll === true;
+  const plain = !strict && !gathers && opts.selector === undefined && opts.query === undefined && opts.as === undefined && opts.fields === undefined && opts.save === undefined;
   const fields = opts.fields;
   const as = fields !== undefined && opts.as === undefined ? "table" : opts.as;
   if (fields !== undefined && as !== "table") throw new Error(`fields reads the rows of tables and card lists: drop as: "${as}", or pass as: "table"`);
@@ -1943,11 +1944,32 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
       return fit(shieldExtract({ ...page, ...raw, ...(raw.text === undefined ? {} : { total: undefined }) }), limit, whole);
     }
   }
+  if (plain && "text" in page && (fromModel() || opts.site_reader === true)) {
+    const read = await readByReader(tab, page);
+    if (read) return fit(shieldExtract(read), limit, whole);
+  }
   // as: "table" answers rows, not text
   const rows = "tables" in page ? page.tables : undefined;
   const out = "text" in page ? await fit(shieldExtract(withReader(page)), limit, whole) : "messages" in page ? shieldChat(page)
     : await withFeedHint(tab, fields !== undefined ? withFields(page as { url: string; title: string; tables: RowsSource[]; truncated?: boolean; judgedText?: string }, fields, limit) : page, rows);
   return missed ? { ...out, note: missed } : out;
+}
+
+// A model's plain extract of a page a site reader reads (notes.ts
+// readerOfPage), its map's too, answers the reader's data in the text's
+// place: on 11-29 agents named a reader in 4 of 393 maps and wrote their
+// own script in 220. Only a page whose text reads as content is: a reader
+// on a sign-in, error or empty page still returns an object. The data goes
+// as indented JSON in text, so it is judged, marked, fenced, cut and kept
+// as the text is. as: "text" reads the page's words; a reader that fails
+// or finds nothing leaves them.
+async function readByReader<T extends { url: string; title: string; text: string }>(tab: number, page: T): Promise<(T & { reader: string; note: string }) | undefined> {
+  const name = readerOfPage(page.url);
+  if (!name || classifyPage({ url: page.url, title: page.title, text: page.text }).kind !== "content") return undefined;
+  const reader = readerFor(page.url, name);
+  const ran = (await evaluate({ tab, expression: reader.expression, page: reader.page }).catch(() => undefined)) as { result?: unknown } | undefined;
+  if (ran?.result === undefined || ran.result === null) return undefined;
+  return { ...page, text: JSON.stringify(ran.result, null, 1), reader: name, note: `read by ${pageHost(page.url) ?? "the site"}'s ${name} reader; as: "text" reads the page's words` };
 }
 
 // extract's fields (fields.ts): the rows of the table or card list that
@@ -3611,7 +3633,7 @@ function readerHint(tab: unknown, result: unknown): unknown {
   const key = JSON.stringify([taskKey(owner, currentTask()), host]);
   const n = (evalsOn.get(key) ?? 0) + 1;
   evalsOn.set(key, n);
-  return n === 3 ? beside(result, "hint", `a third eval on ${host}: save a script you run again as a reader, learn {site: "${host}", reader: "<name>", expression}, then eval {tab, reader: "<name>"}`) : result;
+  return n === 3 ? beside(result, "hint", `a third eval on ${host}: save a script you run again as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; a plain extract or map of pages of that kind then answers with it`) : result;
 }
 
 // An eval's value is its code's, which says nothing of the page it ran
@@ -3662,7 +3684,7 @@ function readerRoute(url: string, kind: string): string {
   const name = fitting.length || names.length === 1 ? names[0] : "<name>";
   return names.length
     ? `readers saved for ${host}: ${names.join(", ")}; eval {tab, reader: "${name}"} reads a page as data, and map {urls, what: "eval", reader: "${name}"} reads many at once`
-    : `save a script that reads one as a reader, learn {site: "${host}", reader: "<name>", expression}; then map {urls, what: "eval", reader: "<name>"} reads many as data`;
+    : `save a script that reads one as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; a plain map of pages of that kind then answers with its data`;
 }
 
 // map reads its pages in tabs it closes: a kind read through it is offered
@@ -4006,7 +4028,7 @@ export const TOOLS: Record<string, Tool> = {
   extract: {
     desc: "Main text, or a CSS selector's. expand clicks Load more; scroll gathers a feed.",
     params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "only lines with this text, page-wide" }, maxBytes: { type: "number", description: "default 20000" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table: tables/cards as JSON rows; chat: who said what; images: full-size URLs" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
-    unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" } },
+    unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" }, site_reader: { type: "boolean", description: "internal: a model's map reads with the page's site reader" } },
     required: ["tab"],
     run: saving("extract", async (a) => extract(a as { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; expand?: boolean; scroll?: boolean; fields?: unknown })),
   },
@@ -4048,7 +4070,12 @@ export const TOOLS: Record<string, Tool> = {
     required: ["urls"],
     // The model's map call was checked (guard.ts); its opens, waits, reads,
     // and closes are the harness's, and pass each read the options map has.
-    run: async (a) => mapOffer(a, await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a, (tool, args) => callTool(tool, args, false))),
+    run: async (a) => {
+      // a model's map reads each page as its extract would (readerRead);
+      // pages it saves keep their words
+      const reader = fromModel() && (a.save === undefined || a.save === false);
+      return mapOffer(a, await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a, (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false)));
+    },
   },
   info: { desc: "URL, title, load state, and scroll position of a tab.", params: { tab: TAB }, required: ["tab"], run: (a) => tabInfo({ tab: a.tab as number | undefined }) },
   wait: {
