@@ -1,5 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
@@ -215,6 +215,33 @@ test("download into an out that is a folder saves the file there under its own n
   expect(readFileSync(saved)).toEqual(PDF);
 });
 
+test("PDF text reads and failures remove only their unnamed download", async () => {
+  const path = join(dir, "my-pdf.pdf");
+  const parsed: string[] = [];
+  let broken = false;
+  served = { url: PDF_URL, type: "application/pdf", body: PDF };
+  const text = spyOn(pdfkit, "pdfText").mockImplementation(async (input) => {
+    parsed.push(input);
+    if (broken) throw new Error("fixture failed to parse");
+    return { pages: 1, text: "a document", truncated: false };
+  });
+  try {
+    const read = await pdf({ do: "read", url: PDF_URL });
+    if (!("url" in read)) throw new Error("the PDF read did not identify its download");
+    expect(read).toEqual({ url: PDF_URL, pages: 1, text: "a document", truncated: false });
+    expect(existsSync(dirname(parsed[0]!))).toBe(false);
+    expect(await pdf({ do: "read", url: PDF_URL, out: path })).toMatchObject({ path, text: "a document" });
+    expect(readFileSync(path)).toEqual(PDF);
+    broken = true;
+    await expect(pdf({ do: "read", url: PDF_URL })).rejects.toThrow("fixture failed to parse");
+    expect(existsSync(dirname(parsed[2]!))).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    text.mockRestore();
+    for (const input of parsed) if (input !== path) rmSync(dirname(input), { recursive: true, force: true });
+  }
+});
+
 // On 11-14 and 11-15 pdf reads of four scans, this one among them, answered
 // blank lines alone (RSI#926, #1169, #1296, #1307). pdfkit reads a scan's 3
 // pages as their page breaks.
@@ -223,12 +250,16 @@ test("a pdf read of a PDF with no text layer says so and where the file is", asy
   served = { url: PDF_URL, type: "application/pdf", body: PDF };
   const text = spyOn(pdfkit, "pdfText").mockImplementation(async () => ({ pages: 3, text: "\n\f\n\n\f\n", truncated: false }));
   try {
-    const { note, ...read } = await pdf({ do: "read", url: PDF_URL }) as { note: string };
-    expect(read).toEqual({ url: PDF_URL, pages: 3, text: "", truncated: false });
+    const answer = await pdf({ do: "read", url: PDF_URL });
+    if (!("path" in answer) || !("note" in answer) || typeof answer.path !== "string" || typeof answer.note !== "string") {
+      throw new Error("the scan did not return its saved path");
+    }
+    const { note, path: kept, ...read } = answer;
+    expect(read).toMatchObject({ url: PDF_URL, pages: 3, text: "", truncated: false });
     expect(note).toContain("its 3 pages have no text layer");
-    const kept = /the file is at (\S+),/.exec(note)?.[1];
-    expect(kept === undefined ? undefined : readFileSync(kept)).toEqual(PDF);
-    if (kept !== undefined) rmSync(dirname(kept), { recursive: true, force: true });
+    expect(kept).toBe(/the file is at (\S+),/.exec(note)?.[1]);
+    expect(readFileSync(kept)).toEqual(PDF);
+    rmSync(dirname(kept), { recursive: true, force: true });
   } finally {
     text.mockRestore();
   }
