@@ -462,7 +462,7 @@ else
       exit 1
     fi
   done
-  left="$(git -C "$ROOT" status --porcelain -- daemon cli extension "Safari Harness" scripts passwords-bridge docs omp package.json | wc -l | tr -d ' ')"
+  left="$(git -C "$ROOT" status --porcelain -- daemon cli extension "Safari Harness" scripts docs omp package.json | wc -l | tr -d ' ')"
   [ "$left" = 0 ] || echo "note: $left uncommitted change(s) in the checkout are not deployed"
   if [ ! -d "$RELEASES/$sha" ]; then
     tmp="$(mktemp -d "$RELEASES/.new.XXXXXX")"

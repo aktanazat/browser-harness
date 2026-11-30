@@ -54,7 +54,7 @@ export type Check = { name: string; status: Status; detail: string; fix?: string
 export type Health = { pid?: number; stopping?: string; extension: { connected: boolean; stuck: boolean; reloadIgnored?: boolean; timeouts: Record<string, number>; connectedAt?: number } | null };
 // vault: the login vault as the daemon reaches it (vault.ts health); an
 // older daemon sends none.
-export type Pairing = { unlocked: boolean; reason?: string; sessions?: number; vault?: { ok: boolean; detail: string } };
+export type PasswordsStatus = { vault?: { ok: boolean; detail: string } };
 
 // One fact each. The ones that can fail throw with the reason; the rest
 // always answer.
@@ -68,7 +68,7 @@ export type Probes = {
   roundTrip: () => Promise<number>;
   accessibility: () => Promise<void>;
   messages: () => Promise<void>;
-  passwords: () => Promise<Pairing>;
+  passwords: () => Promise<PasswordsStatus>;
   safaridriverMcp: () => Promise<boolean>;
   remoteAutomation: () => Promise<boolean>;
   freeBytes: () => Promise<number>;
@@ -148,11 +148,7 @@ const LIVE: Probes = {
       db.close();
     }
   },
-  passwords: async () => {
-    // status asks nothing of Apple's helper and starts no Helium (passwords.ts)
-    const pairing = (await rpc("passwords", { do: "status" })) as Pairing;
-    return pairing;
-  },
+  passwords: async () => (await rpc("passwords", { do: "status" })) as PasswordsStatus,
   safaridriverMcp: async () => {
     const help = Bun.spawn(["/usr/bin/safaridriver", "--help"], { stdout: "pipe", stderr: "pipe", timeout: FAST_MS });
     const said = await Promise.all([new Response(help.stdout).text(), new Response(help.stderr).text()]);
@@ -238,7 +234,7 @@ function accessibilityCheck(got: Outcome<void>): Check {
   // Safari just opened shows its start page), only after its permission
   // check passed.
   if ("value" in got || /Safari is not running|Safari has no open window|no web page is showing/.test(got.error)) {
-    return { name, status: "ok", detail: "real clicks and keys (real_input) and the passwords pairing may use the mouse and keyboard" };
+    return { name, status: "ok", detail: "real clicks and keys (real_input) may use the mouse and keyboard" };
   }
   if (got.error.includes("Accessibility permission")) {
     return { name, status: "fail", detail: "the app running safari may not use the mouse and keyboard", fix: `System Settings > Privacy & Security > Accessibility: ${TERMINAL}` };
@@ -246,16 +242,9 @@ function accessibilityCheck(got: Outcome<void>): Check {
   return { name, status: "fail", detail: got.error, fix: "rebuild the helpers: bun run helpers, in ~/.local/share/browser-harness/current" };
 }
 
-function passwordsCheck(got: Outcome<Pairing> | undefined): Check {
-  const name = "passwords";
-  if (got === undefined) return { name, status: "skip", detail: "needs the daemon" };
-  if ("error" in got) return { name, status: "warn", detail: got.error };
-  if (got.value.unlocked) return { name, status: "ok", detail: `paired with Apple Passwords; ${got.value.sessions ?? 0} session(s) hold it` };
-  return { name, status: "ok", detail: `not paired now (${got.value.reason ?? "no reason given"}); the next passwords call that needs Apple Passwords pairs, reading the code off the Mac` };
-}
-
-// Fills, codes, and changes need it; a change refuses to start without it.
-function vaultCheck(got: Outcome<Pairing> | undefined): Check {
+// Logins, fills, codes, changes, and setup codes need it; a change refuses
+// to start without it.
+function vaultCheck(got: Outcome<PasswordsStatus> | undefined): Check {
   const name = "login vault";
   if (got === undefined) return { name, status: "skip", detail: "needs the daemon" };
   if ("error" in got) return { name, status: "warn", detail: got.error };
@@ -312,7 +301,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     const started = performance.now();
     return { tabs: await probe.tabs(), ms: Math.round(performance.now() - started) };
   };
-  const [[loaded, keys, access, messages, mcp, remote, free, swap], tabs, pairing, trip] = await Promise.all([
+  const [[loaded, keys, access, messages, mcp, remote, free, swap], tabs, passwords, trip] = await Promise.all([
     facts,
     connected && !extension?.stuck ? outcome(listed, by) : undefined,
     up ? outcome(probe.passwords, by) : undefined,
@@ -343,8 +332,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     "error" in messages
       ? { name: "messages", status: "fail", detail: "cannot read the Messages database, so codes sent by text are not found", fix: `System Settings > Privacy & Security > Full Disk Access: ${TERMINAL}` }
       : { name: "messages", status: "ok", detail: "the Messages database is readable, so codes sent by text are found" },
-    passwordsCheck(pairing),
-    vaultCheck(pairing),
+    vaultCheck(passwords),
     alertsCheck(probe.alerts()),
     free < LOW_DISK_BYTES
       ? { name: "disk", status: "fail", detail: `${(free / 1024 ** 3).toFixed(1)} GB free`, fix: "free up space: downloads, saved PDFs, and deploys need it" }

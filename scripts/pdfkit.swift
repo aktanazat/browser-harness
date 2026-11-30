@@ -1,4 +1,4 @@
-// PDF helper for the daemon, which runs headless under launchd.
+// PDF and image helper for the daemon, which runs headless under launchd.
 //   pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280]
 //     Lays the HTML out in an offscreen WKWebView, its own scripts off, and
 //     prints it to a paginated US Letter PDF, like Safari's File > Export as
@@ -6,8 +6,13 @@
 //   pdfkit text PDF [--max-bytes 200000]
 //     Extracts the text of every page with PDFKit, pages separated by "\n\f\n".
 //     Prints {"pages","text","truncated"}.
-// Neither needs any privacy permission.
+//   pdfkit qr < PNG
+//     The text of every QR code in the image on stdin: {"found": [...]}. The
+//     daemon reads an authenticator key this way, so the image never lands
+//     on disk.
+// None needs any privacy permission.
 import AppKit
+import CoreImage
 import PDFKit
 import WebKit
 
@@ -159,9 +164,18 @@ func render(_ args: [String]) {
     withExtendedLifetime(renderer) { app.run() }
 }
 
+func qr() {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    guard let image = CIImage(data: data) else { fail("stdin is not an image") }
+    guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { fail("this Mac cannot read QR codes") }
+    let found = detector.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+    printJSON(["found": found])
+}
+
 let argv = Array(CommandLine.arguments.dropFirst())
 switch argv.first {
 case "render": render(Array(argv.dropFirst()))
 case "text": text(Array(argv.dropFirst()))
-default: fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] | pdfkit text PDF [--max-bytes N]", 2)
+case "qr": qr()
+default: fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] | pdfkit text PDF [--max-bytes N] | pdfkit qr < PNG", 2)
 }

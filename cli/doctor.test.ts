@@ -2,7 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { doctor, type Check, type Probes } from "./doctor.ts";
 
 // A Mac where every part works: Safari up with the extension connected, the
-// pairing idle as it is between tasks, and Apple's own lane left off.
+// login vault open, and Apple's own lane left off.
 function healthy(): Probes {
   return {
     browserRunning: async () => true,
@@ -13,7 +13,7 @@ function healthy(): Probes {
     roundTrip: async () => 640,
     accessibility: async () => {},
     messages: async () => {},
-    passwords: async () => ({ unlocked: false, reason: "it has not been paired since the harness started at 09:17", vault: { ok: true, detail: "mem-secret /Users/aktan/.local/bin/mem-secret, key from the Keychain; it opens and keeps 469 logins" } }),
+    passwords: async () => ({ vault: { ok: true, detail: "mem-secret /Users/aktan/.local/bin/mem-secret, key from the Keychain; it opens and keeps 469 logins" } }),
     safaridriverMcp: async () => true,
     remoteAutomation: async () => false,
     freeBytes: async () => 150e9,
@@ -44,7 +44,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test("a working Mac fails nothing; Apple's lane off, an idle pairing, or no host-headroom are not failures", async () => {
+test("a working Mac fails nothing; Apple's lane off or no host-headroom are not failures", async () => {
   const checks = statuses(await examine(healthy(), true));
   expect(Object.entries(checks).filter(([, s]) => s !== "ok")).toEqual([["safaridriver", "off"]]);
   expect(statuses(await examine({ ...healthy(), remoteAutomation: async () => true })).safaridriver).toBe("ok");
@@ -55,9 +55,9 @@ test("a working Mac fails nothing; Apple's lane off, an idle pairing, or no host
 // 11-20: the work Mac's daemon had no mem-secret where it looked and no
 // login store, so every fill failed while doctor said nothing.
 test("a login vault the daemon cannot open fails, naming why; an older daemon that does not report it is skipped", async () => {
-  const broken = await examine({ ...healthy(), passwords: async () => ({ unlocked: false, vault: { ok: false, detail: "mem-secret is not on this process's PATH (/usr/bin:/bin)" } }) });
+  const broken = await examine({ ...healthy(), passwords: async () => ({ vault: { ok: false, detail: "mem-secret is not on this process's PATH (/usr/bin:/bin)" } }) });
   expect(broken["login vault"]).toMatchObject({ status: "fail", detail: expect.stringContaining("mem-secret is not on this process's PATH") });
-  expect((await examine({ ...healthy(), passwords: async () => ({ unlocked: false }) }))["login vault"].status).toBe("skip");
+  expect((await examine({ ...healthy(), passwords: async () => ({}) }))["login vault"].status).toBe("skip");
 });
 
 test("with the daemon down, the fix fits why, and nothing that needs the daemon is asked", async () => {
@@ -67,12 +67,12 @@ test("with the daemon down, the fix fits why, and nothing that needs the daemon 
     health: async () => null,
     tabs: async () => { asked.push("tabs"); return 1; },
     roundTrip: async () => { asked.push("roundTrip"); return 1; },
-    passwords: async () => { asked.push("passwords"); return { unlocked: true }; },
+    passwords: async () => { asked.push("passwords"); return {}; },
   };
   const notInstalled = await examine({ ...down, launchd: async () => false }, true);
   expect(notInstalled.daemon).toMatchObject({ status: "fail", fix: "browser daemon install" });
   expect(notInstalled.launchd).toMatchObject({ status: "fail", fix: "browser daemon install" });
-  expect([notInstalled.extension.status, notInstalled.tabs.status, notInstalled["round trip"].status, notInstalled.passwords.status]).toEqual(["skip", "skip", "skip", "skip"]);
+  expect([notInstalled.extension.status, notInstalled.tabs.status, notInstalled["round trip"].status, notInstalled["login vault"].status]).toEqual(["skip", "skip", "skip", "skip"]);
   // launchd has the job, so installing again is not the fix: the log says why it stops
   const crashing = await examine(down, true);
   expect(crashing.daemon.status).toBe("fail");

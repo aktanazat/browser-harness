@@ -7,7 +7,7 @@
 // Gmail account (0 by default). secret: "page" types the one code shown in
 // tab from (an opened email), within from_selector when given; secret:
 // "env" types the value of variable env in the caller's environment;
-// secret: "passwords" types the code his Apple Passwords keeps for the
+// secret: "passwords" types the code of the key his login vault keeps for the
 // site. real_input's type takes the same, for a field that ignores
 // scripted typing. The answer says only how many characters went in, and
 // where a sent code came from, so the code stays out of the transcript, the
@@ -41,9 +41,9 @@ export function secretType(tool: string, args: Record<string, unknown>): boolean
 export async function typeSecret(a: Record<string, unknown>, model: boolean, put: (text: string) => Promise<unknown>, caller?: CallerEnv): Promise<unknown> {
   const source = a.secret;
   if (source === "passwords") {
-    // Apple Passwords finds the page's code field and types into it itself.
+    // The vault's key types the code into the page's code field itself.
     const r = await FILL_TOOLS.passwords.run({ do: "code", tab: a.tab });
-    return r && typeof r === "object" && !("paired" in r) ? { ...r, typed: "code" } : r;
+    return r && typeof r === "object" ? { ...r, typed: "code" } : r;
   }
   if (source !== undefined && source !== "sms" && source !== "mail" && source !== "page" && source !== "env") throw new Error('secret must be "sms", "mail", "page", "env", or "passwords"');
   const text = typeof a.text === "string" ? a.text : "";

@@ -86,11 +86,10 @@ async function withPage(html: string, setup: string, body: (tab: number) => Prom
 }
 
 // ---------- deploys (opt in: each restarts or reloads something) ----------
-// --restart: the daemon finishes a call in flight before it restarts
-//   (check-pairing.ts covers the pairing across restarts).
+// --restart: the daemon finishes a call in flight before it restarts.
 // --before-install, then scripts/dev-install.sh with an extension change,
-//   then --after-install: the reload leaves the daemon and the pairing
-//   alone, and a tab opened before it answers at once by the id it had.
+//   then --after-install: the reload leaves the daemon alone, and a tab
+//   opened before it answers at once by the id it had.
 //   Safari gives every tab a new id on a reload and the extension maps the
 //   old ones, except across the reload that installs that mapping; refs
 //   from the page's old script likewise (content.js hands them over). To
@@ -99,7 +98,6 @@ async function withPage(html: string, setup: string, body: (tab: number) => Prom
 const HEALTH = "http://127.0.0.1:37334/health";
 const INSTALL_STATE = "/private/var/tmp/check-live-install.json";
 const health = async () => (await (await fetch(HEALTH)).json()) as { pid: number; inFlight: number };
-const unlocked = async () => ((await call("passwords", { do: "status" })) as { unlocked: boolean }).unlocked;
 const phase = process.argv[2];
 if (phase === "--restart") {
   const { pid } = await health();
@@ -122,12 +120,12 @@ if (phase === "--before-install") {
   const tab = (await call("open", { url: `https://example.com/?check-live-install=${Date.now()}`, background: true })).id as number;
   await call("eval", { tab, expression: `(() => { document.body.innerHTML = ${JSON.stringify(`<button onclick="this.textContent = 'pressed'">Press</button>`)}; return 1; })()` });
   const ref = refOf((await call("snapshot", { tab })).snapshot, /button "Press"/);
-  await Bun.write(INSTALL_STATE, JSON.stringify({ tab, ref, url: (await call("info", { tab })).url, pid: (await health()).pid, unlocked: await unlocked() }));
+  await Bun.write(INSTALL_STATE, JSON.stringify({ tab, ref, url: (await call("info", { tab })).url, pid: (await health()).pid }));
   console.log(`saved ${INSTALL_STATE}: deploy an extension change, then run --after-install`);
   process.exit(0);
 }
 if (phase === "--after-install") {
-  const s = (await Bun.file(INSTALL_STATE).json()) as { tab: number; ref: string; url: string; pid: number; unlocked: boolean };
+  const s = (await Bun.file(INSTALL_STATE).json()) as { tab: number; ref: string; url: string; pid: number };
   const start = Date.now();
   const byOldId = await call("info", { tab: s.tab }).then((v: { url: string }) => v.url, (e: Error) => e.message);
   const ms = Date.now() - start;
@@ -139,7 +137,7 @@ if (phase === "--after-install") {
     check("its page takes a fresh script, and a ref from before the reload still works", text === "pressed", text);
     await call("close", { tab });
   }
-  check("the reload left the daemon running and the pairing as it was", (await health()).pid === s.pid && (await unlocked()) === s.unlocked, s);
+  check("the reload left the daemon running", (await health()).pid === s.pid, s);
   process.exit(failed ? 1 : 0);
 }
 

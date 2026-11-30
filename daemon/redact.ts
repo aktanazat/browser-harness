@@ -60,7 +60,7 @@ function redactSnapshot(text: string): string {
 }
 
 // Secrets the harness typed into a tab: a code it filled in for {{code}}
-// (secret.ts), a password or code from Apple Passwords (passwords.ts), a
+// (secret.ts), a password or code from the login vault (passwords.ts), a
 // card. A page can show one again
 // where no field mask reaches: USCIS names its code field by a label that
 // repeats the code, and a snapshot printed it past the field's {filled}

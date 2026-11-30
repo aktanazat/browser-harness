@@ -6,7 +6,6 @@
 // Endpoints:
 //   ws   :BROWSER_HARNESS_WS (default: its browser's, 37333 Safari, 37335 Ladybird)
 //     /              extension background worker connects here
-//     /passwords     the hidden Helium's Apple Passwords bridge (passwords.ts)
 //     /devtools/…    CDP-compatible shim for Chrome-protocol clients
 //   http :BROWSER_HARNESS_HTTP_PORT (default: 37334 Safari, 37336 Ladybird)
 //     /rpc           {tool,args,caller} -> {ok,value|error}   (CLI + MCP client)
@@ -24,7 +23,6 @@ import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, type TurnPreparation } from "./tools.ts";
 import { handleCdp, stopConnPumps, stopAllPumps, type CdpMsg } from "./cdp.ts";
-import { passwords, BRIDGE_ORIGIN } from "./passwords.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { codeHash } from "./codehash.ts";
@@ -91,7 +89,6 @@ startBrowserMemory();
 
 type SocketScope =
   | { kind: "extension"; refused?: "automation" | "other browser" }
-  | { kind: "passwords" }
   | { kind: "browser"; connId: number }
   | { kind: "page"; tabId: number; connId: number };
 
@@ -110,19 +107,16 @@ function safeParse(s: string): Record<string, unknown> | null {
 // /rpc and opened a tab. Browsers put the page's Origin on every POST and every
 // WebSocket handshake. The CLI, the MCP server and CDP tools send none. The
 // extension sends its safari-web-extension:// origin, and only it may take the
-// extension socket, because attaching drops the current one. The password
-// bridge sends the one extension origin Apple's helper answers.
-type Caller = "extension" | "passwords" | "local";
+// extension socket, because attaching drops the current one.
+type Caller = "extension" | "local";
 function allowed(req: Request, url: URL, caller: Caller): boolean {
   const origin = req.headers.get("origin");
   if (caller === "extension") return origin?.startsWith("safari-web-extension://") ?? false;
-  if (caller === "passwords") return origin === BRIDGE_ORIGIN;
   return origin === null && localRequest(req, url);
 }
 
 function callerOf(path: string): Caller {
-  if (path === "/") return "extension";
-  return path === "/passwords" ? "passwords" : "local";
+  return path === "/" ? "extension" : "local";
 }
 
 function refuse(req: Request, url: URL): Response {
@@ -151,9 +145,6 @@ const server = Bun.serve<SocketScope>({
         : await fromAutomation(srv.requestIP(req)?.port ?? 0) ? "automation" as const : undefined;
       return srv.upgrade(req, { data: { kind: "extension", refused } }) ? undefined : new Response("upgrade failed", { status: 400 });
     }
-    if (url.pathname === "/passwords") {
-      return srv.upgrade(req, { data: { kind: "passwords" } }) ? undefined : new Response("upgrade failed", { status: 400 });
-    }
     return new Response("not found", { status: 404 });
   },
   // Bun's 16 MB defaults failed what the extension's link carries
@@ -165,7 +156,6 @@ const server = Bun.serve<SocketScope>({
     backpressureLimit: MESSAGE_MAX,
     open(ws) {
       if (ws.data.kind === "extension") bridge.attach(ws, ws.data.refused);
-      else if (ws.data.kind === "passwords") passwords.attach(ws);
     },
     message(ws, raw) {
       const text = String(raw);
@@ -173,16 +163,11 @@ const server = Bun.serve<SocketScope>({
         bridge.handleMessage(text, ws);
         return;
       }
-      if (ws.data.kind === "passwords") {
-        passwords.handleMessage(text);
-        return;
-      }
       const msg = safeParse(text);
       if (msg) handleCdp((obj) => ws.send(JSON.stringify(obj)), msg as CdpMsg, ws.data);
     },
     close(ws, code, reason) {
       if (ws.data.kind === "extension") bridge.detach(ws, code, reason);
-      else if (ws.data.kind === "passwords") passwords.detach(ws);
       else stopConnPumps(ws.data.connId);
     },
   },
@@ -343,7 +328,6 @@ async function stop(reason: string, drainMs: number) {
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
   stopAllPumps();
-  passwords.shutdown();
   await stopBrowserMemory();
   server.stop();
   // A drained call is done before its answer is written: exit once the rpc

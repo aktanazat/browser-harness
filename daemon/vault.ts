@@ -1,16 +1,17 @@
 // Logins and their verification-code keys kept on this Mac only, the one
-// source of every fill and code, so none needs Touch ID: a mem-secret store
-// of their own (sops and age), sealed to this Mac's age key alone and never
-// synced, so no other host can open them. A password a change saves to
-// Apple Passwords is copied here, and the whole store can be dropped and
-// rebuilt from its export (scripts/import-apple-passwords.ts). On 10-13 the
-// user chose fewer prompts over Apple Passwords asking on every fill; on
-// 10-23, that no website login sit where the VPS can read it; on 11-13, that
-// Apple Passwords never be asked for a password or a code.
-// 11-20: a change made on a Mac whose store did not exist yet saved the new
-// password to Apple Passwords alone, and every fill after it failed; the
-// first keep now makes the store, and change proves it can keep one before
-// it makes any (passwords.ts).
+// source of every fill, code, and login list, so none needs Touch ID: a
+// mem-secret store of their own (sops and age), sealed to this Mac's age
+// key alone and never synced, so no other host can open them. It was
+// built from an Apple Passwords export (scripts/import-apple-passwords.ts),
+// which a rebuild replaces it with whole. On 10-13 the user chose fewer
+// prompts over Apple Passwords asking on every fill; on 10-23, that no
+// website login sit where the VPS can read it; on 11-13, that Apple
+// Passwords never be asked for a password or a code; on 11-29, that a
+// changed password or a setup code be kept here alone, so a rebuild drops
+// any made since the export. 11-20: a change made on a Mac whose store did
+// not exist yet failed every fill after it; the first keep now makes the
+// store, and change proves it can keep one before it makes any
+// (passwords.ts).
 
 import { createHmac } from "node:crypto";
 import { homedir } from "node:os";

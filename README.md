@@ -111,14 +111,9 @@ daemon/
                     go through the browser's accessibility tree, and nothing
                     comes forward; one call types, sends, and waits for a
                     chat's reply
-  passwords.ts      Fills logins and verification codes from the vault
-                    (vault.ts), never asking Apple Passwords. It pairs with
-                    Apple's helper by the code the Mac shows (SRP) to list
-                    logins and save changed passwords over AES-GCM. The
-                    helper runs only under a real browser, so a hidden Helium
-                    with passwords-bridge/ relays the encrypted messages.
-                    Helium and the pairing outlive a daemon restart; the
-                    caller reads the code off the Mac's window (fill.ts)
+  passwords.ts      Lists logins, fills logins and verification codes, and
+                    changes passwords from the vault alone (vault.ts), never
+                    asking Apple Passwords
   cdp.ts            Chrome DevTools Protocol shim (Target/Page/Runtime/Input/
                     Network/Log; unsupported methods return explicit errors)
   mcp.ts            MCP stdio server (thin client over /rpc; runs the Messages
@@ -143,8 +138,6 @@ daemon/
                     covers; an agent's first page on a covered host names
                     its guide
 cli/browser.ts       the `browser` command
-passwords-bridge/   extension for the hidden Helium: relays between Apple's
-                    helper and the daemon's /passwords socket
 cli/launchd.ts      always-on daemon and scheduled routines (launchd + headless
                     omp, or a watch with no model)
 cli/doctor.ts       `browser doctor`: checks each part the harness needs on
@@ -162,15 +155,14 @@ omp/walls.ts        pages the web tools could not load: the browser's copy besid
                     a read, the map command beside a walled shell fetch, and
                     one nudge at a run's end for a page no browser call tried
 scripts/
-  pdfkit.swift      helper: renders HTML to paginated PDF (WebKit) and
-                    reads PDF text (PDFKit); `bun run helpers` builds it
+  pdfkit.swift      helper: renders HTML to paginated PDF (WebKit), reads PDF
+                    text (PDFKit), and reads QR codes in an image (Core
+                    Image); `bun run helpers` builds it
   input.swift       helper: posts real clicks and keys (CGEvent) into
                     the browser's page area, and presses an element through
                     the browser's accessibility tree; needs Accessibility
                     permission. `input windows` lists the windows on screen
                     for place.ts and needs none
-  pairing.swift     helper: the pairing code read off Apple's window, and
-                    its Save Password button; needs Accessibility permission
   spaces.swift      helper: cancels a print sheet a closed tab left, or a
                     client certificate prompt, on an agent window; needs
                     Accessibility permission
@@ -183,8 +175,6 @@ scripts/
                     tabs (`bun run check`); includes a snapshot-size guard
   check-research.ts live Safari proof for protected images, receipts, overlapping
                     pieces, takeover safety and page states
-  check-pairing.ts  live check that the Apple Passwords pairing survives two
-                    daemon restarts (restarts the daemon; take the live lock)
 ladybird/           the extension run against Ladybird, which has no extension API
   bridge.ts         gives background.js its browser.* calls over WebDriver BiDi
                     and puts start.js, dialogs.js and runtime messaging in every
@@ -242,7 +232,7 @@ never changes the default.
 
 | Port  | What |
 |-------|------|
-| 37333 | Safari's daemon, WebSocket: `/` extension socket, `/passwords` Apple Passwords bridge, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
+| 37333 | Safari's daemon, WebSocket: `/` extension socket, `/devtools/browser`, `/devtools/page/<tabId>` CDP shim |
 | 37334 | Safari's daemon, HTTP: `POST /rpc {tool,args,task?}`, `GET /health`, `GET /calls`, `POST /turn-end/prepare {owner,task?}`, `POST /turn-end {owner,task?,prepared}`, `POST /shutdown` |
 | 37335 | Ladybird's daemon, WebSocket, as 37333; the Ladybird bridge dials it |
 | 37336 | Ladybird's daemon, HTTP, as 37334 |
@@ -487,7 +477,7 @@ browser do "find the price of X on example.com"
 browser session list                    # agent runs; resume, steer, queue, stop, delete
 browser repl "const p = await openTab('https://example.com'); console.log((await snapshot(p)).tree)"
 browser repl --session work "console.log((await gmail.search(0, 'from:bank', {limit: 5})).results)"
-browser fill login --tab 7             # the saved Apple Passwords login, never printed
+browser fill login --tab 7             # the login the vault keeps, never printed
 browser --host studio tabs              # another Mac's browser, through ssh
 browser host use studio                 # make it the default; `host use local` goes back
 browser guide gusto                     # one site's note: sign-in, paths, what to confirm
@@ -758,12 +748,6 @@ unlisted, answer `-32000 not supported` — never a fake result.
   service worker Safari starts it but it never opens its socket, and its
   console cannot be inspected. The page held its socket through a full test
   session; if Safari unloads it, the `alarms` keepalive reconnects it
-- Apple Passwords needs a hidden Helium: macOS kills its browser helper
-  (`SIGKILL (Code Signature Invalid)`) unless an allow-listed browser starts
-  it. Helium must be installed in /Applications. Every agent session shares
-  the one pairing, which survives a daemon restart and ends five minutes
-  after the last session using it calls `passwords {do: "done"}` or exits;
-  `passwords {do: "status"}` says how many hold it and why it is locked
 - Messages and browsing history need Full Disk Access, and real input
   needs Accessibility; the launchd daemon has neither, so those tools run in
   the calling process (terminal or MCP server)
@@ -780,8 +764,8 @@ MCP, and the agent loop without a browser; with `BROWSER_HARNESS_WS` set it join
 a second daemon on other ports and leaves the real one alone. Run each
 `.test.ts` file in a fresh Bun process, for example
 `bun test daemon/lifecycle.test.ts`, to isolate process-global browser mocks
-and session state. The suites cover sign-in code detection, pairing and fill
-against synthetic helpers, tab ownership and cleanup, and the actual MCP
+and session state. The suites cover sign-in code detection, vault fills
+and changes against a synthetic vault, tab ownership and cleanup, and the actual MCP
 tool-list byte ceiling. Native conditional cases are unverified when skipped.
 
 After installation, `bun run check:hidden` opens and closes local pages
