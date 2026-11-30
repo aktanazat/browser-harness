@@ -1,8 +1,8 @@
-import { afterEach, expect, jest, mock, test } from "bun:test";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { bridge } from "./bridge.ts";
 import { CALLER_TOOLS } from "./caller.ts";
 import { connect } from "./fake-safari.ts";
-import { checkCall } from "./guard.ts";
+import { checkCall, guard } from "./guard.ts";
 import { runAs } from "./owner.ts";
 import { callTool, TOOLS } from "./tools.ts";
 
@@ -39,6 +39,40 @@ test("the sixth call in a row with the same answer fails, telling the agent what
   await expect(model(101, "info", { tab: 7 })).rejects.toThrow("you called info on tab 7 5 times and got the same page; the page is not changing: act, wait on text, or tell the user");
   // Another agent reading the same tab is counted on its own.
   expect(await model(102, "info", { tab: 7 })).toMatchObject({ title: "Cart" });
+});
+
+test("a change in the last structured row still counts as progress", async () => {
+  const call = checkCall(TOOLS, "extract", { tab: 7, as: "table" }, true);
+  for (let i = 0; i < 7; i++) {
+    const result = {
+      url: "https://fixture.invalid/table", title: "Pricing",
+      tables: [{ price: 10 }, { price: i }],
+    };
+    expect(await runAs(109, () => guard(call, true, async () => result))).toBe(result);
+  }
+});
+
+test("changing a value near the end of a large text is progress, but matching text still triggers the loop guard", async () => {
+  const call = checkCall(TOOLS, "fetch", { tab: 7, url: "https://fixture.invalid/read" }, true);
+  const body = "ordinary text\n".repeat(4000);
+  const read = (ending: string) => runAs(110, () => guard(call, true, async () => ({ status: 200, text: body + ending, total: body.length + 1 })));
+  for (let i = 0; i < 6; i++) expect(await read(String(i))).toHaveProperty("text", body + i);
+  for (let i = 0; i < 4; i++) await read("5");
+  await expect(read("5")).rejects.toThrow("got the same answer");
+});
+
+test("a large page body reaches the repeat hash without a JSON-escaped copy", async () => {
+  const hash = spyOn(Bun, "hash");
+  const body = 'A line with "quotes".\n'.repeat(2000);
+  const call = checkCall(TOOLS, "fetch", { tab: 7, url: "https://fixture.invalid/read" }, true);
+  const result = { status: 200, text: body };
+  try {
+    expect(await runAs(111, () => guard(call, true, async () => result))).toBe(result);
+    const large = hash.mock.calls.map(([value]) => value).filter((value) => typeof value === "string" && value.length >= body.length);
+    expect(large).toEqual([body]);
+  } finally {
+    hash.mockRestore();
+  }
 });
 
 test("the same error six times in a row fails, saying that trying again will not help", async () => {

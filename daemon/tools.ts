@@ -4674,12 +4674,16 @@ function tabLine(value: object): string {
 // characters a reply keeps (REPLY_CHARS), which a map's answer is fitted
 // to page by page.
 export function formatResult(value: unknown, max = Infinity): string {
+  return renderResult(value, max);
+}
+
+function renderResult(value: unknown, max: number, budget?: { hasMap: boolean }): string {
   if (value && typeof value === "object" && "pageFailure" in value) {
     const { pageFailure, ...receipt } = value;
     const problem = readFailure(pageFailure);
     if (problem) {
       const line = `page read failed: ${problem.message}; ${problem.next}`;
-      return `${formatResult(receipt, max - line.length - 1)}\n${line}`;
+      return `${renderResult(receipt, max - line.length - 1, budget)}\n${line}`;
     }
   }
   // Notes, hints, optional-memory warnings, and what redaction cut stay visible beside every read shape.
@@ -4687,12 +4691,12 @@ export function formatResult(value: unknown, max = Infinity): string {
     const { note, hint, memoryWarning, redacted: cut, ...rest }: { note?: unknown; hint?: unknown; memoryWarning?: unknown; redacted?: Redacted } = value;
     const tail = [...(note === undefined ? [] : [`note: ${String(note)}`]), ...(hint === undefined ? [] : [`hint: ${String(hint)}`]), ...(memoryWarning === undefined ? [] : [`memoryWarning: ${String(memoryWarning)}`]), ...(cut === undefined ? [] : [redactedLine(cut)])];
     const room = max - tail.reduce((n, line) => n + line.length + 1, 0);
-    const body = Object.keys(rest).length === 1 && "value" in rest ? formatResult(rest.value, room) : formatResult(rest, room);
+    const body = renderResult(Object.keys(rest).length === 1 && "value" in rest ? rest.value : rest, room, budget);
     return [body, ...tail].join("\n");
   }
   if (typeof value === "string") return value;
   const news = value && typeof value === "object" ? splitNews(value) : null;
-  if (news) return `${news.line}\n${formatResult(news.rest, max - news.line.length - 1)}`;
+  if (news) return `${news.line}\n${renderResult(news.rest, max - news.line.length - 1, budget)}`;
   if (value && typeof value === "object") {
     if ("trust" in value && value.trust === BROWSER_MEMORY_TRUST) return JSON.stringify(value, null, 1);
     const v = value as Partial<Snapshot & Extract & Chat & Steps> & { page?: unknown; pages?: (Page | Listing)[]; tables?: unknown[]; images?: { src: string; alt?: string; width?: number; height?: number; from?: string }[] };
@@ -4728,7 +4732,10 @@ export function formatResult(value: unknown, max = Infinity): string {
       if (v.notRun) lines.push(`stopped: the ${v.notRun} other step${v.notRun === 1 ? "" : "s"} did not run`);
       return lines.join("\n");
     }
-    if (Array.isArray(v.pages)) return mapText(value as MapAnswer, (x) => formatResult(x), max);
+    if (Array.isArray(v.pages)) {
+      if (budget) budget.hasMap = true;
+      return mapText(value as MapAnswer, (x) => formatResult(x), max);
+    }
     // extract with fields: where each field came from, then a row a line
     if ("fields" in value && Array.isArray((value as Partial<Fielded>).rows)) {
       const { fields, missing, unused, source, sources, rows, truncated, next } = value as Fielded & { truncated?: boolean; next?: string };
@@ -4784,10 +4791,11 @@ export function formatResult(value: unknown, max = Infinity): string {
 // sessions read. A map's answer is fitted page by page (formatResult's max).
 export const REPLY_CHARS = 30_000;
 export async function replyText(value: unknown): Promise<string> {
-  const text = formatResult(value);
+  const budget = { hasMap: false };
+  const text = renderResult(value, Infinity, budget);
   if (text.length <= REPLY_CHARS) return text;
   const path = await saveAnswer(addressed(text.split("\n")).join("\n"));
-  const kept = cutFenced(formatResult(value, REPLY_CHARS), REPLY_CHARS);
+  const kept = cutFenced(budget.hasMap ? formatResult(value, REPLY_CHARS) : text, REPLY_CHARS);
   return `${kept}\n…cut at ${kept.length} of ${text.length} characters; the whole answer is in ${path}: read the part you need from it, or narrow the read (query, root, selector)`;
 }
 
