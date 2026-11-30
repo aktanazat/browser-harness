@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Invoke } from "../call.ts";
-import { bingSearch, collector } from "./bing-search.ts";
+import { bingSearch, COLLECT } from "./bing-search.ts";
 import { SiteKit } from "./kit.ts";
 
 // Bing as Safari shows it: a site: query gets unrelated pages, any other
@@ -50,11 +50,6 @@ async function readPage(code: string, page: { search: string; nows: number[] }) 
 
 const EXAMPLE = [{ title: "Example result", url: "https://example.com/a", snippet: "A snippet long enough to be kept as one." }];
 
-test("in Safari, a fresh results page with its pager is read at the first look, with no wait for a reload", async () => {
-  expect(await readPage(collector(false), { search: "", nows: [0] })).toEqual({ waits: 1, results: EXAMPLE });
-});
-
-test("in Ladybird, the read waits for Bing's rdr=1 reload, or for the page to be 3 s old", async () => {
-  expect(await readPage(collector(true), { search: "", nows: [0, 1000, 3000] })).toEqual({ waits: 3, results: EXAMPLE });
-  expect(await readPage(collector(true), { search: "&rdr=1", nows: [0] })).toEqual({ waits: 1, results: EXAMPLE });
+test("a fresh results page with its pager is read at the first look, with no wait for a reload", async () => {
+  expect(await readPage(COLLECT, { search: "", nows: [0] })).toEqual({ waits: 1, results: EXAMPLE });
 });

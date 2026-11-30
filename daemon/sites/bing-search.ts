@@ -5,7 +5,6 @@
 // check in 51 loads, so web-search.ts sends a search here when Google's
 // turn is far off or Google asks for its human check.
 
-import { LADYBIRD } from "../front.ts";
 import type { Busy } from "../search-tabs.ts";
 import type { SiteKit } from "./kit.ts";
 import { type SearchPage, SearchBusy } from "./google-search.ts";
@@ -30,22 +29,15 @@ type Collected = { url: string; captcha: boolean; results: { title: string; url:
 // results in after the page is readable: the read waits for the pager (the
 // list's end), or for the count to hold 1.5 s, 6 s at most. Result links go
 // through Bing's /ck/a redirect, whose u parameter is "a1" and the address
-// in base64url.
-//
-// In Ladybird, Bing reloads a results page as itself with rdr=1 within
-// 2.1 s of its load (141 of 141 loads on 11-29), and the page it shows
-// until then held blank titles or pages unrelated to the query. The read
-// there waits that long, so the reload cuts it short and search-tabs.ts
-// reads the reloaded page. Safari gets no such reload (11-29: no rdr=1
-// after 4 s, results ready at 0.55 s), so its read does not wait for one.
-export function collector(reloads: boolean): string {
-  return `(async () => {
+// in base64url. Bing reloaded a results page as itself with rdr=1 in
+// Ladybird (11-29), never in Safari's engine, which both browsers the
+// harness drives use now.
+export const COLLECT = `(async () => {
   const challenge = "#b_captcha, .b_captcha";
   const until = Date.now() + 6000;
   let last = -1, since = Date.now();
   while (Date.now() < until) {
     await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
-    ${reloads ? `if (!/[?&]rdr=1(&|$)/.test(location.search) && performance.now() < 3000) continue;` : ""}
     if (document.querySelector(challenge + ", #b_results > li.b_pag, #b_results > li.b_no")) break;
     const n = document.querySelectorAll("#b_results > li.b_algo").length;
     if (n !== last) { last = n; since = Date.now(); }
@@ -78,9 +70,6 @@ export function collector(reloads: boolean): string {
   }
   return out;
 })()`;
-}
-
-export const COLLECT = collector(LADYBIRD);
 
 export function bingSearch(kit: SiteKit) {
   return {

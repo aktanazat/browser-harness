@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// browser — drive the browser (Safari or Ladybird) from the terminal, aside-cli style.
+// browser — drive the browser (Harness Browser or Safari) from the terminal, aside-cli style.
 //
 //   browser tabs
 //   browser open https://example.com --bg      # prints the tab's id, say 7
@@ -37,17 +37,18 @@ import type { Overview } from "../daemon/mission.ts";
 import { failureOf } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
-import { BROWSER_NAME, httpPort, isMode, LADYBIRD, MODE, MODES } from "../daemon/front.ts";
+import { BROWSER_NAME, httpPort, isMode, MODE, MODES, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
 
 // Commands beyond the tools (guide, repl, session, do, daemon, routine, doctor)
 // import their own modules when they run: imported here, those modules
 // would add 5 ms to the start of every command.
 
-const USAGE = `browser — drive the browser from the terminal: Safari or Ladybird
+const USAGE = `browser — drive the browser from the terminal: Harness Browser, the agents'
+  own (nothing it does shows on screen), or Safari
 
-  Any command takes --browser safari|ladybird: that browser for this call
-  alone. export BROWSER_HARNESS_MODE=safari|ladybird does the same for every
+  Any command takes --browser webkit|safari: that browser for this call
+  alone. export BROWSER_HARNESS_MODE=webkit|safari does the same for every
   call of a shell. Either leaves other agents' calls alone; browser mode does not.
 
   browser guide                              the short card of rules for browsing
@@ -55,7 +56,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
   browser help <command>                     one command's usage and flags
   browser serve [--ws 37333] [--http 37334]  start the daemon in the foreground
   browser daemon install|uninstall           keep a daemon for each browser always on (launchd)
-  browser mode [safari|ladybird]             the browser calls use without --browser; with
+  browser mode [webkit|safari]               the browser calls use without --browser; with
                                              one, the default for every agent on this Mac
                                              from now on (never for one step: use --browser)
   browser status                             daemon + extension health
@@ -444,7 +445,7 @@ function outArg(argv: string[], tool?: string): string | undefined {
 }
 
 // A page's address as open and goto take it: a file that exists here, given
-// by its path, is its file:// address (Ladybird opens local pages); any
+// by its path, is its file:// address (Harness Browser opens local pages); any
 // other word goes as it is.
 function addressOf(word: string): string {
   return !URL.canParse(word) && statSync(word, { throwIfNoEntry: false })?.isFile() ? pathToFileURL(resolve(word)).href : word;
@@ -1004,8 +1005,8 @@ async function main() {
     const e = h.extension;
     const missed = Object.entries(e?.timeouts ?? {}).filter(([, n]) => n > 0).map(([op, n]) => `${op} ${n} in a row`).join(", ");
     const answered = typeof e?.sinceAnswerMs === "number" ? `, last answered ${Math.round(e.sinceAnswerMs / 1000)} s ago` : "";
-    console.log(!e || e.connected === false ? (LADYBIRD ? "extension disconnected: Ladybird Harness is closed, or its bridge has not started (quit it and open it again)" : "extension disconnected: Safari is closed, or Safari Harness is off in Safari Settings > Extensions")
-      : e.stuck ? `extension stuck: connected, but its calls time out (${missed})${answered}; ${e.reloadIgnored ? `${BROWSER_NAME} ignored its reload: quit ${BROWSER_NAME} and open it again${LADYBIRD ? "" : ", or turn Safari Harness Bridge off and on in Safari Settings > Extensions"}` : `the next call that needs it reloads it by itself; if that call fails too, quit ${BROWSER_NAME} and open it again`}`
+    console.log(!e || e.connected === false ? (WEBKIT ? `extension disconnected: Harness Browser's bridge has not started; ${WEBKIT_RESTART}` : "extension disconnected: Safari is closed, or Safari Harness is off in Safari Settings > Extensions")
+      : e.stuck ? `extension stuck: connected, but its calls time out (${missed})${answered}; ${e.reloadIgnored ? `${BROWSER_NAME} ignored its reload: ${WEBKIT ? WEBKIT_RESTART : "quit Safari and open it again, or turn Safari Harness Bridge off and on in Safari Settings > Extensions"}` : `the next call that needs it reloads it by itself; if that call fails too, ${WEBKIT ? WEBKIT_RESTART : "quit Safari and open it again"}`}`
       : `extension connected${e.connectedAt ? ` since ${at(e.connectedAt)}` : ""}${answered}${missed ? `; timed out: ${missed}` : ""}`);
     console.log(!alerts.on ? `${alerts.why}: handoff, ask, and watch routines cannot reach the user's phone; tell him in your chat`
       : alerts.lastFailed !== undefined && alerts.lastAt !== undefined ? `phone alerts on, but the last one, at ${at(alerts.lastAt)}, ${alerts.lastUnconfirmed ? "was unconfirmed" : "failed"}: ${alerts.lastFailed}`

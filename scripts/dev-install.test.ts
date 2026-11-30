@@ -259,17 +259,6 @@ test("a per-browser installation with an old Safari job gets the current job rep
   expect(readFileSync(job, "utf8")).toBe(old);
 });
 
-test.each([37333, 47500])("a Ladybird bridge on port %i is checked without changing the job", (port) => {
-  const jobs = join(home, "Library/LaunchAgents");
-  mkdirSync(jobs, { recursive: true });
-  const job = join(jobs, `dev.aktan.browser-harness.ladybird-bridge-${port}.plist`);
-  const contents = `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array>${["bun", "bridge.ts", "--state", "/fixture", "--daemon-port", String(port)].map(arg => `<string>${arg}</string>`).join("")}</array></dict></plist>`;
-  writeFileSync(job, contents);
-  if (port === 37333) expectRefused(descendant, "run ladybird/install-app.sh --bridge 37335 before deploying");
-  else expectAccepted(descendant);
-  expect(readFileSync(job, "utf8")).toBe(contents);
-});
-
 test.each([
   [["input"], "release has unlisted Swift helper scripts/forgotten.swift"],
   [[], "release declares no runtime Swift helpers"],

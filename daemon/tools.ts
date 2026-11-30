@@ -7,7 +7,7 @@ import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesBy
 import { handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
 import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
-import { BROWSER_NAME, httpPort, inFront, input, LADYBIRD, notify, raiseSafari, show } from "./front.ts";
+import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show, WEBKIT } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -181,14 +181,14 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
 // no local file for the extension, and a tab opened on text that is no
 // address stays blank: 01a0efb9's file:// page failed with advice to reload
 // it, and 01a0f14c's JSON args, passed as the address, opened as if they
-// worked. Ladybird opens a local file as any page (the bridge's scripts run
-// in every document): the user asked for local pages there on 11-25, not a
-// server an agent has to start.
+// worked. Harness Browser opens a local file as any page (the bridge's
+// scripts run in every document): the user asked for local pages on 11-25,
+// not a server an agent has to start.
 function webAddress(url: unknown): string {
   const s = str(url, "url");
   const protocol = URL.parse(s)?.protocol;
-  if (protocol === "http:" || protocol === "https:" || s === "about:blank" || (protocol === "file:" && LADYBIRD)) return s;
-  if (protocol === "file:") throw new Error("Safari opens no local file for the harness: open it in Ladybird (--browser ladybird), or serve its folder over http (python3 -m http.server -d <folder> <port>) and open http://127.0.0.1:<port>/ (Safari fails to open localhost here)");
+  if (protocol === "http:" || protocol === "https:" || s === "about:blank" || (protocol === "file:" && WEBKIT)) return s;
+  if (protocol === "file:") throw new Error("Safari opens no local file for the harness: open it in Harness Browser (--browser webkit), or serve its folder over http (python3 -m http.server -d <folder> <port>) and open http://127.0.0.1:<port>/ (Safari fails to open localhost here)");
   throw new Error(`${s.slice(0, 80) || "an empty url"} is not a web address; give a whole one, like https://example.com`);
 }
 
@@ -1340,13 +1340,26 @@ export async function activateTab(tab: number): Promise<unknown> {
 // where it likes (on 09-30 all of them at -1410, on a display above the
 // main one), and on 09-28 GitHub's Authorize stayed disabled in one off the
 // main display until `window`, then `activate`. His own windows stay where
-// he put them.
+// he put them. Harness Browser shows him a tab only for a handoff (his
+// order of 11-30: nothing an agent does shows on his screen), so there it
+// becomes its window's tab in front, which its pages need no more than that.
 async function showTab(tab: number): Promise<unknown> {
   const shown = (await activateTab(tab)) as { windowId: number };
+  if (WEBKIT) return { ok: true };
   await raiseSafari();
   if (!windowOwners().has(shown.windowId)) return { ok: true };
   showing(shown.windowId);
   return { ok: true, window: await ontoMainDisplay(tab, shown.windowId) };
+}
+
+// A handoff's tab in Harness Browser comes onto the user's main display in
+// front, for him to act on; what it returns takes it off his screen again
+// and gives him back the app he had in front (webkit/host show and hide).
+async function showOwn(tab: number): Promise<() => Promise<void>> {
+  await bridge.request("native.show", [tab, true]);
+  return async () => {
+    await bridge.request("native.show", [followTab(tab), false]).catch(() => {});
+  };
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -2380,7 +2393,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
     h.now = { url: first.url, title: first.title, ...(initial ? { challenge: initial } : {}) };
     // He must see the tab, so an agent window comes onto the main display,
     // off the agents' display (place.ts) too.
-    const giveBack = await show(tab, {
+    const giveBack = WEBKIT ? await showOwn(tab) : await show(tab, {
       tabs: listTabs,
       activate: async (t) => {
         const shown = (await activateTab(t)) as { windowId: number };
@@ -2412,7 +2425,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         if (challenge === undefined && seen && (prewait || !passesByItself(initial))) handedOff(now.url ?? "", "person", Date.now() - h.start);
         // gone elsewhere, they have taken back what they wanted themselves;
         // the tab sits in an agent window, which never holds the front tab
-        if (now.shown) await giveBack();
+        if (now.shown || WEBKIT) await giveBack();
         return;
       }
     }
@@ -2430,6 +2443,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
       await release(now, tab, shown).catch(() => {});
     }
     tab = followTab(tab);
+    if (WEBKIT) await bridge.request("native.show", [tab, false]).catch(() => {});
     if (handoffs.get(tab) === h) {
       const mine = harnessTabs.get(tab);
       if (mine) delete mine.handoff;
@@ -4335,6 +4349,25 @@ export const TOOLS: Record<string, Tool> = {
       const tab = await resolveTab(args.tab);
       return bridge.request("upgrade.native", [tab, args], 12000);
     },
+  },
+  // Harness Browser's real input (input.ts, webkit/host/Input.swift): the
+  // daemon hands it to the tab's bridge, so the caller needs no
+  // Accessibility permission and nothing comes in front.
+  native_input: {
+    desc: "Real input into a Harness Browser tab, off screen.",
+    hidden: true,
+    params: { tab: TAB, action: { type: "string" }, params: { type: "object" }, ms: { type: "number" } },
+    required: ["tab", "action"],
+    run: async (a) => bridge.request("native.input", [await resolveTab(a.tab), str(a.action, "action"), a.params ?? {}], a.ms === undefined ? 10000 : num(a.ms, "ms")),
+  },
+  // The user's Safari cookies into Harness Browser (cli/safari-cookies.ts
+  // reads them in the caller, which may read Safari's files).
+  cookies_import: {
+    desc: "Take Safari cookies into Harness Browser.",
+    hidden: true,
+    params: { cookies: { type: "array" } },
+    required: ["cookies"],
+    run: (a) => bridge.request("cookies.import", [a.cookies], 60000),
   },
   // For real_input's real mouse (input.ts): a point comes back as a box of
   // no size, with the top viewport's size as an element's box has it.

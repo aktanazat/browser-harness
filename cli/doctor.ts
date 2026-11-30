@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { BROWSER_NAME, browserRunning, DAEMONS, input, LADYBIRD, MODE } from "../daemon/front.ts";
+import { BROWSER_NAME, browserRunning, DAEMONS, input, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import { openChatDb } from "../daemon/imessage.ts";
 import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
 import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
@@ -30,14 +30,14 @@ const WEBDRIVER = join(homedir(), "Library", "WebDriver");
 const LOW_DISK_BYTES = 2 * 1024 ** 3;
 const HIGH_SWAP_MB = 2048;
 // How the extension is turned off and on again: Safari's setting, or, for
-// Ladybird, the bridge that starts with its app.
-const EXTENSIONS = LADYBIRD
-  ? "quit Ladybird Harness and open it again: its bridge, which runs the extension, starts with it"
+// Harness Browser, its bridge, which starts the app.
+const EXTENSIONS = WEBKIT
+  ? WEBKIT_RESTART
   : "in Safari > Settings > Extensions, turn Safari Harness Bridge off and on (turning it on asks for the Mac's password or Touch ID)";
 // The card forbids browser extension reload: since 10-19 a call that meets a
 // stuck extension reloads it by itself (bridge.ts), yet on 11-11 an agent
 // ran it 12 s after status told it to.
-const RELOAD = `make the call again: a browser call that meets a stuck extension reloads it by itself. If that call fails too, quit ${BROWSER_NAME} and open it again${LADYBIRD ? "" : " (History > Reopen All Windows brings its windows back)"}`;
+const RELOAD = `make the call again: a browser call that meets a stuck extension reloads it by itself. If that call fails too, ${WEBKIT ? WEBKIT_RESTART : "quit Safari and open it again (History > Reopen All Windows brings its windows back)"}`;
 const TERMINAL = "turn on the terminal you run browser from";
 // On 10-13 and 10-16 doctor took 30 s while the extension was stuck: its
 // round trip waited out windows.open's limit, and host-headroom alone may
@@ -217,8 +217,8 @@ function extensionCheck(extension: Health["extension"]): Check {
   if (!extension?.connected) return {
     name,
     status: "fail",
-    detail: `${LADYBIRD ? "the Ladybird bridge" : "Safari Harness Bridge"} is not connected`,
-    fix: LADYBIRD ? EXTENSIONS : "Check that Safari Harness Bridge is enabled in Safari > Settings > Extensions. If it is already enabled, quit Safari and reopen it.",
+    detail: `${WEBKIT ? "Harness Browser's bridge" : "Safari Harness Bridge"} is not connected`,
+    fix: WEBKIT ? EXTENSIONS : "Check that Safari Harness Bridge is enabled in Safari > Settings > Extensions. If it is already enabled, quit Safari and reopen it.",
   };
   if (extension.stuck) {
     const unanswered = Object.entries(extension.timeouts).map(([op, n]) => `${op} ${n}`).join(", ");
@@ -273,7 +273,7 @@ function swapCheck(got: Outcome<number | undefined>): Check {
 
 function laneCheck(mcp: Outcome<boolean>, remote: boolean): Check {
   const name = "safaridriver";
-  if (LADYBIRD) return { name, status: "skip", detail: "Apple's safaridriver lane drives Safari only" };
+  if (WEBKIT) return { name, status: "skip", detail: "Apple's safaridriver lane drives Safari only" };
   if ("error" in mcp) return { name, status: "skip", detail: `safaridriver --help failed: ${mcp.error}` };
   if (!mcp.value) return { name, status: "off", detail: "this Mac's safaridriver has no --mcp, so Apple's own automation lane is not available" };
   if (!remote) {
@@ -322,7 +322,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   return [
     running
       ? { name: "browser", status: "ok", detail: `${BROWSER_NAME} running (mode ${MODE}; browser mode switches it)` }
-      : { name: "browser", status: "warn", detail: `${BROWSER_NAME} is not running, so the checks that need it did not run`, fix: `open ${LADYBIRD ? "Ladybird Harness" : "Safari"}, then run browser doctor again` },
+      : { name: "browser", status: "warn", detail: `${BROWSER_NAME} is not running, so the checks that need it did not run`, fix: `${WEBKIT ? WEBKIT_RESTART : "open Safari"}, then run browser doctor again` },
     daemonCheck(health, loaded, probe.deploying()),
     launchdCheck(loaded, health !== null),
     mismatched ? { name: "extension", status: "fail", detail: BRIDGE_PAIR_REPAIR, fix: "run scripts/dev-install.sh from the Browser Harness checkout" }

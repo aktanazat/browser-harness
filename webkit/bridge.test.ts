@@ -4,24 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCode: number | null }) => void) {
-  const dir = mkdtempSync(join(tmpdir(), "ladybird-state-"));
+  const dir = mkdtempSync(join(tmpdir(), "webkit-state-"));
   try {
     const preload = join(dir, "fake-browser.mjs");
     writeFileSync(preload, `
       Bun.plugin({ name: "fake browser", setup(build) {
-        build.onLoad({ filter: /\\/ladybird\\/bidi\\.ts$/ }, () => ({ loader: "js", contents: \`
-          export function appRunning() { return false; }
-          export class Ladybird {
-            static async launch() { return new Ladybird(); }
-            session = "fixture";
+        build.onLoad({ filter: /\\/webkit\\/host\\.ts$/ }, () => ({ loader: "js", contents: \`
+          export class Host {
+            static async launch() { return new Host(); }
             userAgent = "Fixture";
             closed = Promise.resolve("fixture closed");
             on() {}
             async close() {}
-            async call(method, args) {
-              if (method === "session.subscribe" && args.events.includes("ladybird:action.clicked")) {
-                throw new Error("The fixture does not implement the optional toolbar action event");
-              }
+            async call(method) {
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
               if (method === "browser.getClientWindows") return { clientWindows: [] };
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
@@ -35,12 +30,7 @@ function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCod
         close() {}
         send() {}
       };
-      Bun.spawn = (argv) => {
-        if (argv[0].endsWith("/scripts/input") && argv[1] === "windows") {
-          return { stdout: new Response('{"screens":[]}').body };
-        }
-        throw new Error("unexpected fake browser subprocess");
-      };
+      Bun.spawn = () => { throw new Error("unexpected fake browser subprocess"); };
     `);
     const start = () => {
       const result = Bun.spawnSync([process.execPath, "--preload", preload, join(import.meta.dir, "bridge.ts"), "--state", dir, "--daemon-port", "47500"],
@@ -53,7 +43,7 @@ function bridgeFixture(run: (dir: string, start: () => { stderr: string; exitCod
   }
 }
 
-test("Ladybird does not overwrite unreadable extension state with an empty store", () => bridgeFixture((dir, start) => {
+test("Harness Browser's bridge does not overwrite unreadable extension state with an empty store", () => bridgeFixture((dir, start) => {
   const path = join(dir, "storage.json");
   const partial = '{"tabs":';
   writeFileSync(path, partial);
@@ -63,17 +53,17 @@ test("Ladybird does not overwrite unreadable extension state with an empty store
   expect(readFileSync(path, "utf8")).toBe(partial);
 }));
 
-test("Ladybird refuses invalid tab counters without resetting or reusing them", () => bridgeFixture((dir, start) => {
+test("Harness Browser's bridge refuses invalid tab counters without resetting or reusing them", () => bridgeFixture((dir, start) => {
   const path = join(dir, "ids.json");
   const invalid = '{"tab":0,"win":5}';
   writeFileSync(path, invalid);
   const result = start();
-  expect(result.stderr).toContain("invalid Ladybird IDs");
+  expect(result.stderr).toContain("invalid Harness Browser IDs");
   expect(result.exitCode).toBe(1);
   expect(readFileSync(path, "utf8")).toBe(invalid);
 }));
 
-test("open readers keep the old whole Ladybird state while new readers see the next IDs and storage", () => bridgeFixture((dir, start) => {
+test("open readers keep the old whole bridge state while new readers see the next IDs and storage, and the bridge fails when the app ends", () => bridgeFixture((dir, start) => {
   const ids = join(dir, "ids.json");
   const storage = join(dir, "storage.json");
   writeFileSync(ids, '{"tab":7,"win":5}');
@@ -83,7 +73,7 @@ test("open readers keep the old whole Ladybird state while new readers see the n
   try {
     const result = start();
     expect(result.stderr).toBe("");
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(1);
     expect(JSON.parse(readFileSync(oldIds, "utf8"))).toEqual({ tab: 7, win: 5 });
     expect(JSON.parse(readFileSync(oldStorage, "utf8"))).toEqual({ fixture: true });
     expect(JSON.parse(readFileSync(ids, "utf8"))).toEqual({ tab: 8, win: 6 });

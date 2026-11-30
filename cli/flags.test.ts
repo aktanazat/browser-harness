@@ -31,7 +31,7 @@ afterAll(() => {
 
 async function safariOut(argv: string[], stdin?: string, fixture: Record<string, string> = {}) {
   const p = Bun.spawn([process.execPath, join(import.meta.dir, "browser.ts"), ...argv], {
-    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}`, ...fixture },
+    env: { ...process.env, BROWSER_HARNESS_MODE: undefined, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${server.port}`, ...fixture },
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -354,9 +354,9 @@ test("open --help lists --fresh and type --help lists --sender", async () => {
 // 11-29: --browser chooses the browser for one call, before or after the
 // command; a --browser that names no browser is another flag's value.
 test("--browser with a browser's name chooses it for the call, anywhere; any other --browser is left to the command", async () => {
-  expect(await safariOut(["--browser", "ladybird", "mode"])).toMatchObject({ code: 0, out: "ladybird (org.ladybird.Ladybird.Harness), from --browser or BROWSER_HARNESS_MODE" });
+  expect(await safariOut(["--browser", "webkit", "mode"])).toMatchObject({ code: 0, out: "webkit (at.aktan.browser-harness.webkit), from --browser or BROWSER_HARNESS_MODE" });
   expect(await safariOut(["mode", "--browser=safari"])).toMatchObject({ code: 0, out: "safari (com.apple.Safari), from --browser or BROWSER_HARNESS_MODE" });
-  expect(await safariOut(["mode"])).toMatchObject({ code: 0, out: "safari (com.apple.Safari), the default" });
+  expect(await safariOut(["mode"])).toMatchObject({ code: 0, out: "webkit (at.aktan.browser-harness.webkit), the default" });
   const query = await safariOut(["guide", "--query", "--browser"]);
   expect(query.err).not.toContain("--browser takes");
 });

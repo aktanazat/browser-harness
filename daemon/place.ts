@@ -1,12 +1,15 @@
 // WebKit stops painting a page when another window covers its whole window.
 // Only an owned screenshot may briefly move that window to make it paint.
 // An agent window lives on the agents' display, when the Mac has one.
+// Harness Browser's windows are on no display and always paint
+// (webkit/host), so none of this applies to them: each function answers as
+// for a window there is nothing to do for.
 
 import { bridge } from "./bridge.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { input } from "./front.ts";
+import { input, WEBKIT } from "./front.ts";
 
 type Rect = { x: number; y: number; width: number; height: number };
 // A display, its id and name, and the part of it the menu bar and Dock
@@ -125,6 +128,7 @@ export type WindowClaim = { windowId: number; tabs?: number[] };
 // CSS sizing uses a task-scoped window claim. Screenshot fallback retains
 // its separate process-owned window policy. A user move ends restoration.
 export async function uncover(tab: number, claim?: WindowClaim): Promise<(() => Promise<void>) | "shown" | "covered" | "hidden" | undefined> {
+  if (WEBKIT) return "shown";
   const link = bridge.extensionInfo?.connectedAt;
   const here = await onScreen(tab, claim);
   if (here === undefined || here === "hidden") return here;
@@ -174,6 +178,7 @@ export async function uncover(tab: number, claim?: WindowClaim): Promise<(() => 
 const AGENTS = "Agents";
 
 export async function agentPlacement(size: { width: number; height: number }): Promise<{ bounds: { left: number; top: number; area: Rect } } | undefined> {
+  if (WEBKIT) return undefined;
   const required = existsSync(join(homedir(), ".local", "share", "browser-harness", "hidden-windows"));
   const layout = await input(["windows"], FRAME_MS).catch((error: unknown) => {
     if (required) throw error;
@@ -209,6 +214,7 @@ async function moveOnto(tab: number, here: Here, to: Screen): Promise<void> {
 // undefined when the Mac has no such display or the window is not found or
 // did not land there.
 export async function toAgentScreen(tab: number): Promise<number | undefined> {
+  if (WEBKIT) return undefined;
   const here = await onScreen(tab);
   if (here === undefined || here === "hidden") return undefined;
   const to = here.screens.find((s) => s.name === AGENTS);
@@ -224,6 +230,7 @@ export async function toAgentScreen(tab: number): Promise<number | undefined> {
 // the display of his front Safari window elsewhere, else the main display.
 // Answers whether it moved there.
 export async function toUserScreen(tab: number): Promise<boolean> {
+  if (WEBKIT) return false;
   const here = await onScreen(tab);
   if (here === undefined || here === "hidden") return false;
   const agents = here.screens.find((s) => s.name === AGENTS);
@@ -238,6 +245,7 @@ export async function toUserScreen(tab: number): Promise<boolean> {
 
 // Whether tab's window is on the Agents display, told apart by its size.
 export async function onAgents(tab: number): Promise<boolean> {
+  if (WEBKIT) return false;
   const here = await onScreen(tab);
   return here !== undefined && here !== "hidden" && holding(here.at, here.screens)?.name === AGENTS;
 }
@@ -248,6 +256,7 @@ export async function onAgents(tab: number): Promise<boolean> {
 // agent-display changes; undefined while the Mac has none. strays counts
 // the Safari windows on that display of none of the sizes in known.
 export async function agentWindows(sizes: { width: number; height: number }[], known = sizes): Promise<{ agents?: number; at: ("agents" | "off" | undefined)[]; strays: number }> {
+  if (WEBKIT) return { at: sizes.map(() => undefined), strays: 0 };
   const { windows, screens } = (await input(["windows"], FRAME_MS)) as { windows: Win[]; screens: Screen[] };
   const agents = screens.find((s) => s.name === AGENTS);
   if (!agents) return { at: [], strays: 0 };
@@ -267,12 +276,14 @@ export type ScreenWindow = { window: number; pid: number };
 
 // An agent window opens at a size no other window has (background.js ownSize).
 export async function windowOfSize(size: { width: number; height: number }): Promise<ScreenWindow | undefined> {
+  if (WEBKIT) return undefined;
   const { windows, safari } = (await input(["windows"], FRAME_MS)) as { windows: Win[]; safari: number };
   const mine = windows.filter((w) => w.safari && Math.abs(w.width - size.width) < 1 && Math.abs(w.height - size.height) < 1);
   return mine.length === 1 && safari ? { window: mine[0].number, pid: safari } : undefined;
 }
 
 export async function windowOfTab(tab: number, windowId: number, known?: ScreenWindow): Promise<ScreenWindow | undefined> {
+  if (WEBKIT) return undefined;
   const frame = await bridge.request("windows.frame", [tab], FRAME_MS) as { windowId?: number; left?: number; top?: number; width?: number; height?: number; state?: string } | null;
   if (frame?.windowId !== windowId || frame.state === "minimized") return undefined;
   const { windows, screens, safari } = await input(["windows"], FRAME_MS) as { windows: Win[]; screens: Screen[]; safari: number };

@@ -21,18 +21,19 @@
 # launchd jobs (the daemon and routines) all run from current, so edits in
 # a checkout reach no one until they are committed and deployed. Then only
 # what changed restarts:
-#   - Each browser's daemon (Safari's, and Ladybird's once Ladybird Harness
-#     is installed), when what it runs (daemon/codehash.ts) differs from what
-#     it reports, or its launchd job runs something else. It finishes its
-#     calls in flight first, and calls that arrive meanwhile wait for the
-#     new daemon (rpc.ts). A failed start can return to the previous release
-#     only without losing newer checkpoint metadata.
+#   - Each browser's daemon (Harness Browser's and Safari's), when what it
+#     runs (daemon/codehash.ts) differs from what it reports, or its launchd
+#     job runs something else. It finishes its calls in flight first, and
+#     calls that arrive meanwhile wait for the new daemon (rpc.ts). A failed
+#     start can return to the previous release only without losing newer
+#     checkpoint metadata.
 #   - The app and extension, when extension/ or "Safari Harness/" differ
 #     from the installed ones, or the installed app is missing or invalid.
 #     Safari reloads the extension, which reconnects to its
 #     daemon; Safari gives every tab a new id then, and the extension tells
-#     the daemon each old id's new one, so agents keep their tabs. The
-#     Ladybird bridge, which runs the extension too, starts again.
+#     the daemon each old id's new one, so agents keep their tabs.
+#   - Harness Browser's bridge, and with it the app, which each release
+#     carries (webkit/), when webkit/ or extension/ changed.
 # Agent sessions already running keep their MCP server process; before
 # each call it loads the daemon's release's daemon/mcp-tools.ts if that
 # differs from the code its calls run on, runs the call with it, and asks
@@ -71,14 +72,16 @@ BUILD="$HOME/Library/Caches/browser-harness/DerivedData"
 # Old paths may still identify a live process or an installation needing upgrade.
 OLD="$HOME/.local/share/safari-harness"
 OLD_LOGS="$HOME/Library/Logs/safari-harness"
-LADYBIRD_APP="/Applications/Ladybird Harness.app"
+# Harness Browser's bridge job (daemon/front.ts WEBKIT_BRIDGE), which
+# `browser daemon install` makes with its daemon's.
+WEBKIT_BRIDGE="at.aktan.browser-harness.webkit-bridge"
 # Each browser's daemon, as daemon/front.ts DAEMONS has it: its mode, launchd
-# label, address and log. Ladybird's runs once Ladybird Harness is installed.
-# A deploy to a scratch daemon (BROWSER_HARNESS_HTTP) has that one alone.
+# label, address and log. A deploy to a scratch daemon (BROWSER_HARNESS_HTTP)
+# has Safari's alone.
 daemons() {
   if [ -n "${BROWSER_HARNESS_HTTP:-}" ]; then echo "safari at.aktan.browser-harness.daemon $BROWSER_HARNESS_HTTP daemon.log"; return; fi
+  echo "webkit at.aktan.browser-harness.daemon.webkit http://127.0.0.1:37336 daemon-webkit.log"
   echo "safari at.aktan.browser-harness.daemon http://127.0.0.1:37334 daemon.log"
-  [ ! -d "$LADYBIRD_APP" ] || echo "ladybird at.aktan.browser-harness.daemon.ladybird http://127.0.0.1:37336 daemon-ladybird.log"
 }
 # releases kept besides the current one, however old
 KEEP=5
@@ -162,13 +165,25 @@ require_current_layout() {
     echo "the Safari daemon job names no browser; run browser daemon install safari before deploying; no release changed" >&2
     exit 1
   fi
-  for path in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
-    [ -f "$path" ] || continue
-    if [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$path" 2>/dev/null)" = 37333 ]; then
-      echo "the Ladybird bridge still dials Safari; run ladybird/install-app.sh --bridge 37335 before deploying; no release changed" >&2
-      exit 1
-    fi
+}
+
+# Ladybird Harness drove the agents' browser before Harness Browser: its
+# jobs held the ports Harness Browser's daemon takes, and its app showed
+# its windows on the user's screens. They go before any daemon starts.
+retire_ladybird() {
+  local plist label gone=""
+  for plist in "$JOBS"/at.aktan.browser-harness.daemon.ladybird.plist "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
+    [ -f "$plist" ] || continue
+    label="$(basename "$plist" .plist)"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    rm -f "$plist"
+    gone=1
   done
+  if pgrep -f "^/Applications/Ladybird Harness.app/Contents/MacOS/" >/dev/null; then
+    osascript -e 'tell application id "org.ladybird.Ladybird.Harness" to quit' >/dev/null 2>&1 || true
+    gone=1
+  fi
+  [ -z "$gone" ] || echo "retired Ladybird Harness: Harness Browser is the agents' browser now"
 }
 
 # Do not retire compatibility links while a process or the app still uses them.
@@ -178,10 +193,6 @@ retire() {
   procs="$(ps -axww -o command=)"
   if grep -qF -e "$OLD/" -e "$HOME/.bun/bin/safari" <<<"$procs"; then
     echo "note: processes started before the rename still use $OLD; keeping the links"
-    return 0
-  fi
-  if plutil -extract LSEnvironment.LADYBIRD_ATTACH_HELPER raw "$LADYBIRD_APP/Contents/Info.plist" 2>/dev/null | grep -qF "$OLD/"; then
-    echo "note: Ladybird Harness still uses $OLD; keeping the links until ladybird/install-app.sh --bridge runs again"
     return 0
   fi
   for link in "$OLD" "$OLD_LOGS" "$HOME/.bun/bin/safari"; do [ ! -L "$link" ] || rm "$link"; done
@@ -278,6 +289,17 @@ helpers() {
   for name in $names; do
     [ -x "$1/scripts/$name" ] || { echo "release helper scripts/$name was not built" >&2; exit 1; }
   done
+  # Harness Browser, the agents' own browser, sits in the release; the same
+  # sources reuse the app current has.
+  if [ -d "$1/webkit/host" ]; then
+    if diff -rq "$1/webkit/host" "$CURRENT/webkit/host" >/dev/null 2>&1 && [ -x "$CURRENT/webkit/Harness Browser.app/Contents/MacOS/Harness Browser" ]; then
+      cp -Rp "$CURRENT/webkit/Harness Browser.app" "$1/webkit/"
+    elif ! "$1/webkit/build-app.sh" "$1/webkit" >"$1/.webkit.log" 2>&1; then
+      tail -n 20 "$1/.webkit.log"
+      echo "Harness Browser did not build" >&2
+      exit 1
+    fi
+  fi
 }
 
 # job_mode LABEL: the browser its launchd job names (BROWSER_HARNESS_MODE),
@@ -285,10 +307,10 @@ helpers() {
 job_mode() { plutil -extract EnvironmentVariables.BROWSER_HARNESS_MODE raw "$JOBS/$1.plist" 2>/dev/null || true; }
 # browser_running MODE: whether that browser's app runs
 browser_running() {
-  if [ "$1" = ladybird ]; then pgrep -f "^$LADYBIRD_APP/Contents/MacOS/" >/dev/null; else pgrep -x Safari >/dev/null; fi
+  if [ "$1" = webkit ]; then pgrep -f "/webkit/Harness Browser.app/Contents/MacOS/Harness Browser" >/dev/null; else pgrep -x Safari >/dev/null; fi
 }
 # app_name MODE: the app its extension lives in, as the user knows it
-app_name() { [ "$1" = ladybird ] && echo "Ladybird Harness" || echo Safari; }
+app_name() { [ "$1" = webkit ] && echo "Harness Browser" || echo Safari; }
 
 # restart MODE LABEL BASE LOG WHY: stops that browser's daemon once its
 # calls in flight finish and starts the current release's. A daemon that
@@ -458,7 +480,7 @@ else
       exit 1
     fi
   done
-  left="$(git -C "$ROOT" status --porcelain -- daemon cli extension "Safari Harness" scripts docs omp package.json | wc -l | tr -d ' ')"
+  left="$(git -C "$ROOT" status --porcelain -- daemon cli extension "Safari Harness" scripts docs omp webkit package.json | wc -l | tr -d ' ')"
   [ "$left" = 0 ] || echo "note: $left uncommitted change(s) in the checkout are not deployed"
   if [ ! -d "$RELEASES/$sha" ]; then
     tmp="$(mktemp -d "$RELEASES/.new.XXXXXX")"
@@ -597,8 +619,8 @@ if [ -n "$found" ]; then
 fi
 
 safari_was="$(health .extension.started "$SAFARI_BASE")"
-LADYBIRD_BASE="$(daemons | awk '$1 == "ladybird" { print $3 }')"
-ladybird_was="$([ -z "$LADYBIRD_BASE" ] || health .extension.started "$LADYBIRD_BASE")"
+WEBKIT_BASE="$(daemons | awk '$1 == "webkit" { print $3 }')"
+webkit_was="$([ -z "$WEBKIT_BASE" ] || health .extension.started "$WEBKIT_BASE")"
 while read -r m label base log <&3; do
   c="$(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"
   checkpoints+="$base $c"$'\n'
@@ -665,6 +687,7 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
+[ -z "$WEBKIT_BASE" ] || retire_ladybird
 record_transition "daemon startup"
 while read -r m label base log <&3; do
   ran="$(job "$label")"
@@ -682,38 +705,24 @@ while read -r m label base log <&3; do
 done 3< <(daemons)
 rm -f "$DATA/deploying"
 
-# Keep Ladybird jobs on current; jobs installed from a pinned release used
-# to keep running its bridge after each deploy.
-record_transition "browser bridges"
-bridges=()
-for plist in "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
-  [ -f "$plist" ] || continue
-  label="$(basename "$plist" .plist)"
-  moved=""
-  if [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")" != "$CURRENT/ladybird/bridge.ts" ]; then
-    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:1 $CURRENT/ladybird/bridge.ts" "$plist"
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
-    moved=1
-  fi
-  bridge_changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/ladybird" "$REL/ladybird" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
-  # A bridge whose daemon has no extension connected starts again too, which
-  # until 11-29 only an extension reinstall did on the side.
-  disconnected="$([ -z "$LADYBIRD_BASE" ] || [ -n "$(health .extension.started "$LADYBIRD_BASE")" ] || echo 1)"
-  if [ "$pair_needs_install" = true ] || [ -n "$moved" ] || [ -n "$bridge_changed" ] || [ -n "$disconnected" ]; then bridges+=("$label"); fi
-done
-
-ladybird_start_failed=false
-if browser_running ladybird; then
-  for label in ${bridges[@]+"${bridges[@]}"}; do
-    if launchctl kickstart -k "gui/$(id -u)/$label"; then
-      echo "ladybird: the bridge ($label) runs this release now"
-    else
-      ladybird_start_failed=true
+# Harness Browser's bridge runs current's webkit/bridge.ts, which starts the
+# release's app. It starts again when webkit/ or extension/ changed, when
+# the pairing file was reinstalled, or when its daemon has no extension.
+record_transition "browser bridge"
+bridge_restart=""
+if [ -n "$WEBKIT_BASE" ]; then
+  [ -f "$JOBS/$WEBKIT_BRIDGE.plist" ] || bun "$CURRENT/cli/browser.ts" daemon install webkit >/dev/null
+  bridge_changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/webkit" "$REL/webkit" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
+  disconnected="$([ -n "$(health .extension.started "$WEBKIT_BASE")" ] || echo 1)"
+  if [ "$pair_needs_install" = true ] || [ -n "$bridge_changed" ] || [ -n "$disconnected" ]; then
+    if ! launchctl kickstart -k "gui/$(id -u)/$WEBKIT_BRIDGE"; then
+      record_transition "webkit bridge startup"
+      echo "Harness Browser's bridge could not start; see $LOGS/webkit-bridge.log" >&2
+      exit 1
     fi
-  done
-else
-  bridges=()
+    echo "webkit: Harness Browser's bridge runs this release now"
+    bridge_restart=1
+  fi
 fi
 
 if [ -n "$app" ]; then
@@ -742,20 +751,15 @@ else
   echo "extension: unchanged"
 fi
 
-if [ "$ladybird_start_failed" = true ]; then
-  record_transition "Ladybird bridge startup"
-  echo "the Ladybird bridge could not start; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2
-  exit 1
-fi
-if [ ${#bridges[@]} -gt 0 ] && [ -n "$LADYBIRD_BASE" ]; then
-  record_transition "Ladybird bridge startup"
+if [ -n "$bridge_restart" ]; then
+  record_transition "webkit bridge startup"
   now=""
   for i in $(seq 1 60); do
-    now="$(health .extension.started "$LADYBIRD_BASE")"
-    if [ -n "$now" ] && [ "$now" != "$ladybird_was" ]; then echo "ladybird: its bridge reconnected after $((i / 2)) s"; break; fi
+    now="$(health .extension.started "$WEBKIT_BASE")"
+    if [ -n "$now" ] && [ "$now" != "$webkit_was" ]; then echo "webkit: Harness Browser's bridge reconnected after $((i / 2)) s"; break; fi
     sleep 0.5
   done
-  [ -n "$now" ] && [ "$now" != "$ladybird_was" ] || { echo "ladybird: its bridge has not reconnected after 30 s; see ~/.local/share/browser-harness/ladybird/bridge.log" >&2; exit 1; }
+  [ -n "$now" ] && [ "$now" != "$webkit_was" ] || { echo "webkit: Harness Browser's bridge has not reconnected after 30 s; see $LOGS/webkit-bridge.log" >&2; exit 1; }
 fi
 
 # The live release sat off master for a day on 10-23, and work started from

@@ -187,7 +187,7 @@ test.each([false, true])("an offline extension needs the scratch daemon to autho
   }
 });
 
-test.each(["safari", "ladybird"] as const)("%s requires its installed bridge proof before forwarding browser work", async (mode) => {
+test.each(["safari", "webkit"] as const)("%s requires its installed bridge proof before forwarding browser work", async (mode) => {
   const scratch = await mkdtemp(join(home, "paired-"));
   const state = join(scratch, ".local/share/browser-harness");
   await mkdir(state, { recursive: true });
@@ -200,7 +200,7 @@ test.each(["safari", "ladybird"] as const)("%s requires its installed bridge pro
   };
   await provision();
   const copy = join(scratch, BRIDGE_PAIR_FILE);
-  const origin = `safari-web-extension://${mode === "safari" ? "offline-safari" : "ladybird-harness"}`;
+  const origin = `safari-web-extension://${mode === "safari" ? "offline-safari" : "harness-browser"}`;
   const BunSocket = WebSocket as typeof WebSocket & {
     new (url: string, options: { headers: Record<string, string> }): WebSocket;
   };
@@ -264,7 +264,7 @@ test.each(["safari", "ladybird"] as const)("%s requires its installed bridge pro
     }
     const source = await Bun.file(join(REPO, "extension", "background.js")).text();
     const load = new Function("browser", "WebSocket", "getBridgeKey", "fetch", "setTimeout", "setInterval", source);
-    load(api, Socket, mode === "ladybird" ? () => bundleProof : undefined, (url: string) => {
+    load(api, Socket, mode === "webkit" ? () => bundleProof : undefined, (url: string) => {
       expect(url).toBe(`safari-web-extension://offline-safari/${BRIDGE_PAIR_FILE}`);
       return Promise.resolve(new Response(bundleProof));
     }, () => 0, () => 0);
