@@ -41,6 +41,26 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
+    name: "the page receipt leaves out native sends that did not start",
+    page: "type.html",
+    steps: [
+      { pageEval: `(() => {
+        const req = new XMLHttpRequest();
+        req.open("GET", location.href);
+        let xhr, websocket;
+        try { req.send(Symbol("not a request body")); } catch (e) { xhr = e.name; }
+        const socket = new WebSocket("ws://127.0.0.1:1/");
+        try { socket.send("synthetic text"); } catch (e) { websocket = e.name; }
+        socket.close();
+        socket.send("discarded while closing");
+        let receipt;
+        document.addEventListener("__sh_receipt_answer", e => { receipt = JSON.parse(e.detail); }, { once: true });
+        document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: '{"since":0}' }));
+        return { xhr, websocket, pending: receipt.pending, loads: receipt.loads };
+      })()`, answer: { value: { xhr: "TypeError", websocket: "InvalidStateError", pending: [], loads: 0 } } },
+    ],
+  },
+  {
     name: "capture scans generated text only when there is a secret and it needs a mask",
     page: "type.html",
     steps: [

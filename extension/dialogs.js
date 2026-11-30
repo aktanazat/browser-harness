@@ -411,20 +411,28 @@
     return out;
   });
   ours.send = wrap(plain.send, (send, self, args) => {
+    const req = xhrs.get(self);
+    if (!req || req.start !== null) return Reflect.apply(send, self, args);
     try {
-      const req = xhrs.get(self);
-      if (req) {
-        req.start = performance.now();
-        flying.set(req.entry, Date.now());
-        if (!listening.has(self)) {
-          listening.add(self);
-          // a loadend after the page opened the request again is the old one's
-          Reflect.apply(listen, self, ["loadend", () => { try { if (self.readyState === 4) ended(self); } catch {} }]);
-          Reflect.apply(listen, self, ["abort", () => { const req = xhrs.get(self); if (req) aborted.add(req.entry); }]);
-        }
+      if (!listening.has(self)) {
+        listening.add(self);
+        // A loadend after the page opened the request again is the old one's.
+        Reflect.apply(listen, self, ["loadend", () => { try { if (self.readyState === 4) ended(self); } catch {} }]);
+        Reflect.apply(listen, self, ["abort", () => {
+          const active = xhrs.get(self);
+          if (active?.start != null && self.readyState === 4) aborted.add(active.entry);
+        }]);
       }
     } catch {}
-    return Reflect.apply(send, self, args);
+    req.start = performance.now();
+    flying.set(req.entry, Date.now());
+    try {
+      return Reflect.apply(send, self, args);
+    } catch (error) {
+      flying.delete(req.entry);
+      req.start = null;
+      throw error;
+    }
   });
   ours.setRequestHeader = wrap(plain.setRequestHeader, (set, self, args) => {
     try {
@@ -550,8 +558,10 @@
     }),
   });
   WebSocket.prototype.send = wrap(WebSocket.prototype.send, (send, self, args) => {
-    settles(self, ["message", "close"]);
-    return Reflect.apply(send, self, args);
+    const open = self.readyState === WebSocket.OPEN;
+    const result = Reflect.apply(send, self, args);
+    if (open && self.readyState === WebSocket.OPEN) settles(self, ["message", "close", "error"]);
+    return result;
   });
   document.addEventListener("__sh_receipt_ask", (e) => {
     let since;
