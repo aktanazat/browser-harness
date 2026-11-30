@@ -1,11 +1,4 @@
-<<<<<<< HEAD
-import { connectionRefused, daemonBack, everyDaemon, onDaemon, type Missed } from "../daemon/rpc.ts";
-=======
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { takesMarks } from "../daemon/fresh.ts";
 import { connectionRefused, daemonBack, everyDaemon, type Missed } from "../daemon/rpc.ts";
->>>>>>> cf16e25 (spaces: open agents' tabs in Harness Browser alone)
 import { setSessionTask } from "../daemon/session-task.ts";
 import { weeklySweep } from "../daemon/storage-sweep.ts";
 import { newRun, unanswered, webResult, type Block, type ToolResult } from "./walls.ts";
