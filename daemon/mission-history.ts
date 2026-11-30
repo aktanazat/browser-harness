@@ -12,7 +12,6 @@ const PICTURES = 100;
 const PICTURE_BYTES = 128 * 1024 * 1024;
 const AGE_MS = 30 * 24 * 60 * 60_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const TOOLS: Record<string, true> = Object.fromEntries("run tabs open close keep goto activate snapshot click type press select hover upload history eval fetch authenticated_read download dialog extract map follow info wait handoff_wait net console cookies shot shots pdf window locate resolve_tab real_site select_tab press_mark press_done type_mark type_field type_send element refill login_form card_form card_fill passwords learn lookalikes keep_secret real_input action_admit action_finish input_state native_preflight unknown".split(" ").map((name) => [name, true as const]));
 const PROCESSES: Record<string, true> = { omp: true, claude: true, codex: true, bun: true, node: true, python: true, python3: true, sleep: true };
 const CODES: Record<string, true> = Object.fromEntries("stale_view effect_unknown privacy blocked not_content timeout unavailable aborted invalid_argument command_failed stopped waiting_for_human".split(" ").map((name) => [name, true as const]));
 const STATUSES: Record<string, true> = { working: true, "waiting on the user": true, paused: true, "user is driving": true, stopped: true, ended: true };
@@ -126,10 +125,10 @@ function picture(value: unknown, mission: string, root: string): HistoryPicture 
   return { id: o.id, capture: summary, receipt: o.receipt, bytes: o.bytes };
 }
 
-function call(value: unknown, mission: string, root: string): HistoryCall | undefined {
+function call(value: unknown, mission: string, root: string, isKnownTool: (name: string) => boolean): HistoryCall | undefined {
   const o = object(value);
   if (!o || !time(o.t)) return undefined;
-  const tool = typeof o.tool === "string" && Object.hasOwn(TOOLS, o.tool) ? o.tool : "unknown";
+  const tool = typeof o.tool === "string" && isKnownTool(o.tool) ? o.tool : "unknown";
   const tab = count(o.tab) && o.tab > 0 ? o.tab : undefined;
   const outcome = o.outcome === "done" || o.outcome === "failed" || o.outcome === "interrupted" ? o.outcome : "running";
   const code = typeof o.code === "string" && Object.hasOwn(CODES, o.code) ? o.code : undefined;
@@ -139,13 +138,13 @@ function call(value: unknown, mission: string, root: string): HistoryCall | unde
   return { t: o.t, tool, args: tab === undefined ? "" : `tab=${tab}`, ...(tab === undefined ? {} : { tab }), ...(count(o.ms) ? { ms: Math.min(o.ms, 86_400_000) } : {}), outcome, ...(code ? { code } : {}), ...(evidence.length ? { evidence } : {}), ...(saved ? { picture: saved } : {}), ...(failureContext && failureContext.tab === tab ? { failureContext } : {}) };
 }
 
-function record(value: unknown, root: string, restarted = false): MissionRecord | undefined {
+function record(value: unknown, root: string, isKnownTool: (name: string) => boolean, restarted = false): MissionRecord | undefined {
   const o = object(value);
   if (!o || typeof o.id !== "string" || !UUID.test(o.id) || !time(o.since) || !time(o.active) || !Array.isArray(o.calls)) return undefined;
   const id = o.id;
   const ended = time(o.ended) ? o.ended : restarted ? o.active : undefined;
   const interrupted = o.interrupted === true || (restarted && o.status !== "ended" && o.status !== "stopped");
-  const calls = o.calls.slice(-CALLS).map((v) => call(v, id, root)).filter((c): c is HistoryCall => c !== undefined).map((c) => restarted && c.outcome === "running" ? { ...c, outcome: "interrupted" as const } : c);
+  const calls = o.calls.slice(-CALLS).map((v) => call(v, id, root, isKnownTool)).filter((c): c is HistoryCall => c !== undefined).map((c) => restarted && c.outcome === "running" ? { ...c, outcome: "interrupted" as const } : c);
   const spaces = Array.isArray(o.spaces) ? o.spaces.filter((v): v is string => typeof v === "string" && UUID.test(v)).slice(-100) : [];
   return { id, owner: count(o.owner) && o.owner > 1 ? o.owner : null, process: typeof o.process === "string" && Object.hasOwn(PROCESSES, o.process) ? o.process : null,
     since: o.since, active: o.active, raised: count(o.raised) ? o.raised : 0,
@@ -160,7 +159,7 @@ export class MissionHistory {
   private cleaning: Promise<void> | undefined;
   private readonly root: string;
 
-  constructor(private readonly path?: string, private readonly now: () => number = Date.now) {
+  constructor(private readonly isKnownTool: (name: string) => boolean, private readonly path?: string, private readonly now: () => number = Date.now) {
     if (path) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.root = path ? join(realpathSync(dirname(path)), `${basename(path)}.pictures`) : join(realpathSync(tmpdir()), `safari-mission-${randomUUID()}`);
     if (!path) return;
@@ -170,7 +169,7 @@ export class MissionHistory {
       const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
       const rows = object(saved);
       if (rows?.version !== 1 || !Array.isArray(rows.missions)) throw new Error("Mission history format is invalid.");
-      this.records = rows.missions.slice(-MISSIONS).map((v) => record(v, this.root, true)).filter((v): v is MissionRecord => v !== undefined);
+      this.records = rows.missions.slice(-MISSIONS).map((v) => record(v, this.root, this.isKnownTool, true)).filter((v): v is MissionRecord => v !== undefined);
       this.trim();
       this.persist();
     } catch (e) {
@@ -184,7 +183,7 @@ export class MissionHistory {
   }
 
   save(...values: unknown[]): void {
-    const entries = values.map((value) => record(value, this.root)).filter((entry) => entry !== undefined);
+    const entries = values.map((value) => record(value, this.root, this.isKnownTool)).filter((entry) => entry !== undefined);
     if (entries.length !== values.length) throw new Error("Mission history record is invalid.");
     const before = this.receipts();
     const saving = new Set(entries.map((entry) => entry.id));

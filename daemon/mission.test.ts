@@ -785,7 +785,9 @@ test("action pictures are off by default, use the protected screenshot API when 
     expect(image.status).toBe(200);
     expect(Buffer.from(await image.arrayBuffer())).toEqual(Buffer.from(PIXEL, "base64"));
     expect((await ask(`${page.origin}/agents/picture?id=${id}&picture=${randomUUID()}`)).status).toBe(404);
-    expect((await ask(`${page.origin}/agents/picture?id=${id}&picture=${picture.id}&path=/etc/passwd`)).headers.get("content-type")).toBe("image/png");
+    const withPath = await ask(`${page.origin}/agents/picture?id=${id}&picture=${picture.id}&path=/fixture/other.png`);
+    expect(withPath.status).toBe(200);
+    expect(Buffer.from(await withPath.arrayBuffer())).toEqual(Buffer.from(PIXEL, "base64"));
     expect((await ask(`${page.origin}/agents/picture?id=${id}&picture=${picture.id}`, { headers: { origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" } })).status).toBe(403);
     if (!receipt) throw new Error("saved picture receipt missing");
     writeFileSync((await verifyEvidence(receipt)).path, "modified image");

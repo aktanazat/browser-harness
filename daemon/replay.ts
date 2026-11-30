@@ -30,10 +30,10 @@ const fields = (v: unknown): Fields => (v && typeof v === "object" && !Array.isA
 
 // A bot check that stopped the replay, as the user reads it.
 class Wall extends Error {
-  constructor(readonly challenge: Challenge, tab: unknown) {
+  constructor(readonly challenge: Challenge) {
     super(challenge.where === "block"
       ? `the site blocks this browser (${challenge.kind}); no one can clear that`
-      : `the page shows a bot check (${challenge.kind}); wait for it to clear in Safari or solve it (browser guide reference bot checks), then retry with tab: ${String(tab)}; otherwise use another permitted source`);
+      : `the page shows a bot check (${challenge.kind}); the tab stays open for manual review; otherwise use another permitted source`);
   }
 }
 
@@ -43,9 +43,9 @@ class Gated extends Error {
   }
 }
 
-function wallOf(result: unknown, tab: unknown): void {
+function wallOf(result: unknown): void {
   const c = fields(fields(result).challenge);
-  if (typeof c.kind === "string" && (c.where === "page" || c.where === "box" || c.where === "block")) throw new Wall({ kind: c.kind, where: c.where }, tab);
+  if (typeof c.kind === "string" && (c.where === "page" || c.where === "box" || c.where === "block")) throw new Wall({ kind: c.kind, where: c.where });
 }
 
 // vars give each parameter's text, by the parameter's name or its field's
@@ -103,7 +103,7 @@ export async function waitForAppliedInput(call: Call, tab: unknown, applied: App
   const deadline = clock.now() + FIND_MS;
   for (;;) {
     const answer = await call("eval", { tab, expression: `({origin: location.origin, ${applied.in === "query" ? "search: location.search" : "hash: location.hash"}})` });
-    wallOf(answer, tab);
+    wallOf(answer);
     const result = fields(fields(answer).result);
     if (result.origin !== origin) throw new Error("the page left the learned origin before the input was verified");
     if (inputApplied(result, applied, vars)) return;
@@ -152,7 +152,7 @@ export async function readPlaybookOutput(call: Call, tab: unknown, output: Playb
       return {error: "the output contains an invalid or unusable CSS selector"};
     }
   })()` });
-  wallOf(answer, tab);
+  wallOf(answer);
   const result = fields(fields(answer).result);
   if (typeof result.error === "string") throw new Error(result.error);
   if (context.origin !== undefined && result.origin !== context.origin) throw new Error("the output page left the learned origin");
@@ -178,8 +178,7 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
   const vars = varsOf(a.vars, rec.steps);
   for (const param of rec.params) if (!Object.hasOwn(vars, param)) throw new Error(`missing playbook parameter ${param}; nothing was opened`);
   const done = { name: String(a.name), steps: rec.steps.length };
-  const given = a.tab !== undefined;
-  let tab = a.tab;
+  let tab: unknown;
   let at = 0; // the step running; 0 while the first page opens
   let value: string | undefined;
   let rows: PlaybookRow[] | undefined;
@@ -205,7 +204,7 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
     return vars[named];
   };
   const acted = (result: unknown) => {
-    wallOf(result, tab);
+    wallOf(result);
     if (fields(result).ok === false || fields(result).kept === false || fields(result).invalid || fields(result).effect === "none") throw new Error("the page did not verify the action");
   };
 
@@ -228,7 +227,7 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
     };
     switch (s.kind) {
       case "navigate":
-        wallOf(await call("goto", { tab, url: s.url }), tab);
+        wallOf(await call("goto", { tab, url: s.url }));
         return;
       case "click":
         return acted(await call("click", { tab, ref: await target() }));
@@ -244,12 +243,12 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
   };
 
   try {
-    const first = await call(given ? "goto" : "open", given ? { tab, url: rec.url } : { url: rec.url, background: true });
-    if (!given) tab = fields(first).id;
-    wallOf(first, tab);
+    const first = await call("open", { url: rec.url, background: true });
+    tab = fields(first).id;
+    wallOf(first);
     if (playbookUrl(fields(first).url) !== rec.url) throw new Error("the first page changed path; no steps were replayed");
     const before = await call("wait", { tab, ...rec.before, ms: FIND_MS });
-    wallOf(before, tab);
+    wallOf(before);
     shown(before, "the start condition is missing; no steps were replayed", "whether the start condition holds is unknown; no steps were replayed");
     const salt = rec.applied && rec.output ? randomBytes(16).toString("hex") : undefined;
     const baseline = salt && rec.output ? fingerprintRows(await readPlaybookOutput(call, tab, rec.output, { allowEmpty: true }), salt) : undefined;
@@ -262,7 +261,7 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
     const origin = new URL(rec.url).origin;
     if (rec.applied) await waitForAppliedInput(call, tab, rec.applied, vars, origin, clock);
     const checked = await call("wait", { tab, ...rec.verify, ...(rec.applied ? { quiet: true } : {}), ms: FIND_MS });
-    wallOf(checked, tab);
+    wallOf(checked);
     shown(checked, "the end condition was not verified", "whether the end condition holds is unknown; it was not verified");
     if (rec.resultSelector) value = await readPlaybookResult(call, tab, rec.resultSelector);
     if (rec.output) {
@@ -274,7 +273,7 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
   }
   // The tab it opened is done with; a close that fails leaves it to close
   // with the caller's other tabs.
-  if (!given) await call("close", { tab }).catch(() => {});
+  await call("close", { tab }).catch(() => {});
   return { ok: true, ...done, ...(value === undefined ? {} : { value }), ...(rows === undefined ? {} : { rows }), verified: true };
 }
 
@@ -297,7 +296,7 @@ async function failed(e: unknown, tab: unknown, at: number, raw: unknown, done: 
   let why = e instanceof Error ? e.message : String(e);
   let challenge = e instanceof Wall ? e.challenge : undefined;
   try {
-    wallOf(page, tab);
+    wallOf(page);
   } catch (wall) {
     if (wall instanceof Wall) ({ message: why, challenge } = wall);
   }

@@ -218,9 +218,13 @@ test("a missing end condition never reports a verified result", async () => {
   const p = fixture({ after: false }); const name = saveRecording(rec());
   expect(await replay({ name, vars: { q: "shoes" } }, p.call)).toMatchObject({ ok: false, failedAt: 3 });
 });
-test("a captcha is handed back before any action", async () => {
+test("a blocked playbook returns its open tab for manual review without asking for an unsupported retry", async () => {
   const p = fixture({ challenge: true }); const name = saveRecording(rec());
-  expect(await replay({ name, vars: { q: "shoes" } }, p.call)).toMatchObject({ ok: false, challenge: { kind: "captcha" } });
+  const blocked = await playbooksTool({ do: "run", name, vars: { q: "shoes" }, tab: 41 }, p.call) as { error: string };
+  expect(blocked).toMatchObject({ ok: false, tab: 7, challenge: { kind: "captcha" } });
+  expect(blocked.error).toContain("the tab stays open for manual review");
+  expect(blocked.error).not.toContain("retry with tab");
+  expect(p.calls).toEqual(["open"]);
   expect(p.state()).toEqual({ typed: "", clicked: 0 });
 });
 test.each([

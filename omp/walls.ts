@@ -69,8 +69,6 @@ const SHELL_WALLS: [RegExp, string, boolean][] = [
 const ATTEMPTS: Record<string, true> = { open: true, goto: true, wait: true, handoff: true, repl: true, real_input: true };
 
 const NEXT_CHECK = "open it in a tab (browser open URL) and wait a few seconds, since many checks clear on their own in a real browser tab; one that still stands is yours to solve there (browser guide reference bot checks), not a reason to stop";
-// A bare `browser wait` throws (it needs what to wait for): on 11-11 the
-// next this gave ran `browser open URL && browser wait && browser extract`.
 const NEXT_THIN = 'open it in a tab with browser open URL --snapshot, which prints its tab id N and the page; if its text has not drawn yet, browser wait --tab N --text "<words the page should show>" --snapshot';
 const NEXT_MAP = "read it in the browser (browser map URL)";
 // Safari's own next, where its answer gave one that a tab and a wait would
