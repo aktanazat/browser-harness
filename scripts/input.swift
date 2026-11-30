@@ -49,7 +49,7 @@ var emergencyClipboardRestore: (() -> Void)?
 var terminationSources: [DispatchSourceSignal] = []
 
 func cleanNativeInput() {
-    emergencyRelease?.post(tap: .cghidEventTap)
+    emergencyRelease?.post(tap: MOUSE_TAP)
     emergencyRelease = nil
     emergencyClipboardRestore?()
     emergencyClipboardRestore = nil
@@ -117,13 +117,20 @@ func requireOnScreen(_ p: CGPoint) {
 
 let source = CGEventSource(stateID: .hidSystemState)
 
+// Where mouse events go in: the session, past the taps on the hardware's
+// stream. On 11-29 a pointer guard's tap there (agent-display, which keeps
+// the pointer off the Agents display) dropped every click posted at the
+// hardware level, while the same click at the same point through the
+// session reached the page. requireOnScreen keeps a click off that display.
+let MOUSE_TAP = CGEventTapLocation.cgSessionEventTap
+
 // Posts one mouse event without modifier flags, so a key the user happens to
 // hold does not turn a click into a Cmd-click.
 func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left, clickState: Int64 = 1) {
     guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { fail("cannot create a mouse event") }
     e.flags = []
     e.setIntegerValueField(.mouseEventClickState, value: clickState)
-    e.post(tap: .cghidEventTap)
+    e.post(tap: MOUSE_TAP)
 }
 
 // Moves to the point and clicks count times (2 is a double click), then puts
@@ -188,19 +195,19 @@ func drag(_ args: [String]) {
         cleanNativeInput()
         if let home { mouse(.mouseMoved, home) }
     }
-    approach.post(tap: .cghidEventTap)
+    approach.post(tap: MOUSE_TAP)
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
     if inFrontInstead(of: target) != nil { fail("Safari lost focus before the drag, so no button was pressed") }
     emergencyRelease = up
-    down.post(tap: .cghidEventTap)
+    down.post(tap: MOUSE_TAP)
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
     for move in moves {
         if inFrontInstead(of: target) != nil { fail("drag stopped because Safari lost focus; the mouse button was released, but the page may have changed") }
         up.location = move.location
-        move.post(tap: .cghidEventTap)
+        move.post(tap: MOUSE_TAP)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.016))
     }
-    up.post(tap: .cghidEventTap)
+    up.post(tap: MOUSE_TAP)
     emergencyRelease = nil
     if inFrontInstead(of: target) == nil { mark() }
     printJSON(["from": ["x": from.x, "y": from.y], "to": ["x": to.x, "y": to.y]])
@@ -865,6 +872,6 @@ case "front": front()
 case "activate": activate(rest)
 case "window": window(rest)
 case "windows": windows()
-default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID | window W H | windows", 2)
+default: fail("usage: input webarea | press MARK W H | setvalue [--append] MARK W H (text on stdin) | click X Y [--count N] [--button left|right] | move X Y | drag X1 Y1 X2 Y2 | type [--gap MS] (UTF-8 text on stdin) | paste (JSON line on stdin) | key SPEC | idle MS MAX | front | activate BUNDLEID | window N PID | windows", 2)
 }
 #endif
