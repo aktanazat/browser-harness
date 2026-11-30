@@ -3301,6 +3301,7 @@ browser routine add rate --every 60 --watch https://example.com/rates --text "30
 browser routine add cart --every 15 --watch https://example.com/cart --eval "document.querySelectorAll('.item').length"
 browser routine add tv --every 60 --watch https://example.com/tv --selector ".price" --kind price
 browser routine add dmv --every 15 --watch https://example.com/book --selector ".slot" --kind availability
+browser routine add pg19 --every 60 --search "postgres 19" --type news
 browser routine history tv
 ```
 
@@ -3312,6 +3313,11 @@ browser routine history tv
 - Each run opens the page in a background tab, reads the value, and closes
   the tab. The first run only records the value. After that, a different
   value alerts `<name>: <old> -> <new> (<url>)`.
+- `--search "<query>"` (with `--type web|news|images|videos|library`,
+  default web) runs that search instead of reading a page. Its reading is
+  the results' addresses; a result no reading in the series holds alerts
+  `<name>: <n> new for "<query>": <title> (<site>); … and <m> more. <url>`,
+  naming the first three. The first run only records.
 - Every reading goes into the watch's series: its last 100, each cut to
   2,000 characters, in `~/.local/share/browser-harness/state/<name>.json`,
   which only the user's account can read. `browser routine history <name>`

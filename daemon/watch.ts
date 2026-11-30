@@ -5,13 +5,17 @@
 // when the price falls below every price in the series; an availability
 // watch only when something opens after a reading of none. The first run
 // only records. A bot check or a sign-in page is his to clear, never the
-// run's: it alerts him about one at most once a day.
+// run's: it alerts him about one at most once a day. A search watch runs a
+// web search instead of reading a page and alerts on results no earlier
+// run found.
 // The routine runs from launchd; alerts use the same phone helper as handoffs.
 
 import { statSync } from "node:fs";
 import type { Challenge } from "./challenge.ts";
 import { alert, alertFailure, dataFile, readJson, writeJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
+import type { SearchResult } from "./sites/google-search.ts";
+import { SEARCH_TYPES, type SearchType } from "./sites/web-search.ts";
 
 // How the value is read: a CSS selector's text, a regex over the page's
 // text (its first group, else the whole match), or a JS expression's value.
@@ -19,7 +23,10 @@ export type How = "selector" | "text" | "eval";
 // What a change means: any change (the default), a price that fell below
 // the series' lowest, or an opening after none.
 export type Kind = "price" | "availability";
-export type Watch = { url: string; how: How; what: string; kind?: Kind };
+export type PageWatch = { url: string; how: How; what: string; kind?: Kind };
+// A search: its query and type (sites/web-search.ts).
+export type SearchWatch = { search: string; type: SearchType };
+export type Watch = PageWatch | SearchWatch;
 export type Ran = { code: number; note: string };
 
 const HOWS: How[] = ["selector", "text", "eval"];
@@ -180,7 +187,7 @@ async function valueOf(tab: number, how: How, what: string, kind?: Kind): Promis
 // The page's value, or what stands in its way: a check, or a sign-in form
 // where the value should be. On an availability watch, a page that shows
 // nothing for the read, with neither in the way, reads as none open.
-async function read(w: Watch): Promise<Read> {
+async function read(w: PageWatch): Promise<Read> {
   const tab = (await rpc("open", { url: w.url, background: true })) as { id: number; challenge?: Challenge };
   try {
     if (tab.challenge?.where === "block") return { error: `${tab.challenge.kind} turns this browser away from ${w.url}` };
@@ -203,7 +210,7 @@ const clip = (v: string) => (v.length > CLIP ? `${v.slice(0, CLIP - 1)}…` : v)
 
 // What a reading means against the series before it: a note for the run,
 // and the alert to send, if any.
-function judge(name: string, w: Watch, before: Reading[], value: string): { note: string; alert?: string; code?: number } {
+function judge(name: string, w: PageWatch, before: Reading[], value: string): { note: string; alert?: string; code?: number } {
   if (w.kind === "price") {
     const price = priceOf(value);
     if (!price) return { code: 1, note: `no price in ${value}` };
@@ -230,8 +237,50 @@ function watchAlertFailure(error: unknown): string {
   return `${sent === false ? "the user was not told" : "delivery unconfirmed"}: ${why}`;
 }
 
+// Titles of new results an alert names; more are counted.
+const NAMED = 3;
+
+// The watch that `routine add --search query` with --type if given describes.
+export function parseSearchWatch(query: string, type: string | undefined): SearchWatch {
+  if (!query.trim()) throw new Error("--search needs a query");
+  const t = SEARCH_TYPES.find((x) => x === (type ?? "web"));
+  if (!t) throw new Error(`--type is ${SEARCH_TYPES.join(", ")}`);
+  return { search: query.trim(), type: t };
+}
+
+// A search watch's run: the search's result addresses are its reading, and
+// an address no reading in the series holds is new.
+async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
+  const file = stateFile(name);
+  const state = loadState(file);
+  const [{ SiteKit }, { webSearch }] = await Promise.all([import("./sites/kit.ts"), import("./sites/web-search.ts")]);
+  const kit = new SiteKit((tool, args) => rpc(tool, args));
+  let results: SearchResult[];
+  try {
+    results = (await webSearch(kit).search(w.search, { limit: 10, type: w.type })).results;
+  } catch (e) {
+    return { code: 1, note: `the search failed: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    await kit.close().catch(() => {});
+  }
+  const seen = new Set(state.readings.flatMap((r) => r.value.split("\n")));
+  const fresh = results.filter((r) => !seen.has(r.url));
+  let note = state.readings.length === 0 ? `first run: recorded ${results.length} results` : fresh.length === 0 ? `nothing new in ${results.length} results` : `${fresh.length} new: ${fresh.map((r) => r.url).join(" ")}`;
+  if (state.readings.length > 0 && fresh.length > 0) {
+    const named = fresh.slice(0, NAMED).map((r) => `${clip(r.title)} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")})`).join("; ");
+    const more = fresh.length > NAMED ? ` and ${fresh.length - NAMED} more` : "";
+    const failed = await alert(`${name}: ${fresh.length} new for "${w.search}": ${named}${more}. ${fresh[0].url}`).then(() => undefined, watchAlertFailure);
+    if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
+    note += "; alerted the user";
+  }
+  const value = results.map((r) => r.url).join("\n").slice(0, VALUE_MAX);
+  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);
+  return { code: 0, note };
+}
+
 // A send error leaves the series as it was, so the next run can report the change.
 export async function runWatch(name: string, w: Watch): Promise<Ran> {
+  if ("search" in w) return runSearchWatch(name, w);
   const file = stateFile(name);
   const state = loadState(file);
   const got = await read(w);
