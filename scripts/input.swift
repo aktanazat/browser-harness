@@ -49,7 +49,10 @@ var emergencyClipboardRestore: (() -> Void)?
 var terminationSources: [DispatchSourceSignal] = []
 
 func cleanNativeInput() {
-    emergencyRelease?.post(tap: MOUSE_TAP)
+    if let up = emergencyRelease {
+        if let at = CGEvent(source: nil)?.location { up.location = at }
+        up.post(tap: MOUSE_TAP)
+    }
     emergencyRelease = nil
     emergencyClipboardRestore?()
     emergencyClipboardRestore = nil
@@ -124,19 +127,20 @@ let source = CGEventSource(stateID: .hidSystemState)
 // session reached the page. requireOnScreen keeps a click off that display.
 let MOUSE_TAP = CGEventTapLocation.cgSessionEventTap
 
-// Posts one mouse event without modifier flags, so a key the user happens to
-// hold does not turn a click into a Cmd-click.
-func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left, clickState: Int64 = 1) {
-    guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { fail("cannot create a mouse event") }
-    e.flags = []
-    e.setIntegerValueField(.mouseEventClickState, value: clickState)
-    e.post(tap: MOUSE_TAP)
+// Leave out modifier flags so a held key cannot change the click.
+func mouseEvent(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton, clickState: Int64) -> CGEvent {
+    guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { fail("cannot create a mouse event") }
+    event.flags = []
+    event.setIntegerValueField(.mouseEventClickState, value: clickState)
+    return event
 }
 
-// Moves to the point and clicks count times (2 is a double click), then puts
-// the pointer back where it was. --hold keeps the button down MS milliseconds
-// between down and up: a "press and hold" human check, which a plain click's
-// 40 ms does not satisfy.
+func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left) {
+    let event = mouseEvent(type, at, button, clickState: 1)
+    event.post(tap: MOUSE_TAP)
+}
+
+// Restore the pointer only if it stayed at the click position.
 func click(_ args: [String]) {
     guard args.count >= 2 else { fail("usage: input click X Y [--count N] [--button left|right] [--hold MS]", 2) }
     let at = point(args[0], args[1])
@@ -146,17 +150,24 @@ func click(_ args: [String]) {
     guard let hold = Double(option(args, "--hold") ?? "40"), hold.isFinite, hold >= 0, hold <= 10_000 else { fail("--hold must be 0 to 10000 ms", 2) }
     requireAccess()
     requireOnScreen(at)
+    guardNativeLifetime()
     let right = button == "right"
+    let mouseButton: CGMouseButton = right ? .right : .left
     let home = CGEvent(source: nil)?.location
     mouse(.mouseMoved, at)
     pause(50)
     for n in 1...count {
-        mouse(right ? .rightMouseDown : .leftMouseDown, at, right ? .right : .left, clickState: n)
-        if hold > 0 { usleep(useconds_t(hold * 1000)) } else { pause(40) }
-        mouse(right ? .rightMouseUp : .leftMouseUp, at, right ? .right : .left, clickState: n)
+        let down = mouseEvent(right ? .rightMouseDown : .leftMouseDown, at, mouseButton, clickState: n)
+        let up = mouseEvent(right ? .rightMouseUp : .leftMouseUp, at, mouseButton, clickState: n)
+        emergencyRelease = up
+        down.post(tap: MOUSE_TAP)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: (hold > 0 ? hold : 40) / 1000))
+        if let here = CGEvent(source: nil)?.location { up.location = here }
+        up.post(tap: MOUSE_TAP)
+        emergencyRelease = nil
         pause(40)
     }
-    if let home { mouse(.mouseMoved, home) }
+    if let home, CGEvent(source: nil)?.location == at { mouse(.mouseMoved, home) }
     mark()
     printJSON(["x": at.x, "y": at.y])
 }
