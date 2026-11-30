@@ -5,7 +5,8 @@
 // privacy-protected resource, so this runs inside the daemon.
 
 import { execFile } from "node:child_process";
-import { unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -25,13 +26,14 @@ async function pdfkit(args: string[], timeout: number): Promise<unknown> {
 
 // Prints html (resolved against baseUrl) to a paginated PDF at out.
 export async function renderPdf(html: string, baseUrl: string, out: string): Promise<{ path: string; pages: number; bytes: number }> {
-  const src = `${out}.${process.pid}.${Date.now()}.html`;
-  await writeFile(src, html);
+  const staging = await mkdtemp(join(tmpdir(), "safari-print-"));
   try {
+    const src = join(staging, "page.html");
+    await writeFile(src, html, { flag: "wx", mode: 0o600 });
     const r = await pdfkit(["render", src, baseUrl, out], 70000);
     return r as { path: string; pages: number; bytes: number };
   } finally {
-    await unlink(src).catch(() => {});
+    await rm(staging, { recursive: true, force: true });
   }
 }
 
