@@ -251,6 +251,28 @@ test("a handoff that fails on a block page leaves its tab to close at the turn's
   }
 });
 
+test("an idle handoff expires and stops protecting the agent's tab from turn cleanup", async () => {
+  const tab = 30078;
+  const m = mac(tab, { url: "https://fixture.example/handoff", check: "box" });
+  const agent = Bun.spawn(["/bin/cat"], { stdin: "pipe", stdout: "ignore" });
+  try {
+    const checkpoint = join(dir, "tabs.json");
+    writeFileSync(checkpoint, JSON.stringify({ [tab]: { owner: agent.pid, used: Date.now() } }));
+    loadTabs(checkpoint);
+    const start = await runAs(agent.pid, () => callTool("handoff_wait", { tab, why: "Finish the fixture check", ms: 0, away: true }));
+    expect(start).toMatchObject({ done: false });
+    await endTurn(agent.pid);
+    expect(m.closed).not.toContain(tab);
+    await tick(5 * 60_000);
+    await endTurn(agent.pid);
+    expect(m.closed).toContain(tab);
+  } finally {
+    agent.stdin.end();
+    await agent.exited;
+    jest.advanceTimersByTime(1000);
+  }
+});
+
 test.each([
   ["stays on the tab", () => {}, { activated: [72, 3], app: MAIL }],
   ["has gone to another app", (m: Mac) => { m.app = "com.apple.Notes"; }, { activated: [72], app: "com.apple.Notes" }],

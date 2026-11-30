@@ -2146,14 +2146,15 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   }
   // when a wait on the page answers, its reads of the tab done (STOPPED_MS)
   const end = start + limit + STOPPED_MS;
+  const id = randomUUID();
   let stopped = false;
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    relay(tab, "waitStop").catch(() => {});
+    relay(tab, "waitStop", [id]).catch(() => {});
   };
   const spec = { text: opts.text, any: opts.any, gone: opts.gone, url: opts.url, quiet: opts.quiet === true || !named, ...(opts.changed === true ? { changed: true } : {}), ...(opts.after === undefined ? {} : { after: opts.after }) };
-  const seen = relay(tab, "wait", [opts.selector ?? null, spec], limit + 5000) as Promise<Seen>;
+  const seen = relay(tab, "wait", [opts.selector ?? null, spec, id], limit + 5000) as Promise<Seen>;
   // A page that answers only after the limit (it navigated, and the new page
   // began the wait again) still holds a wait: end that one too.
   seen.catch(stop);
@@ -2346,6 +2347,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         return;
       }
     }
+    h.error = "handoff expired without a caller; start another one if the user still needs to take over";
   } catch (e) {
     h.error = e instanceof Error ? e.message : String(e);
   } finally {
@@ -2353,24 +2355,25 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
     // ended, unless something else still shows it to him. Best effort, as
     // giving back is.
     for (const { window, shown } of held) {
-      const now = (await listTabs().catch((): TabInfo[] => [])).find((t) => t.id === tab)?.windowId ?? window;
+      const tabs = await listTabs().catch((): TabInfo[] => []);
+      tab = followTab(tab);
+      const now = tabs.find((t) => t.id === tab)?.windowId ?? window;
       await release(now, tab, shown).catch(() => {});
     }
-    if (h.done || h.error !== undefined) {
+    tab = followTab(tab);
+    if (handoffs.get(tab) === h) {
       const mine = harnessTabs.get(tab);
       if (mine) delete mine.handoff;
       save();
     }
-    // one that ran out of callers leaves nothing to answer; a finished one
-    // answers its callers until it has gone unasked as long as it waited
-    if (handoffs.get(tab) === h && !h.done && h.error === undefined) handoffs.delete(tab);
-    else dropWhenIdle(tab, h);
+    dropWhenIdle(tab, h);
     h.begun.resolve();
     h.over.resolve();
   }
 }
 
 function dropWhenIdle(tab: number, h: Handoff): void {
+  tab = followTab(tab);
   if (handoffs.get(tab) !== h) return;
   const left = h.calledAt + h.idleMs - Date.now();
   if (left <= 0 && h.waiting === 0) handoffs.delete(tab);

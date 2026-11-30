@@ -423,7 +423,7 @@ test("a wait on several texts asks the page for all it wants and says which it s
   const sent = safari({ wait: () => ({ found: true, which: "Declined" }) });
   const got = await callTool("wait", { tab: 7, any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true, ms: 1000 });
   expect(got).toMatchObject({ ok: true, found: true, which: "Declined" });
-  expect(sent[0]).toEqual(["wait", [null, { any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true }]]);
+  expect(sent[0]).toEqual(["wait", [null, { any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true }, expect.any(String)]]);
 });
 
 test("a wait refuses what the page could not check", async () => {
@@ -438,13 +438,13 @@ test("a wait refuses what the page could not check", async () => {
 test("a wait with only ms ends once the page settles, which it asks the page for", async () => {
   const sent = safari({ wait: () => ({ found: true }) });
   expect(await callTool("wait", { tab: 7, ms: 20000 })).toMatchObject({ ok: true });
-  expect(sent).toEqual([["wait", [null, { quiet: true }]]]);
+  expect(sent).toEqual([["wait", [null, { quiet: true }, expect.any(String)]]]);
 });
 
 test("a bare wait is a quiet wait of the default ms, as its description says", async () => {
   const sent = safari({ wait: () => ({ found: true }) });
   expect(await callTool("wait", { tab: 7 })).toMatchObject({ ok: true });
-  expect(sent).toEqual([["wait", [null, { quiet: true }]]]);
+  expect(sent).toEqual([["wait", [null, { quiet: true }, expect.any(String)]]]);
 });
 
 test("a wait with only ms on a page that cannot be watched waits out its ms and does not fail", async () => {
@@ -464,12 +464,19 @@ test("a text wait the page never meets says those words never showed; a 60 s wai
 
 test("a timed-out wait returns what the page changed before it stopped", async () => {
   let waiting: string | undefined;
+  let waitIdentity: unknown;
   connect({
     send(data: string) {
       const { id, op, args } = JSON.parse(data);
-      if (op === "relay" && args[1] === "wait") { waiting = id; return; }
+      if (op === "relay" && args[1] === "wait") {
+        waiting = id;
+        waitIdentity = args[2][2];
+        return;
+      }
       queueMicrotask(() => {
-        if (op === "relay" && args[1] === "waitStop") bridge.handleMessage(JSON.stringify({ id: waiting, value: { found: false, meanwhile: ["new: No case found", "gone: Checking"] } }));
+        if (op === "relay" && args[1] === "waitStop" && typeof waitIdentity === "string" && args[2][0] === waitIdentity) {
+          bridge.handleMessage(JSON.stringify({ id: waiting, value: { found: false, meanwhile: ["new: No case found", "gone: Checking"] } }));
+        }
         bridge.handleMessage(JSON.stringify({ id, value: op === "relay" ? { ok: true } : [] }));
       });
     },

@@ -1889,11 +1889,42 @@ test("stopping a wait keeps the top page's change summary", async () => {
     if (op === "waitStop") waiting.resolve({ found: false, meanwhile: ["new: No case found"] });
     return { ok: true };
   };
-  const answer = b.ask(tab, "wait", [null, { text: "Case details" }]);
+  const answer = b.ask(tab, "wait", [null, { text: "Case details" }, "case-details"]);
   await b.clock.advance(0);
-  await b.ask(tab, "waitStop");
+  await b.ask(tab, "waitStop", ["case-details"]);
   await b.clock.advance(0);
   expect(await answer).toEqual({ value: { found: false, meanwhile: ["new: No case found"] } });
+});
+
+test("a late stop from an older wait does not stop the next wait on the same tab", async () => {
+  const b = await start();
+  const tab = b.open("https://example.test/");
+  const pending = new Map<unknown, PromiseWithResolvers<unknown>>();
+  const started = new Map<string, unknown>();
+  tab.doc.does = (op, msg) => {
+    if (op === "wait") {
+      const id = msg.args?.[2];
+      const options = msg.args?.[1];
+      if (!options || typeof options !== "object" || !("text" in options) || typeof options.text !== "string") throw new Error("wait request omitted its text");
+      const text = options.text;
+      const held = Promise.withResolvers<unknown>();
+      started.set(text, id);
+      pending.set(id, held);
+      return held.promise;
+    }
+    if (op === "waitStop") pending.get(msg.args?.[0])?.resolve({ found: false, meanwhile: ["stopped"] });
+    return { ok: true };
+  };
+  const old = b.ask(tab, "wait", [null, { text: "Old" }, "previous"]);
+  await b.clock.advance(0);
+  const next = b.ask(tab, "wait", [null, { text: "Next" }, "current"]);
+  await b.clock.advance(0);
+  pending.get(started.get("Old"))?.resolve({ found: false });
+  expect(await old).toEqual({ value: { found: false } });
+  await b.ask(tab, "waitStop", ["previous"]);
+  await b.clock.advance(0);
+  pending.get(started.get("Next"))?.resolve({ found: true, which: "Next" });
+  expect(await next).toEqual({ value: { found: true, which: "Next" } });
 });
 
 // On 10-06 a page whose own script sent the tab on (location.href) reached
@@ -2485,13 +2516,13 @@ test("a stopped composite wait describes a top redirect without repeating its qu
   const tab = b.open("https://fixture.test/start?ticket=placeholder");
   const initial: WaitSample = { local: null, gone: true, gate: false, children: 0 };
   watchPageWait(b, tab, tab.doc, 0, initial);
-  const reply = b.ask(tab, "wait", [null, { text: "Ready", url: "/finished" }]);
+  const reply = b.ask(tab, "wait", [null, { text: "Ready", url: "/finished" }, "redirect"]);
   await b.clock.advance(0);
   const next = new Doc("https://fixture.test/next");
   watchPageWait(b, tab, next, 0, initial);
   b.navigate(tab, next);
   await b.clock.advance(0);
-  await b.ask(tab, "waitStop");
+  await b.ask(tab, "waitStop", ["redirect"]);
   await b.clock.advance(0);
   expect((await reply).value).toEqual({ found: false, meanwhile: ["url was: https://fixture.test/start"] });
 });
