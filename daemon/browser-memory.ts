@@ -12,7 +12,8 @@ export type MemoryPage = {
   observation: "viewed" | "agent_research"; reason?: string; partial?: boolean; scope?: "public"; session?: string; agent?: string; lead?: string;
   summarySource: "none" | "provider" | "user"; summaryEditedAt?: number; noteEditedAt?: number; excerpt?: string;
 };
-export type MemoryStatus = { config: MemoryConfig; total: number; pending: number; error?: string; provider: "omp"; model: string };
+export type MemoryStatus = { config: MemoryConfig; configRevision: string; total: number; pending: number; error?: string; provider: "omp"; model: string };
+type SettingsGuard = { revision?: string; scope?: unknown };
 export type MemorySearch = { query?: string; site?: string; session?: string; limit?: number; offset?: number; scope?: "public" };
 export type ResearchTask = { session: string; agent: string; lead?: string };
 type SummaryPage = { url: string; title: string; body: string };
@@ -215,6 +216,7 @@ export class BrowserMemory {
   private readonly now: () => number;
   private readonly summarize: Summarizer;
   private config: MemoryConfig;
+  private configRevision = randomUUID();
   private queue: Job[] = [];
   private active: Job | undefined;
   private running = false;
@@ -286,19 +288,30 @@ export class BrowserMemory {
     this.expire();
     const counts = this.db.query<{ total: number; pending: number }, []>("SELECT count(*) total, coalesce(sum(state='pending'),0) pending FROM pages").get();
     const failed = this.db.query<{ error: string }, []>("SELECT error FROM pages WHERE state='failed' AND error IS NOT NULL ORDER BY visitedAt DESC LIMIT 1").get();
-    return { config: structuredClone(this.config), total: counts?.total ?? 0, pending: counts?.pending ?? 0,
+    return { config: structuredClone(this.config), configRevision: this.configRevision, total: counts?.total ?? 0, pending: counts?.pending ?? 0,
       ...(this.serviceError || failed ? { error: this.serviceError ?? failed?.error } : {}), provider: "omp", model: MODEL };
   }
 
-  configure(partial: Partial<MemoryConfig> | Record<string, unknown>): MemoryStatus {
+  configure(partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard): MemoryStatus {
     this.ensureOpen();
     const next = configWith(this.config, partial);
+    if (guard) {
+      if (guard.revision !== undefined && guard.revision !== this.configRevision) throw new Error("Memory settings changed. Reset your edits and review the current settings before saving.");
+      const retention = next.retentionDays < this.config.retentionDays ? next.retentionDays : null;
+      const removed = this.config.sites.filter((site) => !next.sites.includes(site));
+      const excluded = next.excludedSites.filter((site) => !this.config.excludedSites.includes(site));
+      if ((retention !== null || removed.length || excluded.length) &&
+          (guard.revision === undefined || JSON.stringify(guard.scope) !== JSON.stringify([retention, removed, excluded]))) {
+        throw new Error("This change can delete saved pages. Confirm the deletion in the memory settings page.");
+      }
+    }
     if (JSON.stringify(next) !== JSON.stringify(this.config)) {
       this.invalidateReceipts();
       this.cancelJobs();
       this.db.query("UPDATE pages SET state=?, error=? WHERE state='pending'").run(next.summarize ? "failed" : "ready", next.summarize ? "summary cancelled after settings changed; page text is still available" : null);
       this.db.query("UPDATE settings SET value=? WHERE id=1").run(JSON.stringify(next));
       this.config = next;
+      this.configRevision = randomUUID();
       const removed = this.db.query<{ id: string; site: string; observation: string }, []>("SELECT id, site, observation FROM pages").all()
         .filter((row) => next.excludedSites.includes(row.site) || (row.observation === "viewed" && !next.sites.includes(row.site))).map((row) => row.id);
       this.removeRows(removed);
@@ -640,7 +653,7 @@ let instance: BrowserMemory | undefined;
 const memory = () => instance ??= new BrowserMemory();
 export const browserMemory = {
   status: () => memory().status(),
-  configure: (partial: Partial<MemoryConfig> | Record<string, unknown>) => memory().configure(partial),
+  configure: (partial: Partial<MemoryConfig> | Record<string, unknown>, guard?: SettingsGuard) => memory().configure(partial, guard),
   list: (options?: MemorySearch) => memory().list(options),
   detail: (id: string) => memory().detail(id),
   edit: (id: string, changes: { summary?: string; note?: string }) => memory().edit(id, changes),

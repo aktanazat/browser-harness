@@ -11,6 +11,10 @@ const loggedAs = (body: string) => ({ url: `data:text/plain,${body}`.slice(0, 50
 // long.html's text.
 const LONG = Array.from({ length: 3000 }, (_, i) => `Line ${i + 1} of the long page.`).join(" ");
 
+function fillArgs(form: "login" | "code" | "change", op: string, args: unknown[], override = {}) {
+  return [`window.__safariHarnessRun({ op: ${JSON.stringify(op)}, args: [{ ...window.__safariHarnessProbe.${form}(), ...${JSON.stringify(override)} }, ...${JSON.stringify(args)}] }).then(({ error, failure, value }) => error ? { error, failure } : value)`];
+}
+
 // Counts, in content.js's world, the names it reads from here on: it reads
 // a link's name from the link's innerText.
 const COUNT_NAMES = `(() => {
@@ -184,7 +188,7 @@ benchRows("content.js in WebKit", [
     name: "a new password fills a form that shows it as text, into the field marked new-password and the repeat field named so",
     page: "shown-password.html",
     steps: [
-      { op: "fillNewPassword", args: ["", null, "correct horse"], answer: { value: { ok: true, filled: ["new password", "confirm password"] } } },
+      { op: "eval", args: fillArgs("change", "fillNewPassword", [null, "correct horse"]), answer: { value: { result: { ok: true, filled: ["new password", "confirm password"] } } } },
       { op: "click", args: ["Change password"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Password changed") } } },
     ],
@@ -193,7 +197,7 @@ benchRows("content.js in WebKit", [
     name: "a new password fills a reset form whose only marked field is the repeat, into the unmarked field before it too",
     page: "repeat-only.html",
     steps: [
-      { op: "fillNewPassword", args: ["", null, "correct horse"], answer: { value: { ok: true, filled: ["new password", "confirm password"] } } },
+      { op: "eval", args: fillArgs("change", "fillNewPassword", [null, "correct horse"]), answer: { value: { result: { ok: true, filled: ["new password", "confirm password"] } } } },
       { op: "click", args: ["Reset password"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Password reset") } } },
     ],
@@ -202,7 +206,7 @@ benchRows("content.js in WebKit", [
     name: "a new password fills a lone field that only its placeholder calls new",
     page: "new-password-placeholder.html",
     steps: [
-      { op: "fillNewPassword", args: ["", null, "correct horse"], answer: { value: { ok: true, filled: ["new password"] } } },
+      { op: "eval", args: fillArgs("change", "fillNewPassword", [null, "correct horse"]), answer: { value: { result: { ok: true, filled: ["new password"] } } } },
       { op: "click", args: ["Save"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("New password saved") } } },
     ],
@@ -211,7 +215,7 @@ benchRows("content.js in WebKit", [
     name: "a login fills the login form, not a sign-up form before it whose repeat password is unmarked",
     page: "signup-login.html",
     steps: [
-      { op: "fillLogin", args: ["", "ada@example.com", "hunter2"], answer: { value: { ok: true, filled: ["username", "password"] } } },
+      { op: "eval", args: fillArgs("login", "fillLogin", ["ada@example.com", "hunter2"]), answer: { value: { result: { ok: true, filled: ["username", "password"] } } } },
       { op: "click", args: ["Sign in"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Signed in as ada@example.com") } } },
     ],
@@ -220,11 +224,19 @@ benchRows("content.js in WebKit", [
     name: "a login fills a form that takes each field's value only as it loses focus, as Angular's updateOn blur does",
     page: "blur-login.html",
     steps: [
-      { op: "fillLogin", args: ["", "aktanazat", "hunter2"], answer: { value: { ok: true, filled: ["username", "password"] } } },
+      { op: "eval", args: fillArgs("login", "fillLogin", ["aktanazat", "hunter2"]), answer: { value: { result: { ok: true, filled: ["username", "password"] } } } },
       { op: "click", args: ["Sign In"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Signed in as aktanazat") } } },
     ],
   },
+  ...[{ origin: "https://different.example.test" }, { document: "old-fixture-document" }].map((target) => ({
+    name: `a fill refuses a mismatched ${Object.keys(target)[0]} before editing the field`,
+    page: "signup-login.html",
+    steps: [
+      { op: "eval", args: fillArgs("login", "fillLogin", ["test@example.com", "sample"], target), answer: { value: { result: { failure: { code: "stale_view", effect: "none" } } } } },
+      { op: "eval", args: ["[...document.querySelectorAll('input')].every(field => field.value === '')"], answer: { value: { result: true } } },
+    ],
+  })),
   {
     name: "a code typed as a secret into the first of six digit boxes with no length limit goes one digit to a box, and no box shows its digit",
     page: "digit-boxes.html",
@@ -251,7 +263,7 @@ benchRows("content.js in WebKit", [
     page: "code-overlay.html",
     steps: [
       { op: "eval", args: ["window.__safariHarnessProbe.code()"], answer: { value: { ok: true, result: { found: true } } } },
-      { op: "fillCode", args: ["", "402913"], answer: { value: { ok: true, filled: ["code"] } } },
+      { op: "eval", args: fillArgs("code", "fillCode", ["402913"]), answer: { value: { result: { ok: true, filled: ["code"] } } } },
       { op: "click", args: ["Verify"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Code accepted") } } },
     ],
@@ -260,7 +272,7 @@ benchRows("content.js in WebKit", [
     name: "a shown code field is filled in place of a marked one faded out before it",
     page: "code-faded-panel.html",
     steps: [
-      { op: "fillCode", args: ["", "402913"], answer: { value: { ok: true, filled: ["code"] } } },
+      { op: "eval", args: fillArgs("code", "fillCode", ["402913"]), answer: { value: { result: { ok: true, filled: ["code"] } } } },
       { op: "click", args: ["Verify"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Code accepted") } } },
     ],
@@ -516,6 +528,28 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a recycled record control gets a fresh ref without redirecting the old one",
+    page: "heal.html",
+    steps: [
+      { op: "snapshot" }, // [2] Alice's Delete
+      { pageEval: "(() => { const row = document.querySelector('#people li'); row.firstChild.data = 'Eve '; row.querySelector('button').onclick = () => { said.textContent = 'Deleted Eve'; }; return true; })()" },
+      { op: "snapshot", answer: { value: { snapshot: expect.stringContaining('[7] button "Delete"') } } },
+      { op: "click", args: ["2"], answer: { failure: { code: "stale_view", effect: "none" } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Nothing done yet") } } },
+      { op: "click", args: ["7"], answer: { value: { ok: true } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Deleted Eve") } } },
+    ],
+  },
+  {
+    name: "an article whose only text is its action still gives the action a usable ref",
+    page: "heal.html",
+    steps: [
+      { pageEval: "document.body.insertAdjacentHTML('beforeend', '<article><button onclick=\"said.textContent = `Pressed article`\">Article action</button></article>'), true" },
+      { op: "snapshot", answer: { value: { snapshot: expect.stringContaining('[7] button "Article action"') } } },
+      { op: "click", args: ["7"], answer: { value: { ok: true } } },
+    ],
+  },
+  {
     name: "a ref drawn anew as one of lookalikes it cannot tell apart stays stale",
     page: "heal.html",
     steps: [
@@ -592,7 +626,7 @@ benchRows("content.js in WebKit", [
     name: "a login filled into Flutter fields reaches the page's own model",
     page: "flutter-field.html",
     steps: [
-      { op: "fillLogin", args: ["", "ada", "hunter2"], answer: { value: { ok: true, filled: ["username", "password"] } } },
+      { op: "eval", args: fillArgs("login", "fillLogin", ["ada", "hunter2"]), answer: { value: { result: { ok: true, filled: ["username", "password"] } } } },
       { op: "click", args: ["Log In"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Signed in as ada with a password") } } },
     ],
@@ -613,7 +647,7 @@ benchRows("content.js in WebKit", [
     name: "a new password filled into a Flutter field reaches the page's own model",
     page: "flutter-field.html",
     steps: [
-      { op: "fillNewPassword", args: ["", null, "correct horse"], answer: { value: { ok: true, filled: ["new password"] } } },
+      { op: "eval", args: fillArgs("change", "fillNewPassword", [null, "correct horse"]), answer: { value: { result: { ok: true, filled: ["new password"] } } } },
       { op: "click", args: ["Save"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("New password saved") } } },
     ],
@@ -1391,9 +1425,7 @@ benchRows("content.js in WebKit", [
       },
     ],
   },
-  // On 10-24 a real_input click on a target=_blank link opened a tab its
-  // answer never named: only window.open and the harness's own clicks said
-  // a tab was coming. A click no action wraps stands in for the real one.
+  // A click no action wraps stands in for a real input click.
   {
     name: "a click on a link that opens a tab, outside any action, announces the tab",
     page: "popup.html",

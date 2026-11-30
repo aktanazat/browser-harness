@@ -1083,7 +1083,9 @@ Actions are `status`, `search`, `recall`, `show`, `configure`, `edit` and
 `forget`. Search accepts `site`, `session`, `limit` (1–100) and `offset`.
 Detail accepts `id`. Configure accepts a partial `config` with `enabled`,
 `researchEnabled`, `sites`, `excludedSites`, `retentionDays` (7, 30 or 90)
-and `summarize`.
+and `summarize`. Use the memory settings page for changes that remove
+selected sites, add exclusions, or shorten retention. Review which saved
+pages the change will delete before confirming.
 A new store has both collection permissions off, no selected sites,
 30-day retention and provider summaries off.
 

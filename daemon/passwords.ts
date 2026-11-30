@@ -140,16 +140,17 @@ export class Passwords {
   // fields filled, never the password, and where the page went when the
   // form submitted itself.
   async fill(tab: number, username?: string): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string }> {
-    const form = await loginForm(tab);
+    const form = await signInProbe(tab);
     if (!form.password && !form.username) throw new HarnessError("not_content", "no sign-in form on this page", { next: "open the page with the sign-in form, then call fill again" });
-    const { site } = form;
+    const site = httpsHost(form.origin);
+    const target = fillTarget(form);
     const kept = await this.vault.logins(site);
     if (username === undefined && kept.length > 1) throw new HarnessError("invalid_argument", `several saved logins for ${site}; pass username: ${kept.map((l) => l.username).join(", ")}`);
     const login = kept.find((l) => username === undefined || l.username === username);
     if (!login) throw new HarnessError("not_content", `no saved login${username === undefined ? "" : ` ${username}`} for ${site} in the vault${kept.length ? `; kept: ${kept.map((l) => l.username).join(", ")}` : ""}`, { next: "sign in another way" });
     const secret = form.password ? login.password : null;
     keepSecret(tab, secret);
-    const res = await bridge.tab(tab, "fillLogin", [site, login.username, secret], 30000, form.frame);
+    const res = await bridge.tab(tab, "fillLogin", [target, login.username, secret], 30000, form.frame);
     const sent = [...(form.username && login.username ? ["username"] : []), ...(secret ? ["password"] : [])];
     return { ...filledOf(res, sent, "login"), username: login.username, site };
   }
@@ -162,6 +163,7 @@ export class Passwords {
     const field = frames.find((f) => f.found);
     if (!field) throw noCodeField(frames.flatMap((f) => f.methods ?? []));
     const site = httpsHost(field.origin);
+    const target = fillTarget(field);
     const keys = (await this.vault.logins(site)).filter((l) => l.otpauth !== undefined && (username === undefined || l.username === username));
     if (keys.length > 1) throw new HarnessError("invalid_argument", `several logins on ${site} have verification-code keys; pass username: ${keys.map((l) => l.username).join(", ")}`);
     const key = keys[0];
@@ -169,7 +171,7 @@ export class Passwords {
     const code = totp(key.otpauth);
     const login = key.username;
     keepSecret(tab, code);
-    const res = await bridge.tab(tab, "fillCode", [site, code], 30000, field.frame);
+    const res = await bridge.tab(tab, "fillCode", [target, code], 30000, field.frame);
     return { ...filledOf(res, ["code"], "code"), username: login, site };
   }
 
@@ -215,6 +217,7 @@ export class Passwords {
     const form = (await probe(tab, "change")).find((f) => (f.fresh ?? 0) > 0);
     if (!form) throw new Error("no new-password field on this page; if its one unmarked password field takes the new password, set autocomplete=\"new-password\" on it with eval, then call change again");
     const own = httpsHost(form.origin);
+    const target = fillTarget(form);
     const { login, site, current: old } = await this.changedLogin(own, username, entry);
     let current: string | null = null;
     if (form.current === "empty") {
@@ -238,7 +241,7 @@ export class Passwords {
     keepSecret(tab, current, secret);
     const sent = [...(current ? ["current password"] : []), "new password", ...(form.fresh === 1 ? [] : ["confirm password"])];
     const filled = await bridge
-      .tab(tab, "fillNewPassword", [own, current, secret], 30000, form.frame)
+      .tab(tab, "fillNewPassword", [target, current, secret], 30000, form.frame)
       .then((res) => filledOf(res, sent, "new password"))
       .catch(async (e: unknown) => {
         const why = e instanceof Error ? e.message : String(e);
@@ -269,7 +272,7 @@ export const passwords = new Passwords();
 // ---------- a Safari tab's sign-in form ----------
 
 // What a frame of the tab says it holds (probeFrames in background.js).
-type Probe = { frame: number; origin: string; username?: boolean; password?: boolean; found?: boolean; methods?: string[]; fresh?: number; maxLength?: number; rules?: string; current?: "empty" | "filled" };
+type Probe = { frame: number; origin: string; document?: unknown; username?: boolean; password?: boolean; found?: boolean; methods?: string[]; fresh?: number; maxLength?: number; rules?: string; current?: "empty" | "filled" };
 
 function isProbe(p: unknown): p is Probe {
   return !!p && typeof p === "object" && "frame" in p && typeof p.frame === "number" && "origin" in p && typeof p.origin === "string";
@@ -296,13 +299,23 @@ function httpsHost(origin: string): string {
   return url.hostname;
 }
 
+function fillTarget({ origin, document }: Probe) {
+  if (typeof document !== "string" || document.length === 0) throw new HarnessError("stale_view", "the browser did not identify the sign-in document; nothing was filled");
+  return { origin, document };
+}
+
 // Where a login for this tab goes: the frame holding its sign-in form, top
 // page first, and that frame's own site (Apple's sign-in form on
 // appstoreconnect.apple.com is a frame from idmsa.apple.com). With no form,
 // the top page.
-export async function loginForm(tab: number): Promise<{ site: string; frame: number; username: boolean; password: boolean }> {
+async function signInProbe(tab: number): Promise<Probe> {
   const frames = await probe(tab, "login");
   const form = frames.find((f) => f.username || f.password) ?? frames[0];
   if (!form) throw new Error("the page did not answer; reload it with goto and try again");
+  return form;
+}
+
+export async function loginForm(tab: number): Promise<{ site: string; frame: number; username: boolean; password: boolean }> {
+  const form = await signInProbe(tab);
   return { site: httpsHost(form.origin), frame: form.frame, username: form.username === true, password: form.password === true };
 }

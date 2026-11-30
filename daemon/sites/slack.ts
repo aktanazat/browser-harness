@@ -7,10 +7,10 @@
 // credentialed request from it. A file's bytes come from files.slack.com,
 // fetched from the same tab with the cookie alone.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { HarnessError, rateLimited } from "../failures.ts";
+import { failureOf, HarnessError, rateLimited } from "../failures.ts";
 import { NotSignedIn, draftOrSend, wroteOutside, type SiteKit } from "./kit.ts";
 import { BROWSER_NAME } from "../front.ts";
 
@@ -168,10 +168,12 @@ async function call<T>(kit: SiteKit, teamId: string, method: string, params: Rec
   } catch {
     throw new Error(`Slack ${method} did not answer with JSON (HTTP ${answer.status}): ${answer.text.slice(0, 200)}`);
   }
-  if (!data.ok) {
+  if (data.ok !== true) {
     const error = data.error ?? "unknown_error";
     if (SESSION_ERRORS[error]) throw new NotSignedIn(SITE, error);
-    throw new Error(`Slack ${method} failed: ${error}${data.needed ? ` (needs ${data.needed})` : ""}`);
+    const message = `Slack ${method} failed: ${error}${data.needed ? ` (needs ${data.needed})` : ""}`;
+    if (data.ok === false) throw new HarnessError("command_failed", message, { effect: "none" });
+    throw new Error(message);
   }
   return data;
 }
@@ -264,10 +266,10 @@ function user(u: RawUser) {
 
 // ---------- client ----------
 
-// The thread posts that failed part way, by session and texts (postThread).
 type ThreadPart = { ts: string; channel: string; replies: string[] };
-const partial = new WeakMap<SiteKit, Map<string, ThreadPart>>();
-function partOf(kit: SiteKit): Map<string, ThreadPart> {
+type ThreadProgress = { top?: ThreadPart; pending?: string; sending?: true };
+const partial = new WeakMap<SiteKit, Map<string, ThreadProgress>>();
+function partOf(kit: SiteKit): Map<string, ThreadProgress> {
   let parts = partial.get(kit);
   if (!parts) partial.set(kit, (parts = new Map()));
   return parts;
@@ -505,16 +507,32 @@ function client(kit: SiteKit, workspace: Workspace) {
       });
     },
 
-    // A top message and its thread replies, approved and posted as one: the
-    // replies go under the top message's ts. One that failed part way is
-    // remembered by its texts: the same postThread again drafts and posts
-    // only the replies still to go, under the top message already posted.
-    // Called again, it once posted the top message a second time (audit
-    // SH-25).
-    postThread(channel: string, text: string, replies: string[], opts: { approved?: string | boolean } = {}) {
+    async postThread(channel: string, text: string, replies: string[], opts: { approved?: string | boolean } = {}) {
       if (!Array.isArray(replies) || replies.some((r) => typeof r !== "string" || !r)) throw new Error("postThread needs replies, a list of non-empty texts");
-      const key = JSON.stringify([workspace.teamId, channel, text, replies]);
-      const posted = partOf(kit).get(key);
+      const key = JSON.stringify([workspace.teamId, workspace.userId, channel, text, replies]);
+      const parts = partOf(kit);
+      const progress = parts.get(key) ?? {};
+      const uncertain = () => new HarnessError("effect_unknown", progress.top
+        ? `Slack did not confirm reply ${progress.top.replies.length + 1} under message ${progress.top.ts} in ${progress.top.channel}`
+        : `Slack did not confirm the top message in ${channel}`, { next: "check Slack and have the owner decide whether to draft any missing messages separately; do not repeat the thread send" });
+      if (progress.sending) throw new HarnessError("invalid_argument", "this thread send is already in progress");
+      const pending = progress.pending;
+      if (pending) {
+        const top = progress.top;
+        const found = await api<{ messages: { ts: string; client_msg_id?: string }[] }>(
+          top ? "conversations.replies" : "conversations.history",
+          top ? { channel: top.channel, ts: top.ts, oldest: top.replies.at(-1) ?? top.ts, limit: 100 } : { channel, limit: 100 },
+        ).then((r) => Array.isArray(r.messages) ? r.messages.find((m) => m.client_msg_id === pending && typeof m.ts === "string" && m.ts) : undefined, () => undefined);
+        if (!found) throw uncertain();
+        if (progress.pending === pending) {
+          if (top) top.replies.push(found.ts);
+          else progress.top = { ts: found.ts, channel, replies: [] };
+          delete progress.pending;
+        }
+      }
+      const posted = progress.top;
+      if (posted && posted.replies.length === replies.length) return { status: "confirmed" as const, draftId: undefined, action: "existing thread confirmed in Slack", ...posted };
+      const previousCount = posted?.replies.length ?? 0;
       const many = (n: number) => `${n} thread repl${n === 1 ? "y" : "ies"}`;
       return draftOrSend(kit, {
         site: "slack",
@@ -526,21 +544,44 @@ function client(kit: SiteKit, workspace: Workspace) {
         text: [text, ...replies.map((r, i) => `--- thread reply ${i + 1} ---\n${r}`)].join("\n"),
         approved: opts.approved,
         send: async () => {
-          let top = posted;
-          if (!top) {
-            const r = await api<{ ts: string; channel: string }>("chat.postMessage", { channel, text });
-            top = { ts: r.ts, channel: r.channel, replies: [] };
+          const current = parts.get(key);
+          if (current?.sending || current?.pending || current?.top !== posted || (posted && previousCount !== posted.replies.length)) {
+            throw new HarnessError("invalid_argument", "this thread changed after the draft; read Slack and draft the remaining replies again");
           }
-          for (const reply of replies.slice(top.replies.length)) {
+          parts.set(key, progress);
+          progress.sending = true;
+          const post = async (msg: Record<string, string>) => {
+            const client_msg_id = randomUUID();
+            progress.pending = client_msg_id;
             try {
-              top.replies.push((await api<{ ts: string }>("chat.postMessage", { channel: top.channel, text: reply, thread_ts: top.ts })).ts);
+              const result = await api<{ ts: string; channel?: string }>("chat.postMessage", { ...msg, client_msg_id });
+              if (typeof result.ts !== "string" || !result.ts || (!progress.top && !result.channel)) throw uncertain();
+              delete progress.pending;
+              return result;
             } catch (e) {
-              partOf(kit).set(key, top);
-              throw new Error(`postThread posted the top message ${top.ts} in ${top.channel} and ${top.replies.length} of ${replies.length} replies, then failed: ${e instanceof Error ? e.message : String(e)}. To post the rest, call postThread again with the same texts: its new draft posts only the remaining replies under ${top.ts}, never the top message again`);
+              if (!(e instanceof NotSignedIn) && failureOf(e, { effectful: true }).effect !== "none") throw uncertain();
+              delete progress.pending;
+              if (!progress.top) {
+                parts.delete(key);
+                throw e;
+              }
+              throw new Error(`postThread posted the top message ${progress.top.ts} in ${progress.top.channel} and ${progress.top.replies.length} of ${replies.length} replies, then failed: ${e instanceof Error ? e.message : String(e)}. Call postThread again with the same texts to draft only the remaining replies`);
             }
+          };
+          try {
+            if (!progress.top) {
+              const r = await post({ channel, text });
+              progress.top = { ts: r.ts, channel: r.channel ?? channel, replies: [] };
+            }
+            const top = progress.top;
+            for (const reply of replies.slice(top.replies.length)) {
+              top.replies.push((await post({ channel: top.channel, text: reply, thread_ts: top.ts })).ts);
+            }
+            parts.delete(key);
+            return { ...top, ...(posted ? { resumed: true } : {}) };
+          } finally {
+            delete progress.sending;
           }
-          partOf(kit).delete(key);
-          return { ts: top.ts, channel: top.channel, replies: top.replies, ...(posted ? { resumed: true } : {}) };
         },
       });
     },

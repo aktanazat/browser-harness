@@ -539,15 +539,18 @@
 
   // A ref names an element only while refMap still maps it there: pruneRefs
   // and heal move refs, and a stale one gets the next number.
+  const RECORD = Symbol.for("safari-harness.record-context");
+
   function ensureRef(el) {
+    const fp = fingerprintOf(el);
     let ref = refOf.get(el);
-    if (ref === undefined || refMap.get(ref) !== el) {
+    if (ref === undefined || refMap.get(ref) !== el || fingerprints.get(ref)?.[RECORD] !== fp[RECORD]) {
       refSeq += 1;
       ref = String(refSeq);
       refOf.set(el, ref);
     }
     refMap.set(ref, el);
-    remember(ref, fingerprintOf(el));
+    remember(ref, fp);
     return ref;
   }
 
@@ -613,6 +616,16 @@
       if (t) return t;
     }
     return "";
+  }
+
+  function recordOf(el) {
+    for (let box = parentOf(el); box && box !== el.ownerDocument.body; box = parentOf(box)) {
+      if (!box.matches("tr, article, li, [role=row], [role=article], [role=listitem]")) continue;
+      const text = norm(textAround(box, el).replace(COUNTS, " "));
+      const key = box.getAttribute("data-record-id") || box.getAttribute("data-key") || box.id;
+      return key || text ? JSON.stringify([key, text]) : undefined;
+    }
+    return undefined;
   }
 
   // Up to depth steps from the element toward the top of its document or
@@ -691,7 +704,7 @@
     return withCensus(() => {
       const { role, name, tag, near, path } = candidateOf(el);
       const at = placesOf(tag).get(el);
-      return { role, name, tag, near, path, index: at ? at.index : 0, count: at ? at.counts.get(at.key) : 1 };
+      return { role, name, tag, near, path, index: at ? at.index : 0, count: at ? at.counts.get(at.key) : 1, [RECORD]: recordOf(el) };
     });
   }
 
@@ -734,12 +747,18 @@
       const m = matchFingerprint(fp, els.map((el) => candidateOf(el)));
       if (!("index" in m)) return null;
       const el = els[m.index];
+      if (!sameRecord(el, fp)) return null;
       if (peeking) return el;
       healedNow = { ref, now: ensureRef(el) };
       refMap.set(ref, el);
       remember(ref, fp);
       return el;
     });
+  }
+
+  function sameRecord(el, fp) {
+    const record = recordOf(el);
+    return record === fp?.[RECORD];
   }
 
   // A page can draw another control into the element a ref names, and the
@@ -750,6 +769,7 @@
   // time, a price, a page) must match.
   const COUNTS = /\b\d+ (?:items?|unread|new|notifications?|messages?)\b/g;
   function changedSince(ref, el, fp = fingerprints.get(ref)) {
+    if (!el.isConnected || !sameRecord(el, fp)) return true;
     if (!fp) return false;
     const now = candidateOf(el);
     const bare = (name) => name.toLowerCase().replace(COUNTS, " ").replace(/\s+/g, " ").trim()
@@ -1711,7 +1731,7 @@
       : submit ? submitOutcome(submit)
       : clicked ? linkOutcome(clicked, clickedLink)
       : null;
-    // the window.open said so already, and a link's click says so itself
+    // The window.open said so already, and a link's click says so itself.
     if (expect === "tab" && !popped && !clickedLink) announceTab();
     return expect ? { ...res, expect } : res;
   }
@@ -1778,20 +1798,18 @@
   function clickShown(ref, opts) {
     const prior = opts?.expectedTarget ? refMap.get(opts.expectedTarget) : null;
     const el = resolve(ref, true);
-    const fp = el && (fingerprints.get(String(ref).trim()) ?? candidateOf(el));
+    const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { [RECORD]: recordOf(el) }));
     const once = () => expectedClick(el, opts, prior) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
+    const retry = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : once();
     lastCover = null;
     const first = once();
     const cover = first?.reason === "covered" && first.failure?.effect === "none" ? lastCover : null;
     if (cover && closeControls(cover.hit, cover.target, true).length) {
-      if (opts?.dismiss) return dismissThen(cover, once);
+      if (opts?.dismiss) return dismissThen(cover, retry);
       return { ...first, error: `${first.error}; click again with dismiss: true to close it and click in one call`, failure: { ...first.failure, next: "click again with dismiss: true, or click a close control first" } };
     }
     if (!first?.unseen || first.failure?.effect !== "none") return first;
-    return whenPage(() => !clickPoint(el, false).error, UNSEEN_MS).then(() => {
-      if (changedSince(String(ref).trim(), el, fp)) return { ...missing(ref), failure: UNSENT };
-      return once();
-    });
+    return whenPage(() => !clickPoint(el, false).error, UNSEEN_MS).then(retry);
   }
 
   // dismiss: a click a cover refuses clicks the close control of the
@@ -2476,8 +2494,7 @@
     try { caughtDownload = JSON.parse(e.detail); } catch { return; }
     pendingDownload?.(caughtDownload);
   }, { signal: life.signal });
-  // Safari gives a tab a page opens no opener, so the page says one is
-  // coming (tabs a page opens, in background.js).
+  // Safari gives a tab a page opens no opener, so the page says one is coming.
   let tabSaid = 0;
   const announceTab = () => {
     tabSaid = Date.now();
@@ -3147,13 +3164,14 @@
   // it holds and which site it is on. The reply never carries what was typed.
   function loginForm() {
     const f = loginFields();
-    return { origin: location.origin, username: f.username !== null, password: f.password !== null };
+    return { origin: location.origin, document: frameToken, username: f.username !== null, password: f.password !== null };
   }
 
-  // The daemon sends the hostname the login is saved for to the frame that
-  // holds the form; a frame that has moved elsewhere gets nothing.
-  async function fillLogin(host, username, password) {
-    if (location.hostname !== host) return { error: `the page moved to ${location.hostname}; nothing was filled` };
+  const movedFill = { error: "the sign-in document changed; nothing was filled", failure: UNSENT };
+  const matchesFill = (target) => target?.origin === location.origin && target.document === frameToken;
+
+  async function fillLogin(target, username, password) {
+    if (!matchesFill(target)) return movedFill;
     const f = loginFields();
     if (f.password) keepSecret([f.password], password);
     const filled = [];
@@ -3209,9 +3227,9 @@
   }
 
   function codeField() {
-    if (codeFields().length) return { origin: location.origin, found: true };
-    const methods = codeMethods();
-    return { origin: location.origin, found: false, ...(methods.length ? { methods } : {}) };
+    const found = codeFields().length > 0;
+    const methods = found ? [] : codeMethods();
+    return { origin: location.origin, document: frameToken, found, ...(methods.length ? { methods } : {}) };
   }
 
   // A change-password (or sign-up) form: the new-password fields, marked
@@ -3244,6 +3262,7 @@
     const rules = fresh.map((el) => el.getAttribute("passwordrules")).find(Boolean);
     return {
       origin: location.origin,
+      document: frameToken,
       fresh: fresh.length,
       ...(limits.length ? { maxLength: Math.min(...limits) } : {}),
       ...(rules ? { rules } : {}),
@@ -3253,8 +3272,8 @@
 
   // Types the new password into every new-password field, and the current
   // one, when given, into its field.
-  async function fillNewPassword(host, current, password) {
-    if (location.hostname !== host) return { error: `the page moved to ${location.hostname}; nothing was filled` };
+  async function fillNewPassword(target, current, password) {
+    if (!matchesFill(target)) return movedFill;
     const f = changeFields();
     if (!f.fresh.length) return { error: "the new-password field is gone; nothing was filled" };
     keepSecret([f.current, ...f.fresh].filter(Boolean), current, password);
@@ -3313,8 +3332,8 @@
   // What the extension asks every frame at once, by name.
   window.__safariHarnessProbe = { login: loginForm, code: codeField, change: changeForm, challenge: challengeFacts, card: cardForm, draft: draftFrame };
 
-  async function fillCode(host, code) {
-    if (location.hostname !== host) return { error: `the page moved to ${location.hostname}; nothing was filled` };
+  async function fillCode(target, code) {
+    if (!matchesFill(target)) return movedFill;
     const fields = codeFields();
     if (!fields.length) return { error: "the code field is gone; nothing was filled" };
     keepSecret(fields, code);
