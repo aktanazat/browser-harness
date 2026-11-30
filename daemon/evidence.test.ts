@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -24,7 +25,7 @@ function chunk(type: string, body: Buffer): Buffer {
   size.writeUInt32BE(body.length); checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
   return Buffer.concat([size, checked, checksum]);
 }
-function png(width = 2, height = 200, originY = 0, variant = 0): Buffer {
+function png(width = 2, height = 200, originY = 0, variant = 0, filter = 0): Buffer {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6;
   const stride = width * 4 + 1, rows = Buffer.alloc(stride * height);
@@ -33,6 +34,7 @@ function png(width = 2, height = 200, originY = 0, variant = 0): Buffer {
     rows[start] = (x + variant) % 256; rows[start + 1] = (y + originY) % 256;
     rows[start + 2] = (x + y + originY) % 256; rows[start + 3] = 255;
   }
+  rows[0] = filter;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 function capture(variant = 0): Capture {
@@ -166,6 +168,11 @@ test("a PNG with corrupted bytes is rejected even before it has a receipt", asyn
   await expect(saveCapture({ ...capture(), data: bytes.toString("base64") }, join(temporary(), "corrupt.png"))).rejects.toThrow(/checksum/);
 });
 
+test("an untiled capture still rejects an invalid scanline filter with valid CRCs", async () => {
+  const input = { ...capture(), data: png(2, 200, 0, 0, 5).toString("base64") };
+  await expect(saveCapture(input, join(temporary(), "invalid-filter.png"))).rejects.toThrow("PNG scanline filter is invalid");
+});
+
 test("corrupting an immutable evidence image invalidates its receipt", async () => {
   const result = await saveCapture(capture(), join(temporary(), "tamper.png"));
   const original = await verifyEvidence(result.evidence.path);
@@ -215,6 +222,25 @@ test("reusing an output path replaces its public image without changing earlier 
   writeFileSync(out, "user changed only the output alias");
   expect((await verifyEvidence(first.evidence.path)).image).toEqual(png());
   expect((await verifyEvidence(second.evidence.path)).image).toEqual(png(2, 200, 0, 20));
+});
+
+test("publishing the user screenshot clones the verified image without sharing its inode", async () => {
+  const clone = spyOn(files, "copyFile");
+  try {
+    const result = await saveCapture(capture(), join(temporary(), "clone.png"));
+    const verified = await verifyEvidence(result.evidence.path);
+    expect(clone).toHaveBeenCalledTimes(1);
+    const [source, temp, flags] = clone.mock.calls[0]!;
+    expect(source).toBe(verified.path);
+    expect(dirname(String(temp))).toBe(dirname(result.path));
+    expect(flags).toBe(constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    expect(statSync(result.path).ino).not.toBe(statSync(verified.path).ino);
+    expect(statSync(result.path).mode & 0o777).toBe(0o600);
+    writeFileSync(result.path, "replaced by the user");
+    expect((await verifyEvidence(result.evidence.path)).image).toEqual(png());
+  } finally {
+    clone.mockRestore();
+  }
 });
 
 test("cleaning an output removes only its newest generated bundle and preserves earlier citations and unrelated files", async () => {

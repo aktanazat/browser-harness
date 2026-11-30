@@ -134,6 +134,18 @@ test("an ordinary successful save becomes the baseline rather than an earlier co
   expect(await captures.save(capture(3), scope, out, true)).toEqual({ unchanged: true, previous: latest });
 });
 
+test("a plain large screenshot can be the baseline without consuming its decoded size in the cache", async () => {
+  const captures = new ConditionalCaptures({ maxBytes: 8192 }), out = join(temporary(), "plain-baseline.png");
+  const input = capture();
+  input.data = png(64, 200, 0, 0, { filter: 1 }).toString("base64");
+  input.source.width = 64;
+  input.source.viewport.width = 64;
+  const first = await captures.save(input, scope, out);
+  const otherEncoding = { ...input, data: png(64, 200, 0, 0, { rgb: true }).toString("base64") };
+  expect(await captures.save(otherEncoding, scope, out, true)).toEqual({ unchanged: true, previous: first });
+  expect((await verifyEvidence(first.evidence.path)).image).toEqual(Buffer.from(input.data, "base64"));
+});
+
 test("suppressed image encodings never replace the first successfully saved receipt", async () => {
   const captures = new ConditionalCaptures(), out = join(temporary(), "suppressed.png");
   const first = await captures.save(capture(0, { metadata: "returned" }), scope, out, true);
