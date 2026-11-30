@@ -151,6 +151,8 @@ xcodebuild() {
   command mkdir -p "$resource"
   if [ "$PAIR_FIXTURE" = mismatch ]; then
     (umask 077; /bin/dd if=/dev/zero of="$resource/bridge-pairing" bs=32 count=1 2>/dev/null)
+  elif [ "$PAIR_FIXTURE" = public ]; then
+    /usr/bin/install -m 644 "$input" "$resource/bridge-pairing"
   else
     /usr/bin/install -m 600 "$input" "$resource/bridge-pairing"
   fi
@@ -431,7 +433,7 @@ test("a rollback to a release from before each browser had a daemon is refused b
 
 // The whole deploy, past checkpoint admission: the daemon's code changed,
 // so it restarts; the app and extension stay as they are.
-function deployThrough(target: string, connected = true, failure?: "sign" | "registration", command = target, pairing?: "matching" | "mismatch" | "rejected" | "socket-only") {
+function deployThrough(target: string, connected = true, failure?: "sign" | "registration", command = target, pairing?: "matching" | "mismatch" | "public" | "rejected" | "socket-only") {
   writeFileSync(join(home, "health.json"), JSON.stringify({ ok: true, pid: 1, code: connected ? "old" : "new", root: join(releases, short(installed)), extension: connected ? { connectedAt: 1, started: 11 } : {} }));
   writeFileSync(join(releases, short(target), ".extension"), "app-key\n");
   if (command !== "--rollback") writeFileSync(join(data, "installed-extension"), "app-key\n");
@@ -498,13 +500,14 @@ test("a fresh pairing stages a private bundle and can roll back to the unpaired 
   expect(lstatSync(path).mode & 0o777).toBe(0o600);
 });
 
-test("a bundled proof that does not match the daemon leaves current unchanged", () => {
+test.each(["mismatch", "public"] as const)("a bundled proof in state %s is not cached or installed", (pairing) => {
   git("update-ref", "refs/remotes/origin/master", descendant);
-  const failure = deployThrough(descendant, true, undefined, descendant, "mismatch");
+  const failure = deployThrough(descendant, true, undefined, descendant, pairing);
   expect(failure).toMatchObject({
     code: 1, err: expect.stringContaining("do not share the private bridge pairing file"),
   });
   expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
+  expect(existsSync(join(data, "apps")) ? readdirSync(join(data, "apps")) : []).toEqual([]);
   expect(existsSync(join(home, "app-copies"))).toBe(false);
   expect(failure.log).toBeUndefined();
 });
