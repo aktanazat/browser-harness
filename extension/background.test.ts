@@ -310,6 +310,12 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         tabs.set(tab.id, tab);
         browser.tabs.onCreated.fire({ id: tab.id, windowId: window });
         if (!tab.doc.shut) copyIn(tab, tab.doc);
+        const early = heldStart;
+        if (early) {
+          heldStart = undefined;
+          early.entered({ report: startIn(tab, tab.doc) });
+          await early.wait;
+        }
         return row(tab);
       },
       // goto: Safari loads the address in the tab.
@@ -498,6 +504,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const made = () => new Promise<void>((resolve) => (makeMs ? clock.setTimeout(resolve, makeMs) : resolve()));
   // Whether Safari puts the next tab made elsewhere than asked.
   let misplace = false;
+  let heldStart: { entered: (value: { report: Promise<unknown> }) => void; wait: Promise<void> } | undefined;
   // A request as the daemon sends it (bridge.request).
   const request = (op: string, args: unknown[]): Promise<Answer> => {
     const id = `d${++seq}`;
@@ -518,6 +525,12 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     // Safari takes ms to make each tab or window the harness asks for.
     slowMakes(ms: number) {
       makeMs = ms;
+    },
+    holdStartDuringOpen() {
+      const entered = Promise.withResolvers<{ report: Promise<unknown> }>();
+      const release = Promise.withResolvers<void>();
+      heldStart = { entered: entered.resolve, wait: release.promise };
+      return { entered: entered.promise, release: release.resolve };
     },
     // Safari puts the next tab the harness makes in the window focused last.
     misplaceNext() {
@@ -800,6 +813,19 @@ test("a new page in a tab agents work in, or one the harness owns, gets content.
   b.trips.length = 0;
   expect((await b.ask(driven, "tabInfo")).value).toEqual({ url: "https://example.org/" });
   expect(b.trips).toEqual(["message tabInfo"]);
+});
+
+test("a new harness tab reporting before Safari returns its ID keeps the early network log", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const gate = b.holdStartDuringOpen();
+  const opening = b.request("tabs.open", ["https://fixture.invalid/early-stream", true, window, true]);
+  const { report } = await gate.entered;
+  await b.clock.advance(2501);
+  gate.release();
+  expect(await report).toMatchObject({ content: true });
+  await b.clock.advance(1500);
+  expect(await opening).toMatchObject({ value: { windowId: window } });
 });
 
 test("a blank owned tab opens and resizes before navigation without asking for content", async () => {

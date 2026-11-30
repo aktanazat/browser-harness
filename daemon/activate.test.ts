@@ -2,7 +2,6 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
-import * as place from "./place.ts";
 import * as spaces from "./spaces.ts";
 import { callTool } from "./tools.ts";
 
@@ -32,8 +31,15 @@ function mac(agent: Rect, his: Rect = FREE) {
       const { id, op, args } = JSON.parse(data);
       const answer = (value: unknown) => queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
       if (op === "tabs.list") return answer([...windowOf].map(([tab, windowId]) => ({ id: tab, windowId, active: true, ...(windowId === 1 ? { front: true } : {}) })));
+      if (op === "windows.frame") {
+        const windowId = windowOf.get(args[0])!;
+        const w = windows.get(windowId)!;
+        const screen = screenOf(w);
+        return answer({ windowId, left: w.x - screen.x, top: w.y - screen.y, width: w.width, height: w.height, state: "normal" });
+      }
       if (op !== "tabs.activate") return queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, error: `no ${op} here` })));
-      const [tab, bounds] = args as [number, { left: number; top: number; width: number; height: number } | undefined];
+      const [tab, bounds, expected] = args as [number, { left: number; top: number; width: number; height: number } | undefined, number | undefined];
+      if (bounds) expect(expected).toBe(windowOf.get(tab));
       m.focused = windowOf.get(tab)!;
       const w = windows.get(m.focused)!;
       if (bounds) {
@@ -46,6 +52,7 @@ function mac(agent: Rect, his: Rect = FREE) {
   });
   spyOn(front, "input").mockImplementation(async (args) => {
     if (args[0] === "activate") m.app = args[1];
+    if (args[0] === "windows") return { safari: 4242, windows: [...windows].map(([number, w]) => ({ ...w, number, safari: true })) };
     if (args[0] !== "window") return {};
     const w = windows.get(Number(args[1]))!;
     return { window: { ...w }, screen: screenOf(w), visible: FREE };
@@ -53,7 +60,6 @@ function mac(agent: Rect, his: Rect = FREE) {
   spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, 7]]));
   // its window on screen, numbered here as the extension's id for it
   spyOn(spaces, "agentScreenWindow").mockImplementation((window) => ({ window, pid: 4242 }));
-  spyOn(place, "windowOfSize").mockImplementation(async (_size, known) => known);
   return m;
 }
 

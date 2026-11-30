@@ -14,7 +14,7 @@ import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
 import { agentScreenWindow, closeRetryMs, closeWindow, daemonWindow, heldSpace, lookForSheet, ownersByPage, refusedSpace, release, resizeMarker, resized, showing, spaceTool, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, unshow, windowOwners, type Shown, type Space } from "./spaces.ts";
-import { agentPlacement, uncover, windowOfSize, type WindowClaim } from "./place.ts";
+import { agentPlacement, uncover, windowOfTab, type WindowClaim } from "./place.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, runAs, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
 import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
@@ -1341,25 +1341,18 @@ export async function activateTab(tab: number): Promise<unknown> {
 // main display until `window`, then `activate`. His own windows stay where
 // he put them.
 async function showTab(tab: number): Promise<unknown> {
-  const shown = (await activateTab(tab)) as { windowId: number; width: number; height: number };
+  const shown = (await activateTab(tab)) as { windowId: number };
   await raiseSafari();
   if (!windowOwners().has(shown.windowId)) return { ok: true };
   showing(shown.windowId);
-  return { ok: true, window: await ontoMainDisplay(tab, shown) };
+  return { ok: true, window: await ontoMainDisplay(tab, shown.windowId) };
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
 
-// Moves an agent window, found by its window number (spaces.ts), inside the
-// part of the main display the menu bar and Dock leave free: no further
-// than that takes, and at its own size; a window of no size gets 1000 by
-// 800. Safari counts left and top from the top-left of the screen the
-// window is on. A window whose number is not known, as one opened before
-// numbers were kept or in a Safari since quit, is found by the size Safari
-// gives it now, when no other window has it. Answers where the window is,
-// in global points from the main display's top-left.
-async function ontoMainDisplay(tab: number, shown: { windowId: number; width: number; height: number }): Promise<Rect> {
-  const at = await windowOfSize(shown, agentScreenWindow(shown.windowId));
+// Moves the confirmed agent window inside the display's visible area.
+async function ontoMainDisplay(tab: number, windowId: number): Promise<Rect> {
+  const at = await windowOfTab(tab, windowId, agentScreenWindow(windowId));
   if (at === undefined) throw new HarnessError("unavailable", `tab ${tab}'s agent window was not found on screen, so it was not shown`, { effect: "none", next: "nothing was sent to the page; try again in a moment." });
   const { window: w, screen, visible: v } = (await input(["window", String(at.window), String(at.pid)])) as Record<"window" | "screen" | "visible", Rect>;
   const width = w.width || 1000;
@@ -1367,7 +1360,7 @@ async function ontoMainDisplay(tab: number, shown: { windowId: number; width: nu
   const x = Math.max(v.x, Math.min(w.x, v.x + v.width - width));
   const y = Math.max(v.y, Math.min(w.y, v.y + v.height - height));
   if (x !== w.x || y !== w.y || width !== w.width || height !== w.height) {
-    await bridge.request("tabs.activate", [tab, { left: x - screen.x, top: y - screen.y, width, height }]);
+    await bridge.request("tabs.activate", [tab, { left: x - screen.x, top: y - screen.y, width, height }, windowId]);
   }
   return { x, y, width, height };
 }
@@ -2393,10 +2386,10 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
     const giveBack = await show(tab, {
       tabs: listTabs,
       activate: async (t) => {
-        const shown = (await activateTab(t)) as { windowId: number; width: number; height: number };
+        const shown = (await activateTab(t)) as { windowId: number };
         if (t === tab && windowOwners().has(shown.windowId)) {
           if (held.length === 0) held.push({ window: shown.windowId, shown: showing(shown.windowId, true) });
-          await ontoMainDisplay(t, shown);
+          await ontoMainDisplay(t, shown.windowId);
         }
         return shown;
       },

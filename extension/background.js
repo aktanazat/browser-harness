@@ -1989,12 +1989,12 @@ async function handle(msg) {
       // owned: the daemon may close it, and its dialogs are answered here
       const [url, background, windowId, owned = background] = args;
       const known = await fileFirst(url);
-      const tab = await createInAgentWindow(windowId, { url: known || !url ? "about:blank" : url, active: !background });
+      const tab = await createInAgentWindow(windowId, { url: known || !url ? "about:blank" : url, active: !background }, (placed) => {
+        if (url === "about:blank" && blankTab(placed)) return;
+        if (ready.get(placed.id) !== true) ready.set(placed.id, false);
+        drive(placed.id);
+      });
       const blank = url === "about:blank" && blankTab(tab);
-      if (!blank) {
-        if (ready.get(tab.id) !== true) ready.set(tab.id, false);
-        drive(tab.id);
-      }
       if (owned) await ownTab(tab.id);
       if (known) files.set(tab.id, known);
       const { tab: t, loading, file } = known || blank ? { tab, loading: false, file: known } : await openedOrFile(tab.id, url, Date.now() + 15000);
@@ -2095,12 +2095,13 @@ async function handle(msg) {
       if (failedPage(t)) throw unopened(url);
       return { id: t.id, url: file ? url : t.url, ...(realTitle(t) ? { title: t.title } : {}), ...(loading ? { loading: true } : {}), ...fileFields(file) };
     }
-    // With bounds, the window moves as well: left and top count from the
-    // top-left of the screen it is on (daemon/tools.ts, showTab). The
-    // answer carries the window's size, by which the daemon finds it.
+    // Optional bounds are relative to the window's current screen.
+    // The daemon confirms the window independently before asking to move it.
     case "tabs.activate": {
-      const [tabId, bounds] = args;
+      const [tabId, bounds, expectedWindow] = args;
+      if (bounds) await bounded(listsChanged, "window lists", Date.now() + LIST_MS);
       const t = await api.tabs.get(tabId);
+      if (bounds && (t.windowId !== expectedWindow || !windowLists.agentWindows.includes(expectedWindow))) throw new Error("the tab is no longer in the confirmed agent window");
       const w = await api.windows.update(t.windowId, bounds ? { focused: true, ...bounds, state: "normal" } : { focused: true });
       await api.tabs.update(tabId, { active: true });
       return { ok: true, windowId: t.windowId, width: w.width, height: w.height };
@@ -2177,7 +2178,7 @@ async function handle(msg) {
       const [tabId, bounds] = args;
       const { windowId } = await api.tabs.get(tabId);
       const w = bounds ? await api.windows.update(windowId, { left: Math.round(bounds.left), top: Math.round(bounds.top) }) : await api.windows.get(windowId);
-      return { width: w.width, height: w.height, left: w.left, top: w.top, state: w.state };
+      return { windowId, width: w.width, height: w.height, left: w.left, top: w.top, state: w.state };
     }
     case "cookies": {
       const [url] = args;
@@ -2743,15 +2744,21 @@ async function agentWindow(windowId) {
   return id;
 }
 
-async function createInAgentWindow(windowId, props) {
+async function createInAgentWindow(windowId, props, prepare) {
   const id = await agentWindow(windowId);
-  const [tab] = await harnessMade(async () => [await api.tabs.create({ ...props, windowId: id })]);
-  const placed = await api.tabs.get(tab.id).catch(() => tab);
-  void notePlaced(placed, id);
-  if (placed.windowId === id) return placed;
-  closing.add(tab.id);
-  await api.tabs.remove(tab.id).catch(() => closing.delete(tab.id));
-  throw new Error(`Safari put the new tab in window ${placed.windowId}, not in agent window ${id}, so it was closed; open it again`);
+  const [tab] = await harnessMade(async () => {
+    const made = await api.tabs.create({ ...props, windowId: id });
+    const placed = await api.tabs.get(made.id).catch(() => made);
+    void notePlaced(placed, id);
+    if (placed.windowId === id) {
+      prepare(placed);
+      return [placed];
+    }
+    closing.add(placed.id);
+    await api.tabs.remove(placed.id).catch(() => closing.delete(placed.id));
+    throw new Error(`Safari put the new tab in window ${placed.windowId}, not in agent window ${id}, so it was closed; open it again`);
+  }, id);
+  return tab;
 }
 
 // Where each tab the harness made landed, in the journal: the window asked
@@ -2912,11 +2919,16 @@ api.runtime.onMessage.addListener((m, sender) => {
   if (!m || m.__safariHarnessStart !== 1 || !sender.tab) return;
   const tabId = sender.tab.id;
   const frameId = sender.frameId || 0;
-  const decided = Promise.all([policyOf(tabId), drivenRead]).then(([dialogs]) => {
+  let openings;
+  for (const [settled, windowId] of creating) {
+    if (windowId !== undefined && sender.tab.windowId === windowId) (openings ??= []).push(settled);
+  }
+  const decide = () => Promise.all([policyOf(tabId), drivenRead]).then(([dialogs]) => {
     const content = dialogs !== null || drivenTabs.has(tabId);
     if (!content && frameId === 0) markReady(tabId);
     return { content, dialogs, copy: content ? putContent(tabId, { frameIds: [frameId] }, PING_MS) : null };
   });
+  const decided = openings ? Promise.all(openings).then(decide) : decide();
   if (frameId === 0) goingIn(tabId, decided.then(({ copy }) => copy, () => {}));
   return decided.then(({ content, dialogs }) => ({ content, dialogs, tab: tabId, window: sender.tab.windowId }));
 });
@@ -2977,14 +2989,14 @@ api.windows.onCreated?.addListener(({ id }) => {
 api.windows.onRemoved.addListener((id) => freshWindows.delete(id));
 // Tabs the harness makes (tabs.open, windows.open) are no page's.
 const harnessTabs = new Set();
-const creating = new Set(); // calls making tabs, each settled once they are in harnessTabs
+const creating = new Map(); // creation finished -> its intended window, when known
 
 // Makes tabs through Safari, which may tell of one (onCreated) before the
 // call that made it answers: a tab made while one runs waits for it.
-async function harnessMade(make) {
+async function harnessMade(make, windowId) {
   let done;
   const settled = new Promise((resolve) => { done = resolve; });
-  creating.add(settled);
+  creating.set(settled, windowId);
   try {
     const made = await make();
     for (const t of made) harnessTabs.add(t.id);
@@ -3107,7 +3119,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 api.tabs.onCreated.addListener(async (t) => {
   const entry = { tab: t, windowId: t.windowId, at: Date.now(), url: popupAddress(t.pendingUrl) ?? popupAddress(t.url), eligible: false };
   if (t.openerTabId === undefined) unclaimed.set(t.id, entry);
-  if (creating.size) await Promise.all(creating);
+  if (creating.size) await Promise.all(creating.keys());
   if (harnessTabs.has(t.id)) {
     unclaimed.delete(t.id);
     return;
