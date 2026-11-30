@@ -51,13 +51,17 @@ extension Host {
         let tab = try tab(string(p, "context"))
         let from = tab.clientWindow
         let to = p["clientWindow"] as? String ?? newWindow()
+        if p["clientWindow"] is String && active[to] == nil { throw CommandError("no such client window: \(to)") }
         tab.clientWindow = to
         if active[from] == tab.id { active[from] = order.last { tabs[$0]?.clientWindow == from } }
         if p["background"] as? Bool != true || active[to] == nil { active[to] = tab.id }
+        retireWindowIfEmpty(from)
         _ = resize(to, width: nil, height: nil)
         Wire.success(id, ["clientWindow": to])
       case "webkit:setWindowRect":
-        Wire.success(id, resize(try string(p, "clientWindow"), width: p["width"] as? Double, height: p["height"] as? Double))
+        let name = try string(p, "clientWindow")
+        guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
+        Wire.success(id, resize(name, width: p["width"] as? Double, height: p["height"] as? Double))
       case "webkit:webarea":
         let tab = try tab(string(p, "context"))
         let size = tab.web.bounds.size

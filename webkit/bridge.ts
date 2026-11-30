@@ -323,6 +323,7 @@ class Browser {
     const name = to === "new" ? undefined : [...this.#winOf].find(([, id]) => id === to)?.[0];
     if (to !== "new" && name === undefined) throw new Error(`No window with id: ${to}.`);
     const { clientWindow } = await this.host.call<{ clientWindow: string }>("webkit:moveTab", { context: tab.context, background, ...(name ? { clientWindow: name } : {}) });
+    if (!this.tabs.has(tab.id)) throw new Error(`No tab with id: ${tab.id}.`);
     this.#placedAt.set(tab.id, ++this.#placements);
     this.#place(tab, clientWindow);
     this.#dropEmptyWindows();
@@ -419,6 +420,8 @@ class Browser {
     if (frame.frameId !== 0) return;
     const tab = this.tabs.get(frame.tabId)!;
     this.tabs.delete(tab.id);
+    this.#nextFrame.delete(tab.id);
+    this.#placedAt.delete(tab.id);
     this.#tabOf.delete(tab.context);
     const left = [...this.tabs.values()].filter((t) => t.windowId === tab.windowId);
     if (this.active.get(tab.windowId) === tab.id) {
@@ -596,7 +599,14 @@ type Extension = { api: { runtime: { onStartup: Ev }; storage: { local: { set(it
 // and start.js in the extension's.
 type Preloads = { page: string; shim: string };
 
-function storageArea(path?: string) {
+type StorageArea = {
+  get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+  clear(): Promise<void>;
+};
+
+function storageArea(path?: string): StorageArea {
   let data = (path === undefined ? undefined : readState(path)) ?? {};
   const keep = (next: Record<string, unknown>) => {
     if (path !== undefined) writeState(path, next);
@@ -620,7 +630,7 @@ function storageArea(path?: string) {
   };
 }
 
-function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; preloads: Preloads; code: string; reload: () => void }): Extension {
+function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; preloads: Preloads; code: string; reload: () => void }): Extension {
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
@@ -738,7 +748,7 @@ function makeApi(b: Browser, ctx: { local: ReturnType<typeof storageArea>; prelo
       },
       onAlarm: ev.alarm,
     },
-    storage: { local: ctx.local, session: storageArea() },
+    storage: { local: ctx.local, session: ctx.session },
     tabs: {
       async get(id: number) { return b.tabObject(b.tab(id)); },
       async query(q: { active?: boolean; windowId?: number; currentWindow?: boolean; lastFocusedWindow?: boolean; url?: string } = {}) {
@@ -948,6 +958,7 @@ async function runBackground(api: object, userAgent: string): Promise<() => void
       if (unloaded) throw new Error("the extension was unloaded");
       super(url, { headers: { Origin: ORIGIN } });
       sockets.add(this);
+      this.addEventListener("close", () => sockets.delete(this), { once: true });
     }
   }
   const later = (fn: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => {
@@ -985,6 +996,7 @@ async function main() {
   const idsFile = join(values.state!, "ids.json");
   const ids = browserIds(idsFile);
   const storage = storageArea(join(values.state!, "storage.json"));
+  const session = storageArea();
   const host = await Host.launch();
   console.log(`[webkit] Harness Browser started, ${host.userAgent}`);
   const b = new Browser(host, idsFile, ids);
@@ -1000,7 +1012,7 @@ async function main() {
   const load = async (startup: boolean) => {
     unload?.();
     current?.dispose();
-    current = makeApi(b, { local: storage, preloads, code, reload: () => void load(false) });
+    current = makeApi(b, { local: storage, session, preloads, code, reload: () => void load(false) });
     await current.api.storage.local.set({ daemonPort: Number(values["daemon-port"]) });
     unload = await runBackground(current.api, host.userAgent);
     if (startup) (current.api.runtime.onStartup as Ev).emit();
