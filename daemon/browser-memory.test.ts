@@ -64,6 +64,28 @@ test("configuration and captured text survive reopening with private file permis
   expect(statSync(join(directory, "observations.sqlite")).mode & 0o777).toBe(0o600);
 });
 
+test("stale settings cannot erase pages saved under a newer site selection", async () => {
+  const memory = store();
+  const stale = memory.configure({ enabled: true, sites: ["example.com"] });
+  memory.configure({ sites: ["example.com", "other.example.com"] });
+  const page = required(await memory.capture({ ...input, url: "https://other.example.com/report" }));
+  expect(() => memory.configure({ sites: ["example.com"] }, { revision: stale.configRevision, scope: [null, [], []] })).toThrow("settings changed");
+  expect(memory.detail(page.id)?.body).toBe(input.body);
+});
+
+test("a current settings save deletes only sites named in its confirmation", async () => {
+  const memory = store();
+  const settings = memory.configure({ enabled: true, sites: ["example.com", "other.example.com"] });
+  const saved = required(await memory.capture(input));
+  const removed = required(await memory.capture({ ...input, url: "https://other.example.com/report" }));
+  const change = { sites: ["example.com"] };
+  expect(() => memory.configure(change, { revision: settings.configRevision, scope: [null, ["example.com"], []] })).toThrow("Confirm the deletion");
+  expect(memory.detail(removed.id)?.body).toBe(input.body);
+  expect(memory.configure(change, { revision: settings.configRevision, scope: [null, ["other.example.com"], []] }).total).toBe(1);
+  expect(memory.detail(saved.id)?.body).toBe(input.body);
+  expect(memory.detail(removed.id)).toBeNull();
+});
+
 test("body search returns related observations rather than the newest unrelated page", async () => {
   const memory = store();
   memory.configure({ enabled: true, sites: ["example.com"] });

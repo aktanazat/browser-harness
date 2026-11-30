@@ -15,15 +15,21 @@ import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { inFront } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
+import { onDaemon, ownCalls } from "../daemon/rpc.ts";
 
 const HTTP = "http://127.0.0.1:37334/rpc";
+const phase = process.argv[2];
+const installPhase = phase === "--before-install" || phase === "--after-install";
+if (!installPhase) ownCalls();
+const native: typeof invoke = (...args) => onDaemon(new URL(HTTP).origin, () => invoke(...args));
+const held = { held: true, ended: true };
 // When this run began: the pages it opens are visited after.
 const STARTED = Date.now();
 
 type Tab = { id: number; active: boolean; front?: boolean; shown?: boolean };
 
 async function call(tool: string, args: Record<string, unknown> = {}): Promise<any> {
-  const res = await fetch(HTTP, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tool, args }) });
+  const res = await fetch(HTTP, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tool, args, ...(installPhase ? {} : { caller: process.pid, own: true }) }) });
   const r = (await res.json()) as { ok: boolean; value?: unknown; error?: string };
   if (!r.ok) throw new Error(`${tool}: ${r.error}`);
   return r.value;
@@ -69,19 +75,14 @@ function refOf(snap: string, pattern: RegExp): string {
   return line.match(/\[(\d+)\]/)![1];
 }
 
-// Runs `body` in a fresh background tab on the local site. Links in the
-// fixtures lead only to the second local site, so stray tabs are ours.
+// Runs body in a fresh background tab on the local site.
 async function withPage(html: string, setup: string, body: (tab: number) => Promise<void>) {
-  const before = new Set(((await call("tabs")).tabs as Tab[]).map((t) => t.id));
-  const tab = (await call("open", { url: HOME, background: true })).id as number;
+  const tab = (await call("open", { url: HOME, background: true, new: true })).id as number;
   try {
     await call("eval", { tab, expression: `(() => { document.querySelectorAll("style").forEach((s) => s.remove()); document.body.innerHTML = ${JSON.stringify(html)}; ${setup}; return 1; })()` });
     await body(tab);
   } finally {
-    await call("close", { tab });
-    const strays = ((await call("tabs")).tabs as (Tab & { url: string })[])
-      .filter((t) => !before.has(t.id) && t.url.startsWith(ELSEWHERE));
-    for (const t of strays) await call("close", { tab: t.id });
+    await call("close", { tab, ...held });
   }
 }
 
@@ -98,7 +99,6 @@ async function withPage(html: string, setup: string, body: (tab: number) => Prom
 const HEALTH = "http://127.0.0.1:37334/health";
 const INSTALL_STATE = "/private/var/tmp/check-live-install.json";
 const health = async () => (await (await fetch(HEALTH)).json()) as { pid: number; inFlight: number };
-const phase = process.argv[2];
 if (phase === "--restart") {
   const { pid } = await health();
   const tab = (await call("open", { url: "https://example.com/", background: true })).id as number;
@@ -130,12 +130,12 @@ if (phase === "--after-install") {
   const byOldId = await call("info", { tab: s.tab }).then((v: { url: string }) => v.url, (e: Error) => e.message);
   const ms = Date.now() - start;
   check("a tab opened before the reload answers at once by the id it had", byOldId === s.url && ms < 2000, { byOldId, ms });
-  const tab = ((await call("tabs")).tabs as (Tab & { url: string })[]).find((t) => t.url === s.url)?.id;
-  if (tab !== undefined) {
+  const tab = s.tab;
+  if (byOldId === s.url) {
     await call("click", { tab, ref: s.ref });
     const text = (await call("eval", { tab, expression: "document.querySelector('button').textContent" })).result;
     check("its page takes a fresh script, and a ref from before the reload still works", text === "pressed", text);
-    await call("close", { tab });
+    await call("close", { tab, ...held });
   }
   check("the reload left the daemon running", (await health()).pid === s.pid, s);
   process.exit(failed ? 1 : 0);
@@ -151,7 +151,6 @@ const mainSite = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     return new Response("method not allowed", { status: 405 });
   }
   if (path === "/nope") return new Response(`<!doctype html><title>Not found</title><p>${"The requested local resource does not exist. ".repeat(9)}</p>`, { status: 404, headers: { "content-type": "text/html" } });
-  if (path === "/popup-frame") return new Response(`<a id="frameElsewhere" href="${ELSEWHERE}" target="_blank">Frame elsewhere</a>`, { headers: { "content-type": "text/html" } });
   return new Response(domainPage, { headers: { "content-type": "text/html" } });
 } });
 const otherSite = Bun.serve({ hostname: "localhost", port: 0, fetch: () =>
@@ -219,82 +218,48 @@ await withPage(FORM, FORM_JS, async (tab) => {
   check("snapshot: true returns the page the action led to", fwd.page?.url === ELSEWHERE && /documentation examples/i.test(fwd.page.snapshot ?? ""), fwd);
 });
 
-// A real popup belongs to the agent that opened the tab, not to the
-// anonymous caller used by the other synthetic page checks.
-const ownTabs = async (all = false) => (await invoke("tabs", all ? { all: true } : {}, true) as { tabs: (Tab & { url?: string; windowId?: number })[] }).tabs;
-const popupBefore = new Set((await ownTabs()).map((t) => t.id));
-const popupTab = (await invoke("open", { url: HOME, background: true, new: true }, true) as { id: number }).id;
-const popupWindow = (await ownTabs()).find((t) => t.id === popupTab)?.windowId;
-try {
-  await invoke("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<a id=elsewhere href="${ELSEWHERE}" target=_blank>Elsewhere</a>`)}, 1)` }, true);
-  const userFront = (await ownTabs()).find((t) => t.front)?.id;
-  const ops = { tabs: ownTabs, activate: (tab: number) => invoke("activate", { tab }, true) };
-  const scripted = await invoke("click", { tab: popupTab, ref: "#elsewhere" }, true) as { newTab?: { id: number; url: string }; next?: string };
-  if (scripted.newTab) {
-    check("a click that opens a tab reports newTab", scripted.newTab.url === ELSEWHERE, scripted);
-    await invoke("close", { tab: scripted.newTab.id }, true);
-  } else {
-    check("a blocked scripted popup says how to open it", /real_input/.test(scripted.next ?? ""), scripted);
-    const opened = await inFront(popupTab, ops, () => invoke("real_input", { tab: popupTab, do: "click", ref: "#elsewhere" }, true)) as { popup?: { tab: number; url: string } };
-    check("a real click that opens a tab reports its popup", opened.popup?.url === ELSEWHERE, opened);
-    if (opened.popup) await invoke("close", { tab: opened.popup.tab }, true);
-  }
-  await invoke("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<iframe src="${HOME}popup-frame" style="width:500px;height:300px"></iframe>`)}, 1)` }, true);
-  await invoke("wait", { tab: popupTab, text: "Frame elsewhere", ms: 5000 }, true);
-  const framed = await inFront(popupTab, ops, () => invoke("real_input", { tab: popupTab, do: "click", ref: "#frameElsewhere" }, true)) as { popup?: { tab: number; url: string } };
-  check("a real click inside a frame reports its popup", framed.popup?.url === ELSEWHERE, framed);
-  if (framed.popup) await invoke("close", { tab: framed.popup.tab }, true);
-  const activeNow = (await ownTabs()).find((t) => t.front)?.id;
-  check("a new tab from a background tab leaves the user's tab in front", activeNow === userFront, { userFront, activeNow });
-} finally {
-  for (const t of (await ownTabs()).filter((t) => !popupBefore.has(t.id) && (t.id === popupTab || t.url?.startsWith(ELSEWHERE)))) {
-    await invoke("close", { tab: t.id }, true);
-  }
-  if (popupWindow !== undefined) {
-    const space = (await ownTabs(true)).find((t) => !popupBefore.has(t.id) && t.windowId === popupWindow && t.url?.startsWith(`${new URL(HTTP).origin}/space?`));
-    if (space) await invoke("close", { tab: space.id }, true);
-  }
-}
-
 // ---------- several steps in one call ----------
 
-const tabsBefore = new Set(((await call("tabs")).tabs as Tab[]).map((t) => t.id));
 const read = await call("run", { steps: [
-  { tool: "open", args: { url: HOME, background: true } },
+  { tool: "open", args: { url: HOME, background: true, new: true } },
   { tool: "eval", args: { expression: "document.title" } },
-  { tool: "close" },
+  { tool: "close", args: held },
 ] });
-const leftover = ((await call("tabs")).tabs as Tab[]).filter((t) => !tabsBefore.has(t.id));
-for (const t of leftover) await call("close", { tab: t.id });
+const inTabs = async (tab: number) => ((await call("tabs")).tabs as Tab[]).some((t) => t.id === tab);
+async function closedByRun(result: { steps: { value?: { id?: number } }[] }) {
+  const tab = result.steps[0]?.value?.id;
+  if (tab === undefined) return false;
+  if (!await inTabs(tab)) return true;
+  await call("close", { tab, ...held });
+  return false;
+}
+const readClosed = await closedByRun(read);
 check("run opens, reads, and closes its own tab in one call",
-  read.steps.length === 3 && read.steps[1].value?.result === "Example Domain" && leftover.length === 0, { read, leftover });
+  read.steps.length === 3 && read.steps[1].value?.result === "Example Domain" && readClosed, read);
 
 // After a failing step, later steps must not act on the page.
 const stopped = await call("run", { steps: [
-  { tool: "open", args: { url: HOME, background: true } },
+  { tool: "open", args: { url: HOME, background: true, new: true } },
   { tool: "click", args: { ref: "999" } },
   { tool: "eval", args: { expression: 'document.title = "later step ran"' } },
 ] });
 const stoppedTab = stopped.steps[0].value?.id;
 const stoppedTitle = stoppedTab === undefined ? undefined : (await call("info", { tab: stoppedTab })).title;
-if (stoppedTab !== undefined) await call("close", { tab: stoppedTab });
+if (stoppedTab !== undefined) await call("close", { tab: stoppedTab, ...held });
 check("run stops at the first failing step and says so",
   stopped.steps.length === 2 && /^stale ref 999/.test(stopped.steps[1].error ?? "") && stopped.notRun === 1 && stoppedTitle === "Example Domain",
   { stopped, stoppedTitle });
 
 // A failed run must not leave its tab open: close steps still run.
-const before2 = new Set(((await call("tabs")).tabs as Tab[]).map((t) => t.id));
 const cleaned = await call("run", { steps: [
-  { tool: "open", args: { url: HOME, background: true } },
+  { tool: "open", args: { url: HOME, background: true, new: true } },
   { tool: "click", args: { ref: "999" } },
   { tool: "eval", args: { expression: "1" } },
-  { tool: "close" },
+  { tool: "close", args: held },
 ] });
-const left2 = ((await call("tabs")).tabs as Tab[]).filter((t) => !before2.has(t.id));
-for (const t of left2) await call("close", { tab: t.id });
 check("a failed run still runs its close step",
-  left2.length === 0 && cleaned.notRun === 1 && cleaned.steps.at(-1)?.tool === "close" && cleaned.steps.at(-1)?.step === 4 && cleaned.steps.at(-1)?.error === undefined,
-  { cleaned, left2 });
+  await closedByRun(cleaned) && cleaned.notRun === 1 && cleaned.steps.at(-1)?.tool === "close" && cleaned.steps.at(-1)?.step === 4 && cleaned.steps.at(-1)?.error === undefined,
+  cleaned);
 
 // ---------- which tab ----------
 
@@ -1075,12 +1040,12 @@ await withPage(TRUST, "", async (tab) => {
 
 // run takes every tool: a real_input step runs in this process, and the run
 // goes step by step from here.
-const mixed = await invoke("run", { steps: [
+const mixed = await native("run", { steps: [
   { tool: "open", args: { url: HOME, background: true } },
   { tool: "eval", args: { expression: `(() => { document.body.innerHTML = ${JSON.stringify(TRUST)}; return 1; })()` } },
   { tool: "real_input", args: { do: "click", ref: "#b" } },
   { tool: "eval", args: { expression: "document.getElementById('b').dataset.trusted" } },
-  { tool: "close" },
+  { tool: "close", args: held },
 ] });
 const mixedSteps = mixed && typeof mixed === "object" && "steps" in mixed && Array.isArray(mixed.steps) ? mixed.steps : [];
 check("run takes a real_input step", mixedSteps.length === 5 && mixedSteps.every((s) => s.error === undefined) && mixedSteps[3].value?.result === "true", mixed);
@@ -1172,7 +1137,7 @@ async function openFromChild(keep: boolean): Promise<number> {
   await ended;
   return openedTab(lines[0]);
 }
-const tabIds = async () => new Set(((await call("tabs")).tabs as Tab[]).map((t) => t.id));
+const tabIds = async () => new Set(((await call("tabs", { all: true })).tabs as Tab[]).map((t) => t.id));
 const [owned, kept] = await Promise.all([openFromChild(false), openFromChild(true)]);
 try {
   let ownedLeft = true;
@@ -1216,7 +1181,7 @@ try {
     await Bun.sleep(2500);
     const sheets = osa(`count sheets of ${win}`);
     frame = osa(`get {position, size} of ${win}`).split(", ");
-    const closed = await invoke("close", { tab }).then(() => true, (e: Error) => e.message);
+    const closed = await native("close", { tab, ...held }).then(() => true, (e: Error) => e.message);
     check("a harness tab closes although a native sheet holds it", sheets === "1" && closed === true && !(await tabIds()).has(tab), { sheets, closed, current });
     // a window that closed with its sheet counts none
     const left = frame.length === 4 ? osa(`count sheets of ${framed()}`) : "no window";
@@ -1248,7 +1213,7 @@ const appBefore = await frontNow();
 const userWindow = ((await call("tabs")).tabs as Placed[]).find((t) => t.front)?.windowId;
 const agents = await Promise.all([agentWithTabs(), agentWithTabs()]);
 try {
-  const placed = (await call("tabs")).tabs as Placed[];
+  const placed = (await call("tabs", { all: true })).tabs as Placed[];
   const [wa, wb] = agents.map((a) => [...new Set(a.ids.map((id) => placed.find((t) => t.id === id)?.windowId))]);
   check("each agent's tabs share one window of its own, not the user's", agents.every((a) => new Set(a.ids).size === 2) && wa.length === 1 && wb.length === 1 && wa[0] !== undefined && wa[0] !== wb[0] && ![wa[0], wb[0]].includes(userWindow), { ids: agents.map((a) => a.ids), wa, wb, userWindow });
   await checkFront("agent windows open behind the user's app", true, appBefore, await frontNow());
@@ -1256,7 +1221,7 @@ try {
   let left = true;
   for (let waited = 0; left && waited < 20000; waited += 1000) {
     await Bun.sleep(1000);
-    left = ((await call("tabs")).tabs as Placed[]).some((t) => t.windowId === wa[0] || t.windowId === wb[0]);
+    left = ((await call("tabs", { all: true })).tabs as Placed[]).some((t) => t.windowId === wa[0] || t.windowId === wb[0]);
   }
   check("an agent's window closes once the agent exits", !left, { wa, wb });
 } finally {

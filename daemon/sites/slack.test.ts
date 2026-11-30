@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Invoke } from "../call.ts";
 import { PACE_TOOL } from "../pace.ts";
@@ -19,7 +20,7 @@ const DOWNLOAD = "https://files.slack.com/files-pri/T1-F1/download/image.png";
 // A file as Slack's API lists it.
 const FILE = { id: "F1", name: "image.png", mimetype: "image/png", size: PNG.length, url_private: "https://files.slack.com/files-pri/T1-F1/image.png", url_private_download: DOWNLOAD };
 
-const dir = mkdtempSync("/private/var/tmp/slack-test-");
+const dir = mkdtempSync(join(tmpdir(), "slack-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 // Requests are paced and a 429 is waited out, on one fake clock for every
 // test: the daemon's pacer keeps its turns across clients (pace.ts), and
@@ -172,7 +173,7 @@ test("delete refuses a message someone else wrote, even approved, and deletes no
 // A file replace deletes files from Slack for good. Only the owner's file
 // it took off the message goes, never a file someone else put there, and
 // only once the message read back carries the new file.
-const upload = Bun.serve({ port: 0, fetch: () => new Response("OK") });
+const upload = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("OK") });
 afterAll(() => upload.stop(true));
 const withFiles = (files: object[]) => ({ messages: [{ ts: "7.0", user: "U1", text: "the report", files }] });
 const POSTED = withFiles([{ id: "F_OLD", name: "report.html", user: "U1" }, { id: "F_THEIRS", name: "chart.png", user: "U2" }]);
@@ -219,6 +220,35 @@ test("postThread called again after a failure part way posts only the remaining 
   const sent = await waited(thread(draft.draftId));
   expect(sent).toMatchObject({ status: "sent", result: { ts: "9.0", channel: "D1", replies: ["9.1", "9.2"], resumed: true } });
   expect(s.calls.map((x) => [x.params.text, x.params.thread_ts])).toEqual([["summary", undefined], ["details 1", "9.0"], ["details 2", "9.0"], ["details 2", "9.0"]]);
+});
+
+test("a Slack thread with unconfirmed reply delivery cannot be resumed blindly", async () => {
+  const s = safari({ "chat.postMessage": [{ ts: "9.0", channel: "D1" }, {}, { ts: "9.2" }] }, []);
+  const client = await s.client();
+  const thread = (ok?: string) => client.postThread("D1", "summary", ["first", "second"], { approved: ok });
+  await expect(approved(s.kit, thread)).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected", message: expect.stringContaining("reply 1") });
+  await expect(waited(thread())).rejects.toMatchObject({ code: "effect_unknown" });
+  expect(s.calls.filter((x) => x.method === "chat.postMessage").map((x) => x.params.text)).toEqual(["summary", "first"]);
+});
+
+test("Slack confirms a reply by its message identity before drafting the remaining replies", async () => {
+  const replyLog: { ts: string; client_msg_id: unknown }[] = [];
+  const s = safari({ "chat.postMessage": [{ ts: "9.0", channel: "D1" }, {}, { ts: "9.2" }], "conversations.replies": { messages: replyLog } }, []);
+  const client = await s.client();
+  const thread = (ok?: string) => client.postThread("D1", "summary", ["first", "second"], { approved: ok });
+  await expect(approved(s.kit, thread)).rejects.toMatchObject({ code: "effect_unknown" });
+  replyLog.push({ ts: "9.1", client_msg_id: s.calls.at(-1)?.params.client_msg_id });
+  const sent = await approved(s.kit, thread);
+  expect(sent).toMatchObject({ status: "sent", result: { replies: ["9.1", "9.2"], resumed: true } });
+  expect(s.calls.filter((x) => x.method === "chat.postMessage").map((x) => x.params.text)).toEqual(["summary", "first", "second"]);
+});
+
+test("Slack allows a retry after it definitely refused the thread because the workspace was signed out", async () => {
+  const s = safari({ "chat.postMessage": [{ ok: false, error: "invalid_auth" }, { ts: "9.0", channel: "D1" }] }, []);
+  const client = await s.client();
+  const thread = (ok?: string) => client.postThread("D1", "summary", [], { approved: ok });
+  await expect(approved(s.kit, thread)).rejects.toThrow("invalid_auth");
+  expect(await approved(s.kit, thread)).toMatchObject({ status: "sent", result: { ts: "9.0" } });
 });
 
 // On 11-04 chained postMessage calls put a "thread reply" at the top level

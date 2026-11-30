@@ -234,11 +234,7 @@ const GESTURES = new Set(["click", "clickAt", "press"]);
 // in content.js): a load or tab it surely began, or a move the page's script
 // may make. Anything else returns at once.
 const START_MS = { load: 3000, tab: 3000, script: 400 };
-// The page called window.open, and no tab came of it in START_MS.tab:
-// Safari blocks a popup a script asks for outside a real click. Ladybird runs
-// this file too (ladybird/bridge.ts), so the text names neither: on 11-29 it
-// named Safari to an agent driving Ladybird.
-const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: the browser blocks a popup a scripted click opens; click the same ref with real_input";
+const POPUP_UNVERIFIED = "the page tried to open a tab, but the browser did not identify a tab opened by this page; check the result before repeating the action";
 // How long a page gets to show its script is there. A page that answers
 // nothing (a dialog open on it, or one stuck loading) fails the request
 // then, not at the request's own limit; a heavy page starting up answers
@@ -607,9 +603,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
   let opened = null;
   let navigated = false;
   let wake = () => {};
-  // The tab this page opens, as the popup matcher below hands it over. A
-  // new tab reads "complete" while still blank, so it is not ready until
-  // its page reports in (as for tabs.open).
+  // Wait for the new document, not the blank tab that Safari creates first.
   const claim = (t) => {
     if (opened !== null) return;
     opened = t.id;
@@ -622,7 +616,8 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
   const onUpdated = (id, info) => {
     if (id === tabId && (info.status === "loading" || (info.url && info.url !== source.url))) { navigated = true; wake(); }
   };
-  acting.set(tabId, claim);
+  const action = { claim, windowId: source.windowId };
+  acting.set(tabId, action);
   api.tabs.onUpdated.addListener(onUpdated);
   try {
     const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(op));
@@ -631,10 +626,6 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;
     const { expect, ...value } = res.value;
     if (healed && value.healed === undefined) value.healed = healed;
-    // A copy that answers through executeScript (a page open since before
-    // the extension reloaded) cannot message it, so the tab its link or
-    // window.open is making is announced from its answer instead.
-    if (expect === "tab" && opened === null && ways.get(tabId)?.get(frameId) === "script") announce(tabId);
     const ms = START_MS[expect];
     if (ms && opened === null && !navigated) {
       await new Promise((resolve) => {
@@ -647,7 +638,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
       const t = await api.tabs.get(tabId);
       value.navigated = { url: t.url, title: t.title };
     }
-    if (expect === "tab" && opened === null && !navigated) value.next = POPUP_BLOCKED;
+    if (expect === "tab" && opened === null && !navigated) value.next = POPUP_UNVERIFIED;
     if (opened !== null) {
       if (front && !source.active) await api.tabs.update(front.id, { active: true });
       if (await ownsTab(tabId)) await ownTab(opened);
@@ -658,7 +649,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null)
     }
     return { value };
   } finally {
-    if (acting.get(tabId) === claim) acting.delete(tabId);
+    if (acting.get(tabId) === action) acting.delete(tabId);
     api.tabs.onUpdated.removeListener(onUpdated);
   }
 }
@@ -2517,6 +2508,7 @@ api.windows.onFocusChanged.addListener((id) => {
   if (id !== api.windows.WINDOW_ID_NONE) updateList("focusOrder", (ids) => [id, ...ids.filter((w) => w !== id)].slice(0, 10));
 });
 api.windows.onRemoved.addListener((id) => {
+  lastTabIntent.delete(id);
   updateList("agentWindows", (ids) => ids.filter((w) => w !== id));
   updateList("focusOrder", (ids) => ids.filter((w) => w !== id));
   api.storage.local.get("windowAliases").then(({ windowAliases }) => {
@@ -2667,19 +2659,9 @@ if (api.tabs.onReplaced) {
 }
 
 // ---------- tabs a page opens ----------
-// Safari sets no openerTabId on a tab a page opens, so the page says one is
-// coming: a window.open (dialogs.js), or an action whose link or form opens
-// a tab (withOutcome in content.js). The tab made with no opener within a
-// second of that, before or after, is that page's (pairIn). One nothing
-// announced is nobody's: Safari makes tabs of its own.
-const POPUP_MS = 1000;
-const acting = new Map(); // tabId -> act's claim, while an action on it runs
-// Each page's word and each tab made with no opener, with its window. With
-// one of each, a second page's word in the same second replaced the
-// first's, and the first page's tab went to the second page, which may be
-// another agent's (09-30).
-const announced = new Map(); // opener tabId -> { windowId, at }
-const unclaimed = new Map(); // tabId -> { tab, windowId, at }
+const acting = new Map(); // tabId -> running action
+const lastTabIntent = new Map(); // windowId -> when its page tried to open a tab
+const TAB_INTENT_MS = 1000;
 // Tabs the harness makes (tabs.open, windows.open) are no page's.
 const harnessTabs = new Set();
 const creating = new Set(); // calls making tabs, each settled once they are in harnessTabs
@@ -2700,30 +2682,14 @@ async function harnessMade(make) {
   }
 }
 
-// The entries said or made within POPUP_MS of now; the rest are forgotten.
-function recent(entries, now = Date.now()) {
-  for (const [id, e] of entries) if (now - e.at >= POPUP_MS) entries.delete(id);
-  return [...entries];
-}
-
-// The id of entries ([id, { windowId }]) to pair with: the latest in
-// windowId, as a page's tab opens beside it; with none there, the only
-// one, when nothing else waits on this side (alone): a popup window. Any
-// other would be a guess between pages, or between tabs.
-function pairIn(entries, windowId, alone) {
-  const here = entries.filter(([, e]) => e.windowId === windowId);
-  if (here.length) return here.at(-1)[0];
-  return alone && entries.length === 1 ? entries[0][0] : undefined;
-}
-
 // The tab goes to the action running on its opener. Outside an action, one
 // an owned tab's page opens on its own (a sign-in popup a script opens
 // later) is owned too, and the daemon gives it to the agent that owns the
 // opener; a tab the user's own tabs open stays his. The daemon hears of it
 // once it has an address, which tells the agent what it is.
 function adoptPopup(t, opener) {
-  const claim = acting.get(opener);
-  if (claim) return claim(t);
+  const action = acting.get(opener);
+  if (action) return action.claim(t);
   setTimeout(async () => {
     if (drivenTabs.has(t.id) || !(await ownsTab(opener))) return;
     drive(t.id);
@@ -2745,61 +2711,33 @@ function readyUnlessLoading(t) {
   if (t.status === "complete") markReady(t.id);
 }
 
-// A page said a tab is coming: one made with no opener within POPUP_MS
-// before is its, else one made after (onCreated).
-function announce(opener, windowId) {
-  const alone = recent(announced).length === 0;
-  const id = pairIn(recent(unclaimed).filter(([tabId]) => tabId !== opener), windowId, alone);
-  if (id === undefined) {
-    announced.set(opener, { windowId, at: Date.now() });
-    return;
-  }
-  const { tab } = unclaimed.get(id);
-  unclaimed.delete(id);
-  clearTimeout(strays.get(id));
-  strays.delete(id);
-  adoptPopup(tab, opener);
-}
-
 api.runtime.onMessage.addListener((m, sender) => {
-  if (m && m.__safariHarnessPopup === 1 && sender.tab) announce(sender.tab.id, sender.tab.windowId);
+  if (m?.__safariHarnessTabIntent === 1 && sender.tab) lastTabIntent.set(sender.tab.windowId, Date.now());
 });
 
 api.tabs.onCreated.addListener(async (t) => {
-  // As of when Safari told of the tab, not after the wait on the harness's
-  // own calls below: a page's word could expire meanwhile.
   const at = Date.now();
+  const duringAction = [...acting.values()].some((action) => action.windowId === t.windowId);
   if (creating.size) await Promise.all(creating);
   if (harnessTabs.has(t.id)) return;
-  const opener = t.openerTabId ?? pairIn(recent(announced, at), t.windowId, recent(unclaimed, at).length === 0);
-  if (opener === undefined) {
-    unclaimed.set(t.id, { tab: t, windowId: t.windowId, at });
-    strays.set(t.id, setTimeout(() => leaveAgentWindow(t.id, at).catch((e) => log("tab not moved out of an agent window", String(e))), Math.max(0, at + POPUP_MS - Date.now())));
+  if (Number.isInteger(t.openerTabId) && t.openerTabId >= 0 && t.openerTabId !== t.id) {
+    adoptPopup(t, t.openerTabId);
     return;
   }
-  announced.delete(opener);
-  adoptPopup(t, opener);
+  if (duringAction) return;
+  setTimeout(() => {
+    // Intent can keep an ambiguous tab in place; it can never claim it.
+    if (Math.abs((lastTabIntent.get(t.windowId) ?? -Infinity) - at) <= TAB_INTENT_MS) return;
+    leaveAgentWindow(t.id, at).catch((e) => log("tab not moved out of an agent window", String(e)));
+  }, Math.max(0, at + TAB_INTENT_MS - Date.now()));
 });
 
-// A tab Safari made in an agent window that no call of the harness's made
-// and no page claimed (announce) is the user's: Safari puts a link he
-// opens from another app in the window it had in front last, which may be
-// an agent's, out of his sight on the Agents display (11-19). Once no page
-// can claim it, it goes to his window (toHis), showing there if it showed
-// where it landed, and his window comes to the front if that one was. Only
-// a tab at a web or file address goes, as a link does: Safari leaves a
-// blank tab or its Start Page (favorites://) in a window whose last page
-// closed, and on 11-20 one left in check-live's ended window went to his.
-// A link may show no address yet: on 11-20 the work Mac's showed none for
-// over 740 ms after its tab appeared, and one by 1.5 s. A tab with none is
-// looked at again when Safari reports its address, until ADDRESS_MS after
-// it appeared; a blank tab Safari made itself and a page loads in later
-// stays.
-const strays = new Map(); // tabId -> the timer that moves it, until a page claims it
+// Safari can open an external link in the last focused agent window on
+// the Agents display. Move an unowned web or file tab to the user's window.
+// A new tab can report its address late; blank and Start Page tabs stay put.
 const ADDRESS_MS = 15_000;
 const addressless = new Map(); // tabId -> when Safari told of it, while it waits for an address
 async function leaveAgentWindow(tabId, at) {
-  strays.delete(tabId);
   await Promise.all([adopted?.catch(() => {}), listsChanged, drivenRead]);
   const t = await api.tabs.get(tabId);
   if (!windowLists.agentWindows.includes(t.windowId) || drivenTabs.has(tabId) || await ownsTab(tabId)) return;

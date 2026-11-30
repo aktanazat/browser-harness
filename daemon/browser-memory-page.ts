@@ -128,6 +128,7 @@ const SCRIPT = String.raw`
   const requestedOffset = Number(initial.searchParams.get("offset") || 0);
   let offset = Number.isSafeInteger(requestedOffset) && requestedOffset > 0 ? Math.floor(requestedOffset / pageSize) * pageSize : 0;
   let status = null;
+  let settingsBase = null;
   let snapshot = null;
   let selectedId = initial.searchParams.get("id") || "";
   let selectedPage = null;
@@ -210,6 +211,7 @@ const SCRIPT = String.raw`
   function fillSettings() {
     if (!status || configDirty) return;
     const config = status.config;
+    settingsBase = status;
     const sites = byId("sites");
     const excluded = byId("excluded-sites");
     const retention = byId("retention");
@@ -593,7 +595,7 @@ const SCRIPT = String.raw`
         body: JSON.stringify(Object.assign({ token: document.body.dataset.token }, change)),
       });
       const out = await envelope(response);
-      if (after) after();
+      if (after) after(out);
       applyStatus(out.status);
       if (out.page && out.page.id === selectedId) applyDetail(out.page);
       setText(byId("operation"), success);
@@ -613,8 +615,11 @@ const SCRIPT = String.raw`
 
   byId("capture").addEventListener("click", () => {
     if (!status) return;
-    const enabled = !status.config.enabled;
-    mutate({ action: "configure", config: { enabled } }, null, byId("request-error"), enabled ? "capture started" : "capture paused");
+    const base = status;
+    const enabled = !base.config.enabled;
+    mutate({ action: "configure", config: { enabled }, configRevision: base.configRevision }, ({ status: next }) => {
+      if (settingsBase?.configRevision === base.configRevision && JSON.stringify({ ...base.config, enabled }) === JSON.stringify(next.config)) settingsBase = next;
+    }, byId("request-error"), enabled ? "capture started" : "capture paused");
   });
   byId("settings-form").addEventListener("input", () => {
     configDirty = true;
@@ -623,7 +628,7 @@ const SCRIPT = String.raw`
   });
   byId("settings-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!configDirty || writing) return;
+    if (!configDirty || writing || !settingsBase) return;
     let config;
     try {
       config = { sites: hosts(byId("sites").value), excludedSites: hosts(byId("excluded-sites").value), retentionDays: Number(byId("retention").value), summarize: byId("summarize").checked, researchEnabled: byId("research").checked };
@@ -631,14 +636,16 @@ const SCRIPT = String.raw`
       setText(byId("settings-error"), error.message);
       return;
     }
-    const removals = status.config.sites.filter((host) => !config.sites.includes(host));
-    const exclusions = config.excludedSites.filter((host) => !status.config.excludedSites.includes(host));
+    const base = settingsBase.config;
+    const removals = base.sites.filter((host) => !config.sites.includes(host));
+    const exclusions = config.excludedSites.filter((host) => !base.excludedSites.includes(host)).sort();
+    const retention = config.retentionDays < base.retentionDays ? config.retentionDays : null;
     const effects = [];
-    if (config.retentionDays < status.config.retentionDays) effects.push("forget pages older than " + config.retentionDays + " days");
+    if (retention !== null) effects.push("forget pages older than " + retention + " days");
     if (removals.length) effects.push("forget personal browsing pages from " + removals.join(", "));
     if (exclusions.length) effects.push("forget all saved pages from " + exclusions.join(", "));
     if (effects.length && !confirm("save settings and " + effects.join("; ") + "? summaries and notes are removed too. this cannot be undone.")) return;
-    mutate({ action: "configure", config }, () => { configDirty = false; }, byId("settings-error"), "settings saved");
+    mutate({ action: "configure", config, configRevision: settingsBase.configRevision, confirmedScope: [retention, removals, exclusions] }, () => { configDirty = false; }, byId("settings-error"), "settings saved");
   });
   byId("reset-settings").addEventListener("click", () => {
     configDirty = false;

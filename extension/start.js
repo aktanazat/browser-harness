@@ -45,22 +45,4 @@
     addEventListener("input", edited, true);
     addEventListener("change", edited, true);
   }
-
-  // Safari gives a tab a page opens no opener, so the page says one is
-  // coming (tabs a page opens, in background.js), as content.js does once
-  // it is in: then a tab the user's page opens never goes to an agent
-  // whose page said so in the same second.
-  const announce = () => {
-    if (!window.__safariHarnessInjected) api.runtime.sendMessage({ __safariHarnessPopup: 1 }).catch(() => {});
-  };
-  document.addEventListener("__sh_popup", announce);
-  addEventListener("click", (e) => {
-    const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
-    if (!link || link.hasAttribute("download")) return;
-    // Read once the click is done, when the page has had its say.
-    setTimeout(() => {
-      const target = link.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
-      if (!e.defaultPrevented && /^https?:$/.test(new URL(link.href, location.href).protocol) && target !== "" && !["_self", "_top", "_parent"].includes(target.toLowerCase())) announce();
-    });
-  }, true);
 })();

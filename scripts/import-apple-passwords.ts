@@ -19,15 +19,14 @@ if (!file) {
   console.error("usage: bun scripts/import-apple-passwords.ts [--replace] /path/to/Passwords.csv");
   process.exit(2);
 }
+const [header = [], ...records] = parseCsv(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+const [url, username, password] = ["URL", "Username", "Password"].map((name) => header.indexOf(name));
+if (url < 0 || username < 0 || password < 0 || !header.includes("Title") || !header.includes("Notes")) {
+  console.error("not an Apple Passwords export; the file was left untouched");
+  process.exit(1);
+}
+const otp = header.indexOf("OTPAuth");
 try {
-  const [header = [], ...records] = parseCsv(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-  const column = (name: string) => {
-    const i = header.indexOf(name);
-    if (i < 0) throw new Error(`not an Apple Passwords export: no ${name} column`);
-    return i;
-  };
-  const [url, username, password] = [column("URL"), column("Username"), column("Password")];
-  const otp = header.indexOf("OTPAuth");
   const logins = new Map<string, Login>();
   const skipped = new Map<string, string[]>();
   for (const r of records) {
@@ -46,5 +45,6 @@ try {
     console.log(`skipped ${hosts.length} (${why})${named.length ? `: ${named.join(", ")}` : ""}`);
   }
 } finally {
-  rmSync(file, { force: true });
+  rmSync(file);
+  console.log("removed the recognized plaintext export");
 }

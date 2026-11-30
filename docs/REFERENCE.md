@@ -129,12 +129,12 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   an exited agent's do. A key is a name, not a password: any process of
   your user account that names it shares its tabs. It never reaches an
   agent's own tabs, nor another user's.
-- A click can open another tab (many shops open items in a new tab). The
-  click result then carries `newTab` with its id: continue there, and close
-  it too. If the user's tab was in front, it stays in front.
-- A page's own script can open a tab later, outside any action (a sign-in
-  popup). One that a background tab of yours opens is yours too: your next
-  result carries `popup` with its `tab` and `url`. Close it like any other.
+- A click can open another tab. If the browser identifies the opener,
+  the result carries `newTab` with its id. Continue there and close it
+  when done.
+- A page can open another tab outside an action. If the browser confirms
+  it came from a background tab of yours, your next result carries `popup`
+  with its `tab` and `url`. Close it like any other tab.
   One that a tab you kept opens, or a popup of that one, is the user's, as
   the kept tab is: your next result carries it with `kept: true`, and it
   stays open past your turn and your exit. A tab opened in front with
@@ -1083,7 +1083,9 @@ Actions are `status`, `search`, `recall`, `show`, `configure`, `edit` and
 `forget`. Search accepts `site`, `session`, `limit` (1–100) and `offset`.
 Detail accepts `id`. Configure accepts a partial `config` with `enabled`,
 `researchEnabled`, `sites`, `excludedSites`, `retentionDays` (7, 30 or 90)
-and `summarize`.
+and `summarize`. Use the memory settings page for changes that remove
+selected sites, add exclusions, or shorten retention. Review which saved
+pages the change will delete before confirming.
 A new store has both collection permissions off, no selected sites,
 30-day retention and provider summaries off.
 
@@ -2118,10 +2120,9 @@ what an action reports).
 - `click` with x/y only when a ref cannot reach the target. x and y are CSS
   pixels in the tab's viewport, as the page's `clientX` and `clientY` count
   them; `real_input` takes the same.
-- A click that opens another tab answers `newTab` with its id: continue
-  there, and close it too. A click whose page asks for a tab the browser never
-  opens (it blocks a popup a scripted click asks for) answers after 3 s
-  with `next`: click the same ref with `real_input`.
+- If the page tried to open a tab but the browser did not identify which
+  one, the click reports that it could not confirm the popup. It does not
+  adopt a tab based on timing. Check the result before repeating the click.
 - A click refused before any event (a cover, a disabled or inert target, a
   stale ref, a ref whose control changed) fails with `effect: "none"`, so it
   may go again once the cause is gone; a refused link names its address,

@@ -59,7 +59,7 @@ const scratch = (vault = memoryVault().vault) => new Passwords({ vault });
 // holds the form, for the site that frame is on. A form that submits itself
 // once filled takes the page away before it can answer, so the extension
 // answers where the page went instead (act in background.js).
-function fakeTab(url: string, form: { frame: number; url: string; maxLength?: number; rules?: string; current?: "none"; methods?: string[] } = { frame: 0, url }, navigated?: { url: string; title: string }) {
+function fakeTab(url: string, form: { frame: number; url: string; document?: string; maxLength?: number; rules?: string; current?: "none"; methods?: string[] } = { frame: 0, url }, navigated?: { url: string; title: string }) {
   const page: { username?: string; password?: string; code?: string; current?: string; fresh?: string } = {};
   connect({
     send(data: string) {
@@ -69,14 +69,14 @@ function fakeTab(url: string, form: { frame: number; url: string; maxLength?: nu
         const holds = args[1] === "login" ? { username: true, password: true }
           : args[1] === "change" ? { fresh: 2, ...(form.current === "none" ? {} : { current: "empty" }), ...(form.maxLength ? { maxLength: form.maxLength } : {}), ...(form.rules ? { rules: form.rules } : {}) }
           : form.methods ? { found: false, methods: form.methods } : { found: true };
-        const frames = [{ frame: 0, origin: new URL(url).origin }, { frame: form.frame, origin: new URL(form.url).origin, ...holds }];
+        const frames = [{ frame: 0, origin: new URL(url).origin }, { frame: form.frame, origin: new URL(form.url).origin, document: form.document ?? "fixture-document", ...holds }];
         return answer({ value: form.frame ? frames : [frames[1]] });
       }
       // The page repeats what was typed into it, as USCIS's code field did
       // (09-30); the tab's answers must not.
       if (args[1] === "extract") return answer({ value: { text: Object.values(page).join(" ") } });
       const [, op, opArgs, , frame] = args;
-      if (frame !== form.frame || opArgs[0] !== new URL(form.url).hostname) return answer({ error: "nothing was filled" });
+      if (frame !== form.frame || opArgs[0]?.origin !== new URL(form.url).origin || opArgs[0]?.document !== (form.document ?? "fixture-document")) return answer({ error: "nothing was filled" });
       if (op === "fillLogin") Object.assign(page, { username: opArgs[1], password: opArgs[2] });
       if (op === "fillCode") Object.assign(page, { code: opArgs[1] });
       if (op === "fillNewPassword") Object.assign(page, { current: opArgs[1], fresh: opArgs[2] });
@@ -378,6 +378,13 @@ test("fill on a page that is not https types nothing", async () => {
   const p = scratch();
   const page = fakeTab(`http://${SITE}/signin`);
   await expect(p.fill(7)).rejects.toThrow("https");
+  expect(page).toEqual({});
+});
+
+test("a sign-in form with no verified document is not filled", async () => {
+  const url = `https://${SITE}/signin`;
+  const page = fakeTab(url, { frame: 0, url, document: "" });
+  await expect(scratch().fill(7)).rejects.toMatchObject({ code: "stale_view", effect: "none" });
   expect(page).toEqual({});
 });
 

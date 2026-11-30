@@ -127,7 +127,7 @@ export async function browserMemoryTool(args: Record<string, unknown>): Promise<
   if (action === "recall") return recall(args);
   if (action === "show") return { page: browserMemory.detail(text(args.id, "id")), trust: BROWSER_MEMORY_TRUST };
   if (action === "configure") {
-    browserMemory.configure(object(args.config));
+    browserMemory.configure(object(args.config), { revision: args.configRevision === undefined ? undefined : text(args.configRevision, "settings revision"), scope: args.confirmedScope });
     revision++;
     await synchronize();
     return view();
@@ -226,6 +226,7 @@ export async function browserMemoryRoute(req: Request, url: URL): Promise<Respon
     const data = object(await jsonBody(req));
     if (data.token !== token) return response({ error: "reload this page before changing memory" }, 403);
     if (!["configure", "edit", "forget"].includes(String(data.action))) return response({ error: "unknown memory action" }, 400);
+    if (data.action === "configure") text(data.configRevision, "settings revision");
     return response(await browserMemoryTool({ ...data, do: data.action, approved: data.action === "forget" }));
   } catch (error) {
     const message = error instanceof Error ? error.message : "memory is unavailable";
