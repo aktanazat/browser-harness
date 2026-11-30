@@ -66,7 +66,6 @@ function connect() {
       log("connected to daemon on", port);
       send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true });
       if (awake.size > 0) send({ op: "ticks", on: true });
-      sendRecordings().catch(() => {});
       if (adopted) adopted.then(sendIds, () => {});
       else void sendIds({ tabs: {} });
     };
@@ -2606,10 +2605,10 @@ async function contentIn(tabId) {
 
 // Each frame's start.js reports in as its page loads. One in a tab agents
 // work in or the harness owns gets content.js, which reports in itself
-// once it runs, as does a recorded tab's top page (teach mode); any other
-// gets none, and is told to drop its request log. A top page that got none
-// makes the tab ready. A tab the harness owns gets its dialog policy back
-// at once, so dialogs.js answers the page's dialogs before content.js is
+// once it runs; any other gets none, and is told to drop its request log.
+// A top page that got none makes the tab ready. A tab the harness owns gets
+// its dialog policy back at once, so dialogs.js answers the page's dialogs
+// before content.js is
 // in. From a top page's report on, the tab's requests wait for its copy,
 // the reads that decide whether it gets one included, and a read Safari
 // refuses fails none of them: that report tells a pending request its page
@@ -2619,8 +2618,8 @@ api.runtime.onMessage.addListener((m, sender) => {
   if (!m || m.__safariHarnessStart !== 1 || !sender.tab) return;
   const tabId = sender.tab.id;
   const frameId = sender.frameId || 0;
-  const decided = Promise.all([policyOf(tabId), drivenRead, recRead]).then(([dialogs]) => {
-    const content = dialogs !== null || drivenTabs.has(tabId) || (frameId === 0 && recTabs.has(tabId));
+  const decided = Promise.all([policyOf(tabId), drivenRead]).then(([dialogs]) => {
+    const content = dialogs !== null || drivenTabs.has(tabId);
     if (!content && frameId === 0) markReady(tabId);
     return { content, dialogs, copy: content ? putContent(tabId, { frameIds: [frameId] }, PING_MS) : null };
   });
@@ -2881,147 +2880,6 @@ function waitReady(tabId, ms) {
     if (!ready.has(tabId)) api.tabs.get(tabId).then((t) => { if (t.status === "complete") markReady(tabId); }, done);
   });
 }
-
-// ---------- teach mode ----------
-// The user clicks the toolbar button to record what he does in that tab
-// (content.js records each step), and clicks it again to stop; the daemon
-// saves the recording for replay (daemon/recordings.ts). No other tab is
-// recorded. A recording is kept in session storage, which outlives this
-// page while Safari runs; it also stops when its tab closes, or after
-// REC_MINUTES.
-const REC_MINUTES = 30;
-// The page moving to a new address this soon after a step (a link, a
-// form, a redirect) is that step's doing, which a replay lets it do again.
-const FOLLOWS_MS = 5000;
-const recTabs = new Set(); // tabs being recorded
-const stopping = new Set(); // tabs whose page is still handing over its last step
-const recRead = store.get(null).then((all) => {
-  for (const key of Object.keys(all)) if (key.startsWith("rec:")) recTabs.add(Number(key.slice(4)));
-}, () => {});
-let recQueue = Promise.resolve();
-
-// Read-modify-write of a tab's recording, one change at a time; a change
-// that returns false leaves it as it was.
-function changeRecording(tabId, change) {
-  const next = recQueue.then(async () => {
-    const key = `rec:${tabId}`;
-    const rec = (await store.get(key))[key];
-    if (rec && change(rec) !== false) await store.set({ [key]: rec });
-  });
-  recQueue = next.catch((e) => log("recording not kept", String(e)));
-  return recQueue;
-}
-
-function showRecording(tabId, on) {
-  api.action.setBadgeText({ tabId, text: on ? "REC" : "" }).catch(() => {});
-  api.action.setTitle({ tabId, title: on ? "recording: click to stop" : "Safari Harness" }).catch(() => {});
-}
-
-// Tells the tab's top page to record or stop, putting the script in first
-// where Safari left none; a page still loading hears it when it reports
-// in. The answer to a stop holds the step he was still typing.
-async function tellPage(tabId, on) {
-  try {
-    let how = await reach(tabId, 0, PING_MS);
-    if (!how && on) {
-      await ensureContent(tabId, 0, PING_MS, true);
-      how = await reach(tabId, 0, PING_MS);
-    }
-    if (!how) return null;
-    const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "record", args: [on] }, PING_MS, 0, how === "script");
-    return (res && res.value && res.value.pending) || null;
-  } catch {
-    return null;
-  }
-}
-
-async function startRecording(tab) {
-  await store.set({ [`rec:${tab.id}`]: { url: tab.url, title: tab.title, startedAt: Date.now(), steps: [], lastAt: 0 } });
-  recTabs.add(tab.id);
-  showRecording(tab.id, true);
-  api.alarms.create(`sh-rec-${tab.id}`, { delayInMinutes: REC_MINUTES });
-  await tellPage(tab.id, true);
-}
-
-// Ends the tab's recording and hands it to the daemon. why: stopped (the
-// button), closed (the tab), or time limit.
-async function stopRecording(tabId, why) {
-  if (!recTabs.has(tabId) || stopping.has(tabId)) return;
-  stopping.add(tabId);
-  api.alarms.clear(`sh-rec-${tabId}`);
-  const closed = why === "closed";
-  if (!closed) showRecording(tabId, false);
-  // steps he makes meanwhile still count, until the page has stopped
-  const pending = closed ? null : await tellPage(tabId, false);
-  recTabs.delete(tabId);
-  stopping.delete(tabId);
-  const key = `rec:${tabId}`;
-  const done = recQueue.then(async () => {
-    const rec = (await store.get(key))[key];
-    await store.remove(key);
-    if (!rec) return;
-    if (pending) rec.steps.push(pending);
-    delete rec.lastAt;
-    await deliver({ ...rec, stoppedAt: Date.now(), why });
-  });
-  recQueue = done.catch((e) => log("recording lost", String(e)));
-  return recQueue;
-}
-
-// The daemon saves it; while the daemon is away it waits here, and goes
-// out once the socket opens again.
-async function deliver(rec) {
-  if (send({ op: "recording", recording: rec })) return;
-  const { recOut = [] } = await store.get("recOut");
-  await store.set({ recOut: [...recOut, rec] });
-}
-
-async function sendRecordings() {
-  const { recOut = [] } = await store.get("recOut");
-  if (recOut.length === 0) return;
-  await store.remove("recOut");
-  for (const rec of recOut) await deliver(rec);
-}
-
-api.action.onClicked.addListener((tab) => {
-  recRead.then(() => (recTabs.has(tab.id) ? stopRecording(tab.id, "stopped") : startRecording(tab))).catch((e) => log("teach mode", String(e)));
-});
-api.runtime.onMessage.addListener((m, sender) => {
-  if (!m || !sender.tab || sender.frameId !== 0) return;
-  const tabId = sender.tab.id;
-  if (m.__safariHarnessStep === 1) {
-    recRead.then(() => {
-      if (recTabs.has(tabId)) changeRecording(tabId, (rec) => { rec.steps.push(m.step); rec.lastAt = Date.now(); });
-    });
-  } else if (m.__safariHarnessReady === 1) {
-    // each new page in the tab records too
-    recRead.then(() => {
-      if (!recTabs.has(tabId) || stopping.has(tabId)) return;
-      showRecording(tabId, true);
-      tellPage(tabId, true);
-    });
-  }
-});
-api.tabs.onUpdated.addListener((tabId, info) => {
-  if (!info.url) return;
-  recRead.then(() => {
-    if (!recTabs.has(tabId)) return;
-    // the step the page sends as it leaves may come in just after this
-    setTimeout(() => changeRecording(tabId, (rec) => {
-      const at = rec.steps.findLast((s) => s.kind === "navigate")?.url ?? rec.url;
-      if (info.url === at) return false;
-      rec.steps.push({ kind: "navigate", url: info.url, from: Date.now() - rec.lastAt < FOLLOWS_MS ? "step" : "user" });
-      rec.lastAt = Date.now();
-    }), 300);
-  });
-});
-api.alarms.onAlarm.addListener((a) => {
-  const m = /^sh-rec-(\d+)$/.exec(a.name);
-  if (m) recRead.then(() => stopRecording(Number(m[1]), "time limit"));
-});
-api.tabs.onRemoved.addListener((tabId) => {
-  recRead.then(() => stopRecording(tabId, "closed"));
-});
 
 let memoryPolicy = { enabled: false, sites: [], excludedSites: [] };
 let memoryRevision = -1;

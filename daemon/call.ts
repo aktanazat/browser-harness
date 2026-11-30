@@ -12,7 +12,6 @@ import { TOOLS, pageRead, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
 import { HarnessError } from "./failures.ts";
 import { cancelCertificatePrompts, cancelLeftSheets } from "./sheets.ts";
-import { BROWSER_NAME } from "./front.ts";
 
 // A call that never reached Safari's extension (bridge.ts): its kind is
 // stuck, none is connected, or its reload did not connect again. Nothing
@@ -138,7 +137,6 @@ async function runHere(tool: string, args: Record<string, unknown>, model: boole
   }
   const { secret: _secret, from: _from, from_selector: _fromSelector, env: _env, sender: _sender, account: _account, ...rest } = call.args;
   const remote = process.env.BROWSER_HARNESS_REMOTE;
-  if (remote && call.tool === "request_catalog") throw new Error(`request catalog requires local ${BROWSER_NAME} and its owned tab`);
   const run = (a: Record<string, unknown>) => (remote ? remoteCall(remote, call.tool, a) : CALLER_TOOLS[call.tool].run(a));
   const result = await (coded ? typeSecret(call.args, model, (text) => run({ ...rest, text }), caller) : run(call.args));
   return call.notes.length ? beside(result, "note", call.notes.join("; ")) : result;

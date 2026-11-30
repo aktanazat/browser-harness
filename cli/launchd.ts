@@ -357,7 +357,7 @@ export async function routineAddScript(name: string | undefined, file: string, s
 
 export async function routineAddWatch(name: string | undefined, url: string, reads: Partial<Record<How, string>>, kind: string | undefined, schedule: Schedule): Promise<string> {
   const n = checkName(name);
-  const watch = await parseWatch(url, reads, kind);
+  const watch = parseWatch(url, reads, kind);
   return replaceRoutine(n, async () => {
     if (existsSync(join(ROUTINES, `${n}.md`)) || existsSync(join(ROUTINES, `${n}.js`))) throw new Error(`routine ${n} runs a model or a script; remove it first, or give the watch another name`);
     await rm(stateFile(n), { force: true });

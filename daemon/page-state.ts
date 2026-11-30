@@ -178,8 +178,6 @@ function said(value: unknown): boolean {
 // true}, {loading: true}, {error: "…"}. A GraphQL answer with data holds
 // what it could read beside the errors of the rest, so it is an answer;
 // {ok: false} that says no more is unjudged, as a "no" can be an answer.
-// request_catalog refuses to save or run an endpoint that answers any of
-// these (checkedJson).
 export function jsonWall(parsed: unknown): "error" | "login_wall" | "loading" | "unjudged" | undefined {
   const envelope = record(parsed);
   if (!envelope) return undefined;

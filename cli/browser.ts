@@ -183,15 +183,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              --expect checks content, not account identity;
                                              --format raw keeps HTML or JSON unchanged;
                                              --format json asks for JSON and refuses anything else
-  browser request_catalog list               list privately saved JSON reads
-  browser request_catalog save --tab N --name NAME --request I --observed-at T --field F --type array
-                                             check and save an observed GET
-  browser request_catalog try --tab N --request I --observed-at T --field F --type array
-                                             check an observed GET once, save nothing;
-                                             answers the call that saves it
-  browser request_catalog run --tab N --name NAME
-                                             rerun its unchanged result check
-  browser request_catalog forget --name NAME delete its private record
   browser map <url>... [--what extract|snapshot|eval|fetch] [--save[=dir|file]]
                                              read up to 20 pages at once, each in a
                                              background tab that closes after
@@ -249,7 +240,7 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              new tasks run through omp; --session continues
                                              saved browser work; --on runs once on that day
   browser routine add <name> --at HH:MM|--every MIN --watch <url>
-                      --selector CSS | --text REGEX | --eval JS | --replay <recording>
+                      --selector CSS | --text REGEX | --eval JS
                       [--kind price|availability]
                                              a watch: no model; texts your phone when the
                                              value it reads off the page changes; a price
@@ -260,12 +251,6 @@ const USAGE = `browser — drive the browser from the terminal: Safari or Ladybi
                                              a script: no model; runs a repl script and
                                              texts your phone what it printed; run --dry
                                              gives it DRY = true and texts no one
-  browser record list | show <name> | rm <name>
-                                             tasks recorded with the toolbar button
-                                             (teach mode), newest first
-  browser replay <name> [--tab N] [--vars '{"field":"text"}'] [--json]
-                                             do a recording again in a background tab;
-                                             exits 1 when a step fails
   browser playbooks preview --tab N --output '{"rows":"tr.item","fields":{"title":".title"}}'
                                              check rows on the current page without replaying actions
   browser playbooks learn --tab N --goal "Search the catalog"
@@ -550,7 +535,7 @@ const SNAPSHOT_HOW = "also print the page after it; --snapshot=<words> prints on
 
 // The tool a command runs, where its name differs, and a tool's name
 // however it is written (real-input for real_input).
-const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history", record: "recordings", read: "authenticated_read" };
+const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history", read: "authenticated_read" };
 
 const toolName = (cmd: string): string | undefined => (Object.hasOwn(ALIAS, cmd) ? ALIAS[cmd] : nameIn([...Object.keys(TOOLS), ...Object.keys(CALLER_TOOLS)], cmd));
 
@@ -919,7 +904,7 @@ async function main() {
         console.log(await routineAddScript(pos[0], resolve(script), schedule));
       } else if (url === undefined) console.log(await routineAdd(pos[0], pos.slice(1).join(" "), schedule, flag("model", r), session));
       else if (pos.length > 1) fail("a watch runs no model, so it takes no task");
-      else console.log(await routineAddWatch(pos[0], url, { selector: flag("selector", r), text: flag("text", r), eval: flag("eval", r), replay: flag("replay", r) }, flag("kind", r), schedule));
+      else console.log(await routineAddWatch(pos[0], url, { selector: flag("selector", r), text: flag("text", r), eval: flag("eval", r) }, flag("kind", r), schedule));
     } else if (sub === "list") {
       print(await routineList());
     } else if (sub === "history") {
@@ -978,19 +963,6 @@ async function main() {
     if (key === undefined) fail("usage: BROWSER_OWNER=<key> browser owner [--end], or browser owner --owner <key> [--end]", 2);
     if (hasFlag("end", rest)) return print({ owner: key, pid: (await endLease(key)) ?? null });
     return print({ owner: key, pid: await holdLease(key) });
-  }
-
-  // replay prints one result whether or not it went through (--json: one
-  // line, which watch.ts reads) and exits 0 only when every step did.
-  if (cmd === "replay") {
-    let r: unknown;
-    try {
-      const vars = flag("vars", rest);
-      r = await invoke("replay", { name: rest.find((a, i) => !a.startsWith("--") && !isFlagValue(i, rest)), ...tabArg(rest), ...(vars === undefined ? {} : { vars: JSON.parse(vars) }) }, true);
-    } catch (e) {
-      r = { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    return answer(r);
   }
 
   // status: the daemon; its extension, stuck (connected, but its calls

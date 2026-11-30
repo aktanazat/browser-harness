@@ -953,22 +953,6 @@ test("a dispatched cookies mutation with an unknown result cannot repeat, while 
   expect(sent).toBe(2);
 });
 
-test("a replay can observe first after giveback, but its individual effect cannot skip the tab hold", async () => {
-  const a = agent();
-  const tab = await open(a.pid, "https://replay.example/");
-  const page = pageOf(tab);
-  await press(page, "drive");
-  await press(page, "giveback");
-  let sent = 0;
-  await expect(observedCall(a.pid, "replay", { tab, name: "fixture" }, async () => observedCall(a.pid, "click", { tab, ref: "old" }, async () => { sent++; }))).rejects.toMatchObject({ code: "stale_view" });
-  expect(sent).toBe(0);
-  await observedCall(a.pid, "replay", { tab, name: "fixture" }, async () => {
-    await observedCall(a.pid, "snapshot", { tab }, async () => fullView);
-    await observedCall(a.pid, "click", { tab, ref: "new" }, async () => { sent++; });
-  });
-  expect(sent).toBe(1);
-});
-
 
 test("an old snapshot finishing after tab replacement cannot clear the replacement's observation hold", async () => {
   const a = agent();

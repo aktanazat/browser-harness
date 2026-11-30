@@ -1,9 +1,8 @@
-// Teach mode's recordings: what the user did once in a tab, as content.js
-// recorded it and background.js sent it (bridge.ts), saved for a replay to
-// do again (replay.ts). They are his: the folder is 0700 and each file
-// 0600, and no secret he typed reaches the disk.
+// Playbooks' recordings: the verified agent runs playbooks.ts learned,
+// saved for a replay to do again (replay.ts). The folder is 0700 and each
+// file 0600, and a run keeps its parameters, never their values.
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataFile } from "./phone.ts";
 import { isFingerprint } from "./fingerprint.ts";
@@ -23,35 +22,12 @@ export function secretOfField(f: Field): string | null {
   return null;
 }
 
-function fieldOf(v: unknown): Field | null {
-  if (!v || typeof v !== "object") return null;
-  const f = v as Record<string, unknown>;
-  const text = (key: string) => {
-    const s = f[key];
-    return typeof s === "string" ? s : "";
-  };
-  return { type: text("type"), autocomplete: text("autocomplete"), name: text("name"), id: text("id"), label: text("label") };
-}
-
-// A step keeps its text or option only when its field is judged no secret;
-// one without field facts cannot be judged, so it keeps neither.
-function redactStep(step: unknown): unknown {
-  if (!step || typeof step !== "object" || Array.isArray(step)) return step;
-  const s = step as Record<string, unknown>;
-  if (!("value" in s) && !("option" in s)) return s;
-  const field = fieldOf(s.field);
-  const kind = (field ? secretOfField(field) : "unknown") ?? (typeof s.secret === "string" ? s.secret : null);
-  if (!kind) return s;
-  return { ...Object.fromEntries(Object.entries(s).filter(([k]) => k !== "value" && k !== "option")), secret: kind };
-}
-
 function isRecording(v: unknown): v is Recording {
   return !!v && typeof v === "object" && "url" in v && typeof v.url === "string" && "steps" in v && Array.isArray(v.steps);
 }
 
-// Agent runs use the same recordings, but keep parameters, never their
-// values. This is the storage and replay boundary: a local recording cannot
-// opt out of validation by skipping the playbooks tool.
+// This is the storage and replay boundary: a local recording cannot opt
+// out of validation by skipping the playbooks tool.
 export type Check = { text?: string; selector?: string };
 export type AgentStep = { kind: string; url: string; target?: Fingerprint; field?: Field; param?: string; key?: string; from?: string; gate?: string; href?: string };
 export type PlaybookOutput = { rows: string; fields: Record<string, string> };
@@ -228,32 +204,27 @@ function assertRevisionContract(next: AgentRecording, previous: AgentRecording):
 // files, never from a mutable current-version index.
 export function saveRecording(raw: unknown, from?: string, example?: Record<string, string>): string {
   if (!isRecording(raw)) throw new Error("not a recording: it needs a url and steps");
-  const agent = "source" in raw && raw.source === "agent";
-  if (from !== undefined && !agent) throw new Error("only verified agent recordings can have revisions");
+  assertAgentRecording(raw);
+  if (raw.version !== undefined) throw new Error("revision metadata belongs to the recording store; use learn from a prior name");
   const prior = from === undefined ? undefined : loadPlaybook(from);
   const latest = prior && listPlaybooks().find((p) => p.tool === prior.tool);
-  if (agent) {
-    assertAgentRecording(raw);
-    if (raw.version !== undefined) throw new Error("revision metadata belongs to the recording store; use learn from a prior name");
-    if (prior) {
-      assertRevisionContract(raw, prior.recording);
-      if (latest && latest.name !== prior.name) assertRevisionContract(raw, latest.recording);
-    }
+  if (prior) {
+    assertRevisionContract(raw, prior.recording);
+    if (latest && latest.name !== prior.name) assertRevisionContract(raw, latest.recording);
   }
   if (prior && new URL(raw.url).origin !== new URL(prior.recording.url).origin) throw new Error("a changed tool must stay on its learned origin");
   const nextRevision = prior ? Math.max(prior.revision, latest ? latest.revision : 0) + 1 : 1;
   const dir = dataFile("recordings");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
-  const steps = raw.steps.map(redactStep);
   const base = stem(raw.url, typeof raw.startedAt === "number" ? raw.startedAt : Date.now());
   const samples = Object.values(example ?? {}).filter((value) => value.length > 0);
   for (let n = 0; ; n++) {
     const revision = nextRevision + n;
     if (!Number.isSafeInteger(revision)) throw new Error("the playbook revision number is too large");
     const name = prior ? `${prior.tool}-r${revision}` : n === 0 ? base : `${base}-${n + 1}`;
-    const version = agent ? { tool: prior ? prior.tool : name, revision: prior ? revision : 1, ...(prior ? { previous: prior.name } : {}) } : undefined;
-    const recording = { ...raw, steps, ...(version ? { version } : {}) };
+    const version = { tool: prior ? prior.tool : name, revision: prior ? revision : 1, ...(prior ? { previous: prior.name } : {}) };
+    const recording = { ...raw, version };
     if (samples.length && containsSample({ name, recording }, samples)) throw new Error("an example value appeared in the recording metadata or name; no playbook was stored");
     const body = JSON.stringify(recording, null, 1);
     try {
@@ -305,18 +276,6 @@ function storedRecordings(): { name: string; rec: Recording }[] {
   return files.filter((f) => f.endsWith(".json")).map((f) => ({ name: f.slice(0, -".json".length), rec: loadRecording(f.slice(0, -".json".length)) }));
 }
 
-// Newest first, each with what a caller tells them apart by.
-export function listRecordings(): { name: string; url: string; title: string; steps: number; began: string }[] {
-  const at = (r: Recording) => (typeof r.startedAt === "number" ? r.startedAt : 0);
-  return storedRecordings().sort((a, b) => at(b.rec) - at(a.rec)).map(({ name, rec }) => ({
-    name,
-    url: rec.url,
-    title: typeof rec.title === "string" ? rec.title : "",
-    steps: rec.steps.length,
-    began: new Date(at(rec)).toLocaleString("sv").slice(0, 16),
-  }));
-}
-
 function playbookOf(name: string, rec: Recording): SavedPlaybook {
   assertAgentRecording(rec);
   const { tool, revision } = rec.version ?? { tool: name, revision: 1 };
@@ -343,29 +302,4 @@ export function listPlaybooks(): (SavedPlaybook & { revisions: RevisionSummary[]
     const current = group[0];
     return { ...current, revisions: group.map(({ name, revision }) => ({ name, revision, current: name === current.name })) };
   }).sort((a, b) => Number(b.recording.startedAt ?? 0) - Number(a.recording.startedAt ?? 0) || a.tool.localeCompare(b.tool));
-}
-
-
-function removeRecording(name: unknown): { removed: string } {
-  try {
-    unlinkSync(fileOf(name));
-  } catch (e) {
-    throw missing(e) ? new Error(`no recording named ${String(name)}; recordings lists them`) : e;
-  }
-  return { removed: String(name) };
-}
-
-// The recordings tool. show wraps the recording: its steps at the top
-// would print as a run's (formatResult).
-export async function recordingsTool(a: Record<string, unknown>): Promise<unknown> {
-  switch (a.do ?? "list") {
-    case "list":
-      return listRecordings();
-    case "show":
-      return { name: a.name, recording: loadRecording(a.name) };
-    case "rm":
-      return removeRecording(a.name);
-    default:
-      throw new Error("do must be list, show, or rm");
-  }
 }

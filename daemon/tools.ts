@@ -29,11 +29,8 @@ import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
 import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret, type Redacted } from "./redact.ts";
 import { tabsView } from "./tabs-view.ts";
-import { recordingsTool } from "./recordings.ts";
-import { endpointOf, fieldsShownOn, savedAs } from "./request-catalog.ts";
 import { feedHint, feedPages, type FeedDeps, type Fetched } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
-import { replay } from "./replay.ts";
 import { afterStep, checkpoint, refill } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
 import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST } from "./browser-memory-runtime.ts";
@@ -295,7 +292,7 @@ async function alsoOn(tab: number, url: string): Promise<string | undefined> {
 // progress). Of several, the one used longest ago goes. A tab an open is
 // loading is no other open's until that open has read it: on 10-23 two
 // opens at once on github.com took one tab, and the second answered with
-// the first's page. Scripts, map, and replay call as no model (repl.ts,
+// the first's page. Scripts, map, and playbooks call as no model (repl.ts,
 // map.ts, replay.ts): each of their opens gets a tab of its own, but for a
 // script's open of an address its session opened in an earlier call,
 // which may take a tab named in again.
@@ -2441,23 +2438,6 @@ export async function netStop(opts: { tab?: number } = {}) {
 
 type NetEntry = { url: string; method?: string; kind?: string; status?: number; t: number; frame?: number; body?: string; error?: string };
 
-// The requests request_catalog can save as the site's own reader: a JSON GET
-// the top page made to its own origin, at an address save accepts. The
-// latest per path.
-function readerOffers(entries: NetEntry[], page: string | undefined): { request: number; observedAt: number; path: string }[] {
-  const origin = URL.parse(page ?? "")?.origin;
-  if (!origin) return [];
-  const byPath = new Map<string, { request: number; observedAt: number; path: string }>();
-  entries.forEach((e, request) => {
-    if (e.method !== "GET" || (e.kind !== "fetch" && e.kind !== "xhr") || (e.frame ?? 0) !== 0 || e.error !== undefined
-      || e.status === undefined || e.status < 200 || e.status > 299 || !/^\s*[[{]/.test(e.body ?? "")) return;
-    let endpoint: URL;
-    try { endpoint = new URL(endpointOf(e.url)); } catch { return; }
-    if (endpoint.origin === origin) byPath.set(endpoint.pathname, { request, observedAt: e.t, path: endpoint.pathname });
-  });
-  return [...byPath.values()];
-}
-
 // The requests the page made, or with url only those whose address has
 // that part (a|b: either, or /regex/, as wait's url), each with its index
 // in the whole list, which body takes. A path such as "/api/" has no
@@ -2471,37 +2451,9 @@ function netShown(read: { entries: NetEntry[] }, url: string | undefined, urls =
   return url === undefined ? read : { entries: kept };
 }
 
-export async function netRead(opts: { tab?: number; url?: string } = {}) {
+export async function netRead(opts: { tab?: number; url?: string; urls?: boolean } = {}) {
   const tab = await resolveTab(opts.tab);
-  return netShown((await relay(tab, "netRead")) as { entries: NetEntry[] }, opts.url);
-}
-
-// net read for the agent: the requests, and those it can save as a reader
-// that asks for the same data without the page.
-async function netReadOffering(opts: { tab?: number; url?: string; urls?: boolean } = {}) {
-  const tab = await resolveTab(opts.tab);
-  const read = (await relay(tab, "netRead")) as { entries: NetEntry[] };
-  const page = (await relay(tab, "tabInfo")) as { url?: string };
-  const { url } = opts;
-  const shown = netShown(read, url, opts.urls);
-  if (opts.urls) return shown;
-  const offered = readerOffers(read.entries, page.url).filter((o) => url === undefined || netMatch(read.entries[o.request]!.url, url));
-  const whole = await Promise.all(offered.map(async ({ request }) => {
-    const e = read.entries[request]!;
-    try {
-      const kept = (await bridge.tab(tab, "netBody", [{ url: e.url, t: e.t }], undefined, e.frame)) as { truncated: boolean; arriving: boolean };
-      return !kept.truncated && !kept.arriving;
-    } catch {
-      return false;
-    }
-  }));
-  const readers = offered.filter((_, i) => whole[i]);
-  if (!readers.length) return shown;
-  return {
-    ...shown,
-    readers,
-    next: "to read one again without the page, save it as this site's reader: run {steps:[{tool:\"request_catalog\",args:{do:\"save\",tab,name,request,observedAt,field,type}}]}, field the JSON path of its rows (browser guide request_catalog)",
-  };
+  return netShown((await relay(tab, "netRead")) as { entries: NetEntry[] }, opts.url, opts.urls);
 }
 
 // One request's whole body, as the page's world keeps it (dialogs.js):
@@ -2689,15 +2641,6 @@ function ownedReadTab(value: unknown): number {
   const held = harnessTabs.get(tab);
   if (!held || owner === undefined || !matchesTask(held, owner, currentTask())) throw new HarnessError("invalid_argument", "this read needs a tab opened by this agent for this task");
   return tab;
-}
-
-export async function requestCatalogContext(value: unknown) {
-  if (process.env.BROWSER_HARNESS_REMOTE) throw new HarnessError("invalid_argument", "request catalogs require a local owned tab");
-  const tab = ownedReadTab(value);
-  const page = (await relay(tab, "eval", ["({url:location.href,ready:document.readyState,timeOrigin:performance.timeOrigin})"])) as { result?: { url?: string; ready?: string; timeOrigin?: number } };
-  const { url, ready, timeOrigin } = page.result ?? {};
-  if (!url || !["loading", "interactive", "complete"].includes(ready ?? "") || typeof timeOrigin !== "number" || !Number.isFinite(timeOrigin) || timeOrigin <= 0) throw new HarnessError("unavailable", "the page did not answer with its current document");
-  return { tab, url, ready, timeOrigin };
 }
 
 function decodedHtml(text: string): string {
@@ -3697,110 +3640,27 @@ async function judgedEval(tab: unknown, result: unknown): Promise<unknown> {
 
 // A model's third read of one kind of page in a task (scrapes.ts) is
 // offered, once, a faster way to the same data, beside a read of the page's
-// text: a snapshot, an extract, or the pages of a map. A page read again
-// whose own JSON request holds texts it shows is offered that request
-// (request_catalog try checks it once and answers the one call that saves
-// it), looked for again on its next reads when it has not made it yet or
-// the read answered only what changed; other pages, the readers of their
-// site. The offer goes on the read's last answer (invokeTool), after any
-// read again for an action that came while it ran. Its wording holds no
-// value, path, or field name from the page, and the read keeps its answer
-// if making it fails or takes longer than OFFER_MS, with LATE_MS more on
-// the kind's first look.
+// text: a snapshot, an extract, or the pages of a map: the readers of its
+// site, or how to save one. Its wording holds no value, path, or field
+// name from the page, and the read keeps its answer if making it fails.
 async function scrapeOffer(tool: string, a: Record<string, unknown>, page: unknown): Promise<unknown> {
   const owner = currentOwner();
   if ((tool !== "snapshot" && tool !== "extract") || !fromModel() || owner === undefined || a.save || a.interactive || a.diff || a.updates || a.since !== undefined
     || (a.as !== undefined && a.as !== "text") || page === null || typeof page !== "object") return page;
-  const { url, snapshot: lines, text, documentId, changes } = page as Partial<Snapshot> & { text?: unknown };
-  const read = typeof lines === "string" ? lines : typeof text === "string" ? text : undefined;
-  if (typeof url !== "string" || read === undefined) return page;
+  const { url, snapshot: lines, text, documentId } = page as Partial<Snapshot> & { text?: unknown };
+  if (typeof url !== "string" || (typeof lines !== "string" && typeof text !== "string")) return page;
   const tab = typeof a.tab === "number" ? followTab(a.tab) : undefined;
-  const task = String(taskKey(owner, currentTask()));
-  const seen = scraped(owner, task, tab, url, documentId);
+  const seen = scraped(owner, String(taskKey(owner, currentTask())), tab, url, documentId);
   if (!seen) return page;
-  const again = seen.again && tab !== undefined;
-  const request = again && changes === undefined ? await by(pageRequestRoute(tab, url, read, seen.first), Date.now() + OFFER_MS + (seen.first ? LATE_MS : 0)) : undefined;
-  if (again && request === undefined && !seen.last) {
-    deferred(owner, task, seen.kind);
-    return page;
-  }
   try {
-    return beside(page, "hint", `${scrapesOf(seen.kind)}: ${request ?? readerRoute(url, seen.kind)}`);
+    return beside(page, "hint", `${scrapesOf(seen.kind)}: ${readerRoute(url, seen.kind)}`);
   } catch {
     return page;
   }
 }
 
-// On 11-11 finding a page's own request took 0.115 s on a GitHub pull
-// request and 0.062 s on Apple's docs; an extension that stops answering
-// holds each relay to its 30 s timeout, which a read does not wait out.
-const OFFER_MS = 1_000;
-// A page read as its load ends may not have asked for its data yet, nor
-// drawn it: on 11-11, after goto answered, three GitHub pull requests asked
-// for their checks within 0.25 to 0.58 s and showed them within 0.61 to
-// 1.22 s (12 loads), so in a loop of goto and snapshot no read showed the
-// checks and the offer had nothing to match them to. The look after the
-// read matches against the page as it is then. It does not wait for the
-// page to go quiet: a wait started on a page ends the one already waiting
-// there (waitFor in content.js), which may be the agent's own.
-const LATE_MS = 1_500;
-// The page's address and text when the look after a read runs.
-const PAGE_NOW = "({ url: location.href, text: document.body?.innerText ?? '' })";
-
 function scrapesOf(kind: string): string {
   return `this task keeps reading ${kind.replace(/^https?:\/\//, "").slice(0, 100)} pages`;
-}
-
-// The JSON request of its own a page read again got the most of its texts
-// from: of the requests request_catalog accepts (readerOffers), the latest
-// 12 whose whole bodies the page keeps, each through its field with the
-// most texts the page shows that is no longer than the page and holds 2 of
-// them or more and a quarter as many as its field with the most, or failing
-// one that field, and one with 2 texts or more. On 11-11 Apple's SwiftUI
-// Text page read as 21,738 characters, while the references field of its
-// text.json held 178 of its texts in 61,152 and primaryContentSections the
-// article, 79, in 14,213; Apache Airflow's pull request 76911 read as
-// 20,024, while its checks held 127 in 78,903 and their summary 1 in 219,
-// through which it offered nothing. Only in a tab of this task's, which try
-// and run need. The request goes by its number in net read: its path and
-// field names are the page's own words, kept to the step's JSON. A kind's
-// first look (late) that finds none looks once more LATE_MS later, against
-// the read and what the page shows then, the longer of the two its length,
-// or against the read alone on a page that refuses an eval.
-async function pageRequestRoute(tab: number, page: string, shown: string, late: boolean): Promise<string | undefined> {
-  const held = harnessTabs.get(tab);
-  if (!held || !matchesTask(held, currentOwner(), currentTask())) return undefined;
-  const look = async (text: string, size: number) => {
-    const { entries } = (await relay(tab, "netRead")) as { entries: NetEntry[] };
-    const offers = readerOffers(entries, page).slice(-12);
-    if (!offers.length) return undefined;
-    const fieldsOf = fieldsShownOn(text);
-    const found = await Promise.all(offers.map(async ({ request }) => {
-      const e = entries[request]!;
-      const kept = (await bridge.tab(tab, "netBody", [{ url: e.url, t: e.t }], undefined, e.frame).catch(() => undefined)) as { text?: string; truncated?: boolean; arriving?: boolean } | undefined;
-      const fields = kept?.text === undefined || kept.truncated || kept.arriving ? [] : fieldsOf(kept.text);
-      const most = fields[0];
-      return most === undefined ? undefined : { most, pick: fields.find((f) => f.chars <= size && f.shown > 1 && f.shown * 4 >= most.shown) ?? most };
-    }));
-    const best = found.reduce((top, fields, i) => ((fields?.pick.shown ?? 0) > (found[top]?.pick.shown ?? 1) ? i : top), -1);
-    const chosen = found[best];
-    return chosen === undefined ? undefined : { ...offers[best]!, ...chosen, size };
-  };
-  const later = async () => {
-    await Bun.sleep(LATE_MS);
-    const now = ((await relay(tab, "eval", [PAGE_NOW]).catch(() => undefined)) as { result?: { url?: unknown; text?: unknown } } | undefined)?.result;
-    if (typeof now?.url !== "string" || typeof now.text !== "string") return look(shown, shown.length);
-    return now.url === page ? look(`${shown}\n${now.text}`, Math.max(shown.length, now.text.length)) : undefined;
-  };
-  const chosen = (await look(shown, shown.length)) ?? (late ? await later() : undefined);
-  if (chosen === undefined) return undefined;
-  const { request, observedAt, path, most, pick, size } = chosen;
-  const saved = savedAs(new URL(path, page).href);
-  const step = saved === undefined ? { do: "try", tab, request, observedAt, field: pick.field, type: pick.type } : { do: "run", tab, name: saved };
-  const run = `run ${JSON.stringify({ steps: [{ tool: "request_catalog", args: step }] })}`;
-  if (saved !== undefined) return `the page got its data from its own JSON request ${request} in net read, which request_catalog has saved: ${run} reads it without loading the page`;
-  return `the page got its data from its own JSON request ${request} in net read: a field of it holds ${pick.shown} of the texts the page shows, in ${pick.chars} characters against ${size} for the page`
-    + `${most !== pick ? ` (another holds ${most.shown}, in ${most.chars})` : ""}. ${run} reads that field once without loading the page, and its answer is the one call that saves it`;
 }
 
 // The readers saved for url's site, those written from a page of this kind
@@ -4143,13 +4003,6 @@ export const TOOLS: Record<string, Tool> = {
       return saveOutput("authenticated_read", result, target, async () => result.url);
     },
   },
-  request_catalog_context: {
-    desc: "Check this task's owned page and its document identity before saving or running a private read endpoint.",
-    params: { tab: { type: "number", description: "owned tab id" } },
-    required: ["tab"],
-    hidden: true,
-    run: (a) => requestCatalogContext(a.tab),
-  },
   download: {
     desc: "Save the file a ref's link or button downloads, a url (tab optional), or the file tab shows, into ~/Downloads; returns its path.",
     params: { tab: TAB, ref: REF, url: { type: "string", description: "instead of ref" }, urls: { type: "array", items: { type: "string" }, description: "several; out: a folder" }, out: { type: "string", description: "path; /tmp/… for files you only read" } },
@@ -4269,9 +4122,9 @@ export const TOOLS: Record<string, Tool> = {
         return feedPages(await resolveTab(a.tab), a, FEED_DEPS);
       }
       if (a.body !== undefined) return netBody({ tab: a.tab as number | undefined, body: a.body, do: a.do });
-      if (a.url === undefined && a.urls === undefined) return capture({ start: netStart, read: netReadOffering, stop: netStop }, a);
+      if (a.url === undefined && a.urls === undefined) return capture({ start: netStart, read: netRead, stop: netStop }, a);
       if (a.do !== undefined && a.do !== "read") throw new Error("url and urls go with do: read");
-      return netReadOffering({ tab: a.tab as number | undefined, url: a.url === undefined ? undefined : str(a.url, "url"), urls: a.urls === true || a.urls === "true" });
+      return netRead({ tab: a.tab as number | undefined, url: a.url === undefined ? undefined : str(a.url, "url"), urls: a.urls === true || a.urls === "true" });
     },
   },
   console: {
@@ -4550,20 +4403,7 @@ export const TOOLS: Record<string, Tool> = {
     required: ["site"],
     run: learn,
   },
-  replay: {
-    desc: "Replay a task recorded with the toolbar in a background tab; return last text or failed step.",
-    params: { name: { type: "string", description: "from recordings" }, tab: TAB, vars: { description: "text to enter instead, by field name or label" } },
-    required: ["name"],
-    // Its steps are the harness's, as map's are: looking for a target
-    // again while the page draws is no loop (guard.ts).
-    run: (a) => replay(a, (tool, args) => callTool(tool, args, false)),
-  },
-  recordings: {
-    desc: "Tasks the user recorded with the toolbar button: list, show, or rm.",
-    params: { do: { type: "string", enum: ["list", "show", "rm"], description: "default list" }, name: { type: "string", description: "for show and rm" } },
-    run: recordingsTool,
-  },
-  // The elements that look like a replay step's target, each with a ref.
+  // The elements that look like a playbook step's target, each with a ref.
   lookalikes: {
     desc: "Elements that look like a fingerprint's target, with refs.",
     params: { tab: TAB, target: { description: "fingerprint" } },

@@ -18,8 +18,6 @@
 //                        tab's page opened another outside an action
 //   extension -> daemon  {op:"tab", kind:"renumbered", tabs}  each old tab id
 //                        and its tab's id now, after the extension reloaded
-//   extension -> daemon  {op:"recording", recording}  what the user did once
-//                        in teach mode, to save (recordings.ts)
 //   extension -> daemon  {op:"load", url, from, to}  an owned tab loaded a page
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -214,7 +212,6 @@ type WireMessage = {
   opener?: unknown;
   url?: unknown;
   tabs?: unknown;
-  recording?: unknown;
   revision?: unknown;
 };
 
@@ -358,7 +355,6 @@ export class Bridge {
   private pageStarted: number | undefined;
   public extensionInfo: { ua?: string; connectedAt?: number; started?: number; closed?: number; windowPlacement?: boolean } | null = null;
   public onTab: (event: TabEvent) => void = () => {};
-  public onRecording: (recording: unknown) => void = () => {};
   public onMemory: (tab: number, url: string, revision: number) => void = () => {};
   public onConnect: () => void = () => {};
   public onDrop: (drop: { cause: DropCause; code?: number; lost: number }) => void = () => {};
@@ -527,10 +523,6 @@ export class Bridge {
       }
       this.epoch++;
       this.onTab(event);
-      return;
-    }
-    if (msg.op === "recording") {
-      this.onRecording(msg.recording);
       return;
     }
     if (msg.id === undefined) return;

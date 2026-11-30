@@ -12,7 +12,7 @@ const PICTURES = 100;
 const PICTURE_BYTES = 128 * 1024 * 1024;
 const AGE_MS = 30 * 24 * 60 * 60_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const TOOLS: Record<string, true> = Object.fromEntries("run tabs open close keep goto activate snapshot click type press select hover upload history eval fetch authenticated_read request_catalog request_catalog_context download dialog extract map follow info wait handoff_wait net console cookies shot shots pdf window locate resolve_tab real_site select_tab press_mark press_done type_mark type_field type_send element refill login_form card_form card_fill passwords learn replay recordings lookalikes keep_secret real_input action_admit action_finish input_state native_preflight unknown".split(" ").map((name) => [name, true as const]));
+const TOOLS: Record<string, true> = Object.fromEntries("run tabs open close keep goto activate snapshot click type press select hover upload history eval fetch authenticated_read download dialog extract map follow info wait handoff_wait net console cookies shot shots pdf window locate resolve_tab real_site select_tab press_mark press_done type_mark type_field type_send element refill login_form card_form card_fill passwords learn lookalikes keep_secret real_input action_admit action_finish input_state native_preflight unknown".split(" ").map((name) => [name, true as const]));
 const PROCESSES: Record<string, true> = { omp: true, claude: true, codex: true, bun: true, node: true, python: true, python3: true, sleep: true };
 const CODES: Record<string, true> = Object.fromEntries("stale_view effect_unknown privacy blocked not_content timeout unavailable aborted invalid_argument command_failed stopped waiting_for_human".split(" ").map((name) => [name, true as const]));
 const STATUSES: Record<string, true> = { working: true, "waiting on the user": true, paused: true, "user is driving": true, stopped: true, ended: true };
@@ -33,10 +33,6 @@ function object(value: unknown): Record<string, unknown> | undefined {
 }
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const time = (value: unknown): value is number => count(value) && value > 0 && value <= 8_640_000_000_000_000;
-
-export function historyToolName(tool: string): string {
-  return tool === "request_catalog_context" ? "request_catalog" : tool;
-}
 
 function failurePage(value: unknown): FailurePage | undefined {
   const o = object(value);
@@ -133,7 +129,7 @@ function picture(value: unknown, mission: string, root: string): HistoryPicture 
 function call(value: unknown, mission: string, root: string): HistoryCall | undefined {
   const o = object(value);
   if (!o || !time(o.t)) return undefined;
-  const tool = typeof o.tool === "string" && Object.hasOwn(TOOLS, o.tool) ? historyToolName(o.tool) : "unknown";
+  const tool = typeof o.tool === "string" && Object.hasOwn(TOOLS, o.tool) ? o.tool : "unknown";
   const tab = count(o.tab) && o.tab > 0 ? o.tab : undefined;
   const outcome = o.outcome === "done" || o.outcome === "failed" || o.outcome === "interrupted" ? o.outcome : "running";
   const code = typeof o.code === "string" && Object.hasOwn(CODES, o.code) ? o.code : undefined;
