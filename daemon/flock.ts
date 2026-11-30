@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 let flock: Promise<(fd: number, operation: number) => number> | undefined;
 
@@ -27,12 +28,44 @@ export async function withLockedDirectory<T>(dir: string, transaction: () => T):
   }
 }
 
+// The lock must cover an asynchronous browser acknowledgement. Block in a
+// child so neither another request nor the acknowledgement waits on our JS.
+export async function withAsyncFileLock<T>(path: string, transaction: () => Promise<T>): Promise<T> {
+  const child = Bun.spawn([process.execPath, import.meta.path, path], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const ready = child.stdout.getReader();
+  try {
+    const signal = await ready.read();
+    if (signal.done || signal.value[0] !== 1) throw new Error("could not lock the browser cookie store");
+    return await transaction();
+  } finally {
+    ready.releaseLock();
+    child.stdin.end();
+    await child.exited;
+  }
+}
+
+if (import.meta.main) {
+  const path = process.argv[2];
+  if (!path) process.exit(2);
+  const lock = await platformFlock();
+  const fd = openSync(path, "a", 0o600);
+  try {
+    if (lock(fd, 2) !== 0) process.exitCode = 1;
+    else {
+      writeFileSync(1, Buffer.of(1));
+      await Bun.stdin.text();
+    }
+  } finally { closeSync(fd); }
+}
+
 export function replacePrivateText(path: string, text: string): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, "wx", 0o600);
   try {
-    try { writeFileSync(fd, text); } finally { closeSync(fd); }
+    try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, path);
+    const parent = openSync(dirname(path), "r");
+    try { fsyncSync(parent); } finally { closeSync(parent); }
   } catch (error) {
     try { unlinkSync(temporary); } catch {}
     throw error;

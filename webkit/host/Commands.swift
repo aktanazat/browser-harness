@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import WebKit
 
 // The commands the bridge sends, named and shaped as WebDriver BiDi's where
@@ -32,9 +33,19 @@ extension Host {
       case "storage.setCookie":
         guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
         setCookies(id, [c])
-      case "webkit:setCookies":
-        guard let list = p["cookies"] as? [JSON] else { throw CommandError("setCookies needs cookies") }
-        setCookies(id, list)
+      case "webkit:cookieNamespace":
+        guard let bundle = Bundle.main.bundleIdentifier else { throw CommandError("no persistent browser identity") }
+        Wire.success(id, ["namespace": bundle])
+      case "webkit:cookieStore": cookieStoreIdentity(id)
+      case "webkit:prepareCookies":
+        guard let set = p["set"] as? [JSON] else { throw CommandError("invalid Safari cookie plan") }
+        prepareCookies(id, set: set)
+      case "webkit:recoverCookies":
+        guard let pending = p["pending"] as? [JSON] else { throw CommandError("invalid Safari cookie recovery") }
+        recoverCookies(id, pending: pending)
+      case "webkit:syncCookies":
+        guard let set = p["set"] as? [JSON], let remove = p["remove"] as? [JSON] else { throw CommandError("invalid Safari cookie changes") }
+        syncCookies(id, set: set, remove: remove)
       case "storage.deleteCookies": deleteCookies(id, p["filter"] as? JSON ?? [:])
       case "browser.getClientWindows":
         let names = Set(tabs.values.map(\.clientWindow))
@@ -216,9 +227,145 @@ extension Host {
 
   private var store: WKHTTPCookieStore { configuration.websiteDataStore.httpCookieStore }
 
+  private static var cookieStoreMarker: String { "__Host-browser-harness-store" }
+  private static var cookieStoreDomain: String { "browser-harness.invalid" }
+
+  private static func isStoreMarker(_ c: HTTPCookie) -> Bool {
+    c.name == cookieStoreMarker && c.domain == cookieStoreDomain && c.path == "/"
+  }
+
+  private static func cookieHash(_ value: Data) -> String {
+    SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private func cookieStoreIdentity(_ id: Int) {
+    Task { @MainActor in
+      let matches = await store.allCookies().filter(Host.isStoreMarker)
+      if matches.count == 1, let value = matches.first?.value, UUID(uuidString: value) != nil {
+        Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
+        return
+      }
+      let value = UUID().uuidString
+      let properties: [HTTPCookiePropertyKey: Any] = [.name: Host.cookieStoreMarker, .value: value, .domain: Host.cookieStoreDomain,
+        .originURL: "https://\(Host.cookieStoreDomain)/", .path: "/", .secure: "TRUE", .expires: Date.distantFuture,
+        HTTPCookiePropertyKey("HttpOnly"): "TRUE", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict]
+      guard let marker = HTTPCookie(properties: properties) else { return Wire.failure(id, "unable to identify the browser cookie store") }
+      await store.setCookie(marker)
+      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist the browser cookie store identity") }
+      let verified = await store.allCookies().filter(Host.isStoreMarker)
+      guard verified.count == 1, verified.first?.value == value else { return Wire.failure(id, "the browser did not retain its cookie store identity") }
+      Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
+    }
+  }
+
+  private struct CookieKey: Hashable {
+    let domain: String, name: String, path: String
+    init(_ cookie: HTTPCookie) { domain = cookie.domain.lowercased(); name = cookie.name; path = cookie.path }
+    init?(_ row: JSON) {
+      guard let domain = row["domain"] as? String, let name = row["name"] as? String, let path = row["path"] as? String else { return nil }
+      self.domain = domain.lowercased(); self.name = name; self.path = path
+    }
+  }
+
+  private func fingerprint(_ c: HTTPCookie) -> String {
+    let expiry = c.expiresDate.flatMap { Int(exactly: $0.timeIntervalSince1970.rounded(.towardZero)) }
+    return Host.cookieHash(Data(json([c.domain.lowercased(), c.name, c.path, c.value, c.isHTTPOnly, c.isSecure,
+      sameSite(c), expiry.map { $0 as Any } ?? NSNull()] as [Any]).utf8))
+  }
+
+  private func sameSite(_ c: HTTPCookie) -> String {
+    c.sameSitePolicy == .sameSiteStrict ? "strict" : c.sameSitePolicy == .sameSiteLax ? "lax" : "none"
+  }
+
+  private func matchesWrite(_ saved: HTTPCookie, _ requested: HTTPCookie) -> Bool {
+    guard saved.value == requested.value, saved.isHTTPOnly == requested.isHTTPOnly,
+          saved.isSecure == requested.isSecure, sameSite(saved) == sameSite(requested) else { return false }
+    switch (saved.expiresDate, requested.expiresDate) {
+      case (nil, nil): return true
+      // WebKit may shorten expiry; save the acknowledged expiry in the digest.
+      case (let saved?, let requested?): return saved.timeIntervalSince1970.rounded(.down) <= requested.timeIntervalSince1970.rounded(.down)
+      default: return false
+    }
+  }
+
+  private func cookieIntent(_ c: HTTPCookie) -> String {
+    Host.cookieHash(Data(json([c.value, c.isHTTPOnly, c.isSecure, sameSite(c), c.expiresDate != nil] as [Any]).utf8))
+  }
+
+  private func cookieIndex() async -> [CookieKey: [HTTPCookie]] {
+    Dictionary(grouping: await store.allCookies().filter { !Host.isStoreMarker($0) }, by: CookieKey.init)
+  }
+
+  private func canReplaceCookie(_ current: [HTTPCookie]?, _ previous: String?) -> Bool {
+    guard let current, !current.isEmpty else { return true }
+    return current.count == 1 && previous == current.first.map(fingerprint)
+  }
+
+  private func prepareCookies(_ id: Int, set: [JSON]) {
+    Task { @MainActor in
+      let before = await cookieIndex()
+      let rows: [JSON] = set.enumerated().compactMap { index, row in
+        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie),
+              canReplaceCookie(before[CookieKey(cookie)], row["previous"] as? String) else { return nil }
+        return ["position": index, "signature": cookieIntent(cookie)]
+      }
+      Wire.success(id, ["rows": rows])
+    }
+  }
+
+  private func recoverCookies(_ id: Int, pending: [JSON]) {
+    Task { @MainActor in
+      let before = await cookieIndex()
+      let rows: [JSON] = pending.enumerated().compactMap { index, row in
+        guard let key = CookieKey(row), let matches = before[key], matches.count == 1, let cookie = matches.first,
+              let signature = row["signature"] as? String, cookieIntent(cookie) == signature else { return nil }
+        return ["position": index, "digest": fingerprint(cookie)]
+      }
+      Wire.success(id, ["rows": rows])
+    }
+  }
+
+  private func syncCookies(_ id: Int, set: [JSON], remove: [JSON]) {
+    Task { @MainActor in
+      let before = await cookieIndex()
+      var applied: [JSON] = []
+      var updates: [(Int, CookieKey, HTTPCookie)] = []
+      var deletions: [(Int, CookieKey, String)] = []
+      for (index, row) in remove.enumerated() {
+        guard let key = CookieKey(row), let digest = row["stored"] as? String else { continue }
+        if let matches = before[key], matches.count == 1, let cookie = matches.first, fingerprint(cookie) == digest {
+          let current = await store.allCookies().filter { CookieKey($0) == key }
+          if current.count == 1, let existing = current.first, fingerprint(existing) == digest { await store.deleteCookie(existing) }
+        }
+        deletions.append((index, key, digest))
+      }
+      for (index, row) in set.enumerated() {
+        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else { continue }
+        let key = CookieKey(cookie)
+        if !canReplaceCookie(before[key], row["previous"] as? String) {
+          applied.append(["position": index])
+        } else if row["signature"] as? String == cookieIntent(cookie) {
+          updates.append((index, key, cookie))
+          await store.setCookie(cookie)
+        }
+      }
+      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist Safari cookie changes") }
+      let after = await cookieIndex()
+      for (index, key, expected) in updates {
+        if let matches = after[key], matches.count == 1, let cookie = matches.first, matchesWrite(cookie, expected) {
+          applied.append(["position": index, "digest": fingerprint(cookie)])
+        }
+      }
+      let removed: [Int] = deletions.compactMap { (index, key, expected) in
+        after[key]?.contains { fingerprint($0) == expected } == true ? nil : index
+      }
+      Wire.success(id, ["set": applied, "removed": removed])
+    }
+  }
+
   private func cookies(_ id: Int) {
     store.getAllCookies { list in
-      Wire.success(id, ["cookies": list.map { c -> JSON in
+      Wire.success(id, ["cookies": list.filter { !Host.isStoreMarker($0) }.map { c -> JSON in
         var out: JSON = ["name": c.name, "value": ["type": "string", "value": c.value], "domain": c.domain, "path": c.path,
                          "httpOnly": c.isHTTPOnly, "secure": c.isSecure,
                          "sameSite": c.sameSitePolicy == .sameSiteStrict ? "strict" : c.sameSitePolicy == .sameSiteLax ? "lax" : "default"]
@@ -228,23 +375,26 @@ extension Host {
     }
   }
 
-  private func setCookies(_ id: Int, _ list: [JSON]) {
-    var made: [HTTPCookie] = []
-    for c in list {
-      guard let name = c["name"] as? String, let domain = c["domain"] as? String else { continue }
-      let value = (c["value"] as? JSON)?["value"] as? String ?? c["value"] as? String ?? ""
-      var props: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: c["path"] as? String ?? "/"]
-      if c["secure"] as? Bool == true { props[.secure] = "TRUE" }
-      if c["httpOnly"] as? Bool == true { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
-      if let expiry = c["expiry"] as? Double { props[.expires] = Date(timeIntervalSince1970: expiry) }
-      switch c["sameSite"] as? String {
-      case "strict": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
-      case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
-      case "none": props[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: "none")
-      default: break
-      }
-      if let cookie = HTTPCookie(properties: props) { made.append(cookie) }
+  private func makeCookie(_ c: JSON) -> HTTPCookie? {
+    guard let name = c["name"] as? String, let domain = c["domain"] as? String, let value = (c["value"] as? JSON)?["value"] as? String ?? c["value"] as? String else { return nil }
+    var props: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: c["path"] as? String ?? "/"]
+    if c["secure"] as? Bool == true { props[.secure] = "TRUE" }
+    if c["httpOnly"] as? Bool == true { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+    if let expiry = (c["expirationDate"] ?? c["expiry"]) as? Double {
+      guard Int(exactly: expiry.rounded(.towardZero)) != nil else { return nil }
+      props[.expires] = Date(timeIntervalSince1970: expiry)
     }
+    switch c["sameSite"] as? String {
+    case "strict": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
+    case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
+    case "none": props[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: "none")
+    default: break
+    }
+    return HTTPCookie(properties: props)
+  }
+
+  private func setCookies(_ id: Int, _ list: [JSON]) {
+    let made = list.compactMap(makeCookie).filter { !Host.isStoreMarker($0) }
     let group = DispatchGroup()
     for cookie in made {
       group.enter()
@@ -256,7 +406,7 @@ extension Host {
   private func deleteCookies(_ id: Int, _ filter: JSON) {
     store.getAllCookies { list in
       let doomed = list.filter { c in
-        (filter["name"] as? String).map { $0 == c.name } ?? true
+        !Host.isStoreMarker(c) && ((filter["name"] as? String).map { $0 == c.name } ?? true)
           && (filter["domain"] as? String).map { $0 == c.domain } ?? true
           && (filter["path"] as? String).map { $0 == c.path } ?? true
       }

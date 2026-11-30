@@ -42,6 +42,7 @@ import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
 import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
+import { forgetCookieStore } from "./safari-cookies.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
@@ -83,6 +84,15 @@ trimLog(join(LOGS, DAEMONS[MODE].log), 5000);
 const earlier = openJournal(join(LOGS, `journal-${HTTP_PORT}.jsonl`));
 openCalls(join(LOGS, `calls-${HTTP_PORT}.jsonl`));
 bridge.onDrop = logDrop;
+if (MODE === "webkit") {
+  const connected = bridge.onConnect;
+  const forgetCookies = () => {
+    try { forgetCookieStore(HTTP_PORT); }
+    catch { console.error("[browser-harness] could not clear the cookie store watermark"); }
+  };
+  forgetCookies();
+  bridge.onConnect = () => { forgetCookies(); connected(); };
+}
 const last = earlier.at(-1);
 note("start", {
   pid: process.pid,
@@ -329,6 +339,9 @@ const rpcServer = Bun.serve({
         // itself when it owns its calls: a named REPL session (rpc.ts).
         // news: false leaves the agent's news to a later call (rpc.ts).
         const pid = Number.isInteger(caller) && Number(caller) > 1 ? Number(caller) : undefined;
+        if (tool === "cookies_import" && (pid === undefined || !await isCurrentUser(pid) || !ownsLocalSocket(pid, peerPort, srv.port ?? 0))) {
+          throw new HarnessError("blocked", "Safari cookie import needs a verified local caller", { effect: "none" });
+        }
         owner = pid === undefined ? undefined : own === true ? pid : await ownerOf(pid);
         const listing = typeof tool === "string" && nameIn(["tabs"], tool) === "tabs";
         const trustedOwner = listing && pid !== undefined && await isCurrentUser(pid) &&

@@ -2537,7 +2537,7 @@ async function handle(msg) {
       return api.harness.show(args[0], args[1], args[2], args[3]);
     case "cookies.import":
       if (!api.harness) throw new Error("cookies.import is Harness Browser's");
-      return api.harness.importCookies(args[0]);
+      return api.harness.importCookies(args[0], args[1]);
     case "ping":
       return "pong";
     default:

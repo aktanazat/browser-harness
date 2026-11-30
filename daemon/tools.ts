@@ -42,6 +42,7 @@ import { inputStateTool } from "./input-state.ts";
 import { PACE_TOOL } from "./pace.ts";
 import { PAGES_TOOL } from "./page-store.ts";
 import { onSearchEngine, searchPage } from "./search-tabs.ts";
+import { cookieStoreAt } from "./safari-cookies.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -4244,14 +4245,19 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "action"],
     run: async (a) => bridge.request("native.input", [await resolveTab(a.tab), str(a.action, "action"), a.params ?? {}], a.ms === undefined ? 10000 : num(a.ms, "ms")),
   },
-  // The user's Safari cookies into Harness Browser (cli/safari-cookies.ts
-  // reads them in the caller, which may read Safari's files).
+  // The caller reads Safari's files; only the receiving browser changes its store.
   cookies_import: {
     desc: "Take Safari cookies into Harness Browser.",
     hidden: true,
-    params: { cookies: { type: "array" } },
-    required: ["cookies"],
-    run: (a) => bridge.request("cookies.import", [a.cookies], 60000),
+    params: { cookies: { type: "array" }, stamp: { type: "string", description: "Safari cookie source generation" } },
+    required: ["cookies", "stamp"],
+    run: async (a) => {
+      const result = await bridge.request("cookies.import", [a.cookies, str(a.stamp, "stamp")], 60000);
+      if (!result || typeof result !== "object" || !("store" in result) || typeof result.store !== "string") throw new Error("Harness Browser did not identify its cookie store");
+      cookieStoreAt(httpPort(), result.store);
+      const { store: _store, ...receipt } = result;
+      return receipt;
+    },
   },
   // For real_input's real mouse (input.ts): a point comes back as a box of
   // no size, with the top viewport's size as an element's box has it.

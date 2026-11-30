@@ -23,6 +23,7 @@ import { parseArgs } from "node:util";
 import { readBridgeKey } from "../daemon/bridge-pairing.ts";
 import { bridgeHash } from "../daemon/codehash.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
+import { receiveSafariCookies, type SafariCookie } from "../daemon/safari-cookies.ts";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
@@ -934,13 +935,13 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         return { shown: result.shown, ...(now && { tab: b.tabObject(now) }) };
       },
       onPresentationEnded: ev.presentationEnded,
-      // The user's Safari cookies, as cookies.set takes them.
-      async importCookies(list: { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite?: string; expirationDate?: number }[]) {
-        return b.host.call("webkit:setCookies", {
-          cookies: list.map((c) => ({
-            name: c.name, value: { type: "string", value: c.value }, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly,
-            ...(c.sameSite ? { sameSite: c.sameSite } : {}), ...(c.expirationDate ? { expiry: c.expirationDate } : {}),
-          })),
+      async importCookies(list: SafariCookie[], stamp: string) {
+        const { namespace } = await b.host.call<{ namespace: string }>("webkit:cookieNamespace");
+        return receiveSafariCookies(namespace, stamp, list, {
+          identity: () => b.host.call<{ store: string }>("webkit:cookieStore").then((reply) => reply.store),
+          prepare: (set) => b.host.call<{ rows: { position: number; signature: string }[] }>("webkit:prepareCookies", { set }).then((reply) => reply.rows),
+          recover: (pending) => b.host.call<{ rows: { position: number; digest: string }[] }>("webkit:recoverCookies", { pending }).then((reply) => reply.rows),
+          apply: (set, remove) => b.host.call("webkit:syncCookies", { set, remove }),
         });
       },
     },
