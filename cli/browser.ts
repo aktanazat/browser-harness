@@ -234,6 +234,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              watch when it falls below its recent lowest,
                                              an availability watch when one opens; history
                                              prints its recent readings
+  browser routine add <name> --at HH:MM|--every MIN --search "<query>"
+                      [--type web|news|images|videos|library]
+                                             a search watch: no model; texts your phone
+                                             the results no earlier run found
   browser routine add <name> --at HH:MM [--on YYYY-MM-DD] --script <file.js>
                                              a script: no model; runs a repl script and
                                              texts your phone what it printed; run --dry
@@ -794,7 +798,7 @@ async function main() {
 
   if (cmd === "routine") {
     const [sub, ...r] = rest;
-    const { parseSchedule, routineAdd, routineAddScript, routineAddWatch, routineHistory, routineList, routinePause, routineResume, routineRemove, routineRun } = await import("./launchd.ts");
+    const { parseSchedule, routineAdd, routineAddScript, routineAddSearchWatch, routineAddWatch, routineHistory, routineList, routinePause, routineResume, routineRemove, routineRun } = await import("./launchd.ts");
     const pos = r.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, r));
     if (sub === "add") {
       const schedule = parseSchedule(flag("at", r), flag("every", r), flag("on", r));
@@ -802,7 +806,11 @@ async function main() {
       const script = flag("script", r);
       if (flag("session", r) !== undefined) fail("--session is gone with browser do: a routine runs a new omp task, a watch or a script");
       if (url === undefined && flag("kind", r) !== undefined) fail("--kind is for a watch: give --watch <url> too");
-      if (script !== undefined) {
+      const query = flag("search", r);
+      if (query !== undefined) {
+        if (url !== undefined || script !== undefined || pos.length > 1) fail("a search watch takes a name, a schedule, --search and --type: no task, no --watch or --script");
+        console.log(await routineAddSearchWatch(pos[0], query, flag("type", r), schedule));
+      } else if (script !== undefined) {
         if (url !== undefined || pos.length > 1) fail("a script routine takes a name, a schedule, and --script: no task, no --watch");
         console.log(await routineAddScript(pos[0], resolve(script), schedule));
       } else if (url === undefined) console.log(await routineAdd(pos[0], pos.slice(1).join(" "), schedule, flag("model", r)));

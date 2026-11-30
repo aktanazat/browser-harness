@@ -16,7 +16,7 @@ import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
 import { alert, alertFailureText } from "../daemon/phone.ts";
 import { ReplSession } from "../daemon/repl.ts";
-import { history, lastValue, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
+import { history, lastValue, parseSearchWatch, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
 
 const HOME = homedir();
 // The deployed release (scripts/dev-install.sh points it at the newest), so
@@ -348,14 +348,27 @@ export async function routineAddWatch(name: string | undefined, url: string, rea
   });
 }
 
-const watchOf = (w: Watch) => `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`;
+const watchOf = (w: Watch) => ("search" in w ? `${w.type === "web" ? "" : `${w.type} `}search for ${w.search}` : `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`);
+
+// A watch that runs a search and texts the phone when results no earlier
+// run found come up.
+export async function routineAddSearchWatch(name: string | undefined, query: string, type: string | undefined, schedule: Schedule): Promise<string> {
+  const n = checkName(name);
+  const watch = parseSearchWatch(query, type);
+  return replaceRoutine(n, async () => {
+    if (existsSync(join(ROUTINES, `${n}.md`)) || existsSync(join(ROUTINES, `${n}.js`))) throw new Error(`routine ${n} runs a model or a script; remove it first, or give the watch another name`);
+    await rm(stateFile(n), { force: true });
+    await saveRoutine({ name: n, schedule, created: new Date().toISOString(), watch });
+    return `watch ${n} scheduled ${describe(schedule)}: ${watchOf(watch)}`;
+  });
+}
 
 // The watch's series of readings, oldest first.
 export async function routineHistory(name: string | undefined): Promise<HistoryRow[]> {
   const n = checkName(name);
   const meta = await readMeta(n);
   if (!meta?.watch) throw new Error(meta ? `routine ${n} is not a watch; only a watch keeps readings` : `no routine named ${n}`);
-  return history(n, meta.watch.kind);
+  return history(n, "kind" in meta.watch ? meta.watch.kind : undefined);
 }
 
 export async function routineList(): Promise<Array<{ name: string; schedule: string; loaded: boolean; paused: boolean; pauseReason?: string; session?: string; watch?: string; lastValue?: string; lastRun?: string }>> {

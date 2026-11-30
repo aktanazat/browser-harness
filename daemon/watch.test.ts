@@ -152,3 +152,22 @@ test("a watch keeps its last 100 readings, oldest first, in a file only the user
   expect([series[0].value, series[99].value]).toEqual(["6 left", "105 left"]);
   expect(statSync(join(dir, "state/stock.json")).mode & 0o777).toBe(0o600);
 });
+
+// A search watch runs a web search on its schedule and texts the phone the
+// results no earlier run found; its first run only records.
+test("a search watch alerts only on results no earlier run found, naming the first three and counting the rest", async () => {
+  let shown: string[] = [];
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") return { url: String(args.url), captcha: false, results: shown.map((s) => ({ title: `Story ${s}`, url: `https://news.example/${s}`, snippet: "" })) };
+    throw new Error(`no ${tool} here`);
+  });
+  const watch: Watch = { search: "postgres 19", type: "news" };
+  shown = ["a", "b"];
+  expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "first run: recorded 2 results" });
+  shown = ["b", "a"];
+  expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "nothing new in 2 results" });
+  shown = ["c", "a", "d", "e", "f"];
+  expect((await runWatch("pg", watch)).code).toBe(0);
+  expect(texts).toEqual(['pg: 4 new for "postgres 19": Story c (news.example); Story d (news.example); Story e (news.example) and 1 more. https://news.example/c']);
+});
