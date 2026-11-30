@@ -197,3 +197,37 @@ test("a search with a chat finds the words in that conversation only", async () 
   const [printed] = await Promise.all([new Response(cli.stdout).text(), cli.exited]);
   expect(JSON.parse(printed).map((m: { text: string }) => m.text)).toEqual(["more photos"]);
 });
+
+test("search reads only the selected chat and sender until it has decoded enough hits", async () => {
+  const { home, db } = fixture();
+  db.exec(`
+    INSERT INTO chat VALUES ('iMessage;-;other@example.com','other@example.com',NULL,'iMessage',45);
+    INSERT INTO handle VALUES ('+1 (530) 555-0123'), ('530-555-0123');
+    INSERT INTO chat_handle_join VALUES (2,2);
+  `);
+  const add = db.query("INSERT INTO message VALUES (?, ?, ?, ?, ?, 0, ?, 0, 0, NULL, NULL, NULL) RETURNING rowid");
+  const place = db.query("INSERT INTO chat_message_join VALUES (?, ?, ?)");
+  for (const [i, [chat, sender, mine, text]] of ([[2, 2, 0, "older photos"], [2, 3, 0, "wanted photos"], [2, 2, 0, "no match"], [1, 2, 0, "wrong chat photos"], [2, 1, 0, "wrong sender photos"], [2, 2, 1, "outgoing photos"]] as const).entries()) {
+    const date = 812678400000000000 + 1000 * (i + 1);
+    const body = Buffer.concat([Buffer.from("NSString+"), Buffer.of(text.length), Buffer.from(text)]);
+    const row = add.get(`test-message-${i}`, date, mine, null, body, sender) as { rowid: number };
+    place.run(chat, row.rowid, date);
+  }
+  db.close();
+  const result = await invoke(home, "imessage_search", { text: "photos", chat: "other@example.com", from: "5305550123", limit: 1, days: 36500 }, undefined, `
+    const { Database } = await import("bun:sqlite");
+    const query = Database.prototype.query;
+    let candidates = 0;
+    const count = row => { if (row && "chat" in row && "body" in row) candidates++; return row; };
+    Database.prototype.query = function(...args) {
+      const statement = query.apply(this, args);
+      const { all, iterate } = statement;
+      statement.all = function(...bindings) { return all.apply(this, bindings).map(count); };
+      statement.iterate = function*(...bindings) { for (const row of iterate.apply(this, bindings)) yield count(row); };
+      return statement;
+    };
+    process.on("exit", () => console.error("Candidates delivered by SQLite:", candidates));
+  `);
+  expect(result).toMatchObject({ status: 0, value: [{ text: "wanted photos" }] });
+  expect(result.error).toBe("Candidates delivered by SQLite: 2");
+});

@@ -306,6 +306,7 @@ export class BrowserMemory {
       }
     }
     if (JSON.stringify(next) !== JSON.stringify(this.config)) {
+      const shorterRetention = next.retentionDays < this.config.retentionDays;
       this.invalidateReceipts();
       this.cancelJobs();
       this.db.query("UPDATE pages SET state=?, error=? WHERE state='pending'").run(next.summarize ? "failed" : "ready", next.summarize ? "summary cancelled after settings changed; page text is still available" : null);
@@ -315,7 +316,8 @@ export class BrowserMemory {
       const removed = this.db.query<{ id: string; site: string; observation: string }, []>("SELECT id, site, observation FROM pages").all()
         .filter((row) => next.excludedSites.includes(row.site) || (row.observation === "viewed" && !next.sites.includes(row.site))).map((row) => row.id);
       this.removeRows(removed);
-      if (!removed.length) this.compact();
+      const expired = shorterRetention && this.expire();
+      if (removed.length || expired) this.compact();
     }
     return this.status();
   }
@@ -415,6 +417,7 @@ export class BrowserMemory {
     else if (selection.site !== undefined) rows = this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE site=?").all(host(selection.site));
     else rows = this.db.query<{ id: string }, [string]>("SELECT id FROM pages WHERE id=?").all(selection.id ?? "");
     this.removeRows(rows.map((row) => row.id));
+    if (rows.length) this.compact();
     return this.status();
   }
 
@@ -451,7 +454,6 @@ export class BrowserMemory {
       revision=excluded.revision, summary='', summarySource='none', summaryEditedAt=NULL, state=excluded.state, error=NULL`).run(id, normalized.url, normalized.site, title, body, visitedAt, hash, revision, this.config.summarize ? "pending" : "ready");
     const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC, id LIMIT -1 OFFSET ?").all(MAX_PAGES);
     this.removeRows(overflow.map((row) => row.id));
-    if (previous) this.compact();
     if (this.config.summarize && this.row(id)) this.enqueue(id, revision);
     const captured = this.row(id);
     return captured ? publicPage(captured) : null;
@@ -535,7 +537,6 @@ export class BrowserMemory {
       .run(id, url, site, candidate.title, candidate.body, readAt, hash, revision, this.config.summarize ? "pending" : "ready", why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null);
     const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC,id LIMIT -1 OFFSET ?").all(MAX_PAGES);
     this.removeRows(overflow.map((row) => row.id));
-    if (previous) this.compact();
     if (this.config.summarize && this.row(id)) this.enqueue(id, revision);
     const saved = this.row(id);
     if (!saved) throw new Error("this source is outside memory retention");
@@ -569,19 +570,20 @@ export class BrowserMemory {
     return this.db.query<PageRow, [string]>(`SELECT * FROM pages WHERE id=? AND ${READABLE_SCOPE}`).get(id);
   }
 
-  private expire(): void {
+  private expire(): boolean {
     const rows = this.db.query<{ id: string }, [number]>("SELECT id FROM pages WHERE visitedAt<=?").all(this.now() - this.config.retentionDays * DAY);
     this.removeRows(rows.map((row) => row.id));
+    return rows.length !== 0;
   }
 
   private removeRows(ids: string[]): void {
     if (!ids.length) return;
+    // secure_delete wipes freed records; SQLite can reuse their pages.
     this.cancelJobs(new Set(ids));
     this.db.transaction(() => {
       const remove = this.db.query("DELETE FROM pages WHERE id=?");
       for (const id of ids) remove.run(id);
     })();
-    this.compact();
   }
 
   private compact(): void {

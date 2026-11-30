@@ -309,16 +309,29 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
       if (!fromKeys.size) throw new Error(`no contact or handle matches "${from}"`);
     }
     const cols = threadCols(db);
-    const rows = db.query(`
+    const where = ["m.date >= ?", REAL, "(m.text IS NOT NULL OR m.attributedBody IS NOT NULL)"];
+    const bindings: (number | string)[] = [since];
+    if (only !== undefined) {
+      where.push("j.chat_id = ?");
+      bindings.push(only);
+    }
+    if (fromKeys.size) {
+      const handles: number[] = [];
+      for (const { rowid, id } of db.query<{ rowid: number; id: string | null }, []>("SELECT ROWID rowid, id FROM handle").iterate()) {
+        if (id && fromKeys.has(handleKey(id))) handles.push(rowid);
+      }
+      if (!handles.length) return [];
+      where.push("m.is_from_me IS NOT 1", "m.handle_id IN (SELECT value FROM json_each(?))");
+      bindings.push(JSON.stringify(handles));
+    }
+    const rows = db.query<ThreadRow & { chat: string; cid: number; ident: string; dn: string | null; svc: string; style: number }, (number | string)[]>(`
       SELECT ${cols.select}, c.guid chat, c.ROWID cid, c.chat_identifier ident, c.display_name dn, c.service_name svc, c.style
       FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID JOIN chat c ON c.ROWID = j.chat_id LEFT JOIN handle h ON h.ROWID = m.handle_id
-      WHERE m.date >= ? AND ${REAL} AND (m.text IS NOT NULL OR m.attributedBody IS NOT NULL)
-      ORDER BY m.date DESC`).all(since) as (ThreadRow & { chat: string; cid: number; ident: string; dn: string | null; svc: string; style: number })[];
+      WHERE ${where.join(" AND ")}
+      ORDER BY m.date DESC`).iterate(...bindings);
     const hits = [];
     const found: ThreadRow[] = [];
     for (const r of rows) {
-      if (only !== undefined && r.cid !== only) continue;
-      if (fromKeys.size && (r.me === 1 || !r.handle || !fromKeys.has(handleKey(r.handle)))) continue;
       const msg = toMessage(r, names);
       if (text && !msg.text.toLowerCase().includes(text)) continue;
       hits.push({ ...msg, chat: r.chat, chatName: describe(db, { id: r.cid, guid: r.chat, ident: r.ident, dn: r.dn, svc: r.svc, style: r.style }, names).name });
