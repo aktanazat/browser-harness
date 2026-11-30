@@ -27,15 +27,20 @@ const HARNESSES: Record<string, true> = { omp: true, claude: true, codex: true }
 // use: the CLI imports this file on every command and seldom needs it.
 const SHORT_BSD_INFO = 13;
 const INFO_BYTES = 64;
-let kernel: Promise<(pid: number, into: Uint8Array) => boolean> | undefined;
+type Kernel = { read: (pid: number, into: Uint8Array) => boolean; executable: (pid: number, into: Uint8Array) => number };
+let kernel: Promise<Kernel> | undefined;
 const commOf = (info: Uint8Array) => new TextDecoder().decode(info.subarray(16, 32)).split("\0", 1)[0];
 
 function loadKernel() {
   kernel ??= import("bun:ffi").then(({ dlopen, FFIType, ptr }) => {
     const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
       proc_pidinfo: { args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+      proc_pidpath: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     });
-    return (pid: number, into: Uint8Array) => symbols.proc_pidinfo(pid, SHORT_BSD_INFO, 0n, ptr(into), INFO_BYTES) === INFO_BYTES;
+    return {
+      read: (pid, into) => symbols.proc_pidinfo(pid, SHORT_BSD_INFO, 0n, ptr(into), INFO_BYTES) === INFO_BYTES,
+      executable: (pid, into) => symbols.proc_pidpath(pid, ptr(into), into.length),
+    };
   });
   return kernel;
 }
@@ -43,7 +48,7 @@ function loadKernel() {
 // The nearest agent harness above pid, or else its first ancestor that is
 // not a shell, while pid runs.
 export async function ownerOf(pid: number): Promise<number | undefined> {
-  const read = await loadKernel();
+  const { read } = await loadKernel();
   const info = new Uint8Array(INFO_BYTES);
   const parent = new DataView(info.buffer);
   if (!read(pid, info)) return undefined;
@@ -59,23 +64,43 @@ export async function ownerOf(pid: number): Promise<number | undefined> {
 // The name of pid's executable (its first 16 characters), while it runs:
 // omp, claude, codex, bun.
 export async function processName(pid: number): Promise<string | undefined> {
-  const read = await loadKernel();
+  const { read } = await loadKernel();
   const info = new Uint8Array(INFO_BYTES);
   return read(pid, info) ? commOf(info) : undefined;
 }
 
+export async function isCurrentUser(pid: number): Promise<boolean> {
+  const { read } = await loadKernel();
+  const info = new Uint8Array(INFO_BYTES);
+  return read(pid, info) && new DataView(info.buffer).getUint32(36, true) === process.getuid?.();
+}
+
+export async function isTerminalLogin(pid: number): Promise<boolean> {
+  if (await processName(pid) !== "login") return false;
+  const { executable } = await loadKernel();
+  const path = new Uint8Array(4096);
+  const bytes = executable(pid, path);
+  return bytes > 0 && new TextDecoder().decode(path.subarray(0, bytes)).replace(/\0$/, "") === "/usr/bin/login";
+}
+
 // ---------- daemon side ----------
 
-const scope = new AsyncLocalStorage<{ owner?: number; task?: string; verbatim?: boolean }>();
+type TabInventory = { owner?: number; terminal: boolean };
+const scope = new AsyncLocalStorage<{ owner?: number; task?: string; verbatim?: boolean; inventory?: TabInventory }>();
 
 // verbatim: the call's answer reaches its model as the daemon gives it, as
 // an agent's own MCP tool call's does (rpc.ts); the CLI's may go through a pipe.
-export function runAs<T>(pid: number | undefined, fn: () => T, task?: string, verbatim = false): T {
-  return scope.run({ owner: pid, task, verbatim }, fn);
+export function runAs<T>(pid: number | undefined, fn: () => T, task?: string, verbatim = false, inventory?: TabInventory): T {
+  return scope.run({ owner: pid, task, verbatim, inventory }, fn);
 }
 
 export function verbatimCall(): boolean {
   return scope.getStore()?.verbatim === true;
+}
+
+export function tabInventory(): TabInventory {
+  const context = scope.getStore();
+  return context?.inventory ?? { owner: context?.owner, terminal: false };
 }
 
 export function currentOwner(): number | undefined {
