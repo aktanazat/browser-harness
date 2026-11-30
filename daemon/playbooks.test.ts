@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
 import * as client from "./rpc.ts";
 import { invoke } from "./call.ts";
-import { notePlaybookTab, playbooksTool, sweepPlaybookLearning } from "./playbooks.ts";
+import { playbooksTool, sweepPlaybookLearning } from "./playbooks.ts";
 import { loadRecording, saveRecording } from "./recordings.ts";
 import { replay } from "./replay.ts";
 
@@ -27,11 +28,21 @@ const fp = (role: string, tag: string, name = "Search") => ({ role, tag, name, n
 const rec = (steps: unknown[] = [{ kind: "type", url, field, param: "q", target: fp("searchbox", "input") }, { kind: "click", url, target: fp("button", "button") }]) => ({ url, source: "agent", verified: true, goal, params: ["q"], before: { selector: "#search" }, verify: { selector: "#results" }, steps });
 function fixture(options: { drift?: boolean; ambiguous?: boolean; secret?: boolean; submit?: boolean; searchForm?: { method: string; action: string; inputs: { name: string; id: string; type: string }[] }; before?: boolean; after?: boolean; failedAction?: boolean; failedRead?: boolean; challenge?: boolean; resultCount?: number; rows?: { before: string; after: string } } = {}) {
   let typed = ""; let clicked = 0; let searched = false;
+  let openedAt: number | undefined;
+  let token: string | undefined;
+  let id = 7;
+  let full = true;
+  let unanswered = false;
   const calls: string[] = []; const modelCalls: string[] = [];
   const call = async (tool: string, a: Record<string, unknown>, model = false): Promise<unknown> => {
     calls.push(tool); if (model) modelCalls.push(tool);
     switch (tool) {
-      case "open": case "goto": searched = false; return { id: 7, url, ...(options.challenge ? { challenge: { kind: "captcha", where: "page" } } : {}) };
+      case "open": if (model && a.background === true) { openedAt = Date.now(); token = randomUUID(); }
+        searched = false; return { id, url, ...(options.challenge ? { challenge: { kind: "captcha", where: "page" } } : {}) };
+      case "goto": searched = false; return { id, url };
+      case "tab_metadata":
+        if (unanswered) { unanswered = false; return [{ state: "unanswered" }]; }
+        return [full ? { state: "owned", tab: id, ...(token ? { learning: { openedAt, token } } : {}) } : { state: "unowned" }];
       case "info": return { url };
       case "real_site": return undefined;
       case "news": return {};
@@ -54,12 +65,12 @@ function fixture(options: { drift?: boolean; ambiguous?: boolean; secret?: boole
       case "type": typed = String(a.text); return { ok: !options.failedAction, kept: !options.failedAction };
       case "click": clicked++; searched = true; return { ok: true, effect: { added: 1 } };
       case "wait": return { found: a.selector === "#search" ? options.before !== false : options.after !== false };
-      case "close": return { ok: true };
+      case "close": case "keep": openedAt = undefined; return { ok: true };
       default: throw new Error(`fixture does not implement ${tool}`);
     }
   };
   spyOn(client, "rpc").mockImplementation(call);
-  return { call, calls, modelCalls, state: () => ({ typed, clicked }) };
+  return { call, calls, modelCalls, receipt: () => ({ token, openedAt }), reuse: (receipt: { token?: string; openedAt?: number }, next: number) => { ({ token, openedAt } = receipt); id = next; }, renumber: (next: number) => { id = next; }, released: (value = true) => { full = !value; }, unanswered: () => { unanswered = true; }, ageReceipt: () => { openedAt = Date.now() - 31 * 60_000; }, state: () => ({ typed, clicked }) };
 }
 const virtualClock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms; } }; };
 async function learn(resultSelector?: string) {
@@ -127,7 +138,7 @@ test("a failed action cannot be laundered by a later passing end check", async (
 test("learning cannot observe an owner tab even when it has a numeric id", async () => {
   const p = fixture();
   await expect(playbooksTool({ do: "learn", tab: 99, goal, params: [], before: { selector: "#search" } }, p.call)).rejects.toThrow("learn only a background tab this agent opened");
-  expect(p.calls).toEqual([]);
+  expect(p.calls).toEqual(["tab_metadata"]);
 });
 test("a stored unverified agent run is rejected before replay opens anything", async () => {
   const p = fixture(); const name = saveRecording(rec());
@@ -239,12 +250,39 @@ test.each([
   expect(p.calls).toEqual([]);
 });
 
-// Nothing removed an agent's list of the tabs it may learn: 10-21, 12 of
-// them, one per agent since the first.
-test("an agent's list of learnable tabs goes once its last one closes", async () => {
-  await notePlaybookTab("open", { url, background: true }, { id: 7 });
-  await notePlaybookTab("close", { tab: 7 }, { ok: true });
-  expect(readdirSync(join(home, "playbook-learning"))).toEqual(["42-tabs.json.flock"]);
+test("routine model calls write no playbook inventory, even with old lock files", async () => {
+  const p = fixture();
+  const identities = spyOn(client, "agentOf").mockResolvedValue(42);
+  const data = spyOn(phone, "dataFile").mockImplementation((name) => join(home, name));
+  const dir = join(home, "playbook-learning");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "42-tabs.json.flock"), "");
+  await invoke("open", { url, background: true }, true);
+  await invoke("snapshot", { tab: 7 }, true);
+  await invoke("keep", { tab: 7 }, true);
+  await invoke("open", { url, background: true }, true);
+  await invoke("close", { tab: 7 }, true);
+  expect(p.calls).toEqual(["open", "snapshot", "keep", "open", "close"]);
+  expect(identities).not.toHaveBeenCalled();
+  expect(data.mock.calls).toEqual(Array.from({ length: 3 }, () => ["playbook-learning"]));
+  expect(readdirSync(dir)).toEqual(["42-tabs.json.flock"]);
+});
+
+test("learning requires a recent verified ownership receipt rather than a legacy tab list", async () => {
+  const p = fixture();
+  const dir = join(home, "playbook-learning");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "42-tabs.json"), JSON.stringify({ 7: Date.now() }));
+  const request = { do: "learn", tab: 7, goal, params: ["q"], before: { selector: "#search" } };
+  await invoke("open", { url }, true);
+  await expect(playbooksTool(request, p.call)).rejects.toThrow("background tab");
+  await invoke("open", { url, background: true }, true);
+  p.ageReceipt();
+  await expect(playbooksTool(request, p.call)).rejects.toThrow("recently");
+  await invoke("open", { url, background: true }, true);
+  p.released();
+  await expect(playbooksTool(request, p.call)).rejects.toThrow("background tab");
+  expect(readdirSync(dir)).toEqual(["42-tabs.json"]);
 });
 
 test("the daemon's start removes the learning files of agents that have exited, and keeps a running agent's", async () => {
@@ -282,25 +320,66 @@ test("a caller killed while learning a tab leaves the tab usable", async () => {
     const owner = await agentOf();
     mkdirSync(dataFile("playbook-learning"), { recursive: true });
     writeFileSync(dataFile(\`playbook-learning/\${owner}-7.json\`), JSON.stringify({ tab: 7, url: "${url}", goal: "g", params: [], before: {}, startedAt: Date.now(), steps: [] }));
-    await learnAgentAction("snapshot", { tab: 7 }, () => { console.log(owner); return new Promise(() => {}); });
+    await learnAgentAction("snapshot", { tab: 7 }, () => { console.log(owner); return new Promise(() => {}); },
+      async () => [{ state: "owned", tab: 7 }]);
   `);
-  await expect(playbooksTool({ do: "cancel", tab: 7 })).rejects.toThrow("already being learned");
+  const receipt = async () => [{ state: "owned", tab: 7 }];
+  await expect(playbooksTool({ do: "cancel", tab: 7 }, receipt)).rejects.toThrow("already being learned");
   child.kill("SIGKILL");
   await child.exited;
-  expect(await playbooksTool({ do: "cancel", tab: 7 })).toEqual({ ok: true, cancelled: true });
+  expect(await playbooksTool({ do: "cancel", tab: 7 }, receipt)).toEqual({ ok: true, cancelled: true });
 });
 
-test("opens another process of the agent notes at the same time are noted, not failed", async () => {
-  const child = await agentProcess(`
-    import { agentOf } from "./rpc.ts";
-    import { notePlaybookTab } from "./playbooks.ts";
-    console.log(await agentOf());
-    for (let id = 1000; ; id++) await notePlaybookTab("open", { url: "${url}", background: true }, { id }).catch(() => {});
-  `);
-  try {
-    for (let id = 1; id <= 50; id++) await notePlaybookTab("open", { url, background: true }, { id });
-  } finally {
-    child.kill();
-    await child.exited;
-  }
+test("one opted-in recording follows a browser-renumbered tab and drops after keep", async () => {
+  const p = fixture();
+  const request = { do: "learn", tab: 7, goal, params: ["q"], before: { selector: "#search" } };
+  await invoke("open", { url, background: true }, true);
+  await playbooksTool(request, p.call);
+  p.renumber(8);
+  await expect(playbooksTool({ ...request, tab: 8 }, p.call)).rejects.toThrow("already has a learn session");
+  await invoke("type", { tab: 8, ref: 1, text: "pears" }, true);
+  await invoke("click", { tab: 8, ref: 2 }, true);
+  expect(await playbooksTool({ do: "save", tab: 8, selector: "#results" }, p.call)).toMatchObject({ verified: true });
+  await playbooksTool({ ...request, tab: 8 }, p.call);
+  await invoke("keep", { tab: 8 }, true);
+  expect(readdirSync(join(home, "playbook-learning")).filter((name) => name.endsWith(".json"))).toEqual([]);
+});
+
+test("an unanswered ownership check prevents an unrecorded action during learning", async () => {
+  const p = fixture();
+  await invoke("open", { url, background: true }, true);
+  await playbooksTool({ do: "learn", tab: 7, goal, params: ["q"], before: { selector: "#search" } }, p.call);
+  await invoke("type", { tab: 7, ref: 1, text: "pears" }, true);
+  p.unanswered();
+  await expect(invoke("click", { tab: 7, ref: 2 }, true)).rejects.toThrow("cannot verify");
+  expect(p.state().clicked).toBe(0);
+  await invoke("click", { tab: 7, ref: 2 }, true);
+  expect(await playbooksTool({ do: "save", tab: 7, selector: "#results" }, p.call)).toMatchObject({ verified: true, steps: 2 });
+});
+
+test("a new open cannot take a renumbered recording, and another task cannot cancel it", async () => {
+  const p = fixture();
+  const request = { do: "learn", tab: 7, goal, params: ["q"], before: { selector: "#search" } };
+  await invoke("open", { url, background: true }, true);
+  const first = p.receipt();
+  await playbooksTool(request, p.call);
+  p.released();
+  await playbooksTool({ do: "cancel", tab: 7 }, p.call);
+  p.released(false);
+  await invoke("open", { url, background: true }, true);
+  await playbooksTool(request, p.call);
+  p.reuse(first, 8);
+  await invoke("type", { tab: 8, ref: 1, text: "pears" }, true);
+  await invoke("click", { tab: 8, ref: 2 }, true);
+  expect(await playbooksTool({ do: "save", tab: 8, selector: "#results" }, p.call)).toMatchObject({ verified: true, steps: 2 });
+});
+
+test("closing from the CLI releases learning before the next ordinary read", async () => {
+  const p = fixture();
+  await invoke("open", { url, background: true }, true);
+  await playbooksTool({ do: "learn", tab: 7, goal, params: ["q"], before: { selector: "#search" } }, p.call);
+  await invoke("close", { tab: 7 });
+  p.calls.length = 0;
+  await invoke("snapshot", { tab: 8 }, true);
+  expect(p.calls).toEqual(["snapshot"]);
 });

@@ -26,7 +26,7 @@ import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } 
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
 import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret, type Redacted } from "./redact.ts";
-import { cutTabAddress, tabsView, type TabMetadata } from "./tabs-view.ts";
+import { cutTabAddress, tabsView, type LearnableTab, type LearningAdmission, type TabMetadata } from "./tabs-view.ts";
 import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type NetEntry } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { refill, withDraft, type DraftResume } from "./drafts.ts";
@@ -171,6 +171,17 @@ async function tabMetadata(ids: number[]): Promise<TabMetadata[]> {
     }
   }));
 }
+
+function learningAdmission(requested: number, owner = tabInventory().owner, task = currentTask()): LearningAdmission {
+  if (owner === undefined) return { state: "unanswered" };
+  const tab = followTab(requested);
+  const tracked = harnessTabs.get(tab);
+  if (!tracked || !matchesTask(tracked, owner, task) || !availableTab(tracked)) return { state: "unowned" };
+  if (!bridge.connected || tracked.seen !== bridge.extensionInfo?.connectedAt) return { state: "unanswered" };
+  return { state: "owned", tab, ...(tracked.learning ? { learning: tracked.learning } : {}) };
+}
+
+const newLearningReceipt = (): LearnableTab => ({ openedAt: Date.now(), token: randomUUID() });
 
 // A page tool's tab: the id open returned, "front", the tab the user has
 // in front, named on purpose, or "latest", the calling agent's tab it
@@ -344,7 +355,7 @@ function availableTab(tab: HarnessTab | undefined): boolean {
   return !tab?.handoff && !tab?.closing && !tab?.done;
 }
 
-async function reuseTab(address: string, space: Space, among?: Set<number>): Promise<{ tab: TabInfo; was: string } | undefined> {
+async function reuseTab(address: string, space: Space, among?: Set<number>, learnable = false): Promise<{ tab: TabInfo; was: string } | undefined> {
   const owner = currentOwner();
   const host = pageHost(address);
   const caller = calling.getStore()?.pending;
@@ -363,7 +374,7 @@ async function reuseTab(address: string, space: Space, among?: Set<number>): Pro
   try {
     const selected = harnessTabs.get(pick.id);
     const t = await inLane("goto", { tab: pick.id }, resolveTab, () =>
-      harnessTabs.get(pick.id) === selected && free(pick.id, true) ? navigate(pick.id, address) : Promise.resolve(undefined));
+      harnessTabs.get(pick.id) === selected && free(pick.id, true) ? navigate(pick.id, address, learnable) : Promise.resolve(undefined));
     if (!t) {
       loading.delete(pick.id);
       return undefined;
@@ -438,7 +449,7 @@ export async function closeTab(tab: number, why = "by a close call", only?: "idl
 // its agent's calls and turn ends do not end (closeLater). search: the
 // daemon's own tab for a web search engine's results (search-tabs.ts).
 // untouched: no action seen since the tab was opened, not just on this URL.
-type HarnessTab = { owner?: number; task?: string; used: number; calls?: Set<Promise<void>>; orphan?: true; done?: true; closing?: true; acted?: true; untouched?: true; site?: true; handoff?: true; unsafe?: true; ambiguousRestore?: true; failed?: true; retry?: { tries: number; at: number; stuck?: true }; url?: string; seen?: number; search?: true };
+type HarnessTab = { owner?: number; task?: string; used: number; calls?: Set<Promise<void>>; orphan?: true; done?: true; closing?: true; acted?: true; untouched?: true; site?: true; handoff?: true; unsafe?: true; ambiguousRestore?: true; failed?: true; retry?: { tries: number; at: number; stuck?: true }; url?: string; seen?: number; search?: true; learning?: LearnableTab };
 const harnessTabs = new Map<number, HarnessTab>();
 // Each agent task's tab it opened or named last (taskKey), which tab
 // "latest" names (resolveTab) even once the harness closed it, so its
@@ -691,7 +702,7 @@ export function loadTabs(path: string): void {
 // extension reload that followed did not come back).
 const AGENT_TAB_CAP = 4;
 
-function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search">) {
+function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning">) {
   const prior = harnessTabs.get(tab);
   remember(tab, owner, Date.now(), task);
   const held = harnessTabs.get(tab)!;
@@ -1182,7 +1193,7 @@ function save() {
 function writeTabs(file: string) {
   const tabs = Object.fromEntries([...harnessTabs].map(([tab, t]) => {
     const url = resumeAddress(t.url);
-    return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }) }];
+    return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }), ...(t.learning ? { learning: t.learning } : {}) }];
   }));
   // Past RECOVERY_MS a closed tab's address stays in memory only, for its
   // agent's reopen: its durable record goes at five minutes, as before.
@@ -1403,7 +1414,7 @@ function move<V>(map: Map<number, V>, from: number, to: number): boolean {
   return true;
 }
 
-export async function navigate(tab: number, url: string): Promise<TabInfo> {
+export async function navigate(tab: number, url: string, learnable = false): Promise<TabInfo> {
   const id = num(tab, "tab");
   const address = webAddress(url);
   conditionalCaptures.forgetTab(id);
@@ -1411,6 +1422,7 @@ export async function navigate(tab: number, url: string): Promise<TabInfo> {
   const t = (await bridge.request("tabs.navigate", [id, address])) as TabInfo;
   if (t.id !== tab) forgetSnapshots(t.id);
   const mine = harnessTabs.get(t.id);
+  if (mine && learnable) mine.learning = newLearningReceipt();
   if (mine && t.url !== undefined) mine.url = t.url;
   if (mine && t.url !== undefined) mine.unsafe = resumeAddress(t.url) === undefined ? true : undefined;
   save();
@@ -3887,11 +3899,11 @@ export const TOOLS: Record<string, Tool> = {
   tab_metadata: {
     desc: "Read only named tabs without listing the browser.",
     hidden: true,
-    params: { ids: { type: "array", items: { type: "number" }, description: "exact tab ids" } },
+    params: { ids: { type: "array", items: { type: "number" }, description: "exact tab ids" }, learning: { type: "boolean", description: "only verified learning receipts held by this task" } },
     required: ["ids"],
-    run: (a) => {
+    run: async (a) => {
       if (!Array.isArray(a.ids) || a.ids.some((id) => !Number.isSafeInteger(id) || id < 1)) throw new HarnessError("invalid_argument", "ids must name exact tabs");
-      return tabMetadata(a.ids);
+      return a.learning === true ? a.ids.map((id) => learningAdmission(id)) : tabMetadata(a.ids);
     },
   },
   open: {
@@ -3907,7 +3919,8 @@ export const TOOLS: Record<string, Tool> = {
       const group = a.group === undefined ? undefined : str(a.group, "group");
       const space = (daemonPage(address) ? heldSpace(group) : undefined) ?? await spaceWindow(group);
       const again = Array.isArray(a.again) ? new Set(a.again.map((x) => num(x, "again"))) : undefined;
-      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true ? await reuseTab(address, space, again) : undefined;
+      const learnable = fromModel() && a.background === true;
+      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true ? await reuseTab(address, space, again, learnable) : undefined;
       if (reused) {
         const { tab: t, was } = reused;
         try {
@@ -3921,7 +3934,7 @@ export const TOOLS: Record<string, Tool> = {
       const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep);
       loading.add(t.id);
       try {
-        if (WEBKIT || !a.keep) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}) });
+        if (WEBKIT || !a.keep) own(t.id, currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}), ...(learnable && !a.keep ? { learning: newLearningReceipt() } : {}) });
         const kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
         if (t.file) return await fileOpened(t, !a.keep);
         let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);

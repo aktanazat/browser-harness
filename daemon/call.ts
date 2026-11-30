@@ -9,7 +9,7 @@ import { InputRoutingUnsupported, quietly, rpc, takesNews } from "./rpc.ts";
 import { remoteCall } from "./host.ts";
 import { secretType, typeSecret, type EnvironmentFill } from "./secret.ts";
 import { TOOLS, pageRead, pageReadFailed, runSteps, type PageRead } from "./tools.ts";
-import { learnAgentAction, notePlaybookTab } from "./playbooks.ts";
+import { learnAgentAction } from "./playbooks.ts";
 import { NativeInputRequired } from "./failures.ts";
 
 // model: the call counts as the model's own, as invoke's does.
@@ -53,11 +53,9 @@ export async function invoke(tool: string, args: Record<string, unknown>, model 
   const name = nameIn([...DAEMON_NAMES, ...CALLER_NAMES], tool) ?? tool;
   const normalized = model ? checkCall(STEP_TOOLS, tool, args, true).args : args;
   const run = () => invokeInner(tool, args, model, real, approved);
-  const result = model && name !== "run" && name !== "playbooks"
+  return (model && name !== "run" && name !== "playbooks") || name === "close" || name === "keep"
     ? await learnAgentAction(name, normalized, run, rpc, real)
     : await run();
-  if (model) await notePlaybookTab(name, normalized, result);
-  return result;
 }
 
 async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill): Promise<unknown> {
