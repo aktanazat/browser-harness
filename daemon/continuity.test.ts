@@ -1,5 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
+import * as fileOps from "node:fs";
 import * as files from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +100,34 @@ const open = async (background = true, keep = false) => {
   await as("open", { url: "https://a.example/", background, keep });
   return nextTab;
 };
+
+test("an owned open, its popup, and its explicit close each persist one complete transition", async () => {
+  const rename = spyOn(fileOps, "renameSync");
+  const persisted = () => JSON.parse(readFileSync(file, "utf8"));
+  const writes = () => rename.mock.calls.filter(([, dest]) => dest === file).length;
+  try {
+    const url = "https://persist.fixture.invalid/";
+    await as("open", { url, background: true, site: true, new: true });
+    const tab = nextTab;
+    const opened = persisted().tabs[tab];
+    const afterOpen = writes();
+
+    const popup = ++nextTab;
+    const popupUrl = "https://persist.fixture.invalid/popup";
+    fromExtension({ kind: "popup", tab: popup, opener: tab, url: popupUrl });
+    const openedPopup = persisted().tabs[popup];
+    const afterPopup = writes();
+
+    await as("close", { tab });
+    expect([afterOpen, afterPopup, writes()]).toEqual([1, 2, 3]);
+    expect(opened).toMatchObject({ url, owner: agent.pid, site: true });
+    expect(openedPopup).toMatchObject({ owner: agent.pid, url: popupUrl });
+    expect(persisted().tabs[tab]).toBeUndefined();
+    expect(persisted().closed[tab]).toMatchObject({ url, why: "by a close call" });
+  } finally {
+    rename.mockRestore();
+  }
+});
 
 test("ordinary clicks and Enter do not inspect the Downloads folder", async () => {
   const tab = await open();
