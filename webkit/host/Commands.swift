@@ -239,6 +239,7 @@ extension Host {
       switch c["sameSite"] as? String {
       case "strict": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict
       case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax
+      case "none": props[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: "none")
       default: break
       }
       if let cookie = HTTPCookie(properties: props) { made.append(cookie) }

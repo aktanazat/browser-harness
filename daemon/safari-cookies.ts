@@ -25,13 +25,19 @@ const APPLE_EPOCH_S = Date.UTC(2001, 0, 1) / 1000;
 
 export type SafariCookie = {
   name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean;
-  expirationDate?: number;
+  sameSite?: "strict" | "lax" | "none"; expirationDate?: number;
 };
+
+// SameSite in a record's flags, as CFNetwork writes them (11-30: a file it
+// wrote with one cookie of each): 0x18 Strict, 0x08 Lax, 0x10 none given,
+// neither bit None. A cookie that loses Strict or Lax would go with
+// cross-site requests Safari keeps it from.
+const SAME_SITE = { 0x18: "strict", 0x08: "lax", 0x00: "none" } as const;
 
 // Cookies.binarycookies: "cook", a big-endian page count and page sizes,
 // then pages of little-endian cookie records, each with its flags (1
-// secure, 4 HttpOnly), offsets to its domain, name, path and value strings,
-// and its expiry time.
+// secure, 4 HttpOnly, SAME_SITE), offsets to its domain, name, path and
+// value strings, and its expiry time.
 export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   if (file.length < 8 || file.toString("latin1", 0, 4) !== "cook") throw new Error("not a Safari cookie file");
   const pages = file.readUInt32BE(4);
@@ -55,6 +61,7 @@ export function parseBinaryCookies(file: Buffer): SafariCookie[] {
       out.push({
         domain: text(16), name: text(20), path: text(24), value: text(28),
         secure: (flags & 1) !== 0, httpOnly: (flags & 4) !== 0,
+        ...((flags & 0x18) in SAME_SITE ? { sameSite: SAME_SITE[(flags & 0x18) as keyof typeof SAME_SITE] } : {}),
         ...(expires > APPLE_EPOCH_S ? { expirationDate: Math.round(expires) } : {}),
       });
     }
@@ -75,7 +82,7 @@ function readSynced(): Synced | undefined {
 }
 
 const keyOf = (c: SafariCookie) => `${c.domain}\t${c.name}\t${c.path}`;
-const digestOf = (c: SafariCookie) => createHash("sha256").update(`${c.value}\0${c.expirationDate ?? ""}\0${c.secure}\0${c.httpOnly}`).digest("hex").slice(0, 16);
+const digestOf = (c: SafariCookie) => createHash("sha256").update(`${c.value}\0${c.expirationDate ?? ""}\0${c.secure}\0${c.httpOnly}\0${c.sameSite ?? ""}`).digest("hex").slice(0, 16);
 
 // Hands Harness Browser the Safari cookies that changed since the last
 // sync, all of them the first time; nothing when Safari's file has not
