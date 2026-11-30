@@ -3,7 +3,7 @@
 // /health, and scripts/dev-install.sh restarts it only when a release's
 // differs.
 //
-//   bun daemon/codehash.ts [DIR]     prints the hash of DIR (default: this one)
+//   bun daemon/codehash.ts [--webkit] [DIR]     prints the component hash
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,13 @@ const PARTS: Record<string, (file: string) => boolean> = {
   scripts: (f) => f.endsWith(".swift"),
 };
 
-export function codeHash(root = join(import.meta.dir, "..")): string {
+const BRIDGE_PARTS: typeof PARTS = {
+  webkit: (f) => f.startsWith("host/") || f === "build-app.sh" || (!f.includes("/") && f.endsWith(".ts") && !f.endsWith(".test.ts")),
+  extension: (f) => !f.endsWith(".test.ts"),
+  daemon: (f) => f === "bridge-pairing.ts" || f === "codehash.ts" || f === "failures.ts" || f === "front.ts",
+};
+
+function hashParts(root: string, parts: typeof PARTS): string {
   // Bun's hasher, not node:crypto's: every MCP server imports this file,
   // and node:crypto with node:net (host.ts) held 1 MB of each one that
   // made no call (10-21).
@@ -23,7 +29,7 @@ export function codeHash(root = join(import.meta.dir, "..")): string {
     const path = join(root, file);
     if (existsSync(path)) hash.update(`${file}\0`).update(readFileSync(path)).update("\0");
   }
-  for (const [part, wanted] of Object.entries(PARTS)) {
+  for (const [part, wanted] of Object.entries(parts)) {
     const dir = join(root, part);
     if (!existsSync(dir)) continue;
     const files = readdirSync(dir, { recursive: true })
@@ -35,4 +41,15 @@ export function codeHash(root = join(import.meta.dir, "..")): string {
   return hash.digest("hex").slice(0, 16);
 }
 
-if (import.meta.main) console.log(codeHash(process.argv[2]));
+export function codeHash(root = join(import.meta.dir, "..")): string {
+  return hashParts(root, PARTS);
+}
+
+export function bridgeHash(root = join(import.meta.dir, "..")): string {
+  return hashParts(root, BRIDGE_PARTS);
+}
+
+if (import.meta.main) {
+  const flag = process.argv[2];
+  console.log(flag === "--webkit" ? bridgeHash(process.argv[3]) : codeHash(flag));
+}

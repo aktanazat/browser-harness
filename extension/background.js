@@ -94,7 +94,7 @@ function connect() {
       backoff = 500;
       messageMax = DEFAULT_MESSAGE_MAX;
       log("connected to daemon on", port);
-      send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true, draftCheckpoint: true });
+      send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true, draftCheckpoint: true, ...(api.harness && { code: api.harness.code }) });
       if (needsTicks()) send({ op: "ticks", on: true });
       if (adopted) adopted.then(sendIds, () => {});
       else void sendIds({ tabs: {} });

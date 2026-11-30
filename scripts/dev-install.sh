@@ -241,7 +241,7 @@ finish() {
   elif [ -n "$checkpoints" ] && [ -z "$journaled" ]; then
     echo "checkpoint rollback backups retained: $(cut -d" " -f2 <<<"$checkpoints" | tr "\n" " ")" >&2
   fi
-  rm -f "$DATA/deploying"
+  rm -f "$DATA/deploying" "$DATA/webkit-deploying"
 }
 
 # point RELEASE: current becomes it in one step (a rename over the link);
@@ -292,7 +292,9 @@ helpers() {
   # Harness Browser, the agents' own browser, sits in the release; the same
   # sources reuse the app current has.
   if [ -d "$1/webkit/host" ]; then
-    if diff -rq "$1/webkit/host" "$CURRENT/webkit/host" >/dev/null 2>&1 && [ -x "$CURRENT/webkit/Harness Browser.app/Contents/MacOS/Harness Browser" ]; then
+    if diff -rq "$1/webkit/host" "$CURRENT/webkit/host" >/dev/null 2>&1 &&
+       cmp -s "$1/webkit/build-app.sh" "$CURRENT/webkit/build-app.sh" &&
+       [ -x "$CURRENT/webkit/Harness Browser.app/Contents/MacOS/Harness Browser" ]; then
       cp -Rp "$CURRENT/webkit/Harness Browser.app" "$1/webkit/"
     elif ! "$1/webkit/build-app.sh" "$1/webkit" >"$1/.webkit.log" 2>&1; then
       tail -n 20 "$1/.webkit.log"
@@ -312,6 +314,22 @@ browser_running() {
 # app_name MODE: the app its extension lives in, as the user knows it
 app_name() { [ "$1" = webkit ] && echo "Harness Browser" || echo Safari; }
 
+webkit_release_code() {
+  grep -qs 'export function bridgeHash' "$1/daemon/codehash.ts" || return 0
+  bun "$1/daemon/codehash.ts" --webkit "$1"
+}
+
+webkit_ready() {
+  local wanted="$1" before_start="$2" base="$3" i seen start
+  for i in $(seq 1 60); do
+    seen="$(curl -s --max-time 2 "$base/health" | jq -r '.extension | [.started // "", .code // ""] | join(" ")' 2>/dev/null || true)"
+    start="${seen%% *}"
+    if [ -n "$start" ] && [ "$start" != "$before_start" ] && { [ -z "$wanted" ] || [ "${seen#* }" = "$wanted" ]; }; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
 # restart MODE LABEL BASE LOG WHY: stops that browser's daemon once its
 # calls in flight finish and starts the current release's. A daemon that
 # does not start puts every daemon back on the release before (fallback).
@@ -324,6 +342,8 @@ restart() {
   if [ -n "$old" ] && [ "$(job "$label")" = "$CURRENT/daemon/main.ts" ] && [ "$(job_mode "$label")" = "$m" ]; then
     busy="$(curl -s --max-time 5 -X POST -H 'content-type: application/json' -d "$(jq -cn --arg r "$what $sha: $why" '{reason: $r}')" "$base/shutdown" | jq -r '.inFlight // 0' 2>/dev/null || true)"
     [ "${busy:-0}" = 0 ] || echo "$m daemon: finishing $busy call(s) in flight first"
+  elif [ "$m" = webkit ] && [ -f "$JOBS/$WEBKIT_BRIDGE.plist" ]; then
+    if ! launchctl kickstart -k "gui/$(id -u)/$label"; then fallback; exit 1; fi
   else
     # Replacing the job lets the old daemon drain on SIGTERM.
     bun "$CURRENT/cli/browser.ts" daemon install "$m" >/dev/null
@@ -352,7 +372,7 @@ restart() {
 # from before each browser had a daemon ran one for the whole Mac, which
 # cannot run beside these jobs.
 fallback() {
-  local back m label base log c blocked="" stopped=() running=""
+  local back m label base log c blocked="" stopped=() running="" restored=""
   back="$(release_id "$before")"
   [ -n "$back" ] && [ "$back" != "$sha" ] || return 0
   if ! grep -qs "DAEMONS" "$RELEASES/$back/daemon/front.ts"; then
@@ -375,6 +395,7 @@ fallback() {
       before="releases/$sha"
       record_transition "automatic fallback"
       point "$back"
+      restored=1
       echo "put back release $back with compatible checkpoints" >&2
     else
       # The new checkpoints remain the sole state. Never start a legacy
@@ -382,7 +403,21 @@ fallback() {
       echo "fallback blocked; current release and checkpoint bytes retained" >&2
     fi
   fi
+  if [ -n "$restored" ] && [ -n "${bridge_restart:-}" ]; then
+    if [ -f "$CURRENT/webkit/bridge.ts" ]; then
+      if ! launchctl kickstart -k "gui/$(id -u)/$WEBKIT_BRIDGE"; then
+        echo "restored release $back, but its Harness Browser bridge could not start" >&2
+      fi
+    elif [ -n "$bridge_first" ]; then
+      launchctl bootout "gui/$(id -u)/$WEBKIT_BRIDGE" 2>/dev/null || true
+      rm -f "$JOBS/$WEBKIT_BRIDGE.plist"
+    fi
+  fi
   for label in "${stopped[@]:-}"; do [ -z "$label" ] || [ ! -f "$JOBS/$label.plist" ] || launchctl bootstrap "gui/$(id -u)" "$JOBS/$label.plist"; done
+  if [ -n "$restored" ] && [ -n "${bridge_restart:-}" ] && [ -f "$CURRENT/webkit/bridge.ts" ] &&
+     ! webkit_ready "$(webkit_release_code "$CURRENT")" "$webkit_was" "$WEBKIT_BASE"; then
+    echo "restored release $back, but its Harness Browser bridge has not reconnected" >&2
+  fi
 }
 
 trap 'exit 130' INT
@@ -514,13 +549,15 @@ if [ -z "$helper_sha" ] || [ ! -f "$CHECKPOINTS" ]; then
   exit 1
 fi
 
+entrypoints=(./cli/browser.ts ./daemon/main.ts ./daemon/mcp.ts)
+[ ! -f "$REL/webkit/bridge.ts" ] || entrypoints+=(./webkit/bridge.ts)
 if ! (cd "$REL" && bun -e '
   const { success, logs } = await Bun.build({ entrypoints: Bun.argv.slice(1), target: "bun", throw: false });
   if (!success) {
     for (const log of logs) console.error(log);
     process.exit(1);
   }
-' ./cli/browser.ts ./daemon/main.ts ./daemon/mcp.ts); then
+' "${entrypoints[@]}"); then
   echo "release $sha has entry points that cannot build; no release changed" >&2
   exit 1
 fi
@@ -621,6 +658,29 @@ fi
 safari_was="$(health .extension.started "$SAFARI_BASE")"
 WEBKIT_BASE="$(daemons | awk '$1 == "webkit" { print $3 }')"
 webkit_was="$([ -z "$WEBKIT_BASE" ] || health .extension.started "$WEBKIT_BASE")"
+bridge_code_was=""
+bridge_want=""
+bridge_change=""
+bridge_restart=""
+bridge_first=""
+if [ -n "$WEBKIT_BASE" ] && [ -f "$REL/webkit/bridge.ts" ]; then
+  bridge_code_was="$(health .extension.code "$WEBKIT_BASE")"
+  bridge_want="$(webkit_release_code "$REL")"
+  if [ -z "$bridge_want" ] || [ "$bridge_want" != "$bridge_code_was" ] || [ "$pair_needs_install" = true ]; then bridge_change=1; fi
+  if [ ! -f "$JOBS/$WEBKIT_BRIDGE.plist" ]; then
+    if browser_running webkit; then
+      echo "Harness Browser is running without an installed bridge job; no release changed" >&2
+      exit 1
+    fi
+    bridge_first=1
+  else
+    label="$(daemons | awk '$1 == "webkit" { print $2 }')"
+    if [ "$(job "$label")" != "$CURRENT/daemon/main.ts" ] || [ "$(job_mode "$label")" != webkit ]; then
+      echo "Harness Browser's daemon job could not be verified; no release changed" >&2
+      exit 1
+    fi
+  fi
+fi
 while read -r m label base log <&3; do
   c="$(bun "$CHECKPOINTS" snapshot "$DATA" "$base" "$previous")"
   checkpoints+="$base $c"$'\n'
@@ -687,16 +747,8 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
-# The deploy that first installs Harness Browser makes it agents' default,
-# whatever browser.json said before: agents' windows reached the user's
-# screens from Safari and Ladybird Harness (11-30). It is saved before any
-# daemon restarts, so the MCP servers that load this release's tools then
-# (daemon/fresh.ts) read it.
-if [ -n "$WEBKIT_BASE" ] && [ ! -f "$JOBS/$WEBKIT_BRIDGE.plist" ]; then
-  { jq -c '.mode = "webkit"' "$DATA/browser.json" 2>/dev/null || echo '{"mode":"webkit"}'; } >"$DATA/browser.json.new"
-  mv "$DATA/browser.json.new" "$DATA/browser.json"
-  echo "browser: agents use Harness Browser from now on"
-fi
+# The first WebKit installation changes the default only after its bridge answers.
+if [ -n "$bridge_change" ]; then printf '%s\n' "$$" >"$DATA/webkit-deploying"; fi
 [ -z "$WEBKIT_BASE" ] || retire_ladybird
 record_transition "daemon startup"
 while read -r m label base log <&3; do
@@ -709,30 +761,42 @@ while read -r m label base log <&3; do
     restart "$m" "$label" "$base" "$log" "it was not running"
   elif [ "$(health .code "$base")" != "$want" ]; then
     restart "$m" "$label" "$base" "$log" "its code changed"
+  elif [ "$m" = webkit ] && [ -n "$bridge_change" ]; then
+    restart "$m" "$label" "$base" "$log" "Harness Browser's bridge changed"
   else
     echo "$m daemon: unchanged"
   fi
 done 3< <(daemons)
-rm -f "$DATA/deploying"
 
-# Harness Browser's bridge runs current's webkit/bridge.ts, which starts the
-# release's app. It starts again when webkit/ or extension/ changed, when
-# the pairing file was reinstalled, or when its daemon has no extension.
-record_transition "browser bridge"
-bridge_restart=""
-if [ -n "$WEBKIT_BASE" ]; then
-  [ -f "$JOBS/$WEBKIT_BRIDGE.plist" ] || bun "$CURRENT/cli/browser.ts" daemon install webkit >/dev/null
-  bridge_changed="$([ -z "$before" ] || { diff -rq "$DATA/$before/webkit" "$REL/webkit" && diff -rq "$DATA/$before/extension" "$REL/extension"; } >/dev/null 2>&1 || echo 1)"
-  disconnected="$([ -n "$(health .extension.started "$WEBKIT_BASE")" ] || echo 1)"
-  if [ "$pair_needs_install" = true ] || [ -n "$bridge_changed" ] || [ -n "$disconnected" ]; then
-    if ! launchctl kickstart -k "gui/$(id -u)/$WEBKIT_BRIDGE"; then
-      record_transition "webkit bridge startup"
-      echo "Harness Browser's bridge could not start; see $LOGS/webkit-bridge.log" >&2
-      exit 1
+if [ -n "$bridge_change" ]; then
+  record_transition "webkit bridge startup"
+  if [ -z "$bridge_first" ] && [ -n "$bridge_want" ] && [ "$(health .extension.code "$WEBKIT_BASE")" = "$bridge_want" ] &&
+     [ "$(health .extension.started "$WEBKIT_BASE")" != "$webkit_was" ]; then
+    echo "webkit: Harness Browser's bridge is already ready ($bridge_want)"
+  else
+    tabs=0
+    if [ -z "$bridge_first" ] && { browser_running webkit || [ -n "$webkit_was" ]; }; then
+      tabs="$(curl -fsS --max-time 5 "$WEBKIT_BASE/health?bridge-tabs" 2>/dev/null |
+        jq -r 'select(.ok == true) | .browserTabs // empty' 2>/dev/null || true)"
     fi
-    echo "webkit: Harness Browser's bridge runs this release now"
-    bridge_restart=1
+    if [ "$tabs" != 0 ]; then
+      echo "webkit: bridge restart deferred; Harness Browser was left running${bridge_code_was:+ at $bridge_code_was} (${tabs:-unknown number of} open tabs)"
+    else
+      bridge_restart=1
+      if { [ -z "$bridge_first" ] && ! launchctl kickstart -k "gui/$(id -u)/$WEBKIT_BRIDGE"; } ||
+         ! webkit_ready "$bridge_want" "$webkit_was" "$WEBKIT_BASE"; then
+        echo "Harness Browser's bridge did not start the selected release; see $LOGS/webkit-bridge.log" >&2
+        fallback
+        exit 1
+      fi
+      echo "webkit: Harness Browser's bridge is ready${bridge_want:+ ($bridge_want)}"
+    fi
   fi
+fi
+if [ -n "$bridge_first" ]; then
+  { jq -c '.mode = "webkit"' "$DATA/browser.json" 2>/dev/null || echo '{"mode":"webkit"}'; } >"$DATA/browser.json.new"
+  mv "$DATA/browser.json.new" "$DATA/browser.json"
+  echo "browser: agents use Harness Browser from now on"
 fi
 
 if [ -n "$app" ]; then
@@ -761,16 +825,7 @@ else
   echo "extension: unchanged"
 fi
 
-if [ -n "$bridge_restart" ]; then
-  record_transition "webkit bridge startup"
-  now=""
-  for i in $(seq 1 60); do
-    now="$(health .extension.started "$WEBKIT_BASE")"
-    if [ -n "$now" ] && [ "$now" != "$webkit_was" ]; then echo "webkit: Harness Browser's bridge reconnected after $((i / 2)) s"; break; fi
-    sleep 0.5
-  done
-  [ -n "$now" ] && [ "$now" != "$webkit_was" ] || { echo "webkit: Harness Browser's bridge has not reconnected after 30 s; see $LOGS/webkit-bridge.log" >&2; exit 1; }
-fi
+rm -f "$DATA/deploying" "$DATA/webkit-deploying"
 
 # The live release sat off master for a day on 10-23, and work started from
 # master lacked its fixes (HD-1). Its .upstream says how far ahead of

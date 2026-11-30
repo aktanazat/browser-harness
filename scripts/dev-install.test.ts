@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bridgeHash } from "../daemon/codehash.ts";
 
 let root: string;
 let checkout: string;
@@ -93,9 +94,26 @@ lockf() {
   shift 4
   command lockf -k -t 0 "$HOME/install.lock" "$@"
 }
-pgrep() { [ "\${PAIR_FIXTURE:-}" = socket-only ] && [ "$*" = '-x Safari' ]; }
+pgrep() {
+  if [ -n "\${WEBKIT_FIXTURE:-}" ] && [[ "$*" = *"/webkit/Harness Browser.app/"* ]]; then
+    [ "\${WEBKIT_FIXTURE:-}" != first ] || [ -e "$HOME/first-webkit-installed" ]; return
+  fi
+  [ "\${PAIR_FIXTURE:-}" = socket-only ] && [ "$*" = '-x Safari' ]
+}
 sleep() { return 0; }
 curl() {
+  case "$*" in
+    *":37336/health?bridge-tabs")
+      [ -e "$HOME/.local/share/browser-harness/webkit-deploying" ] && [ -e "$HOME/webkit-daemon-drained" ] || return 98
+      command cat "$HOME/webkit-inventory"; return ;;
+    *":37336/shutdown")
+      printf 'drained\\n' >"$HOME/webkit-daemon-drained"
+      jq '.pid += 1 | .code = "new"' "$HOME/webkit-health.json" >"$HOME/health.next"
+      command mv "$HOME/health.next" "$HOME/webkit-health.json"
+      printf '{"ok":true,"inFlight":0}'; return ;;
+    *":37336/health")
+      command cat "$HOME/webkit-health.json"; return ;;
+  esac
   case "$*" in */shutdown*) if [ -n "\${DEPLOY_THROUGH:-}" ]; then
     command cp "$HOME/.local/share/browser-harness/deploying" "$HOME/deploying-seen" 2>/dev/null
     if [ -n "\${PAIR_FIXTURE:-}" ]; then
@@ -122,8 +140,18 @@ bun() {
   case "$1" in
     */scripts/deploy-checkpoints.ts) "$REAL_BUN" "$@" ;;
     */daemon/codehash.ts)
+      if [ "\${2:-}" = "--webkit" ]; then command cat "$3/.fixture-bridge-code"; return; fi
       if [ -n "\${PAIR_FIXTURE:-}" ]; then command cat "$1"; else echo new; fi ;;
     */daemon/bridge-pairing.ts) "$REAL_BUN" "$@" ;;
+    */cli/browser.ts)
+      [ "\${WEBKIT_FIXTURE:-}" = first ] && [ "$*" = "$1 daemon install webkit" ] || return 99
+      [ -e "$HOME/.local/share/browser-harness/webkit-deploying" ] || return 98
+      touch "$HOME/first-webkit-installed" "$HOME/Library/LaunchAgents/at.aktan.browser-harness.webkit-bridge.plist"
+      jq --arg code "$WEBKIT_TARGET_CODE" --arg fault "\${WEBKIT_FAULT:-}" '
+        .ok = true | .pid = 4 | .code = "new" |
+        .extension = (if $fault == "no-hello" then {} else {connectedAt:2,started:12,code:$code} end)
+      ' "$HOME/webkit-health.json" >"$HOME/health.next"
+      command mv "$HOME/health.next" "$HOME/webkit-health.json" ;;
     *) return 99 ;;
   esac
 }
@@ -159,7 +187,33 @@ pluginkit() {
     command mv "$HOME/health.next" "$HOME/health.json"
   fi
 }
-launchctl() { return 99; }
+launchctl() {
+  [ -n "\${WEBKIT_FIXTURE:-}" ] || return 99
+  case "$1" in
+    kickstart)
+      if [[ "$3" = */at.aktan.browser-harness.daemon.webkit ]]; then
+        printf 'restarted\\n' >"$HOME/webkit-daemon-drained"
+        jq '.pid = 4 | .code = "new"' "$HOME/webkit-health.json" >"$HOME/health.next"
+        command mv "$HOME/health.next" "$HOME/webkit-health.json"
+        return
+      fi
+      [[ "$3" = */at.aktan.browser-harness.webkit-bridge ]] || return 98
+      [ -e "$HOME/.local/share/browser-harness/webkit-deploying" ] || return 98
+      local selected digest
+      selected="$(readlink "$HOME/.local/share/browser-harness/current")"
+      digest="$(command cat "$HOME/.local/share/browser-harness/$selected/.fixture-bridge-code")"
+      if [ "$digest" = "$WEBKIT_TARGET_CODE" ]; then
+        [ "\${WEBKIT_FAULT:-}" != kickstart ] || return 1
+        [ "\${WEBKIT_FAULT:-}" != stale-code ] || digest="$WEBKIT_OLD_CODE"
+      fi
+      jq --arg code "$digest" '.extension |= (.started += 1 | .code = $code) | .tabs = 0' "$HOME/webkit-health.json" >"$HOME/health.next"
+      command mv "$HOME/health.next" "$HOME/webkit-health.json"
+      ;;
+    bootout|bootstrap) return 0 ;;
+    print) return 1 ;;
+    *) return 98 ;;
+  esac
+}
 rsync() {
   [ "\${DEPLOY_THROUGH:-}" = 1 ] || return 1
   printf '%s\\n' copied >>"$HOME/app-copies"
@@ -489,8 +543,9 @@ function deployThrough(target: string, connected = true, failure?: "sign" | "reg
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), log };
 }
 
-test.each(["cli/browser.ts", "daemon/main.ts", "daemon/mcp.ts", "daemon/replay.ts"])("a syntax error in %s leaves the selected release and deployment history unchanged", entry => {
+test.each(["cli/browser.ts", "daemon/main.ts", "daemon/mcp.ts", "daemon/replay.ts", "webkit/bridge.ts"])("a syntax error in %s leaves the selected release and deployment history unchanged", entry => {
   git("update-ref", "refs/remotes/origin/master", descendant);
+  if (entry.startsWith("webkit/")) mkdirSync(join(releases, short(descendant), "webkit"));
   writeFileSync(join(releases, short(descendant), entry), "export const broken = (;\n");
   const before = readlinkSync(current);
   const deployed = deployThrough(descendant);
@@ -500,6 +555,92 @@ test.each(["cli/browser.ts", "daemon/main.ts", "daemon/mcp.ts", "daemon/replay.t
   expect(readlinkSync(current)).toBe(before);
   expect(deployed.log).toBeUndefined();
   expect(existsSync(join(home, "checkpoint-accepted"))).toBe(false);
+});
+
+function webkitThrough(tabs: number | null, { fault, unchanged = false }: { fault?: string; unchanged?: boolean } = {}) {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  const jobs = join(home, "Library/LaunchAgents");
+  mkdirSync(jobs, { recursive: true });
+  writeFileSync(join(jobs, "at.aktan.browser-harness.webkit-bridge.plist"), "");
+  writeFileSync(join(jobs, "at.aktan.browser-harness.daemon.webkit.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProgramArguments</key><array><string>bun</string><string>${current}/daemon/main.ts</string></array><key>EnvironmentVariables</key><dict><key>BROWSER_HARNESS_MODE</key><string>webkit</string></dict></dict></plist>
+`);
+  const [oldCode, targetCode] = [installed, descendant].map((revision) => {
+    const dir = join(releases, short(revision));
+    mkdirSync(join(dir, "webkit"));
+    writeFileSync(join(dir, "daemon/codehash.ts"), "export function bridgeHash() {}\n");
+    writeFileSync(join(dir, "webkit/bridge.ts"), 'import "../daemon/front.ts";\n');
+    writeFileSync(join(dir, "webkit/bridge.test.ts"), `// ${revision}\n`);
+    if (revision === descendant && !unchanged) writeFileSync(join(dir, "daemon/front.ts"), 'export const DAEMONS = {}; export const dependency = "other";\n');
+    const code = bridgeHash(dir);
+    writeFileSync(join(dir, ".fixture-bridge-code"), code);
+    return code;
+  });
+  const healthPath = join(home, "webkit-health.json");
+  writeFileSync(healthPath, JSON.stringify({ ok: true, ...(fault !== "daemon-down" && { pid: 3 }), code: "old", root: join(releases, short(installed)), extension: { connectedAt: 1, started: 11, code: oldCode }, tabs }));
+  writeFileSync(join(home, "webkit-inventory"), JSON.stringify(tabs === null ? { ok: false } : { ok: true, browserTabs: tabs }));
+  delete env.BROWSER_HARNESS_HTTP;
+  Object.assign(env, { WEBKIT_FIXTURE: "1", WEBKIT_OLD_CODE: oldCode, WEBKIT_TARGET_CODE: targetCode, ...(fault ? { WEBKIT_FAULT: fault } : {}) });
+  const deployed = deployThrough(descendant);
+  const browser = JSON.parse(readFileSync(healthPath, "utf8"));
+  return { deployed, browser, oldCode, targetCode };
+}
+
+test.each([1, null])("deploy leaves the running WebKit browser intact when tab inventory is %s", tabs => {
+  const { deployed, browser, oldCode } = webkitThrough(tabs);
+  expect(deployed).toMatchObject({ code: 0, out: expect.stringContaining("bridge restart deferred") });
+  expect(readlinkSync(current)).toBe(`releases/${short(descendant)}`);
+  expect(browser).toMatchObject({ extension: { code: oldCode, started: 11 }, tabs });
+});
+
+test("deploy repairs a dropped WebKit daemon without reinstalling its running browser", () => {
+  const { deployed, browser, oldCode } = webkitThrough(1, { fault: "daemon-down" });
+  expect(deployed).toMatchObject({ code: 0, out: expect.stringContaining("bridge restart deferred") });
+  expect(browser).toMatchObject({ pid: 4, extension: { code: oldCode, started: 11 }, tabs: 1 });
+});
+
+test("a shipped WebKit dependency change starts the matching bridge once no tabs need it", () => {
+  const { deployed, browser, oldCode, targetCode } = webkitThrough(0);
+  expect(targetCode).not.toBe(oldCode);
+  expect(deployed).toMatchObject({ code: 0, out: expect.stringContaining(targetCode) });
+  expect(browser).toMatchObject({ extension: { code: targetCode, started: 12 } });
+  expect(readlinkSync(current)).toBe(`releases/${short(descendant)}`);
+});
+
+test("a WebKit test-only change does not replace a running browser", () => {
+  const { deployed, browser, oldCode, targetCode } = webkitThrough(0, { unchanged: true });
+  expect(targetCode).toBe(oldCode);
+  expect(deployed.code).toBe(0);
+  expect(browser).toMatchObject({ extension: { code: oldCode, started: 11 } });
+});
+
+test.each(["kickstart", "stale-code"])("an unsuccessful WebKit replacement (%s) rolls back the selection and bridge", fault => {
+  const { deployed, browser, oldCode } = webkitThrough(0, { fault });
+  expect(deployed.code).toBe(1);
+  expect(deployed.err).toContain("put back release");
+  expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
+  expect(browser.extension.code).toBe(oldCode);
+  expect(browser.extension.started).toBeGreaterThan(11);
+  expect(existsSync(join(data, "deploying"))).toBe(false);
+});
+
+test.each([true, false])("the first WebKit install changes the default only after readiness (%s)", ready => {
+  git("update-ref", "refs/remotes/origin/master", descendant);
+  const target = join(releases, short(descendant));
+  mkdirSync(join(target, "webkit"));
+  writeFileSync(join(target, "webkit/bridge.ts"), 'import "../daemon/front.ts";\n');
+  writeFileSync(join(target, "daemon/codehash.ts"), "export function bridgeHash() {}\n");
+  const code = bridgeHash(target);
+  writeFileSync(join(target, ".fixture-bridge-code"), code);
+  writeFileSync(join(data, "browser.json"), '{"mode":"safari"}\n');
+  writeFileSync(join(home, "webkit-health.json"), "{}");
+  delete env.BROWSER_HARNESS_HTTP;
+  Object.assign(env, { WEBKIT_FIXTURE: "first", WEBKIT_TARGET_CODE: code, ...(ready ? {} : { WEBKIT_FAULT: "no-hello" }) });
+  const deployed = deployThrough(descendant);
+  expect(deployed.code).toBe(ready ? 0 : 1);
+  expect(readlinkSync(current)).toBe(`releases/${short(ready ? descendant : installed)}`);
+  expect(JSON.parse(readFileSync(join(data, "browser.json"), "utf8"))).toEqual({ mode: ready ? "webkit" : "safari" });
+  expect(existsSync(join(home, "Library/LaunchAgents/at.aktan.browser-harness.webkit-bridge.plist"))).toBe(ready);
 });
 
 test("a release with loadable entry points replaces current and records the switch", () => {
