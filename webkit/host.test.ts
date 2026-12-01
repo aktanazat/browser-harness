@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, OffscreenCanvas } from "./raster.ts";
 
@@ -106,6 +107,45 @@ printf '%s\\n' '{'
   }
 });
 
+test("opening a local HTML file does not grant access to its siblings", async () => {
+  const file = join(dir, "single-file.html");
+  writeFileSync(file, '<title>Single file</title><script src="neighbor.js"></script>');
+  writeFileSync(join(dir, "neighbor.js"), "window.neighborLoaded = true;");
+  const context = await page("<title>Before</title>");
+  try {
+    const url = pathToFileURL(file).href;
+    const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context && e.params.url === url);
+    await host.call("browsingContext.navigate", { context, url, wait: "commit" });
+    await loaded;
+    expect(await evaluate(context, "document.title")).toBe("Single file");
+    expect(await evaluate(context, "typeof window.neighborLoaded")).toBe("undefined");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("opening a missing file or a directory fails without replacing the page", async () => {
+  const context = await page("<title>Previous</title>");
+  try {
+    for (const path of [dir, join(dir, "missing.html")]) {
+      await expect(host.call("browsingContext.navigate", { context, url: pathToFileURL(path).href, wait: "commit" })).rejects.toThrow("readable regular file");
+    }
+    expect(await evaluate(context, "document.title")).toBe("Previous");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("an offscreen tab refuses navigation to an external application", async () => {
+  const context = await page("<title>Previous</title>");
+  try {
+    await expect(host.call("browsingContext.navigate", { context, url: "harness-fixture-app://open", wait: "commit" })).rejects.toThrow("could not open");
+    expect(await evaluate(context, "document.title")).toBe("Previous");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
 test("a provisional navigation failure rejects the requested navigation, not the old document", async () => {
   const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("plain HTTP") });
   try {
@@ -179,6 +219,7 @@ test("a fragment change completes without replacing the existing document", asyn
     await loaded;
     await evaluate(context, "window.originalDocument = document");
     expect(await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" })).toMatchObject({ url: `${url}/#part`, sameDocument: true });
+    expect(await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" })).toMatchObject({ url: `${url}/#part`, sameDocument: true });
     expect(await evaluate(context, "window.originalDocument === document")).toBe(true);
   } finally {
     await fixture.stop(true);
@@ -250,10 +291,11 @@ test("frame discovery drops detached frames but keeps a live sibling", async () 
     document.body.appendChild(iframe);
     return promise;
   })()`);
-  type Node = { context: string; children: Node[] };
+  type Node = { context: string; url: string; children: Node[] };
   const children = async () => (await host.call<{ contexts: Node[] }>("browsingContext.getTree", { root: context })).contexts[0].children;
   await make("kept");
   const [kept] = await children();
+  expect(kept.url).toBe("about:srcdoc");
   for (const name of ["first", "second", "third"]) {
     await make(name);
     const gone = (await children()).find((child) => child.context !== kept.context)!.context;
@@ -328,6 +370,44 @@ test("Command-A selects as Safari's Edit menu does unless the page takes the key
   await host.call("webkit:input", { context, action: "key", key: "cmd+a" });
   await settled(context, 2);
   expect(await evaluate(context, "[u.selectionStart, u.selectionEnd].join('-')")).toBe("1-1");
+});
+
+test("concurrent input commands are sent in order, including shifted characters", async () => {
+  const context = await page(`<input id=t>${MARKS}<script>t.focus()</script>`);
+  try {
+    await Promise.all([
+      host.call("webkit:input", { context, action: "type", text: "A!ñ", gapMs: 0 }),
+      host.call("webkit:input", { context, action: "key", key: "shift+b" }),
+      host.call("webkit:input", { context, action: "key", key: "shift+2" }),
+    ]);
+    await settled(context, 3);
+    expect(await evaluate(context, "t.value")).toBe("A!ñB@");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("closing a tab rejects both its running input and its queued input", async () => {
+  const context = await page(`<button style="position:absolute;left:100px;top:100px;width:120px;height:40px">Button</button>`);
+  const running = host.call("webkit:input", { context, action: "click", x: 150, y: 120, holdMs: 10000 });
+  const queued = host.call("webkit:input", { context, action: "key", key: "Enter" });
+  const results = Promise.allSettled([running, queued]);
+  await host.call("browsingContext.close", { context });
+  for (const result of await results) {
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.reason.message).toBe("the tab closed");
+  }
+});
+
+test("offscreen input refuses system clipboard shortcuts", async () => {
+  const context = await page("<input>");
+  try {
+    for (const key of ["cmd+c", "cmd+x", "cmd+v"]) {
+      await expect(host.call("webkit:input", { context, action: "key", key })).rejects.toThrow("clipboard is available only during a handoff");
+    }
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
 });
 
 test("a page's exception comes back as one, and a screenshot is the requested tab's pixels", async () => {

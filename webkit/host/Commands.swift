@@ -88,7 +88,7 @@ extension Host {
         if p["show"] as? Bool == true { show(tab, presentation: presentation, takeOver: p["takeOver"] as? Bool == true) }
         else if p["show"] as? Bool == false, tab.presentation == presentation { hide(tab) }
         Wire.success(id, ["shown": tab.presentation == presentation])
-      case "webkit:input": try input(id, tab(string(p, "context")), p)
+      case "webkit:input": input(id, try tab(string(p, "context")), p)
       default: throw CommandError("unknown command \(method)")
       }
     } catch let e as CommandError {
@@ -106,7 +106,7 @@ extension Host {
   private func tree(root: String?, deep: Bool) -> [JSON] {
     let ids = root.map { [$0] } ?? order
     return ids.compactMap { tabs[$0] }.map { t in
-      var node: JSON = ["context": t.id, "url": t.web.url?.absoluteString ?? "about:blank", "parent": NSNull(), "clientWindow": t.clientWindow]
+      var node: JSON = ["context": t.id, "url": t.address?.absoluteString ?? "about:blank", "parent": NSNull(), "clientWindow": t.clientWindow]
       if let opener = t.opener { node["originalOpener"] = opener }
       node["children"] = deep ? children(of: t.id) : NSNull()
       return node
@@ -114,7 +114,9 @@ extension Host {
   }
 
   private func children(of context: String) -> [JSON] {
-    frames.filter { $0.value.parent == context }.keys.sorted().map { ["context": $0, "url": "about:blank", "children": children(of: $0)] }
+    frames.filter { $0.value.parent == context }.sorted { $0.key < $1.key }.map {
+      ["context": $0.key, "url": $0.value.url, "children": children(of: $0.key)]
+    }
   }
 
   private func create(_ p: JSON) throws -> Tab {
