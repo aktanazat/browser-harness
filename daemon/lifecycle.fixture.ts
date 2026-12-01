@@ -10,7 +10,7 @@ import { runAs, watchOwner } from "./owner.ts";
 import * as front from "./front.ts";
 import { loadSpaces } from "./spaces.ts";
 import { ReplSession } from "./repl.ts";
-import { callTool, closeTabsOf, endTurn, prepareTurnEnd, loadTabs, recentlyClosedTabs, restoreClosedTab } from "./tools.ts";
+import { callTool, closeTabsOf, endTurn, holdDaemonTab, prepareTurnEnd, loadTabs, recentlyClosedTabs, restoreClosedTab } from "./tools.ts";
 import { keepSecret } from "./redact.ts";
 
 const [directory, mode, who] = process.argv.slice(2);
@@ -411,6 +411,20 @@ if (["deferred-restart", "deferred-resume", "deferred-same-restart", "deferred-s
     await invoke("type", { tab, ref: "input", text: "unsent fixture text" });
     await repl.close();
     console.log(JSON.stringify({ retainedForm: tabs.has(tab) }));
+  } else if (mode === "daemon-tab-hold") {
+    const taking = Promise.withResolvers<void>();
+    const account = (path: string) => runAs(undefined, () => callTool("open", { url: `https://fixture.example/${path}`, background: true, group: "account search" }, false, false)) as Promise<Tab>;
+    const result = await account("results");
+    const front = await account("in-use");
+    tabs.get(front.id)!.front = true;
+    holdDaemonTab(result.id, taking.promise);
+    holdDaemonTab(front.id, taking.promise);
+    setSystemTime(new Date(Date.now() + 3 * 60_000));
+    await endTurn(owner + 1);
+    const working = tabs.has(result.id);
+    taking.resolve();
+    await endTurn(owner + 1);
+    console.log(JSON.stringify({ working, released: !tabs.has(result.id), front: tabs.has(front.id) }));
   } else if (mode === "idle-cleanup" || mode === "exit-cleanup") {
     const plain = await open("result");
     await invoke("click", { tab: plain.id, ref: "Read more" });

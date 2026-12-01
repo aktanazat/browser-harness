@@ -17,8 +17,10 @@ import { addressedNote, fence, markLines, shieldExtract } from "./injection.ts";
 import { DAEMONS, httpPort, wsPort } from "./front.ts";
 import { replacePrivateText, withAsyncFileLock, withLockedDirectory } from "./flock.ts";
 import { MAP_SIGNAL } from "./map.ts";
-import { callTool } from "./tools.ts";
+import { runAs } from "./owner.ts";
+import { callTool, holdDaemonTab, IDLE_MS as TAB_IDLE_MS } from "./tools.ts";
 import type { SearchResult } from "./sites/google-search.ts";
+import type { SiteKit } from "./sites/kit.ts";
 import type { SearchType } from "./sites/web-search.ts";
 
 const KEY_FILE = join(homedir(), ".local/share/browser-harness/search-api-key");
@@ -92,15 +94,50 @@ const pixelsSerp = (text: string | undefined) => {
 
 type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[]; signedIn?: true }> };
 let searcherPromise: Promise<Searcher> | undefined;
+type SearchOptions = Parameters<Searcher["search"]>[1];
+type AccountSearchSession = { load: Promise<{ kit: SiteKit; client: Searcher }>; end: () => void; busy: number; idle?: ReturnType<typeof setTimeout> };
+let accountSearch: AccountSearchSession | undefined;
 
 // The daemon's own search: its tools called in process. Site modules load
 // on first use, as the CLI and MCP server never need them.
+async function loadSearcher(hold?: Promise<void>) {
+  const [{ SiteKit }, { webSearch }] = await Promise.all([import("./sites/kit.ts"), import("./sites/web-search.ts")]);
+  const kit = new SiteKit((tool, args) => hold
+    ? runAs(undefined, () => callTool(tool, tool === "open" ? { ...args, site: false, group: "account search" } : args, false, false))
+    : callTool(tool, args, false, false), hold ? (tab) => holdDaemonTab(tab, hold) : undefined);
+  return { kit, client: webSearch(kit) };
+}
+
 function searcher(): Promise<Searcher> {
-  searcherPromise ??= (async () => {
-    const [{ SiteKit }, { webSearch }] = await Promise.all([import("./sites/kit.ts"), import("./sites/web-search.ts")]);
-    return webSearch(new SiteKit((tool, args) => callTool(tool, args, false, false)));
-  })().catch((e: unknown) => { searcherPromise = undefined; throw e; });
+  searcherPromise ??= loadSearcher().then(({ client }) => client)
+    .catch((e: unknown) => { searcherPromise = undefined; throw e; });
   return searcherPromise;
+}
+
+async function searchAccountTabs(query: string, opts: SearchOptions) {
+  if (!accountSearch) {
+    const holding = Promise.withResolvers<void>();
+    accountSearch = { load: loadSearcher(holding.promise), end: holding.resolve, busy: 0 };
+  }
+  const current = accountSearch;
+  clearTimeout(current.idle);
+  current.busy++;
+  let kit: SiteKit | undefined;
+  try {
+    const loaded = await current.load;
+    kit = loaded.kit;
+    return await loaded.client.search(query, opts);
+  } finally {
+    if (--current.busy === 0) {
+      const release = () => {
+        if (accountSearch !== current || current.busy !== 0) return;
+        accountSearch = undefined;
+        current.end();
+      };
+      if (!kit?.held().length) release();
+      else current.idle = setTimeout(release, TAB_IDLE_MS).unref();
+    }
+  }
 }
 
 // The types other apps may search: never the owner's own accounts
@@ -124,7 +161,8 @@ export async function search(query: string, limit = 10, type: SearchType = "web"
   const t = Date.now();
   const q = query.trim();
   if (!q) throw new HarnessError("invalid_argument", "search needs a query");
-  const found = await (await searcher()).search(q, { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type });
+  const opts = { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type };
+  const found = type === "slack" || type === "x" || type === "notion" ? await searchAccountTabs(q, opts) : await (await searcher()).search(q, opts);
   return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t, ...(found.signedIn ? { signedIn: true } : {}) };
 }
 

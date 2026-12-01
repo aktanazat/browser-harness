@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as dispatch from "./tools.ts";
-import { answer, apiKey, apiRoute, ask, askHistory, htmlText, plan, read, savedFacts } from "./web-api.ts";
+import { currentOwner, runAs } from "./owner.ts";
+import { answer, apiKey, apiRoute, ask, askHistory, htmlText, plan, read, savedFacts, search } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -37,6 +38,73 @@ beforeAll(() => {
 afterAll(() => {
   server.stop(true);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("overlapping account searches share one tab hold and release it only after the session is idle", async () => {
+  jest.useFakeTimers();
+  const blocked = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const holds = new Map<number, Promise<void>>();
+  const released: number[] = [];
+  const holding = spyOn(dispatch, "holdDaemonTab").mockImplementation((id, until) => {
+    holds.set(id, until);
+    void until.then(() => { released.push(id); });
+  });
+  const seen: { tab: number; discovered: boolean }[] = [];
+  let tab = 0;
+  const dispatching = spyOn(dispatch, "callTool").mockImplementation(async (tool, args = {}) => {
+    expect(currentOwner()).toBeUndefined();
+    if (tool === "open") {
+      expect(args.group).toBe("account search");
+      expect(args.site).toBe(false);
+      return { id: ++tab };
+    }
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected tool ${tool}`);
+    const script = String(args.expression);
+    const marker = "\nreturn run(";
+    const job = JSON.parse(script.slice(script.lastIndexOf(marker) + marker.length, script.lastIndexOf(");})()")));
+    seen.push({ tab: Number(args.tab), discovered: job.op !== null });
+    if (seen.length === 2) {
+      entered.resolve();
+      await blocked.promise;
+    }
+    return { result: { status: 200, op: { queryId: "fixture", features: {}, toggles: {} }, body: {} } };
+  });
+  const account = (q: string) => runAs(123, () => search(q, 5, "x"));
+  let pending: ReturnType<typeof account> | undefined;
+  const idle = 2 * 60_000;
+  try {
+    await account("first");
+    jest.advanceTimersByTime(idle - 1);
+    pending = account("continues");
+    await entered.promise;
+    await account("overlaps");
+    await jest.advanceTimersByTime(idle + 1);
+    expect(released).toEqual([]);
+    expect(seen.map((entry) => entry.tab)).toEqual([1, 1, 1]);
+    expect(seen[1].discovered).toBe(true);
+
+    blocked.resolve();
+    await pending;
+    jest.advanceTimersByTime(idle);
+    await holds.get(1);
+    expect(released).toEqual([1]);
+    await account("new session");
+    expect(seen.at(-1)).toEqual({ tab: 2, discovered: false });
+  } finally {
+    try {
+      blocked.resolve();
+      await pending?.catch(() => {});
+      await jest.advanceTimersByTime(idle);
+      await holds.get(tab);
+      expect(dispatching.mock.calls.some(([tool]) => tool === "close")).toBe(false);
+    } finally {
+      dispatching.mockRestore();
+      holding.mockRestore();
+      jest.useRealTimers();
+    }
+  }
 });
 
 const call = (path: string, init: RequestInit = {}) => {

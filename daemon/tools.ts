@@ -299,6 +299,18 @@ export function heldSearchTab(tab: number): number | undefined {
   return t?.search === true && !t.closing && !reconnectedSince(t) ? now : undefined;
 }
 
+export function holdDaemonTab(tab: number, until: Promise<void>): void {
+  const held = harnessTabs.get(followTab(tab));
+  if (!held || held.owner !== undefined) return;
+  const calls = held.calls ??= new Set();
+  if (calls.has(until)) return;
+  calls.add(until);
+  void until.then(() => {
+    calls.delete(until);
+    if (!calls.size && held.calls === calls) delete held.calls;
+  });
+}
+
 // The daemon's own pages (mission.ts): an agent's open of one goes in its
 // window when it has one: on 10-23 each open of /agents from an agent made
 // it a window of its own. One with none gets its window as any open does,
@@ -1083,7 +1095,7 @@ function sweep(): Promise<void> {
 // and on 10-29 the extension had answered 19,614 closes and opened 626
 // tabs in 14 hours (/health), a refusal setting no wait. A close the
 // extension's link took down goes again on the next connection.
-const IDLE_MS = 2 * 60_000;
+export const IDLE_MS = 2 * 60_000;
 
 async function sweepOnce() {
   // Timer work never starts Safari: once the user quits it, only a caller's
