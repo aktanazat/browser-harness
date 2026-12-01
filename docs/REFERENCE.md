@@ -2728,6 +2728,16 @@ the answer, then its sources by number and site.
 - Every question and its answer, with the full links, goes to
   `~/.local/share/browser-harness/ask-history.jsonl` (0600), which his
   search page shows under History.
+- A photo he shares (POST JSON `{q, image: <base64>, media: "image/jpeg"}`,
+  his phone's key only) is described by Claude Haiku, and his question
+  about it is answered from a web search for what it shows.
+- "Remember that ..." keeps a fact in
+  `~/.local/share/browser-harness/ask-memory.json` (0600); a later question
+  it answers is answered from it, and "forget ..." removes one.
+- "Email this to Nolan" finds the address that name most often goes with in
+  his Gmail and writes a draft from the earlier answer into his Gmail
+  drafts; nothing is sent. "Add ... to my calendar" shows the event and adds
+  it to his primary calendar only after he says yes (within 10 minutes).
 
 ### The owner's search page
 

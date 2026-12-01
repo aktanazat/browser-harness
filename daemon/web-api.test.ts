@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answer, apiKey, apiRoute, ask, htmlText, plan, read } from "./web-api.ts";
+import { answer, apiKey, apiRoute, ask, htmlText, plan, read, savedFacts } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -102,7 +102,7 @@ test("a question's plan follows Haiku, keeps his accounts to his phone, and fall
   await withVault(says({ route: "research", query: "rent or buy a car in SF", type: "web" }), async () => expect(await plan("rent or buy a car in SF", [], false)).toEqual({ route: "research", query: "rent or buy a car in SF", type: "web" }));
   await withVault(says({ route: "answer", query: "dentist appointment date", type: "calendar" }), async () => {
     expect(await plan("when is my dentist appointment", [], true)).toEqual({ route: "answer", query: "dentist appointment date", type: "calendar" });
-    expect((await plan("when is my dentist appointment", [], false)).type).toBe("web");
+    expect(await plan("when is my dentist appointment", [], false)).toMatchObject({ type: "web" });
   });
   await withVault(says({ route: "research", query: "my emails about rent", type: "gmail" }), async () => expect((await plan("compare my rent emails", [], true)).route).toBe("answer"));
   await withVault(RUN_WITHOUT_KEY, async () => expect(await plan("rent or buy a car in SF", [], true)).toEqual({ route: "answer", query: "rent or buy a car in SF", type: "web" }));
@@ -114,6 +114,34 @@ test("a page the phone shares from his home network is refused before any read",
   for (const address of ["http://192.168.1.1/", "http://10.0.0.2/admin", "http://localhost:37334/health", "http://nas.local/"]) {
     await expect(ask(`${address} what is on it`, true, undefined, keyFile)).rejects.toThrow("the phone cannot read an address on your home network");
   }
+});
+
+// What he tells the phone to keep is kept beside its key, and forgotten
+// when he asks.
+test("the phone remembers a fact and forgets it when he asks", async () => {
+  const says = (reply: unknown) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify(reply) }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  const memoryDir = mkdtempSync(join(dir, "memory-"));
+  const besides = join(memoryDir, "key");
+  await withVault(says({ route: "remember", fact: "His tire size is 225/45R18." }), async () => {
+    expect((await ask("remember my tire size is 225/45R18", true, undefined, besides)).answer).toBe("Got it. I'll remember: His tire size is 225/45R18.");
+  });
+  expect(savedFacts(besides).map((f) => f.fact)).toEqual(["His tire size is 225/45R18."]);
+  await withVault(says({ route: "forget", index: 1 }), async () => {
+    expect((await ask("forget my tire size", true, undefined, besides)).answer).toBe("Forgotten: His tire size is 225/45R18.");
+  });
+  expect(savedFacts(besides)).toEqual([]);
+});
+
+// A calendar event is only shown until he says yes; no adds nothing.
+test("an event the phone proposes waits for his yes, and a no drops it", async () => {
+  const says = (reply: unknown) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify(reply) }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  const besides = join(mkdtempSync(join(dir, "cal-")), "key");
+  await withVault(says({ route: "calendar", event: { summary: "Dentist", start: "2027-01-19T08:30:00-08:00" } }), async () => {
+    const proposed = await ask("add my dentist appointment on January 19 at 8:30am", true, undefined, besides);
+    expect(proposed.answer).toStartWith("Add this to your calendar? Dentist, Tuesday, January 19");
+    expect(proposed.answer).toEndWith("Say yes to add it.");
+  });
+  expect((await ask("no thanks", true, undefined, besides)).answer).toBe("Okay, I didn't add it.");
 });
 
 test("his phone's key opens only the phone's route", async () => {

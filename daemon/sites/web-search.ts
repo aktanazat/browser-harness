@@ -77,12 +77,13 @@ const CALENDAR_PAGE = 2500;
 // One read of his personal Google account through the gws wrapper in
 // ~/.local/bin, which picks the account's own credentials; exit 2 is gws's
 // credentials failure.
-async function gws(what: string, command: string[], params: Record<string, unknown>): Promise<unknown> {
+// body: a request body, for a write (a draft, an event) through gws.
+export async function gws(what: string, command: string[], params: Record<string, unknown>, body?: unknown): Promise<unknown> {
   const bin = Bun.which("gws", { PATH: process.env.PATH ?? "" }) ?? `${process.env.HOME ?? ""}/.local/bin/gws`;
-  const run = Bun.spawn([bin, "--account", "personal", ...command, "--params", JSON.stringify(params)], { stdout: "pipe", stderr: "pipe" });
+  const run = Bun.spawn([bin, "--account", "personal", ...command, "--params", JSON.stringify(params), ...(body === undefined ? [] : ["--json", JSON.stringify(body)])], { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
   if (code === 2) throw new HarnessError("unavailable", `not signed in to ${what} through gws; run gws-personal auth login in a terminal, then try again`);
-  if (code !== 0) throw new HarnessError("unavailable", `${what} search through gws failed: ${err.replace(/^Using keyring backend.*\n?/m, "").trim() || `exit ${code}`}`);
+  if (code !== 0) throw new HarnessError("unavailable", `${what} through gws failed: ${err.replace(/^Using keyring backend.*\n?/m, "").trim() || `exit ${code}`}`);
   return JSON.parse(out);
 }
 
