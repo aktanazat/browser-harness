@@ -8,6 +8,8 @@ import { removeCapture } from "./evidence.ts";
 const MISSIONS = 100;
 const CALLS = 200;
 const BYTES = 2 * 1024 * 1024;
+const HISTORY_HEAD = '{"version":1,"missions":[';
+const HISTORY_TAIL = ']}';
 const PICTURES = 100;
 const PICTURE_BYTES = 128 * 1024 * 1024;
 const AGE_MS = 30 * 24 * 60 * 60_000;
@@ -170,8 +172,7 @@ export class MissionHistory {
       const rows = object(saved);
       if (rows?.version !== 1 || !Array.isArray(rows.missions)) throw new Error("Mission history format is invalid.");
       this.records = rows.missions.slice(-MISSIONS).map((v) => record(v, this.root, this.isKnownTool, true)).filter((v): v is MissionRecord => v !== undefined);
-      this.trim();
-      this.persist();
+      this.persist(this.trim());
     } catch (e) {
       if (!e || typeof e !== "object" || !("code" in e) || e.code !== "ENOENT") throw e;
     }
@@ -189,18 +190,36 @@ export class MissionHistory {
     const saving = new Set(entries.map((entry) => entry.id));
     this.records = this.records.filter((r) => !saving.has(r.id));
     this.records.push(...entries);
-    this.trim();
+    const data = this.trim();
     const kept = this.receipts();
     for (const receipt of before) if (!kept.has(receipt)) this.expired.add(receipt);
-    this.persist();
+    this.persist(data);
   }
 
   list(id?: string): MissionRecord[] {
-    if (this.records.length && this.records[0].active < this.now() - AGE_MS) {
-      this.trim();
-      this.persist();
-    }
+    this.pruneAged();
     return structuredClone(this.records.filter((r) => id === undefined || r.id === id).toReversed());
+  }
+
+  pictures(id: string): Map<string, HistoryPicture> {
+    const pictures = new Map<string, HistoryPicture>();
+    for (const call of this.pictureCalls(id)) {
+      if (call.picture) pictures.set(call.picture.id, call.picture);
+    }
+    return pictures;
+  }
+
+  picture(mission: string, id: string): HistoryPicture | undefined {
+    return this.pictureCalls(mission).find((call) => call.picture?.id === id)?.picture;
+  }
+
+  private pictureCalls(id: string) {
+    this.pruneAged();
+    return this.records.find((r) => r.id === id)?.calls ?? [];
+  }
+
+  private pruneAged(): void {
+    if (this.records.length && this.records[0].active < this.now() - AGE_MS) this.persist(this.trim());
   }
 
   cleanup(): Promise<void> {
@@ -247,7 +266,7 @@ export class MissionHistory {
     }
   }
 
-  private trim(): void {
+  private trim(): string {
     const before = this.receipts();
     const earliest = this.now() - AGE_MS;
     this.records = this.records.filter((r) => r.active >= earliest).sort((a, b) => a.active - b.active).slice(-MISSIONS);
@@ -259,19 +278,30 @@ export class MissionHistory {
       if (pictures >= PICTURES || bytes + storedBytes > PICTURE_BYTES) call.picture = { id: call.picture.id, missing: "picture expired" };
       else { pictures++; bytes += storedBytes; }
     }
-    while (this.records.length && Buffer.byteLength(JSON.stringify({ version: 1, missions: this.records })) > BYTES) this.records.shift();
+    const encoded: string[] = [];
+    let stored = HISTORY_HEAD.length + HISTORY_TAIL.length;
+    for (let r = this.records.length - 1; r >= 0; r--) {
+      const row = JSON.stringify(this.records[r]);
+      stored += Buffer.byteLength(row) + Number(r < this.records.length - 1);
+      if (stored > BYTES) {
+        this.records.splice(0, r + 1);
+        break;
+      }
+      if (this.path) encoded.push(row);
+    }
     const kept = this.receipts();
     for (const receipt of before) if (!kept.has(receipt)) this.expired.add(receipt);
+    return this.path ? HISTORY_HEAD + encoded.reverse().join(",") + HISTORY_TAIL : "";
   }
 
-  private persist(): void {
+  private persist(data: string): void {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     chmodSync(dirname(this.path), 0o700);
     const pending = `${this.path}.${randomUUID()}.tmp`;
     try {
       const fd = openSync(pending, "wx", 0o600);
-      try { writeFileSync(fd, JSON.stringify({ version: 1, missions: this.records })); fsyncSync(fd); }
+      try { writeFileSync(fd, data); fsyncSync(fd); }
       finally { closeSync(fd); }
       renameSync(pending, this.path);
     } finally {

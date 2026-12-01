@@ -165,6 +165,21 @@ test("history has fixed session, call, byte and age bounds", () => {
   expect(JSON.parse(readFileSync(path, "utf8")).missions).toEqual([]);
 });
 
+test("the byte limit preserves the newest contiguous sessions when saving a large burst", () => {
+  const path = join(folder(), "history.json");
+  const history = new MissionHistory(knownTool, path, () => now);
+  const evidence = Array.from({ length: 16 }, () => summary);
+  const calls = Array.from({ length: 200 }, (_, j) => ({ t: now + j, tool: "shot", outcome: "done", evidence }));
+  const entries = Array.from({ length: 8 }, (_, j) => mission({ active: now + j, calls }));
+  history.save(...entries);
+  const retained = history.list();
+  expect(retained.length).toBeGreaterThan(1);
+  expect(retained.length).toBeLessThan(entries.length);
+  expect(retained.map((r) => r.id)).toEqual(entries.slice(-retained.length).toReversed().map((r) => r.id));
+  expect(statSync(path).size).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(new MissionHistory(knownTool, path, () => now).list().map((r) => r.id)).toEqual(retained.map((r) => r.id));
+});
+
 test("retained action pictures survive a fresh store while arbitrary local paths and picture traversal are refused", async () => {
   const path = join(folder(), "history.json");
   const history = new MissionHistory(knownTool, path, () => now);

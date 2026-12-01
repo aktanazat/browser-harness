@@ -182,7 +182,8 @@ function remember(agent?: Agent): void {
       })),
     })));
     for (const a of saving) {
-      const retained = new Map(history.list(a.id)[0]?.calls.flatMap((c) => c.picture ? [[c.picture.id, c.picture] as const] : []) ?? []);
+      if (!a.calls.some((c) => c.picture)) continue;
+      const retained = history.pictures(a.id);
       for (const call of a.calls) if (call.picture) call.picture = retained.get(call.picture.id) ?? { id: call.picture.id, missing: "picture expired" };
     }
     historyError = undefined;
@@ -1008,7 +1009,7 @@ async function historyRows(url: URL): Promise<Response> {
 async function historyPicture(url: URL): Promise<Response> {
   const mission = url.searchParams.get("id");
   const id = url.searchParams.get("picture");
-  const picture = mission ? history.list(mission)[0]?.calls.find((c) => c.picture?.id === id)?.picture : undefined;
+  const picture = mission && id ? history.picture(mission, id) : undefined;
   if (!picture || !("receipt" in picture)) return problem(404, "picture is not in retained history");
   try {
     await history.cleanup();
