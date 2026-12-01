@@ -162,8 +162,8 @@ main { max-width: 760px; padding: 28px 24px 64px; margin: 0 0 0 max(24px, calc(5
 form { margin: 0; }
 #q { width: 100%; height: 48px; padding: 0 16px; border: 1px solid var(--edge); border-radius: 12px; background: var(--bg); color: var(--text); font: inherit; font-size: 17px; outline: none; transition: border-color 120ms, box-shadow 120ms; }
 #q:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklch, var(--accent) 22%, transparent); }
-.bar { display: flex; align-items: center; gap: 16px; margin: 6px 0 22px; border-bottom: 1px solid var(--edge); }
-#tabs { display: flex; gap: 2px; flex: 1; overflow-x: auto; scrollbar-width: none; }
+.bar { display: flex; align-items: flex-start; gap: 16px; margin: 6px 0 22px; border-bottom: 1px solid var(--edge); }
+#tabs { display: flex; flex-wrap: wrap; gap: 0 2px; flex: 1; }
 #tabs button { min-height: 44px; padding: 0 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; box-shadow: inset 0 -2px 0 transparent; transition: color 120ms, box-shadow 120ms; }
 #tabs button:hover { color: var(--text); }
 #tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--text); }
