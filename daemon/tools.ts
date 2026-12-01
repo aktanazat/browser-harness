@@ -2413,7 +2413,8 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
       return { ok: false, found: false, waitedMs: Date.now() - start, ...answered };
     }
     if (!named) return { ok: true, waitedMs: Date.now() - start, ...cut };
-    if (answered === null) return { ok: false, found: false, unanswered: true, waitedMs: Date.now() - start, hint: UNANSWERED, ...cut };
+    if (answered === null) return { ok: false, found: false, unanswered: true, waitedMs: Date.now() - start, hint: UNANSWERED, ...cut,
+      failure: failureOf(new HarnessError("timeout", UNANSWERED, { effect: "none" }), { effectful: false }) };
     const { found: met, which, already, added, hint, meanwhile } = answered;
     const quietOnly = opts.quiet === true && !waitsOnPage({ ...opts, quiet: false });
     // A page that answers found in the second after the limit shows what
@@ -2431,7 +2432,9 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     const hints = [hint, words ? missed : undefined, opts.changed === true ? NOTHING_NEW : undefined, blank].filter((h) => h !== undefined);
     // A miss is not ok: on 10-16 agents read a wait's ok: true beside
     // found: false, after 20 s, as the page they waited for (HuntsUsage).
-    return { ok: false, found, waitedMs, ...(drew ? {} : { empty: true }), url: now?.url, title: now?.title, ...(meanwhile === undefined ? {} : { meanwhile }), ...(hints.length === 0 ? {} : { hint: hints.join("; ") }), ...cut, ...(challenge ? { challenge } : {}) };
+    return { ok: false, found, waitedMs, ...(drew ? {} : { empty: true }), url: now?.url, title: now?.title,
+      ...(meanwhile === undefined ? {} : { meanwhile }), ...(hints.length === 0 ? {} : { hint: hints.join("; ") }), ...cut, ...(challenge ? { challenge } : {}),
+      failure: failureOf(new HarnessError("timeout", "the wait ended before the page showed what it was asked for", { effect: "none" }), { effectful: false }) };
   } finally {
     waiting = false;
     clearTimeout(inspecting);
@@ -3595,7 +3598,7 @@ export type Tool = {
   run: (a: Record<string, unknown>) => Promise<unknown>;
 };
 
-export const TAB: Param = { description: 'open id or "front"' };
+export const TAB: Param = { description: 'open id, "latest", or "front"' };
 const CODE_SOURCE = { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" } satisfies Param;
 const CLI_CODE_SOURCE = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] } satisfies Param;
 const TYPE_CODE_SOURCE: Param = {
@@ -3674,7 +3677,13 @@ export function pageReadFailed(result: unknown, error: unknown): unknown {
   return { ...receipt, pageFailure: { ...failure, effect: "none", next: "read a fresh snapshot if needed; do not repeat the action because its follow-up read failed" } };
 }
 
-export type PageRead = { query?: string; root?: string; diff?: boolean; full?: boolean; updates?: boolean; since?: string };
+export type PageRead = { query?: string; root?: string; diff?: boolean; full?: boolean; updates?: boolean; since?: string; interactive?: boolean; maxNodes?: number };
+
+function snapshotRoot(value: unknown): string {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && value.trim()) return value.trim().replace(/^\[((?:f\d+:)?\d+)\]$/, "$1");
+  throw new HarnessError("invalid_argument", "snapshot root needs a selector or a ref");
+}
 
 // An action's snapshot as a PageRead, or undefined for no read; the CLI
 // may pass true and false as words. A tool reads it before it acts, so a
@@ -3684,15 +3693,19 @@ export function pageRead(want: unknown): PageRead | undefined {
   if (want === true || want === "true") return {};
   if (typeof want === "string") return { query: want };
   if (want && typeof want === "object" && !Array.isArray(want)) {
-    const { query, root, diff, full, updates, since, ...rest } = want as Record<string, unknown>;
+    const { query, root, diff, full, updates, since, interactive, maxNodes, ...rest } = want as Record<string, unknown>;
     const other = Object.keys(rest);
-    if (other.length > 0) throw new HarnessError("invalid_argument", `snapshot takes query, root, diff, full, updates, and since, not ${other.join(", ")}`);
+    if (other.length > 0) throw new HarnessError("invalid_argument", `snapshot takes query, root, diff, full, updates, since, interactive, and maxNodes, not ${other.join(", ")}`);
     if (updates !== undefined && typeof updates !== "boolean") throw new HarnessError("invalid_argument", "snapshot updates must be true or false");
     if (since !== undefined && (typeof since !== "string" || !since.length || since.length > 256)) throw new HarnessError("invalid_argument", "snapshot since must be a retained revision");
     if (diff === true && (updates === true || since !== undefined)) throw new HarnessError("invalid_argument", "use diff or recoverable updates, not both");
-    return { query: query === undefined ? undefined : str(query, "snapshot's query"), root: root === undefined ? undefined : str(root, "snapshot's root"), diff: diff === true, ...(full === true ? { full: true } : {}), ...(updates === undefined ? {} : { updates }), ...(since === undefined ? {} : { since }) };
+    if (interactive !== undefined && typeof interactive !== "boolean") throw new HarnessError("invalid_argument", "snapshot interactive must be true or false");
+    if (maxNodes !== undefined && (typeof maxNodes !== "number" || !Number.isSafeInteger(maxNodes) || maxNodes <= 0)) throw new HarnessError("invalid_argument", "snapshot maxNodes must be a positive integer");
+    return { query: query === undefined ? undefined : str(query, "snapshot's query"), root: root === undefined ? undefined : snapshotRoot(root), diff: diff === true,
+      ...(full === true ? { full: true } : {}), ...(updates === undefined ? {} : { updates }), ...(since === undefined ? {} : { since }),
+      ...(interactive === undefined ? {} : { interactive }), ...(maxNodes === undefined ? {} : { maxNodes }) };
   }
-  throw new HarnessError("invalid_argument", `snapshot takes true, words, or {query, root, diff, full, updates, since}, not ${JSON.stringify(want)}`);
+  throw new HarnessError("invalid_argument", `snapshot takes true, words, or {query, root, diff, full, updates, since, interactive, maxNodes}, not ${JSON.stringify(want)}`);
 }
 
 function action(run: (a: Record<string, unknown> & { tab: number }) => Promise<unknown>) {
@@ -3926,7 +3939,7 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   run: {
-    desc: 'Validate then run steps until error. Action text waits count new lines. A step without tab gets the latest opened or named; tab is an id, never "latest". {"steps":[{"tool":"open","args":{"url":"https://example.com"}},{"tool":"extract"}]}',
+    desc: 'Validate then run steps until error. Action text waits count new lines. A step without tab gets the latest opened or named. {"steps":[{"tool":"open","args":{"url":"https://example.com"}},{"tool":"extract"}]}',
     params: { steps: { type: "array", items: { type: "object", properties: { tool: { type: "string" }, args: { type: "object" } }, required: ["tool"] }, description: "{tool, args} objects; args as that tool takes them" } },
     required: ["steps"],
     // real: true sends the steps' click and type on a ref as real input;
@@ -4072,17 +4085,18 @@ export const TOOLS: Record<string, Tool> = {
     params: {
       tab: TAB,
       query: { type: "string", description: "only lines containing this text" },
-      root: { type: "string", description: "CSS selector or ref of the region" },
+      root: { description: "CSS selector or ref of the region", validate: snapshotRoot },
       maxNodes: { type: "number", description: "line limit, default 600" },
       diff: { type: "boolean", description: "only lines changed since this tab's last snapshot" },
       updates: { type: "boolean", description: "Full/delta/unchanged; keep revision", validate: checkSnapshotUpdates },
       since: { type: "string", description: "Prior update.revision", validate: checkSnapshotSince },
+      full: { type: "boolean", description: "whole page, not just what changed" },
       interactive: { type: "boolean", description: "only lines with refs" },
       save: SAVE,
     },
-    unlisted: { showHidden: { type: "boolean", description: "include text the page hides (the injection shield drops it)" }, everyAddress: { type: "boolean", description: "every link gives its address, never =[15]: a read for a file or a script" }, full: { type: "boolean", description: "whole page, not just what changed" } },
+    unlisted: { showHidden: { type: "boolean", description: "include text the page hides (the injection shield drops it)" }, everyAddress: { type: "boolean", description: "every link gives its address, never =[15]: a read for a file or a script" } },
     required: ["tab"],
-    run: saving("snapshot", async (a) => withNotes(await snapshot({ ...a, ...(a.save ? { full: true } : {}) } as SnapshotOptions))),
+    run: saving("snapshot", async (a) => withNotes(await snapshot({ ...a, ...(a.root === undefined ? {} : { root: snapshotRoot(a.root) }), ...(a.save ? { full: true } : {}) } as SnapshotOptions))),
   },
   click: {
     desc: "Click a ref (or x/y). Reports navigated, newTab if a tab opened (yours to close), or its effect on the page.",

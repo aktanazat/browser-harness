@@ -468,6 +468,18 @@ test("a click that ran keeps its action receipt if its follow-up snapshot fails"
   expect(clicks).toBe(1);
 });
 
+test("snapshot roots accepted by the direct and action forms reach the same page ref", async () => {
+  const seen = safari({
+    click: () => ({ ok: true, receipt: { ...QUIET, added: 2 } }),
+    wait: () => ({ found: true }),
+    snapshot: () => ({ url: "https://shop.example.com/cart", title: "Cart", nodes: 2, truncated: false, snapshot: 'Summary\n[12] button "Pay"' }),
+  });
+  await callTool("snapshot", { tab: 7, root: 12 });
+  const after = await callTool("click", { tab: 7, ref: "Continue", snapshot: { root: "[12]", maxNodes: 12, interactive: true } });
+  expect(after).toMatchObject({ page: { snapshot: '[12] button "Pay"' } });
+  expect(seen.filter(([op]) => op === "snapshot").map(([, args]) => args[0])).toMatchObject([{ root: "12" }, { root: "12", maxNodes: 12 }]);
+});
+
 test("a wait on several texts asks the page for all it wants and says which it saw", async () => {
   const sent = safari({ wait: () => ({ found: true, which: "Declined" }) });
   const got = await callTool("wait", { tab: 7, any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true, ms: 1000 });
@@ -506,7 +518,7 @@ test("a wait with only ms on a page that cannot be watched waits out its ms and 
 // On 10-07 a support chat took 160 waits of 30 s; a wait now holds 110 s.
 test("a text wait the page never meets says those words never showed; a 60 s wait is kept whole, and an ms past 110000 says it was cut", async () => {
   safari({ wait: () => ({ found: false }) });
-  expect(await callTool("wait", { tab: 7, text: "zzqq1", ms: 200000 })).toMatchObject({ ok: false, found: false, hint: expect.stringContaining("never showed those words"), note: expect.stringContaining("at most 110000") });
+  expect(await callTool("wait", { tab: 7, text: "zzqq1", ms: 200000 })).toMatchObject({ ok: false, found: false, failure: { code: "timeout", effect: "none" }, hint: expect.stringContaining("never showed those words"), note: expect.stringContaining("at most 110000") });
   const minute = await callTool("wait", { tab: 7, selector: "#done", ms: 60000 });
   expect(JSON.stringify(minute)).not.toMatch(/never showed|at most/);
 });
