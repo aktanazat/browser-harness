@@ -169,6 +169,27 @@ test("a library search answers from pages already read, with how long ago each w
   expect(loaded).toEqual([]);
 }));
 
+test("repeat bookmark searches reuse discovery only within the same browser session", async () => {
+  const sessions: { tab: number; discovered: boolean }[] = [];
+  let tab = 0;
+  const invoke: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: ++tab };
+    if (tool === "pace") return { ok: true };
+    if (tool !== "eval") throw new Error(`unexpected tool ${tool}`);
+    const expression = String(args.expression);
+    const at = expression.lastIndexOf("\nreturn run(");
+    const job = JSON.parse(expression.slice(at + "\nreturn run(".length, expression.lastIndexOf(");})()")));
+    sessions.push({ tab: Number(args.tab), discovered: job.op !== null });
+    return { result: { status: 200, op: { queryId: "fixture", features: {}, toggles: {} }, body: {} } };
+  };
+  const opts = { type: "x" as const };
+  const first = new SiteKit(invoke);
+  expect((await webSearch(first).search("first", opts)).results).toEqual([]);
+  expect((await webSearch(first).search("later", opts)).results).toEqual([]);
+  expect((await webSearch(new SiteKit(invoke)).search("new session", opts)).results).toEqual([]);
+  expect(sessions).toEqual([{ tab: 1, discovered: false }, { tab: 1, discovered: true }, { tab: 2, discovered: false }]);
+});
+
 // GitHub goes through the owner's gh login. On 11-30 a query starting with
 // --web was read by gh as its own flag and opened his browser, and a query
 // of several words reached gh as one quoted phrase.

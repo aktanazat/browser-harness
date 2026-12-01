@@ -24,6 +24,7 @@ import { SEARCH_GAP_MS } from "../pace.ts";
 import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
+import type { x as createBookmarkClient } from "./x.ts";
 
 // One pacing turn on each preferred engine, then one queue entry on the
 // engine that says it can start sooner.
@@ -108,6 +109,7 @@ async function texts(q: string, limit: number): Promise<SearchResult[]> {
 }
 
 type GhItem = { title: string; url: string; body?: string; updatedAt?: string; repository?: { nameWithOwner?: string }; author?: { login?: string } };
+const bookmarkClients = new WeakMap<SiteKit, ReturnType<typeof createBookmarkClient>>();
 
 // One search of the owner's own account.
 async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: number): Promise<SearchResult[]> {
@@ -183,8 +185,13 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     return found.matches.flatMap((m) => (m.permalink ? [{ title: m.text.replace(/\s+/g, " ").slice(0, 120) || "(message)", url: m.permalink, snippet: m.text, site: m.channelName ? `#${m.channelName}` : "Slack", ...(m.username ? { by: m.username } : {}), age: ago(Number(m.ts) * 1000) }] : []));
   }
   if (type === "x") {
-    const { x } = await import("./x.ts");
-    const found = await x(kit).searchBookmarks(q, { count: limit });
+    let client = bookmarkClients.get(kit);
+    if (!client) {
+      const { x } = await import("./x.ts");
+      client = bookmarkClients.get(kit);
+      if (!client) bookmarkClients.set(kit, client = x(kit));
+    }
+    const found = await client.searchBookmarks(q, { count: limit });
     return found.tweets.map((t) => {
       const text = t.text.replace(/\s+/g, " ").trim();
       const at = Date.parse(t.createdAt);
