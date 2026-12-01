@@ -27,8 +27,11 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
             on() {}
             async close() {}
             async call(method, params) {
-              if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
-              if (method === "browser.getClientWindows") return { clientWindows: [] };
+              if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null, clientWindow: "window-1" }] };
+              if (method === "browser.getClientWindows") {
+                console.log("native window inventory");
+                return { clientWindows: [{ clientWindow: "window-1", active: true }] };
+              }
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
               if (method === "webkit:registerScript") {
                 if (params.functionDeclaration.includes("/* fixture content */")) console.log("registered file script");
@@ -172,6 +175,23 @@ test("background file injection skips a detached subframe without hiding explici
     const direct = await browser.scripting.executeScript({ target: { tabId, frameIds: [99] }, func: () => true })
       .then(() => "ran", (error) => error.message.startsWith("No frame with id 99") ? "refused" : "other failure");
     console.log("file frames " + JSON.stringify(live.map((r) => r.frameId)) + ", detached " + detached.length + ", direct request " + direct);
+    process.exit(0);
+  });
+`));
+
+test("ordinary tab queries use the known placement while a focused-window query consults the app", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  const steps = result.stdout.trim().split("\n").filter((line) => /^(?:native window inventory|known tabs|focused tabs)/.test(line));
+  expect(steps).toEqual(["native window inventory", "known tabs [1,1,0]", "native window inventory", "focused tabs 1"]);
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const tabs = await browser.tabs.query({});
+    const active = await browser.tabs.query({ windowId: tabs[0].windowId, active: true });
+    const miss = await browser.tabs.query({ url: "https://other.example.test/" });
+    console.log("known tabs " + JSON.stringify([tabs.length, active.length, miss.length]));
+    const focused = await browser.tabs.query({ lastFocusedWindow: true });
+    console.log("focused tabs " + focused.length);
     process.exit(0);
   });
 `));

@@ -797,10 +797,16 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     tabs: {
       async get(id: number) { return b.tabObject(b.tab(id)); },
       async query(q: { active?: boolean; windowId?: number; currentWindow?: boolean; lastFocusedWindow?: boolean; url?: string } = {}) {
-        await b.syncWindows();
-        const windowId = q.windowId ?? (q.currentWindow || q.lastFocusedWindow ? b.lastFocused : undefined);
-        return [...b.tabs.values()].map((t) => b.tabObject(t)).filter((t) =>
-          (windowId === undefined || t.windowId === windowId) && (q.active === undefined || t.active === q.active) && (q.url === undefined || t.url === q.url));
+        const focused = q.windowId === undefined && (q.currentWindow || q.lastFocusedWindow);
+        if (focused) await b.syncWindows();
+        const windowId = q.windowId ?? (focused ? b.lastFocused : undefined);
+        const result: ReturnType<Browser["tabObject"]>[] = [];
+        for (const t of b.tabs.values()) {
+          if ((windowId !== undefined && t.windowId !== windowId) || (q.url !== undefined && t.url !== q.url)) continue;
+          if (q.active !== undefined && (b.active.get(t.windowId) === t.id) !== q.active) continue;
+          result.push(b.tabObject(t));
+        }
+        return result;
       },
       async create(props: { url?: string; active?: boolean; windowId?: number }) {
         const windowId = props.windowId ?? (b.windows.has(b.lastFocused) ? b.lastFocused : [...b.windows.keys()][0]);
