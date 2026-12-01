@@ -61,6 +61,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              a stuck one themselves); asks no password
   browser agents                             agents using the browser now, and the page
                                              that pauses or stops them
+  browser my-search [words] [--type news]    open the owner's own search page, signed in
   browser doctor                             check every part the harness needs on this
                                              Mac, with the fix for each that fails
   browser memory status                      inspect collection and saved pages
@@ -970,6 +971,25 @@ async function main() {
     if (o.agents.length === 0) console.log(`no agent has used ${BROWSER_NAME} in the last hour`);
     console.log(`watch, pause, or stop them: ${daemonHttp()}/agents`);
     return;
+  }
+
+  // my-search: the owner's own search page (daemon/search-page.ts),
+  // opened in his default browser and signed in with a ticket that works
+  // once; words after it search at once, --type picks the tab. Its
+  // modules load here, as every command's own do (see USAGE).
+  if (cmd === "my-search") {
+    const { apiKey } = await import("../daemon/web-api.ts");
+    const { PAGE_KEY_FILE } = await import("../daemon/search-page.ts");
+    const { ticket } = await daemonJson<{ ticket: string }>("/search/ticket", { method: "POST", headers: { authorization: `Bearer ${apiKey(PAGE_KEY_FILE)}` } });
+    const page = new URL(`${daemonHttp()}/search`);
+    page.searchParams.set("ticket", ticket);
+    const words = rest.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, rest)).join(" ");
+    if (words) page.searchParams.set("q", words);
+    const type = flag("type", rest);
+    if (type) page.searchParams.set("type", type);
+    const code = await Bun.spawn(["/usr/bin/open", page.href], { stdout: "inherit", stderr: "inherit" }).exited;
+    if (code !== 0) fail(`open could not show ${daemonHttp()}/search (exit ${code})`);
+    return console.log(`opened ${daemonHttp()}/search`);
   }
 
   if (cmd === "imessage" || cmd === "contacts") {

@@ -94,9 +94,10 @@ function searcher(): Promise<Searcher> {
 }
 
 // The types other apps may search: never the owner's own accounts
-// (sites/web-search.ts SIGNED_IN); an agent's web_search tool may.
+// (sites/web-search.ts SIGNED_IN); an agent's web_search tool and the
+// owner's search page (search-page.ts, its tabs in this order) may.
 const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos", library: "library" };
-const AGENT_TYPES: Record<string, SearchType> = { ...TYPES, gmail: "gmail", slack: "slack", github: "github", x: "x", drive: "drive", calendar: "calendar", notion: "notion", imessage: "imessage" };
+export const AGENT_TYPES: Record<string, SearchType> = { ...TYPES, gmail: "gmail", slack: "slack", github: "github", x: "x", drive: "drive", calendar: "calendar", notion: "notion", imessage: "imessage" };
 
 // The search type a request names, web when none.
 export function searchType(value: unknown, agent = false): SearchType {
