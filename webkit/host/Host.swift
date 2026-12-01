@@ -43,6 +43,7 @@ final class Tab {
   }
   var frameGeneration = 0
   var frameLookups: [Int: [([LiveFrame]) -> Void]] = [:]
+  var frameRefreshPending = false
   var inputQueue: [(id: Int, params: JSON)] = []
   var activeInput: Int?
   // While shown for a handoff: the app the user had in front.
@@ -136,7 +137,26 @@ final class Host: NSObject {
     let hostScript = """
       (() => {
         const h = window.webkit.messageHandlers;
-        h.webkitHostFrame.postMessage(String(location.href));
+        const frame = h.webkitHostFrame;
+        const here = () => frame.postMessage(String(location.href));
+        const refresh = () => frame.postMessage(null);
+        if (window !== window.top) {
+          here();
+          addEventListener("pageshow", (e) => { if (e.isTrusted && e.persisted) here(); });
+          addEventListener("pagehide", (e) => { if (e.isTrusted && !e.persisted) refresh(); });
+          addEventListener("hashchange", (e) => { if (e.isTrusted) here(); });
+        }
+        const embedded = "iframe, frame, object, embed";
+        new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.removedNodes) {
+              if (node.nodeType === 1 && (node.matches(embedded) || node.querySelector(embedded))) {
+                refresh();
+                return;
+              }
+            }
+          }
+        }).observe(document, { childList: true, subtree: true });
         addEventListener("keydown", (e) => {
           if (!e.isTrusted || !e.metaKey) return;
           setTimeout(() => h.webkitHostKey.postMessage(JSON.stringify({ key: e.key, prevented: e.defaultPrevented })), 0);
@@ -190,6 +210,7 @@ final class Host: NSObject {
   // before the frame holding it.
   func dropFrames(of tab: Tab) {
     tab.frameGeneration += 1
+    tab.frameRefreshPending = false
     discardFrames(frames.filter { $0.value.tab == tab.id }.keys)
   }
 
@@ -212,6 +233,10 @@ final class Host: NSObject {
         self.discardFrames(candidates.filter { !live.contains($0) })
       }
       for callback in callbacks { callback(list) }
+      if tab.frameRefreshPending {
+        tab.frameRefreshPending = false
+        self.liveFrames(tab) { _ in }
+      }
     }
   }
 
@@ -399,6 +424,15 @@ extension Host: WKScriptMessageHandler {
     guard let web = message.webView, let id = byView[ObjectIdentifier(web)], let tab = tabs[id] else { return }
     switch message.name {
     case "webkitHostFrame":
+      if message.body is NSNull {
+        guard frames.values.contains(where: { $0.tab == tab.id }) else { return }
+        if tab.frameLookups[tab.frameGeneration] != nil {
+          tab.frameRefreshPending = true
+        } else {
+          liveFrames(tab) { _ in }
+        }
+        return
+      }
       guard !message.frameInfo.isMainFrame, let frameID = Private.frameID(message.frameInfo) else { return }
       let context = "f\(frameID)"
       if frames[context] == nil { adoptFrame(message.frameInfo, id: frameID, in: tab) }

@@ -158,3 +158,20 @@ test("repeated file injections reuse the same release script", () => bridgeFixtu
     process.exit(0);
   });
 `));
+
+test("background file injection skips a detached subframe without hiding explicit script errors", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("file frames [0], detached 0, direct request refused");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [{id: tabId}] = await browser.tabs.query({});
+    const files = ["content.js"];
+    const detached = await browser.scripting.executeScript({ target: { tabId, frameIds: [99] }, files });
+    const live = await browser.scripting.executeScript({ target: { tabId, frameIds: [0, 99] }, files });
+    const direct = await browser.scripting.executeScript({ target: { tabId, frameIds: [99] }, func: () => true })
+      .then(() => "ran", (error) => error.message.startsWith("No frame with id 99") ? "refused" : "other failure");
+    console.log("file frames " + JSON.stringify(live.map((r) => r.frameId)) + ", detached " + detached.length + ", direct request " + direct);
+    process.exit(0);
+  });
+`));

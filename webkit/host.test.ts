@@ -290,7 +290,7 @@ test("an offscreen WebKit tab runs browser timers and animation frames without a
   }
 });
 
-test("frame discovery drops detached frames but keeps a live sibling", async () => {
+test("a detached frame is removed before the next query and its live sibling stays", async () => {
   const context = await page("<title>Frame owner</title>");
   const make = (name: string) => evaluate(context, `(() => {
     const { promise, resolve } = Promise.withResolvers();
@@ -309,8 +309,9 @@ test("frame discovery drops detached frames but keeps a live sibling", async () 
   for (const name of ["first", "second", "third"]) {
     await make(name);
     const gone = (await children()).find((child) => child.context !== kept.context)!.context;
+    const detached = next((e) => e.method === "browsingContext.contextDestroyed" && e.params.context === gone && e.params.parent === context);
     await evaluate(context, `document.getElementById(${JSON.stringify(name)}).remove()`);
-    if (name === "first") await host.call("webkit:refreshFrames", { context });
+    await detached;
     const [live, closed, fresh] = await Promise.allSettled([
       evaluate(kept.context, "document.title"),
       evaluate(gone, "document.title"),

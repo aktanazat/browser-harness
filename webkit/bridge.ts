@@ -899,11 +899,25 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
       async executeScript(inj: { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...a: never[]) => unknown; args?: unknown[]; files?: string[]; world?: string }) {
         const world = inj.world ?? "ISOLATED";
         if (inj.target.allFrames) await b.host.call("webkit:refreshFrames", { context: b.tab(inj.target.tabId).context });
+        const files = inj.func === undefined && !!inj.files?.length;
+        const frames = b.targets(inj.target, files || (inj.target.frameIds?.length ?? 0) > 1);
+        if (!frames.length) return [];
         const script = inj.func ? { functionDeclaration: injected(inj.func.toString(), world) } : await b.scriptFiles(inj.files ?? [], world);
-        const frames = b.targets(inj.target, (inj.target.frameIds?.length ?? 0) > 1);
         const results = await Promise.allSettled(frames.map((f) => b.run(f, script, inj.args ?? [], ctx.preloads, world)));
-        if (results.every((r) => r.status === "rejected") && results.length) throw (results[0] as PromiseRejectedResult).reason;
-        return frames.map((f, i) => ({ frameId: f.frameId, documentId: f.context, result: results[i].status === "fulfilled" ? results[i].value : undefined }));
+        const replies: { frameId: number; documentId: string; result: unknown }[] = [];
+        let failure: PromiseRejectedResult | undefined;
+        let succeeded = false;
+        for (const [i, frame] of frames.entries()) {
+          const reply = results[i];
+          if (reply.status === "fulfilled") succeeded = true;
+          else {
+            if (files && frame.frameId !== 0 && reply.reason instanceof Error && reply.reason.message === `no such frame: ${frame.context}`) continue;
+            failure ??= reply;
+          }
+          replies.push({ frameId: frame.frameId, documentId: frame.context, result: reply.status === "fulfilled" ? reply.value : undefined });
+        }
+        if (!succeeded && failure) throw failure.reason;
+        return replies;
       },
     },
     cookies: {
