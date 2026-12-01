@@ -129,11 +129,12 @@
     return (up.ownerDocument.defaultView || window).getComputedStyle(up).cursor !== "pointer";
   }
 
-  // Opacity 0 hides an element, but not one fading in: Safari runs no
-  // animation in a hidden tab, so a form that fades in (Apple's sign-in
-  // frame) would stay transparent until the tab came to the front.
+  // Opacity compounds through ancestors, including individually visible layers.
   function transparent(el, style) {
-    return parseFloat(style.opacity) === 0 && !el.getAnimations().some((a) => a.playState === "running");
+    let opacity = parseFloat(style.opacity);
+    if (!(opacity < 1)) return false;
+    for (let up = parentOf(el); up && opacity >= 0.05; up = parentOf(up)) opacity *= parseFloat((up.ownerDocument.defaultView || window).getComputedStyle(up).opacity);
+    return opacity < 0.05;
   }
 
   function isVisible(el) {
@@ -157,12 +158,25 @@
     const frame = el.tagName === "IFRAME" || el.tagName === "FRAME";
     const shut = style.overflowX !== "visible" && style.overflowY !== "visible" && style.display !== "inline" && style.display !== "contents";
     const placed = style.position !== "static";
-    if (!frame && !shut && !placed) return false;
+    const clipped = style.clipPath && style.clipPath !== "none";
+    const transformed = style.transform !== "none" || (style.scale && style.scale !== "none");
+    const indented = parseFloat(style.textIndent) < 0;
+    if (!frame && !shut && !placed && !clipped && !transformed && !indented) return false;
     const r = el.getBoundingClientRect();
-    if (frame ? r.width <= 1 || r.height <= 1 : shut && r.width <= 1 && r.height <= 1) return true;
+    if (frame && (r.width < 2 || r.height < 2)) return true;
+    if (shut && r.width <= 1 && r.height <= 1) return true;
+    if ((shut || transformed) && (r.width < 2 || r.height < 2) && el.textContent.trim()) return true;
     if ((style.position === "absolute" || style.position === "fixed") && clipShut(style.clip)) return true;
-    if (!placed || !r.width || !r.height) return false;
+    if (clipped && clipPathShut(style.clipPath, r)) return true;
+    if (indented && shut && parseFloat(style.textIndent) <= -r.width) return true;
     const view = el.ownerDocument.defaultView || window;
+    if (indented) {
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(el);
+      const words = range.getBoundingClientRect();
+      if (words.width > 0 && words.right + view.scrollX <= 0) return true;
+    }
+    if (!placed || !r.width || !r.height) return false;
     if (style.position === "fixed") return r.right <= 0 || r.bottom <= 0 || putAway(r, view);
     if (r.right + view.scrollX > 0 && r.bottom + view.scrollY > 0) return false;
     // Above the window is where a box scrolled past sits too: LinkedIn
@@ -199,19 +213,49 @@
     return edges?.length === 4 && (edges[1] - edges[3] <= 1 || edges[2] - edges[0] <= 1);
   }
 
-  // An element's own words drawn without ink: a font of at most a pixel,
-  // or a clear fill (alpha 0) with no outline or shadow, unless a
-  // background shows through the letters (a gradient heading's
-  // background-clip: text). Its children can set their own.
+  function clipPathShut(value, rect) {
+    const length = (text, size) => parseFloat(text) * (text.endsWith("%") ? size / 100 : 1);
+    const inset = /^inset\(([^)]+)\)$/.exec(value);
+    if (inset) {
+      const parts = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+      const [top, right = top, bottom = top, left = right] = parts;
+      return length(top, rect.height) + length(bottom, rect.height) >= rect.height ||
+        length(left, rect.width) + length(right, rect.width) >= rect.width;
+    }
+    const radius = /^(?:circle|ellipse)\(([^)]*)\)/.exec(value)?.[1].split(/\s+at\s+/)[0].trim().split(/\s+/);
+    if (radius) return radius.some((part) => Number.isFinite(parseFloat(part)) && parseFloat(part) <= 0);
+    const polygon = /^polygon\((.*)\)$/.exec(value);
+    if (!polygon) return false;
+    const points = polygon[1].replace(/^(?:nonzero|evenodd),\s*/, "").split(",").map((point) => {
+      const [x, y] = point.trim().split(/\s+/);
+      return [length(x, rect.width), length(y ?? "", rect.height)];
+    });
+    if (points.length < 3 || points.some((point) => point.some((n) => !Number.isFinite(n)))) return false;
+    let area = 0;
+    for (let i = 0; i < points.length; i++) {
+      const next = points[(i + 1) % points.length];
+      area += points[i][0] * next[1] - next[0] * points[i][1];
+    }
+    return Math.abs(area) < 2;
+  }
+
+  // A transparent text fill can still draw a gradient, stroke, or shadow.
   function faintText(el, style) {
-    if (parseFloat(style.fontSize) <= 1) return true;
-    if (!/^transparent$|^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(style.getPropertyValue("-webkit-text-fill-color"))) return false;
+    if (parseFloat(style.fontSize) < 2) return true;
     if (style.textShadow !== "none" || parseFloat(style.getPropertyValue("-webkit-text-stroke-width")) > 0) return false;
-    for (let e = el; e; e = e.parentElement) {
+    const fill = style.getPropertyValue("-webkit-text-fill-color") || style.color;
+    const alpha = (color) => {
+      if (color === "transparent") return 0;
+      const value = /\/\s*([\d.]+%?)\s*\)$/.exec(color)?.[1] ?? /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(color)?.[1];
+      return value === undefined ? 1 : parseFloat(value) / (value.endsWith("%") ? 100 : 1);
+    };
+    let background = null;
+    for (let e = el; e; e = parentOf(e)) {
       const s = e === el ? style : (e.ownerDocument.defaultView || window).getComputedStyle(e);
       if ((s.getPropertyValue("background-clip") + s.getPropertyValue("-webkit-background-clip")).includes("text")) return false;
+      if (background === null && alpha(s.backgroundColor) === 1) background = s.backgroundColor;
     }
-    return true;
+    return alpha(fill) < 0.05 || fill === background;
   }
 
   // A text node's words no one sees: its element hides them or draws them
@@ -228,17 +272,10 @@
     "menuitemradio", "option", "checkbox", "radio", "switch", "treeitem", "cell", "gridcell",
     "columnheader", "rowheader", "tooltip"]);
 
-  function textOf(el, max = 120) {
-    let t;
-    if (el.querySelector("select")) {
-      // a label wrapping its dropdown: leave out the option list
-      const copy = el.cloneNode(true);
-      for (const s of copy.querySelectorAll("select")) s.remove();
-      t = copy.textContent;
-    } else {
-      t = el.innerText || el.textContent || "";
-    }
-    t = t.replace(/\s+/g, " ").trim();
+  function textOf(el, max = 120, declared = false) {
+    // Explicit ARIA/label references can intentionally name hidden metadata.
+    const text = !inView(el) && (declared || el.childElementCount === 0) ? el.textContent : visibleText(el, !!el.querySelector("select"));
+    let t = text.replace(/\s+/g, " ").trim();
     if (t.length > max) t = t.slice(0, max) + "…";
     return t;
   }
@@ -304,11 +341,16 @@
       const parts = labelledby.split(/\s+/)
         .map((id) => el.getRootNode().getElementById(id))
         .filter(Boolean)
-        .map((n) => textOf(n, 80));
+        .map((n) => textOf(n, 80, true));
       if (parts.some(Boolean)) return parts.filter(Boolean).join(" ");
     }
     const label = el.getAttribute("aria-label");
     if (label) return label.trim();
+    if (el.tagName === "LABEL") {
+      const controlName = el.control?.getAttribute("aria-label")?.trim();
+      const box = controlName && el.getBoundingClientRect();
+      if (box && box.width && box.height) return controlName;
+    }
     if (withQuestion && el.getAttribute("role") === "radiogroup")
       return shownFieldText(muiLabel(el.closest(MUI_QUESTION)), NAME_MAX).replace(/\s*\*+$/, "") || null;
     if (el.tagName === "IMG") return (el.getAttribute("alt") || "").trim();
@@ -317,7 +359,7 @@
       // browser's word for it), and an image button its alt.
       if (el.type === "submit" || el.type === "reset" || el.type === "button") return el.value.trim() || { submit: "Submit", reset: "Reset" }[el.type] || null;
       if (el.type === "image") return (el.getAttribute("alt") || "").trim() || null;
-      if (el.labels?.length) return textOf(el.labels[0], NAME_MAX);
+      if (el.labels?.length) return textOf(el.labels[0], NAME_MAX, true);
       return (withQuestion && questionName(el)) ||
         (el.getAttribute("placeholder") || el.getAttribute("name") || el.getAttribute("title") || "").trim();
     }
@@ -1105,12 +1147,10 @@
         node = { group: true, kids: [] };
         parent.kids.push(node);
       }
-      const pic = hidden ? null : el.tagName === "IMG" ? el.getAttribute("alt") : node.el !== el ? el.getAttribute("aria-label") : null;
+      const pic = hidden || boxed || clear ? null : el.tagName === "IMG" ? el.getAttribute("alt") : node.el !== el ? el.getAttribute("aria-label") : null;
       if (pic) for (const n of named) n.pic ??= pic.trim();
       const add = (x) => { node.kids.push(x); for (const n of named) n.text.push(typeof x === "string" ? x : " "); };
-      // Words no one sees still name the control they sit in, as
-      // screen-reader text does, but print nowhere; a hidden element's own
-      // words do neither. Whitespace only parts words, so it always goes.
+      // Hidden descendants cannot contribute words to an ancestor's name.
       let quiet = null;
       const words = (t) => {
         if (!/\S/.test(t)) return add(t);
@@ -1120,7 +1160,6 @@
           seen = true;
           return add(t);
         }
-        for (const n of named) n.text.push(t);
       };
       if (!/^(SELECT|TEXTAREA|IMG|svg|INPUT)$/.test(el.tagName)) {
         const d = style.display;
@@ -1161,7 +1200,7 @@
         } else if (node.pic) {
           node.fromPic = true;
           node.name = node.pic.slice(0, NAME_MAX);
-        } else node.name = (el.getAttribute("title") || "").trim();
+        } else node.name = boxed && el.matches("a[href^='#']") && !el.childElementCount ? accessibleName(el) : (el.getAttribute("title") || "").trim();
         delete node.text;
         // a title cut short on screen ("A Light in the ...") with the whole
         // title in the title attribute
@@ -4071,7 +4110,7 @@
   // interleaves random letters into item labels and parks them
   // off-screen), and text addressed to AI agents; innerText keeps them
   // because they do render.
-  function visibleText(root) {
+  function visibleText(root, skipSelect = false) {
     const hidden = new Set();
     const rebuild = new Set();
     const faint = new Set();
@@ -4079,6 +4118,11 @@
       for (let at = el; at && !rebuild.has(at); at = at === root ? null : at.parentElement) rebuild.add(at);
     };
     for (const el of [root, ...root.querySelectorAll("*")]) {
+      if (skipSelect && el.tagName === "SELECT") {
+        hidden.add(el);
+        mark(el);
+        continue;
+      }
       const style = getComputedStyle(el);
       const r = el.getBoundingClientRect();
       const box = el.getClientRects().length > 0 && r.width <= 1 && r.height <= 1;

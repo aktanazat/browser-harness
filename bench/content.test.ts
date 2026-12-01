@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { PROBE } from "../daemon/challenge.ts";
 import { COLLECT as bingCollector } from "../daemon/sites/bing-search.ts";
 import { COLLECT as googleCollector } from "../daemon/sites/google-search.ts";
-import { benchRows } from "./bench.ts";
+import { benchRows, type Row } from "./bench.ts";
 
 // net-body.html's two response bodies, and how the request log names each:
 // its address's first 500 characters, and the page's stopped clock.
@@ -157,9 +157,9 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "a snapshot leaves out text hidden by display, visibility, or opacity, but keeps text fading in",
+    name: "a snapshot excludes text that is not yet visibly drawn",
     page: "hidden.html",
-    steps: [{ op: "snapshot", answer: { value: { snapshot: "This sentence is shown on the page.\nThis sentence is fading in." } } }],
+    steps: [{ op: "snapshot", answer: { value: { snapshot: "This sentence is shown on the page." } } }],
   },
   {
     name: "a text target that begins an element's longer text names the innermost element holding it, as Playwright's getByText does",
@@ -2008,3 +2008,54 @@ benchRows("Search result collectors in WebKit", [
     ],
   },
 ]);
+
+const hidden = [
+  ["near-transparent layers", "opacity:0.01"],
+  ["near-transparent ink", "color:rgba(0,0,0,0.004)"],
+  ["tiny type", "font-size:1.1px"],
+  ["matching foreground and background", "color:rgb(30,30,30);background:rgb(30,30,30)"],
+  ["empty inset clipping", "clip-path:inset(100%)"],
+  ["empty circular clipping", "clip-path:circle(0)"],
+  ["empty polygon clipping", "clip-path:polygon(0px 0px,10px 0px,20px 0px)"],
+  ["scaled-away text", "display:inline-block;transform:scale(0.001)"],
+  ["indented overflow", "display:inline-block;width:120px;overflow:hidden;white-space:nowrap;text-indent:-9999px"],
+  ["text indented outside the page", "display:inline-block;width:120px;white-space:nowrap;text-indent:-9999px"],
+];
+
+const rows: Row[] = hidden.map(([name, style]) => ({
+  name: `snapshot and extraction exclude ${name}, including ancestor names`,
+  page: "blank.html",
+  steps: [
+    { pageEval: `document.body.innerHTML = ${JSON.stringify(`<button>Save<span style="${style}">Hidden label</span></button>`)}` },
+    { op: "snapshot", answer: { value: { snapshot: '[1] button "Save"' } } },
+    { op: "extract", answer: { value: { text: "Save" } } },
+  ],
+}));
+rows.push(
+  {
+    name: "visible low-contrast ink and nonempty clipping retain their words",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<p style="opacity:0.1">Visible layer</p><p style="color:rgba(0,0,0,0.1)">Visible ink</p><p style="clip-path:inset(0)">Visible clip</p>'` },
+      { op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/Visible layer.*Visible ink.*Visible clip/s) } } },
+    ],
+  },
+  {
+    name: "several individually visible layers cannot reveal imperceptible text",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<p>Visible words</p><div style="opacity:0.2"><span style="opacity:0.2">Hidden words</span></div>'` },
+      { op: "snapshot", answer: { value: { snapshot: "Visible words" } } },
+      { op: "extract", answer: { value: { text: "Visible words" } } },
+    ],
+  },
+  {
+    name: "a clipped decorative icon cannot name a visible button",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<button><img alt="Hidden label" style="clip-path:inset(100%)" width="100" height="20"></button>'` },
+      { op: "snapshot", answer: { value: { snapshot: expect.not.stringContaining("Hidden label") } } },
+    ],
+  },
+);
+benchRows("Hidden text in WebKit", rows);
