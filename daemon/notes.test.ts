@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -333,6 +333,32 @@ test("learn still reads existing note and reader files without a history file", 
   expect(await isolatedLearn({ site: "example.com", reader: "chart" })).toEndWith("\ndocument.title");
   expect(readerFor("https://sub.example.com/chart", "chart").page).toBe(true);
   expect(await isolatedLearn({ site: "example.com", history: true })).toContain("no learning history");
+});
+
+test("other processes can update site notes, saved readers, and real-input policy after the first read", async () => {
+  const host = "example.com";
+  const url = `https://${host}/chart`;
+  const note = join(dir, `${host}.md`);
+  const reader = join(dir, `${host}.readers.json`);
+  const mark = join(dir, `${host}.real-input`);
+  const update = (path: string, text: string) => {
+    writeFileSync(`${path}.next`, text);
+    renameSync(`${path}.next`, path);
+  };
+  const saved = (expression: string) => JSON.stringify({ chart: { expression, page: true, date: "2026-09-01", agent: "previous-agent" } });
+  update(note, "- 2026-09-01 [previous-agent] Charts load after the summary.\n");
+  update(reader, saved("document.title"));
+  expect(firstNotes(url, true).notes).toContain("Charts load after the summary.");
+  expect(readerFor(url, "chart").expression).toBe("document.title");
+  expect(realInputSite(url, realInputSites())).toBeUndefined();
+  update(note, "- 2026-09-01 [previous-agent] Charts are in the sidebar.\n");
+  update(reader, saved("document.body.textContent"));
+  update(mark, "2026-09-01 previous-agent\n");
+  expect(firstNotes(url, true).notes).toContain("Charts are in the sidebar.");
+  expect(readerFor(url, "chart").expression).toBe("document.body.textContent");
+  expect(realInputSite(url, realInputSites())).toBe(host);
+  rmSync(mark);
+  expect(realInputSite(url, realInputSites())).toBeUndefined();
 });
 
 test("learn gives new facts a sanitized same-site source without changing their note lines", async () => {

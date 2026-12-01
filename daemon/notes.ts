@@ -11,7 +11,7 @@
 // them.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { luhn } from "./card-vault.ts";
@@ -42,6 +42,24 @@ function notesDir(): string {
 
 const fileOf = (host: string) => join(notesDir(), `${host}.md`);
 
+type FileCache<T> = Map<string, { info: BigIntStats; value: T }>;
+
+function cached<T>(cache: FileCache<T>, path: string, load: () => T, absent: T): T {
+  const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!info) {
+    cache.delete(path);
+    return absent;
+  }
+  const previous = cache.get(path);
+  if (previous && previous.info.dev === info.dev && previous.info.ino === info.ino &&
+      previous.info.size === info.size && previous.info.mtimeNs === info.mtimeNs && previous.info.ctimeNs === info.ctimeNs) {
+    return previous.value;
+  }
+  const value = load();
+  cache.set(path, { info, value });
+  return value;
+}
+
 // The host a site names: a host or an address, lowercased, without its
 // scheme, port, path, or "www.", so one site keeps one file.
 export function siteHost(site: string): string {
@@ -63,18 +81,15 @@ export function pageHost(url: unknown): string | undefined {
   }
 }
 
-function readNotes(host: string): Note[] {
-  let text: string;
-  try {
-    text = readFileSync(fileOf(host), "utf8");
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "ENOENT") return [];
-    throw e;
-  }
-  return text.split("\n").flatMap((line) => {
+const notesCache: FileCache<readonly Note[]> = new Map();
+const noNotes: readonly Note[] = [];
+
+function readNotes(host: string): readonly Note[] {
+  const path = fileOf(host);
+  return cached(notesCache, path, () => (readText(path) ?? "").split("\n").flatMap((line) => {
     const m = LINE.exec(line);
     return m ? [{ date: m[1], agent: m[2], fact: m[3] }] : [];
-  });
+  }), noNotes);
 }
 
 function notesText(host: string, notes: Note[]): string | null {
@@ -169,16 +184,12 @@ function origin(r: Reader | Shipped): string {
 
 // A host's readers by name, in objects with no prototype: a reader named
 // constructor is the agent's, not Object's.
-function readReaders(host: string): Record<string, Reader> {
-  let text: string;
-  try {
-    text = readFileSync(readersOf(host), "utf8");
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "ENOENT") return Object.create(null) as Record<string, Reader>;
-    throw e;
-  }
-  // the daemon's own file, written only by writeReaders
-  return Object.assign(Object.create(null) as Record<string, Reader>, JSON.parse(text) as Record<string, Reader>);
+const readersCache: FileCache<Readonly<Record<string, Reader>>> = new Map();
+const noReaders: Readonly<Record<string, Reader>> = Object.create(null);
+
+function readReaders(host: string): Readonly<Record<string, Reader>> {
+  const path = readersOf(host);
+  return cached(readersCache, path, () => Object.assign(Object.create(null), JSON.parse(readText(path) ?? "{}")), noReaders);
 }
 
 function readersText(readers: Record<string, Reader>): string | null {
@@ -288,16 +299,21 @@ function unmarkReal(host: string, agent: string, source?: string): string {
   });
 }
 
-// The sites marked for real input, by an agent or by their guide.
-export function realInputSites(): Set<string> {
-  const learned = notesFiles().flatMap((f) => (f.endsWith(REAL_INPUT) ? [f.slice(0, -REAL_INPUT.length)] : []));
-  const guided = bundled().flatMap((g) => (g.real ? g.hosts.map((entry) => entry.split("/")[0]) : []));
-  return new Set([...learned, ...guided]);
+const realInputCache: FileCache<ReadonlySet<string>> = new Map();
+let guidedRealInput: ReadonlySet<string> | undefined;
+
+export function realInputSites(): ReadonlySet<string> {
+  guidedRealInput ??= new Set(bundled().flatMap((g) => g.real ? g.hosts.map((entry) => entry.split("/")[0]) : []));
+  return cached(realInputCache, notesDir(), () => {
+    const marked = new Set(guidedRealInput);
+    for (const f of notesFiles()) if (f.endsWith(REAL_INPUT)) marked.add(f.slice(0, -REAL_INPUT.length));
+    return marked;
+  }, guidedRealInput);
 }
 
 // The site among marked that the page at url is on, itself or a site
 // above it; undefined when it is on none.
-export function realInputSite(url: unknown, marked: Set<string>): string | undefined {
+export function realInputSite(url: unknown, marked: ReadonlySet<string>): string | undefined {
   const host = pageHost(url);
   return host === undefined ? undefined : sitesOf(host).find((site) => marked.has(site));
 }
@@ -656,7 +672,7 @@ function save(host: string, given: string, agent: string, source?: string): stri
   if (fact.length > MAX_CHARS) throw new Error(`a fact is at most ${MAX_CHARS} characters, and this one is ${fact.length}: keep the one thing the next agent needs, and save a script as a reader (learn {site, reader, expression})`);
   refuseSecret(fact, "Site notes are plain files every agent reads, so they never hold a password, code, card number, or token; say where it comes from instead (\"the code comes by text\")");
   refuseInstructions(fact);
-  const notes = readNotes(host);
+  const notes = [...readNotes(host)];
   const same = notes.findIndex((n) => n.fact.toLowerCase() === fact.toLowerCase());
   if (same >= 0) return `already noted for ${host}, as note ${same + 1}`;
   const added = { date: new Date().toLocaleDateString("sv"), agent, fact };
@@ -670,7 +686,7 @@ function save(host: string, given: string, agent: string, source?: string): stri
 }
 
 function forget(host: string, n: number, agent: string, source?: string): string {
-  const notes = readNotes(host);
+  const notes = [...readNotes(host)];
   if (notes.length === 0) throw new Error(`no notes for ${host}`);
   if (!Number.isInteger(n) || n < 1 || n > notes.length) throw new Error(`forget takes a note number from 1 to ${notes.length}, or a reader's name; learn with only site lists them`);
   const [gone] = notes.splice(n - 1, 1);
@@ -688,7 +704,7 @@ function saveReader(host: string, name: string, expression: string, page: boolea
   refuseSecret(name, "Reader names never hold secrets");
   refuseSecret(expression, "Readers are plain files every agent runs, so they never hold a password, code, card number, or token; read it from the page instead");
   refuseInstructions(expression);
-  const readers = readReaders(host);
+  const readers: Record<string, Reader> = Object.assign(Object.create(null), readReaders(host));
   const replaced = Object.hasOwn(readers, name);
   const shipped = !replaced && Object.hasOwn(shippedReaders(host), name);
   readers[name] = { expression, page, date: new Date().toLocaleDateString("sv"), agent, ...(source ? { source } : {}) };
@@ -706,7 +722,7 @@ function showReader(host: string, name: string): string {
 }
 
 function forgetReader(host: string, name: string, agent: string, source?: string): string {
-  const readers = readReaders(host);
+  const readers: Record<string, Reader> = Object.assign(Object.create(null), readReaders(host));
   if (!Object.hasOwn(readers, name)) throw new Error(Object.hasOwn(shippedReaders(host), name) ? `reader ${name} for ${host} ships with the harness; save one by that name for explicit runs` : `no reader ${name} for ${host}`);
   delete readers[name];
   return change(host, {
