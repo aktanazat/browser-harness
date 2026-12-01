@@ -2559,8 +2559,9 @@ The page is scrolled once if there is no matching pair. A next-page link
 in the selected response can also prove a continuation if it keeps the same
 filters. With neither kind of proof, the answer includes only verified
 rows and says why it stopped. The next pages go out from the
-page, with its cookies and sign-in header, one a second, only
-the pager key changed. A request whose path or query may change something
+page with its cookies, one a second, with only the pager key changed.
+The browser does not borrow Authorization headers from page scripts.
+A request whose path or query may change something
 (mark, seen, read, ack, track, vote, like, follow, subscribe, confirm,
 delete, consume, redeem, logout, a GraphQL mutation), carries a signed or
 one-time value (sig, signature, token, nonce, expires, X-Amz-*), or goes to

@@ -2532,17 +2532,11 @@
   life.signal.addEventListener("abort", () => { deadlineWatchers.clear(); closeDeadlinePort(); }, { once: true });
 
   // ---------- page fetch and downloads ----------
-  // Requests from here carry the page's cookies, as the page's own would.
-  // One to a site the page's own requests sent a sign-in header to goes
-  // from the page's world with that header (signedFetch). base64 returns
-  // the body's bytes (a PDF, an image) instead of its text. A text answer
-  // carries its length and the headers that say when to ask again.
+  // Requests use the page's cookies and the headers the caller supplied.
   const TOLD = /^(?:content-length|retry-after|(?:x-)?rate-?limit)/i;
   async function pageFetch(url, opts = {}) {
     const target = new URL(url, location.href);
     const limit = opts.maxBytes || 50000;
-    const signed = opts.base64 ? null : signedFetch(target.href, opts, limit);
-    if (signed) return signed;
     const res = await fetch(target, {
       method: opts.method || "GET",
       headers: opts.headers || undefined,
@@ -2563,36 +2557,6 @@
       truncated: text.length > limit,
       total: text.length,
     };
-  }
-
-  // The page's world (dialogs.js) holds the header and says within the ask
-  // whether it sends the request; null when it does not. The header never
-  // leaves it.
-  function signedFetch(url, opts, limit) {
-    const id = `${Date.now()}-${Math.random()}`;
-    let sent = false;
-    const { promise, resolve } = Promise.withResolvers();
-    const take = (e) => {
-      let a;
-      try { a = JSON.parse(e.detail); } catch { return; }
-      if (a?.id !== id) return;
-      if (a.sent) {
-        sent = true;
-        return;
-      }
-      document.removeEventListener("__sh_fetch_answer", take);
-      resolve(a.answer);
-    };
-    document.addEventListener("__sh_fetch_answer", take, { signal: life.signal });
-    document.dispatchEvent(new CustomEvent("__sh_fetch_ask", { detail: JSON.stringify({ id, url, method: opts.method || "GET", headers: opts.headers || null, body: opts.body ?? null, max: limit }) }));
-    if (!sent) {
-      document.removeEventListener("__sh_fetch_answer", take);
-      return null;
-    }
-    return promise.then(({ error, ...answer }) => {
-      if (error) throw new Error(error);
-      return { ...answer, note: `sent with the sign-in header the page's own requests to ${new URL(url).host} carry` };
-    });
   }
 
   function base64Of(blob) {
