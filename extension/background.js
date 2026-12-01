@@ -805,10 +805,13 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
 function onNewDocument(tabId, frameId, fn) {
   const onNav = (id, info) => { if (id === tabId && info.status === "loading") fn(); };
   const onStart = (m, sender) => { if (m && m.__safariHarnessStart === 1 && sender.tab?.id === tabId && (sender.frameId || 0) === frameId) fn(); };
+  const onSwap = (_added, removed) => { if (removed === tabId) fn(); };
   api.tabs.onUpdated.addListener(onNav);
+  api.tabs.onReplaced?.addListener(onSwap);
   api.runtime.onMessage.addListener(onStart);
   return () => {
     api.tabs.onUpdated.removeListener(onNav);
+    api.tabs.onReplaced?.removeListener(onSwap);
     api.runtime.onMessage.removeListener(onStart);
   };
 }
@@ -1028,12 +1031,12 @@ api.tabs.onUpdated.addListener((id, info) => {
   silent.delete(id);
   shutFrames.delete(id);
 });
-api.tabs.onRemoved.addListener((id) => {
-  ways.delete(id);
-  silent.delete(id);
-  shutFrames.delete(id);
-  files.delete(id);
-});
+function discardDocument(id) {
+  for (const wait of frameWaits.get(id)?.values() ?? []) wait.closed?.();
+  for (const state of [pageLoads, ways, silent, shutFrames, files, tickPorts, acting, entering]) state.delete(id);
+  unswept.delete(id);
+}
+api.tabs.onRemoved.addListener(discardDocument);
 api.runtime.onMessage.addListener((m, sender) => {
   if (!m || m.__safariHarnessReady !== 1 || !sender.tab) return;
   const frameId = sender.frameId || 0;
@@ -2788,20 +2791,18 @@ api.tabs.onUpdated.addListener((id, info) => {
   else if (info.status === "complete") markReady(id);
 });
 api.tabs.onRemoved.addListener((id) => {
-  for (const wait of frameWaits.get(id)?.values() ?? []) wait.closed?.();
   markReady(id);
   ready.delete(id);
-  pageLoads.delete(id);
   awake.delete(id);
   if (drivenTabs.delete(id)) store.set({ driven: [...drivenTabs] }).catch(() => {});
   harnessTabs.delete(id);
   api.storage.session?.remove(keptTabKey(id)).catch(() => {});
   store.remove(`dialogs:${id}`).catch(() => {});
-  api.storage.local.get("tabAliases").then(({ tabAliases }) => {
-    if (!tabAliases) return;
-    for (const k of Object.keys(tabAliases)) if (tabAliases[k] === id) delete tabAliases[k];
-    return api.storage.local.set({ tabAliases });
-  }).catch(() => {});
+  const drop = (tabs) => {
+    for (const k of Object.keys(tabs)) if (tabs[k] === id) delete tabs[k];
+  };
+  adopted?.then(({ tabs }) => drop(tabs), () => {});
+  void changeTabAliases(drop).catch(() => {});
 });
 // Embedded frames report too; only the top document makes the tab ready, and
 // a frame that loads while a wait runs (a sign-in frame) joins the wait.
@@ -2988,21 +2989,43 @@ async function inFront(tabId) {
 // A window is found through its pages, so an agent's window opens on one
 // (the daemon's /space), not on about:blank, which has no content script.
 let adopted = null;
+let aliasesSaved = Promise.resolve();
+function aliasStorage(write) {
+  const next = aliasesSaved.then(write);
+  aliasesSaved = next.catch(() => {});
+  return next;
+}
+
+function readAliases(keys) {
+  return bounded(api.storage.local.get(keys), "reading tab aliases", Date.now() + LIST_MS);
+}
+
+function changeTabAliases(change) {
+  return aliasStorage(async () => {
+    const { tabAliases = {} } = await readAliases("tabAliases");
+    change(tabAliases);
+    await api.storage.local.set({ tabAliases });
+  });
+}
+
+function adoption() {
+  return adopted ??= adopt().catch((error) => {
+    adopted = null;
+    throw error;
+  });
+}
 
 async function resolveTab(tabId) {
   if (await api.tabs.get(tabId).then(() => true, () => false)) return tabId;
-  adopted ??= adopt();
-  return (await adopted).tabs[tabId] ?? tabId;
+  return (await adoption()).tabs[tabId] ?? tabId;
 }
 
 async function resolveWindow(windowId) {
   if (await api.windows.get(windowId).then(() => true, () => false)) return windowId;
-  adopted ??= adopt();
-  return (await adopted).windows[windowId] ?? windowId;
+  return (await adoption()).windows[windowId] ?? windowId;
 }
 
 async function adopt() {
-  const { tabAliases: tabs = {}, windowAliases: windows = {} } = await api.storage.local.get(["tabAliases", "windowAliases"]);
   const open = await api.tabs.query({});
   // A page that never answers (stuck loading, or a dialog holds it) held
   // adopt, and every list and close behind it: each mark gets MARK_MS. A
@@ -3022,29 +3045,37 @@ async function adopt() {
   const until = Date.now() + MARK_MS;
   const late = {};
   const marks = await Promise.all(reads.map((read) => bounded(read, "adopt", until).catch(() => late)));
-  for (const [i, t] of open.entries()) {
-    if (marks[i] === late) {
-      reads[i].then((was) => lateMark(was?.tab, t.id, open));
-      continue;
+  const ids = await aliasStorage(async () => {
+    const { tabAliases: tabs = {}, windowAliases: windows = {} } = await readAliases(["tabAliases", "windowAliases"]);
+    const marked = new Set(marks.map((mark) => mark?.tab));
+    const reused = new Set((await Promise.all(open.filter((t) => Object.hasOwn(tabs, t.id) || marked.has(t.id)).map((t) =>
+      bounded(api.tabs.get(t.id), "checking a reused tab id", Date.now() + LIST_MS).then(() => t.id, () => null),
+    ))).filter((id) => id !== null));
+    for (const [i, t] of open.entries()) {
+      if (marks[i] === late) {
+        reads[i].then((was) => lateMark(was?.tab, t.id, open));
+        continue;
+      }
+      alias(tabs, marks[i]?.tab, reused.has(t.id) ? t.id : tabs[t.id] ?? t.id);
+      alias(windows, marks[i]?.window, t.windowId);
     }
-    alias(tabs, marks[i]?.tab, t.id);
-    alias(windows, marks[i]?.window, t.windowId);
-  }
-  // The agent windows, and the order he focused his in, by their new ids;
-  // queued, so they read the map as it is here.
-  const moved = { ...windows };
-  const lists = Promise.all([updateList("agentWindows", (ids) => ids.map((id) => moved[id] ?? id)), updateList("focusOrder", (ids) => ids.map((id) => moved[id] ?? id))]);
-  // an old id Safari has since given to another tab or window names that one
-  for (const t of open) {
-    delete tabs[t.id];
-    delete windows[t.windowId];
-  }
-  const transfers = Promise.all(Object.entries(tabs).map(([was, now]) => moveKeptProof(Number(was), now)));
-  await Promise.all([api.storage.local.set({ tabAliases: tabs, windowAliases: windows }).catch(() => {}), lists, transfers]);
+    const moved = { ...windows };
+    for (const t of open) {
+      if (reused.has(t.id)) delete tabs[t.id];
+      delete windows[t.windowId];
+    }
+    await api.storage.local.set({ tabAliases: tabs, windowAliases: windows }).catch(() => {});
+    return { tabs, windows, moved };
+  });
+  const { tabs, windows, moved } = ids;
+  await Promise.all([
+    updateList("agentWindows", (ids) => ids.map((id) => moved[id] ?? id)),
+    updateList("focusOrder", (ids) => ids.map((id) => moved[id] ?? id)),
+    ...Object.entries(tabs).map(([was, now]) => moveKeptProof(Number(was), now)),
+  ]);
   if (Object.keys(tabs).length || Object.keys(windows).length) log("ids after the reload", JSON.stringify({ tabs, windows }));
-  const ids = { tabs, windows };
-  sendIds(ids);
-  return ids;
+  sendIds({ tabs, windows });
+  return { tabs, windows };
 }
 
 // A page's old tab id that adopt read after it stopped waiting.
@@ -3053,9 +3084,7 @@ async function lateMark(was, now, open) {
   await moveKeptProof(was, now);
   adopted?.then((a) => alias(a.tabs, was, now), () => {});
   send({ op: "tab", kind: "renumbered", tabs: { [was]: now } });
-  const { tabAliases = {} } = await api.storage.local.get("tabAliases").catch(() => ({}));
-  alias(tabAliases, was, now);
-  await api.storage.local.set({ tabAliases }).catch(() => {});
+  await changeTabAliases((tabs) => alias(tabs, was, now)).catch(() => {});
 }
 
 // The daemon keeps tab ids too (tools.ts), and agents hold them: it is told
@@ -3073,7 +3102,7 @@ async function sendIds({ tabs }) {
     log("could not confirm current owned tabs", String(error));
   }
 }
-api.runtime.onInstalled.addListener(() => { adopted ??= adopt(); });
+api.runtime.onInstalled.addListener(() => { void adoption().catch(() => {}); });
 // A tab moved to another window (window, or the user dragging it) marks
 // that one.
 api.tabs.onAttached.addListener((tabId, { newWindowId }) => {
@@ -3206,7 +3235,7 @@ async function notePlaced(tab, asked) {
 api.runtime.onStartup.addListener(() => {
   updateList("agentWindows", () => []);
   updateList("focusOrder", () => []);
-  api.storage.local.remove(["tabAliases", "windowAliases"]).catch(() => {});
+  void aliasStorage(() => api.storage.local.remove(["tabAliases", "windowAliases"])).catch(() => {});
 });
 api.windows.onFocusChanged.addListener((id) => {
   if (id !== api.windows.WINDOW_ID_NONE) updateList("focusOrder", (ids) => [id, ...ids.filter((w) => w !== id)].slice(0, 10));
@@ -3320,7 +3349,9 @@ function drive(tabId) {
     drivenRead.then(() => store.set({ driven: [...drivenTabs] })).catch(() => {});
     goingIn(tabId, putContent(tabId, { frameIds: [0] }, QUICK_MS));
   } else if (!unswept.delete(tabId)) return;
-  goingIn(tabId, putContent(tabId, { allFrames: true }, QUICK_MS, () => unswept.add(tabId)));
+  goingIn(tabId, putContent(tabId, { allFrames: true }, QUICK_MS, () => {
+    if (drivenTabs.has(tabId)) unswept.add(tabId);
+  }));
 }
 
 function goingIn(tabId, copies) {
@@ -3371,13 +3402,16 @@ api.runtime.onMessage.addListener((m, sender) => {
 // and the daemon moves what it keeps (continuity.ts).
 if (api.tabs.onReplaced) {
   api.tabs.onReplaced.addListener(async (added, removed) => {
-    pageLoads.delete(removed);
+    discardDocument(removed);
+    if (harnessTabs.delete(removed)) harnessTabs.add(added);
     const kept = moveKeptProof(removed, added);
-    for (const map of [awake, frameWaits, snapshotRefs]) {
+    for (const map of [awake, snapshotRefs]) {
       if (!map.has(removed)) continue;
       map.set(added, map.get(removed));
       map.delete(removed);
     }
+    adopted?.then((a) => alias(a.tabs, removed, added), () => {});
+    void changeTabAliases((tabs) => alias(tabs, removed, added)).catch(() => {});
     if (drivenTabs.delete(removed)) drive(added);
     // a wait for the old page to be ready waits for the new one
     const waiters = readyWaiters.get(removed);
@@ -3396,10 +3430,6 @@ if (api.tabs.onReplaced) {
       await store.remove(`dialogs:${removed}`);
       await ownTab(added);
     }
-    const { tabAliases = {} } = await api.storage.local.get("tabAliases");
-    alias(tabAliases, removed, added);
-    await api.storage.local.set({ tabAliases });
-    adopted?.then((a) => alias(a.tabs, removed, added), () => {});
   });
 }
 

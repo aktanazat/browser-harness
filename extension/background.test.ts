@@ -181,6 +181,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const onUpdated = new Hook<[number, { status?: string; url?: string }, { url: string }]>();
   const onActivated = new Hook<[{ tabId: number; windowId: number }]>();
   const onRemoved = new Hook<[number, { windowId: number; isWindowClosing: boolean }?]>();
+  const onReplaced = new Hook<[number, number]>();
   const heldCloses = new Set<number>();
   let picture: () => string | Promise<string> = () => `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`;
   // Safari stops answering windows.getAll (stallWindows), or the extension's
@@ -310,7 +311,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       onRemoved,
       onCreated: hook(),
       onAttached: hook(),
-      onReplaced: hook(),
+      onReplaced,
       get: async (id: number) => {
         if (!tabs.has(id)) throw new Error(`No tab with id: ${id}.`);
         return row(tabOf(id));
@@ -671,6 +672,11 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     swap(tab: Tab, doc: Doc) {
       tab.doc = doc;
       startIn(tab, doc);
+    },
+    replace(tab: Tab, next: Tab) {
+      tabs.delete(tab.id);
+      if (actives.get(tab.window ?? 1) === tab.id) actives.set(tab.window ?? 1, next.id);
+      onReplaced.fire(next.id, tab.id);
     },
     // A page request as the daemon sends it (bridge.tab).
     ask(tab: Tab, op: string, args: unknown[] = []): Promise<Answer> {
@@ -1155,6 +1161,64 @@ test("an eval interrupted by navigation fails without running again", async () =
   expect(answer.error).toContain("navigated while eval");
   expect(answer.value).toBeUndefined();
   expect(next.ran).toEqual([]);
+});
+
+test("a tab replacement interrupts an unanswered eval without replaying it in the replacement", async () => {
+  const b = await start();
+  const old = b.open("https://fixture.invalid/old");
+  const next = b.open("https://fixture.invalid/new");
+  const entered = Promise.withResolvers<void>();
+  old.doc.does = () => { entered.resolve(); return never(); };
+  const pending = b.ask(old, "eval", ["work()"]);
+  await entered.promise;
+  b.replace(old, next);
+  const answer = await pending;
+  expect(answer.error).toContain("navigated while eval");
+  expect(next.doc.ran).toEqual([]);
+});
+
+test("two tab replacements preserve both persisted aliases, and closing one removes only its alias", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep);
+  const a = b.open("https://fixture.invalid/a");
+  const b1 = b.open("https://fixture.invalid/b");
+  const nextA = b.open("https://fixture.invalid/aa");
+  const nextB = b.open("https://fixture.invalid/bb");
+  b.replace(a, nextA);
+  b.replace(b1, nextB);
+  await b.clock.advance(0);
+  expect(keep.get("tabAliases")).toEqual({ [a.id]: nextA.id, [b1.id]: nextB.id });
+  expect((await b.ask(a, "tabInfo")).value).toEqual({ url: nextA.doc.url });
+  expect((await b.ask(b1, "tabInfo")).value).toEqual({ url: nextB.doc.url });
+  b.close(nextA);
+  await b.clock.advance(0);
+  expect(keep.get("tabAliases")).toEqual({ [b1.id]: nextB.id });
+});
+
+test("one stalled storage read does not block subsequent replacement aliases", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep, { key: "tabAliases" });
+  const closed = b.open("https://fixture.invalid/closed");
+  const old = b.open("https://fixture.invalid/old");
+  const next = b.open("https://fixture.invalid/new");
+  b.close(closed);
+  await b.clock.advance(0);
+  b.replace(old, next);
+  await b.clock.advance(2_500);
+  expect(keep.get("tabAliases")).toEqual({ [old.id]: next.id });
+});
+
+test("adoption does not erase a replacement behind its older tab inventory", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep);
+  const old = b.openFromBefore("https://fixture.invalid/old", 8);
+  old.doc.slowMs = 1_000;
+  const next = b.open("https://fixture.invalid/new");
+  await b.reloaded();
+  await b.clock.advance(0);
+  b.replace(old, next);
+  await b.clock.advance(1_000);
+  expect(keep.get("tabAliases")).toEqual(expect.objectContaining({ [old.id]: next.id }));
 });
 
 test("a mapped eval reports its document separately from its scalar result", async () => {
