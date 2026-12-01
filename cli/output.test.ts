@@ -245,7 +245,8 @@ test("status, doctor, and ask say the phone alerts are off while tell-aktan is m
     expect(await asked()).toMatchObject({ sent: true });
     expect(readFileSync(join(home, "told"), "utf8")).toContain("which color?");
     expect(await alertLine()).toBe("phone alerts on");
-    expect(await alertCheck()).toBe("ok");
+    expect(await alertCheck()).toBe("warn");
+    expect((await safari(["doctor", "--json"])).out).toContain("delivery from launchd has not been confirmed");
     writeFileSync(tell, "#!/bin/sh\necho 'no route to host' >&2\nexit 1\n");
     expect(await asked()).toMatchObject({ sent: null, why: "the phone alert failed: no route to host", hint: expect.stringContaining("may have gone through") });
     expect(await alertLine()).toMatch(/^phone alerts on, but the last one, at .+, was unconfirmed: the phone alert failed: no route to host$/);
