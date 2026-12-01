@@ -96,6 +96,20 @@ test("a click refused before it reached the page prints the page under the refus
   expect(calls.map((c) => c.tool)).toEqual(["click", "click"]);
 });
 
+// type replaces the field's text already; from 11-28 to 11-30 five calls
+// that said --clear failed, wherever the flag sat.
+test("type --clear types as type does, replacing the text, before or after its words", async () => {
+  calls.length = 0;
+  expect(await safari(["type", "5", "--clear", "Mina Chen", "--tab", "7"])).toEqual({ err: "", code: 0 });
+  expect(await safari(["type", "5", "Mina Chen", "--tab", "7", "--clear"])).toEqual({ err: "", code: 0 });
+  expect(await safari(["type", "5", "Mina Chen", "--tab", "7"])).toEqual({ err: "", code: 0 });
+  const typed = calls.filter((c) => c.tool === "type").map((c) => c.args);
+  expect(typed).toHaveLength(3);
+  expect(typed[0]).toEqual(typed[2]);
+  expect(typed[1]).toEqual(typed[2]);
+  expect(typed[2]).toMatchObject({ tab: 7, ref: "5", text: "Mina Chen", append: false });
+});
+
 // On 10-07 and 10-08 `browser snapshot --interactive` failed twice: the
 // snapshot took no such flag, though the repl's snapshot does.
 test("--interactive asks the snapshot for only the lines with refs", async () => {
