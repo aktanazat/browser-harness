@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { publicHostname } from "./browser-memory-public.ts";
 import type { Tool } from "./tools.ts";
 
 // A page's text kept, at most; past it the page is cut.
@@ -35,10 +36,7 @@ CREATE INDEX IF NOT EXISTS searches_at ON searches(at);
 export type StoredResult = { title: string; url: string; snippet: string };
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 
-// Hosts whose pages are this Mac's or its network's, never public: an
-// address as numbers, a name with no dot (a MagicDNS or LAN machine), and
-// the private endings.
-const PRIVATE_HOST = /^(?:\[.*\]|\d+\.\d+\.\d+\.\d+|[^.]+)$|\.(?:localhost|local|lan|home\.arpa|internal|ts\.net)$/i;
+const IP_HOST = /^(?:\[.*\]|\d+\.\d+\.\d+\.\d+\.*)$/;
 // Query keys that carry a credential: a link with one is someone's access.
 const SECRET_KEY = /^(?:.*token|.*key|sig|signature|x-amz-.*|x-goog-.*|code|auth|session|password|secret)$/i;
 
@@ -47,7 +45,7 @@ const SECRET_KEY = /^(?:.*token|.*key|sig|signature|x-amz-.*|x-goog-.*|code|auth
 // reaches the store whoever calls it.
 function canonicalUrl(raw: string): string | undefined {
   const url = URL.parse(raw);
-  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || PRIVATE_HOST.test(url.hostname)) return undefined;
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || IP_HOST.test(url.hostname) || !publicHostname(url.hostname)) return undefined;
   url.hash = "";
   const keys = [...url.searchParams.keys()];
   if (keys.some((key) => SECRET_KEY.test(key))) return undefined;

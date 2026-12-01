@@ -4385,7 +4385,7 @@ export const TOOLS: Record<string, Tool> = {
     params: { url: { type: "string", description: "http or https address" }, maxBytes: { type: "number", description: "text limit, default 20000" } },
     required: ["url"],
     run: async (a) => {
-      const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"));
+      const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"), "agent");
       return { url: r.url, title: r.title, text: r.text, ...(r.truncated ? { truncated: true } : {}), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}) };
     },
   },
