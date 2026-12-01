@@ -541,7 +541,11 @@ const PERSONAL: Record<string, string> = {
 };
 const PUBLIC: Record<string, string> = { web: "the web (default)", news: "news of the last days or weeks" };
 
-type Turn = { at: number; q: string; a: string };
+// mine: from one of his accounts or a page read for him, so only the
+// question goes on to a later plan, never the answer
+type Turn = { at: number; q: string; a: string; mine: boolean };
+// his phone's questions only: no other caller's reach a plan of his, nor
+// his theirs
 const thread: Turn[] = [];
 export type Plan = { route: "answer" | "research"; query: string; type: SearchType };
 
@@ -557,7 +561,7 @@ export async function plan(question: string, earlier: Turn[], personal: boolean)
     "query: for the web or news, the question itself when it stands alone, and when it follows on from the earlier questions (it, that, and how much, what about) one self-contained question; for his own accounts, only the few words the item itself would contain (\"dentist\", \"landlord lease\", \"pitch deck\"), never a sentence.",
     `type, one of: ${Object.entries(kinds).map(([k, v]) => `${k} (${v})`).join("; ")}.`,
   ].join(" ");
-  const before = earlier.map((t) => `Earlier question: ${t.q}\nEarlier answer: ${t.a.slice(0, 400)}`).join("\n\n");
+  const before = earlier.map((t) => `Earlier question: ${t.q}${t.mine ? "" : `\nEarlier answer: ${t.a.slice(0, 400)}`}`).join("\n\n");
   const fallback: Plan = { route: "answer", query: question, type: "web" };
   try {
     const said = await haiku(system, `${before ? `${before}\n\n` : ""}Question: ${question}`, 150);
@@ -582,17 +586,24 @@ const PAGE_SYSTEM = [
 
 export type Asked = { kind: "answer" | "research" | "page"; question: string; query: string; type: SearchType; answer: string; sources: { title: string; url: string; site: string }[]; addressedToAI?: number; costUsd: number; ms: number };
 
+// An answer already paid for goes back to him even when its history line
+// cannot be written; the log names only why.
 function remember(entry: Asked, keyFile: string): void {
   const file = join(dirname(keyFile), HISTORY);
-  appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...entry })}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  try {
+    appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...entry })}\n`, { mode: 0o600 });
+    chmodSync(file, 0o600);
+  } catch (e) {
+    console.error(`the ask history was not written: ${e instanceof Error && "code" in e ? String(e.code) : "error"}`);
+  }
 }
 
-// Every question he asked through /v1/ask, newest first.
-export function askHistory(keyFile = KEY_FILE): (Asked & { at: number })[] {
-  const file = join(dirname(keyFile), HISTORY);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8").split("\n").flatMap((line) => {
+// Every question he asked from his phone, newest first. besideFile: a file
+// in the harness's data folder, where the history is.
+export async function askHistory(besideFile = KEY_FILE): Promise<(Asked & { at: number })[]> {
+  const file = Bun.file(join(dirname(besideFile), HISTORY));
+  if (!(await file.exists())) return [];
+  return (await file.text()).split("\n").flatMap((line) => {
     const v = line ? parsed<Asked & { at: number }>(line) : undefined;
     return v && typeof v.question === "string" ? [v] : [];
   }).reverse();
@@ -601,28 +612,36 @@ export function askHistory(keyFile = KEY_FILE): (Asked & { at: number })[] {
 const URL_IN = /https?:\/\/[^\s<>"']+/i;
 const sourcesLine = (sources: Asked["sources"]) => sources.map((s, i) => `${i + 1} ${s.site || siteOf(s.url)}`).join(", ");
 
-// One question from the phone, answered and remembered. personal: it came
-// with the phone's own key, so his accounts may be searched.
-export async function ask(question: string, personal: boolean, force: "answer" | "research" | undefined, keyFile = KEY_FILE): Promise<Asked> {
+// One question, answered. phone: it came with his phone's own key, so it
+// may search his accounts, read a page he shares, follow on from his
+// earlier questions, and go into his history; any other caller gets the
+// web and news only, and nothing of his.
+export async function ask(question: string, phone: boolean, force: "answer" | "research" | undefined, keyFile = KEY_FILE): Promise<Asked> {
   const t = Date.now();
   const q = question.trim();
   if (!q) throw new HarnessError("invalid_argument", "ask needs a question");
   while (thread.length && t - thread[thread.length - 1]!.at > THREAD_MS) thread.length = 0;
-  const shared = URL_IN.exec(q)?.[0];
+  const earlier = phone ? thread : [];
+  const shared = phone ? URL_IN.exec(q)?.[0] : undefined;
   let done: Asked;
   if (shared) {
     const asked = q.replace(shared, "").trim();
-    const page = await read(shared.replace(/[).,;]+$/, ""), PAGE_CHARS);
+    const address = shared.replace(/[).,;]+$/, "");
+    // the phone route is the one on his tailnet: no reading his home network
+    if (privateHost(URL.parse(address)?.hostname ?? "localhost")) throw new HarnessError("blocked", "the phone cannot read an address on your home network");
+    const page = await read(address, PAGE_CHARS);
     const said = await haiku(PAGE_SYSTEM, `Page: ${page.title} — ${page.url}\n\n${page.text}\n\n${asked ? `Question: ${asked}` : "Summarize this page."}`, 500);
     done = { kind: "page", question: q, query: asked, type: "web", answer: said.text, sources: [{ title: page.title || page.url, url: page.url, site: siteOf(page.url) }], ...(page.addressedToAI ? { addressedToAI: page.addressedToAI } : {}), costUsd: Number(said.costUsd.toFixed(6)), ms: 0 };
   } else {
     // a fresh question most likely wants a quick web answer: that starts at
     // once beside the plan, so it waits on nothing more
-    const fresh = thread.length === 0 && force !== "research";
+    const fresh = earlier.length === 0 && force !== "research";
     const quick = fresh ? search(q, 5).then((found) => answered(found, 0, true).then((a) => ({ found, ...a }))) : undefined;
     quick?.catch(() => {});
-    const planned = await plan(q, thread, personal);
-    const route = force ?? planned.route;
+    const planned = await plan(q, earlier, phone);
+    // a brief searches the web, so his accounts get a quick answer even when
+    // a brief is asked for
+    const route = force === "research" && planned.type in PERSONAL ? "answer" : (force ?? planned.route);
     if (route === "research") {
       const r = await research(planned.query);
       done = { kind: "research", question: q, query: planned.query, type: "web", answer: r.report, sources: r.sources.map((s) => ({ title: s.title, url: s.url, site: s.site })), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}), costUsd: r.costUsd, ms: 0 };
@@ -636,8 +655,10 @@ export async function ask(question: string, personal: boolean, force: "answer" |
     }
   }
   done.ms = Date.now() - t;
-  thread.push({ at: Date.now(), q, a: done.answer });
-  remember(done, keyFile);
+  if (phone) {
+    thread.push({ at: Date.now(), q, a: done.answer, mine: done.kind === "page" || done.type in PERSONAL });
+    remember(done, keyFile);
+  }
   return done;
 }
 

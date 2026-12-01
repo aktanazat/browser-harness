@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answer, apiKey, apiRoute, htmlText, plan, read } from "./web-api.ts";
+import { answer, apiKey, apiRoute, ask, htmlText, plan, read } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -106,6 +106,14 @@ test("a question's plan follows Haiku, keeps his accounts to his phone, and fall
   });
   await withVault(says({ route: "research", query: "my emails about rent", type: "gmail" }), async () => expect((await plan("compare my rent emails", [], true)).route).toBe("answer"));
   await withVault(RUN_WITHOUT_KEY, async () => expect(await plan("rent or buy a car in SF", [], true)).toEqual({ route: "answer", query: "rent or buy a car in SF", type: "web" }));
+});
+
+// The phone route is the one on his tailnet: a page on his home network is
+// not read for it.
+test("a page the phone shares from his home network is refused before any read", async () => {
+  for (const address of ["http://192.168.1.1/", "http://10.0.0.2/admin", "http://localhost:37334/health", "http://nas.local/"]) {
+    await expect(ask(`${address} what is on it`, true, undefined, keyFile)).rejects.toThrow("the phone cannot read an address on your home network");
+  }
 });
 
 test("his phone's key opens only the phone's route", async () => {

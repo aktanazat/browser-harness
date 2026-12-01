@@ -110,7 +110,7 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
   // what he asked from his phone (web-api.ts ask), newest first
   if (route === "GET /search/history") {
     if (!validSession(bearer(req), key)) return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
-    return json({ entries: askHistory() });
+    return json({ entries: await askHistory(keyFile) });
   }
   return json({ error: `no route ${route}` }, 404);
 }

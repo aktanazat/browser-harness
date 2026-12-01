@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { searchPageRoute } from "./search-page.ts";
 import { apiKey } from "./web-api.ts";
@@ -98,8 +98,7 @@ test("his signed-in accounts are searched only with his session: never the API k
 // What he asked from his phone shows on his page, newest first, only to
 // his session.
 test("his phone's history comes newest first, and only with his session", async () => {
-  const data = join(homedir(), ".local/share/browser-harness");
-  mkdirSync(data, { recursive: true });
+  const data = dir;
   const entry = (at: number, question: string) => JSON.stringify({ at, kind: "answer", question, query: question, type: "web", answer: "It is [1].", sources: [{ title: "A", url: "https://a.example/", site: "a.example" }], costUsd: 0.001, ms: 1 });
   writeFileSync(join(data, "ask-history.jsonl"), `${entry(1, "first")}\n${entry(2, "second")}\n`);
   expect((await send("/search/history", { authorization: `Bearer ${apiKeyOfOtherApps}` })).status).toBe(401);
