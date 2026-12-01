@@ -349,7 +349,7 @@ export function newRun(session: string) {
 type SafariCall = { tool: string; input: Record<string, unknown>; text: string };
 
 // A Safari call, as an MCP tool, its xd:// device, or the browser CLI.
-function safariCall(toolName: string, input: Record<string, unknown>, text: string): SafariCall | undefined {
+async function safariCall(toolName: string, input: Record<string, unknown>, text: string): Promise<SafariCall | undefined> {
   if (toolName.startsWith("mcp__browser_")) return { tool: toolName.slice("mcp__browser_".length), input, text };
   if (toolName === "write" && typeof input.path === "string" && input.path.startsWith("xd://mcp__browser_")) {
     let args: Record<string, unknown> = {};
@@ -362,7 +362,7 @@ function safariCall(toolName: string, input: Record<string, unknown>, text: stri
     return { tool: input.path.slice("xd://mcp__browser_".length), input: args, text };
   }
   const command = toolName === "bash" && typeof input.command === "string" ? input.command : undefined;
-  const tool = command === undefined ? undefined : standaloneBrowserCommand(command);
+  const tool = command === undefined ? undefined : await standaloneBrowserCommand(command);
   return tool === undefined ? undefined : { tool: tool.replaceAll("-", "_"), input, text };
 }
 
@@ -430,7 +430,7 @@ export async function webResult(event: ToolResult, session: string | undefined, 
     if (session !== undefined) metWall(session, url, copy.hold);
     return { content: appended(event.content, copyLines(url, missed.why, copy)) };
   }
-  const call = safariCall(event.toolName, event.input, text);
+  const call = await safariCall(event.toolName, event.input, text);
   if (call !== undefined && session !== undefined) sawSafari(session, call);
   const command = event.toolName === "bash" ? event.input.command : event.toolName === "eval" ? event.input.code : undefined;
   const wall = typeof command === "string" && call === undefined ? shellWall(command, text) : undefined;

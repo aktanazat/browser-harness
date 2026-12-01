@@ -86,6 +86,17 @@ test("boolean switches do not swallow the next switch or its value", async () =>
   expect(calls).toHaveLength(3);
 });
 
+test("help switches use the tool's flag types and never consume the short flag as a value of a switch", async () => {
+  calls.length = 0;
+  for (const [cmd, flag] of [["eval", "--read"], ["wait", "--ready"], ["open", "--new"]]) {
+    expect(await safariOut([cmd, flag, "-h"])).toMatchObject({ code: 0, err: "", out: expect.stringContaining(`browser ${cmd}`) });
+  }
+  expect(await safariOut(["open", "--group", "--help"])).toMatchObject({ code: 0, err: "", out: expect.stringContaining("browser open") });
+  expect(calls).toEqual([]);
+  expect((await safariOut(["open", "https://example.test/group", "--group", "-h"])).code).toBe(0);
+  expect(calls).toMatchObject([{ tool: "open", args: { group: "-h" } }]);
+});
+
 // The page after an action, whole or for some words, comes in its answer
 // (PAGE in tools.ts). A word after a bare --snapshot stays the command's.
 test("--snapshot reads the page after an action whole, and --snapshot=<words> only its lines that have them", async () => {

@@ -21,7 +21,7 @@ import { TOOLS, formatResult, type Tool } from "../daemon/tools.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke, pageAfterRefusal } from "../daemon/call.ts";
 import { fillOrigin } from "../daemon/requests.ts";
-import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
+import { closestParam, missFor, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
 import { memSecretVault } from "../daemon/vault.ts";
 import { alertHealth } from "../daemon/phone.ts";
@@ -36,6 +36,7 @@ import { SAVED_DIR } from "../daemon/save.ts";
 import { isMode, MODES } from "../daemon/browser-modes.ts";
 import { BROWSER_NAME, DAEMONS, httpPort, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
+import { ALIAS, hasHelpFlag, isFlag, isFlagValue, isSavePath, isShortFlag, isSnapshotJson, jsonObject, splitCommand, toolName, toolsOf } from "./flags.ts";
 
 // Commands beyond the tools (guide, repl, daemon, routine, doctor)
 // import their own modules when they run: imported here, those modules
@@ -381,8 +382,7 @@ function flag(name: string, argv: string[], tool?: string): string | undefined {
   return eq ? eq.slice(name.length + 3) : undefined;
 }
 
-// A flag that takes no value is on when given, unless the word after it is
-// false (BOOLEAN_FLAGS).
+// A switch is on when given, unless its explicit value is false.
 function hasFlag(name: string, argv: string[], tool?: string): boolean {
   const i = argv.findIndex((a, idx) => a === `--${name}` && (tool === undefined || !isFlagValue(idx, argv, tool)));
   return i >= 0 && argv[i + 1] !== "false";
@@ -449,25 +449,15 @@ function saveArg(argv: string[], tool?: string): Record<string, unknown> {
   return path === undefined ? {} : { save: resolve(path) };
 }
 
-// A word after --save names its file when it reads as a path: a URL never
-// starts so, and code only as a regular expression.
-function isSavePath(i: number, argv: string[]): boolean {
-  return argv[i - 1] === "--save" && /^\.{0,2}\//.test(argv[i] ?? "");
-}
-
 // What a command's help says of --save: a word after it is its file only
 // when it starts as a path does (isSavePath), so --save rows.json saves
 // into the saved folder and reads rows.json as the command's word.
 const SAVE_HOW = " (--save alone saves into the saved folder; give a path as --save=<path> or --save ./<path>, a relative one taken from the current folder)";
 
-function isSnapshotJson(i: number, argv: string[]): boolean {
-  return argv[i - 1] === "--snapshot" && jsonObject(argv[i]);
-}
-
 // --snapshot prints the page after an action whole, --snapshot=<words>
 // only its lines that have them, and --snapshot '<json>' (or =<json>)
 // passes a PageRead object. A non-JSON word after a bare --snapshot stays
-// positional, unless it is true or false (BOOLEAN_FLAGS).
+// positional, unless it is true or false.
 function snapshotArg(argv: string[], tool?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--snapshot" && (tool === undefined || !isFlagValue(idx, argv, tool)));
   if (i >= 0) {
@@ -483,9 +473,6 @@ function snapshotArg(argv: string[], tool?: string): Record<string, unknown> {
   if (words === "true") return { snapshot: true };
   return { snapshot: jsonObject(words) ? JSON.parse(words) as Record<string, unknown> : words };
 }
-
-const isShortFlag = (a: string): boolean => /^-[a-zA-Z]/.test(a);
-const isFlag = (a: string): boolean => a.startsWith("--") || isShortFlag(a);
 
 function jsonArgs(cmd: string, argv: string[], tool?: string): Record<string, unknown> | undefined {
   let out: Record<string, unknown> | undefined;
@@ -508,18 +495,10 @@ function jsonArgs(cmd: string, argv: string[], tool?: string): Record<string, un
 
 const SNAPSHOT_HOW = "also print the page after it; --snapshot=<words> prints only its lines that have them";
 
-// The tool a command runs, where its name differs, and a tool's name
-// however it is written (real-input for real_input).
-const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history" };
-
-const toolName = (cmd: string): string | undefined => (Object.hasOwn(ALIAS, cmd) ? ALIAS[cmd] : nameIn([...Object.keys(TOOLS), ...Object.keys(CALLER_TOOLS)], cmd));
-
 function toolDef(cmd: string): Tool | undefined {
   const name = toolName(cmd);
   return name === undefined ? undefined : TOOLS[name] ?? CALLER_TOOLS[name];
 }
-
-const toolsOf = (tool: string): Record<string, Tool> => (Object.hasOwn(TOOLS, tool) ? TOOLS : CALLER_TOOLS);
 
 // Flags every command takes, and those a command reads beside its tool's
 // parameters (open --bg, snapshot --max).
@@ -748,7 +727,7 @@ async function main() {
   if (!cmd || cmd === "--help" || cmd === "-h") { console.log(USAGE); process.exit(cmd ? 0 : 1); }
   // help <command> prints that command alone, as <command> --help does,
   // where it printed all of USAGE.
-  if (cmd === "help" || rest.some((a, i) => (a === "--help" || a === "-h") && !isFlagValue(i, rest, toolName(cmd)))) {
+  if (cmd === "help" || hasHelpFlag(cmd, rest)) {
     const which = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : cmd;
     return console.log(which === undefined ? USAGE : commandHelp(which) ?? unknownCommand(which));
   }
@@ -1376,41 +1355,8 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   return { tool, args };
 }
 
-// Flags that take no value; the word after them is positional, unless it is
-// true or false: on 10-04 `eval --page true "const ..."` ran "true const
-// ..." and failed at its second word.
-const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, clear: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
-
-// So is a boolean parameter of the command's tool, however it is written,
-// as flagArgs reads it: left off the list above, open's --new took the word
-// after it as its value from 10-05 to 11-11, and `open <url> --new --group
-// trip` opened no window for trip. Only that tool's: open's site is a
-// boolean, and passwords' a site's name.
-function isFlagValue(i: number, argv: string[], tool?: string): boolean {
-  if (i <= 0 || argv[i].startsWith("--") || isFlagValue(i - 1, argv, tool)) return false;
-  const prev = argv[i - 1];
-  if (prev === "-j") return true;
-  const bare = (name: string) => Object.hasOwn(BOOLEAN_FLAGS, name) || (tool !== undefined && paramFor(toolsOf(tool), tool, name)?.[1].type === "boolean");
-  return (prev.startsWith("--") && !prev.includes("=") && (!bare(prev.slice(2)) || argv[i] === "true" || argv[i] === "false")) || isSavePath(i, argv) || isSnapshotJson(i, argv);
-}
-
-function jsonObject(word: string | undefined): boolean {
-  if (!word?.trimStart().startsWith("{")) return false;
-  try {
-    const v: unknown = JSON.parse(word);
-    return v !== null && typeof v === "object" && !Array.isArray(v);
-  } catch {
-    return false;
-  }
-}
-
 const words = process.argv.slice(2);
-const first = words.findIndex((word) => word !== "-q");
-const runWords = words[first] === "run" ? words.slice(first + 1) : [];
-const firstStep = runWords.findIndex((word, i) => !isFlag(word) && !isFlagValue(i, runWords, "run"));
-const chainAt = firstStep >= 0 && !runWords[firstStep].trimStart().startsWith("[") ? first + 1 + firstStep : -1;
-const chain = chainAt < 0 ? undefined : words.slice(chainAt).filter((word) => word !== "-q");
-const commandLine = chainAt < 0 ? words : words.slice(0, chainAt);
+const { commandLine, chain } = splitCommand(words);
 const json = commandLine.includes("--json");
 
 const ownerFlag = flag("owner", commandLine, chain === undefined ? undefined : "run");

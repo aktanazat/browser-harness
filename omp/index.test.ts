@@ -687,6 +687,8 @@ test("each refusal quotes lines the card holds", async () => {
 test.each([
   ["command --help piped to head", "browser open --help | head -20"],
   ["command -h piped to sed", "browser open -h | sed -n '1,20p'"],
+  ["help after a tool's boolean flag", "out=$(browser eval --read -h | head -5)"],
+  ["long help after a flag that normally takes a value", "out=$(browser open --group --help | head -5)"],
   ["help subcommand piped to head", "browser help open | head -20"],
   ["guide piped to head", "browser guide ebay | head -60"],
   ["guide piped to sed", "browser guide reference | sed -n '1,40p'"],
@@ -717,6 +719,11 @@ test("shell guard still refuses real actions and names only flags the refused to
     expect(clickPipe).not.toContain("--root");
     expect(clickPipe).not.toContain("--save");
     expect(clickPipe).not.toContain("--id");
+
+    const shortValue = await refuse("out=$(browser open https://example.test/ --group -h | head -5)");
+    expect(shortValue).toContain("`browser open` pipes its output into head");
+    const chainedHelp = await refuse("out=$(browser run open https://example.test/ --help | head -5)");
+    expect(chainedHelp).toContain("`browser run` pipes its output into head");
 
     const shotPipe = await refuse("out=$(browser shot --tab 430 --ref 82 2>&1 | head -0)");
     expect(shotPipe).toContain("`browser shot` pipes its output into head");

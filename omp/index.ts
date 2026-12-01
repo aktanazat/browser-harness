@@ -66,7 +66,7 @@ export default function safariTurnEnd(pi: ExtensionApi) {
       const reason = session === undefined ? undefined : unanswered(session);
       return reason === undefined ? undefined : { block: true, reason };
     }
-    const shell = event.toolName === "bash" ? guardShell(event.input) : undefined;
+    const shell = event.toolName === "bash" ? await guardShell(event.input) : undefined;
     if (shell && "block" in shell) return shell;
     const task = taskOf(ctx);
     if (task === undefined) return shell;
@@ -197,7 +197,7 @@ function displayFilter(text: string, last: boolean): boolean {
     || (!last && GREP_FILTER.test(text));
 }
 
-function guardShell(input: Record<string, unknown>): ToolCallResult | undefined {
+async function guardShell(input: Record<string, unknown>): Promise<ToolCallResult | undefined> {
   const { command } = input;
   if (typeof command !== "string" || !/(?:^|[\s;&|('"`])(?:browser|safari)\s/.test(command)) return undefined;
   const found = new Map<string, string>();
@@ -228,7 +228,7 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
         guardedCuts++;
         if (!found.has("pipe")) found.set("pipe", `\`browser ${ran}\` pipes its output into ${name}, which can hide a failed call. The card (browser guide) says: ${CARD_PIPE} Run it without the pipe: ${pipeAdvice(ran)}`);
       }
-      const sub = browserSubcommand(own);
+      const sub = await browserSubcommand(own);
       if (sub === undefined) continue;
       ran ??= sub;
       if (own.some((w, i) => DEV_NULL.test(w) || (STDOUT_REDIR.test(w) && own[i + 1] === "/dev/null"))) {
