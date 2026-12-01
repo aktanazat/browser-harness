@@ -557,7 +557,7 @@ export async function plan(question: string, earlier: Turn[], personal: boolean)
   const kinds = { ...PUBLIC, ...(personal ? PERSONAL : {}) };
   const system = [
     "You plan how the owner's search service answers his question. Reply with JSON only: {\"route\": ..., \"query\": ..., \"type\": ...}.",
-    "route: \"answer\" for a fact, definition, how-to, number, status, or anything in his own accounts; \"research\" for a decision, comparison, tradeoffs, \"is it worth it\", \"best way to\", pros and cons, or an overview of what changed.",
+    "route: \"answer\" for a fact, definition, how-to, number, price or cost, status, or anything in his own accounts, follow-ups included; \"research\" only when he asks to weigh something: a decision, comparison, tradeoffs, \"is it worth it\", \"best way to\", pros and cons, or an overview of what changed.",
     "query: for the web or news, the question itself when it stands alone, and when it follows on from the earlier questions (it, that, and how much, what about) one self-contained question; for his own accounts, only the few words the item itself would contain (\"dentist\", \"landlord lease\", \"pitch deck\"), never a sentence.",
     `type, one of: ${Object.entries(kinds).map(([k, v]) => `${k} (${v})`).join("; ")}.`,
   ].join(" ");
