@@ -909,7 +909,7 @@ test("an action refused before it reaches the page reports effect none and holds
   const a = agent();
   const tab = await open(a.pid, "https://early.example/");
   const clicks = s.effects.length;
-  await expect(call(a.pid, "click", { tab, ref: "1", snapshot: { maxNodes: 5 } })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "click", { tab, ref: "1", snapshot: { maxNodes: -1 } })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   await expect(call(a.pid, "eval", { tab, expression: "(" })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   expect(s.effects.length).toBe(clicks);
   await call(a.pid, "click", { tab, ref: "1" });
