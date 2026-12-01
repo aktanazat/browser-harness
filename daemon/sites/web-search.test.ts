@@ -218,6 +218,33 @@ test("a drive search without a gws login fails saying how to sign in", async () 
   });
 });
 
+// Gmail goes through gws too: the thread's first subject, its last sender
+// and snippet, and a link into his own mailbox by address.
+test("a gmail search names each thread by its subject, last sender and snippet, linked in his own mailbox", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "fake-gws-"));
+  const thread = { id: "t1", messages: [
+    { internalDate: String(Date.now() - 3_600_000), snippet: "first", payload: { headers: [{ name: "Subject", value: "Invoice 42" }, { name: "From", value: "Shop <shop@example.com>" }] } },
+    { internalDate: String(Date.now() - 60_000), snippet: "Paid &amp; done &#39;today&#39;", payload: { headers: [{ name: "Subject", value: "Re: Invoice 42" }, { name: "From", value: "\"Ann Lee\" <ann@example.com>" }] } },
+  ] };
+  writeFileSync(join(dir, "profile"), JSON.stringify({ emailAddress: "me@example.com" }));
+  writeFileSync(join(dir, "list"), JSON.stringify({ threads: [{ id: "t1" }] }));
+  writeFileSync(join(dir, "thread"), JSON.stringify(thread));
+  writeFileSync(join(dir, "gws"), `#!/bin/sh\ncase "$5 $6" in\n  "getProfile "*) cat "${dir}/profile" ;;\n  "threads list") cat "${dir}/list" ;;\n  "threads get") cat "${dir}/thread" ;;\n  *) exit 9 ;;\nesac\n`);
+  chmodSync(join(dir, "gws"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    const found = await webSearch(kit).search("invoice", { type: "gmail", limit: 5 });
+    expect(found.results).toEqual([{ title: "Invoice 42", url: "https://mail.google.com/mail/u/me%40example.com/#all/t1", snippet: "Paid & done 'today'", site: "Gmail", by: "Ann Lee", age: "1 minute ago" }]);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
 test("a calendar search answers each recurring event once, at its occurrence nearest now, nearest first", async () => {
   setSystemTime(new Date("2026-11-30T12:00:00Z"));
   try {

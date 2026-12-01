@@ -24,7 +24,7 @@ const ACCOUNT_AVATAR = '#gb a[href^="https://accounts.google.com/SignOutOptions"
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 
-function decodeEntities(s: string): string {
+export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, code: string) => {
     if (code[0] !== "#") return ENTITIES[code.toLowerCase()] ?? m;
     const n = /^#x/i.test(code) ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);

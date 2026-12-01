@@ -42,10 +42,10 @@ const REPEAT_MS = 10 * 60_000;
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
 export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[]; signedIn?: true };
-// The owner's own accounts: Gmail, Slack, Notion and his X bookmarks
-// through his signed-in browser (sites/google.ts, sites/slack.ts,
-// sites/notion.ts, sites/x.ts), GitHub through his gh login, Google Drive
-// and his Google Calendar through his gws login, and his texts from
+// The owner's own accounts: Slack, Notion and his X bookmarks through his
+// signed-in browser (sites/slack.ts, sites/notion.ts, sites/x.ts), GitHub
+// through his gh login, Gmail, Google Drive and his Google Calendar through
+// his gws login, and his texts from
 // Messages on this Mac (imessage.ts). Their results are his private mail,
 // messages, files and code: an agent's tool and his own search watches
 // (watch.ts, alerts to his phone) may search them, the search API for
@@ -57,6 +57,8 @@ export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "vi
 
 const isSignedIn = (type: SearchType): type is SignedIn => (SIGNED_IN as readonly string[]).includes(type);
 
+type GmailHeader = { name: string; value: string };
+type GmailThreadMeta = { id: string; messages?: { internalDate?: string; snippet?: string; payload?: { headers?: GmailHeader[] } }[] };
 type DriveFile = { id: string; name: string; mimeType: string; webViewLink?: string; modifiedTime?: string; owners?: { displayName?: string }[] };
 type CalendarTime = { dateTime?: string; date?: string };
 type CalendarEvent = { id: string; summary?: string; htmlLink?: string; description?: string; location?: string; start?: CalendarTime; recurringEventId?: string; organizer?: { displayName?: string; email?: string } };
@@ -109,10 +111,24 @@ type GhItem = { title: string; url: string; body?: string; updatedAt?: string; r
 
 // One search of the owner's own account.
 async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: number): Promise<SearchResult[]> {
+  // Gmail through gws, not the browser: Google ended the session copied
+  // from Safari into Harness Browser on first use (11-30, 01:24Z).
   if (type === "gmail") {
-    const { gmail } = await import("./google.ts");
-    const found = await gmail(kit).search(0, q, { limit });
-    return found.results.map((t) => ({ title: t.subject || "(no subject)", url: `https://mail.google.com/mail/u/0/#all/${t.threadId}`, snippet: t.snippet, site: "Gmail", by: t.from, ...(t.date ? { age: t.date } : {}) }));
+    const [{ decodeEntities }, profile, listed] = await Promise.all([
+      import("./google.ts"),
+      gws("Gmail", ["gmail", "users", "getProfile"], { userId: "me" }) as Promise<{ emailAddress?: string }>,
+      gws("Gmail", ["gmail", "users", "threads", "list"], { userId: "me", q, maxResults: limit }) as Promise<{ threads?: { id: string }[] }>,
+    ]);
+    const threads = await Promise.all((listed.threads ?? []).map((t) => gws("Gmail", ["gmail", "users", "threads", "get"], { userId: "me", id: t.id, format: "metadata", metadataHeaders: ["Subject", "From"] }) as Promise<GmailThreadMeta>));
+    const box = encodeURIComponent(profile.emailAddress ?? "0");
+    return threads.flatMap((t) => {
+      const last = t.messages?.at(-1);
+      if (!last) return [];
+      const header = (name: string) => t.messages?.[0]?.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+      const from = (last.payload?.headers?.find((h) => h.name.toLowerCase() === "from")?.value ?? "").replace(/\s*<[^>]*>$/, "").replace(/^"|"$/g, "");
+      const at = Number(last.internalDate);
+      return [{ title: header("Subject") || "(no subject)", url: `https://mail.google.com/mail/u/${box}/#all/${t.id}`, snippet: decodeEntities(last.snippet ?? ""), site: "Gmail", by: from, ...(at > 0 ? { age: ago(at) } : {}) }];
+    });
   }
   if (type === "drive") {
     // Drive's full-text search needs every word: one term a word.
