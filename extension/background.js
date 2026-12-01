@@ -1728,6 +1728,7 @@ function pageCapture(kind, cmd) {
     const net = page?.net;
     if (!net) return null;
     if (cmd === "read") return net.log.slice(-100);
+    if (page.setNet) { page.setNet(cmd === "start"); return true; }
     if (cmd === "start") page.logNet?.();
     net.on = cmd === "start";
     if (net.on) net.log.length = 0;
@@ -1760,7 +1761,7 @@ function pageCapture(kind, cmd) {
   }
   const c = s.console;
   c.on = cmd === "start";
-  if (c.on) c.log.length = 0;
+  c.log.length = 0;
   return { ok: true };
 }
 

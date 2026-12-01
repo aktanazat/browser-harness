@@ -272,10 +272,14 @@
   // kept", its page having polled a hundred times since.
   const KEPT_TEXT_MAX = 90_000;
   const KEPT_BUDGET = 2_000_000;
-  const kept = []; // { entry, text, truncated, arriving }
+  const kept = []; // { entry, text, truncated, arriving, cancel? }
   const trim = () => {
     let total = kept.reduce((n, k) => n + k.text.length, 0);
-    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) total -= kept.shift().text.length;
+    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) {
+      const old = kept.shift();
+      total -= old.text.length;
+      old.cancel?.();
+    }
   };
   const keep = (k) => {
     kept.push(k);
@@ -284,7 +288,7 @@
   };
   const listen = EventTarget.prototype.addEventListener;
   const Decoder = TextDecoder;
-  const textual = (type) => /^text\/|[/+]json\b/i.test(type ?? "");
+  const textual = (type) => !/^text\/event-stream(?:\s*;|$)/i.test(type ?? "") && /^text\/|[/+]json\b/i.test(type ?? "");
   const cut = (s, max) => (s.length > max ? s.slice(0, max) + "…" : s);
   const address = (url) => {
     let href = String(url);
@@ -319,9 +323,10 @@
     if (!record(entry, start) || !textual(res.headers.get("content-type"))) return;
     const reader = res.clone().body?.getReader();
     if (!reader) return;
-    const k = keep({ entry, text: "", truncated: false, arriving: true });
+    const k = keep({ entry, text: "", truncated: false, arriving: true, cancel: () => reader.cancel().catch(() => {}) });
     const decoder = new Decoder();
     const more = ({ done, value }) => {
+      if (!k.arriving || !kept.includes(k)) return;
       k.text += decoder.decode(value, { stream: !done });
       entry.body = cut(k.text.slice(0, BODY_MAX + 1), BODY_MAX);
       k.truncated = k.text.length > KEPT_TEXT_MAX;
@@ -334,7 +339,9 @@
       .catch(() => {})
       .finally(() => {
         k.arriving = false;
-        reader.cancel().catch(() => {});
+        const cancel = k.cancel;
+        k.cancel = undefined;
+        cancel();
       });
   };
   const XHR = XMLHttpRequest.prototype;
@@ -347,6 +354,7 @@
   ours.fetch = wrap(plain.fetch, (fetch, self, args) => {
     const start = performance.now();
     const pending = Reflect.apply(fetch, self, args);
+    if (!net.on) return pending;
     let entry;
     try {
       const [input, init] = args;
@@ -357,12 +365,14 @@
     }
     flying.set(entry, Date.now());
     return pending.then((res) => {
-      flying.delete(entry);
-      try { fetched(entry, start, res); } catch {}
+      if (flying.delete(entry)) {
+        try { fetched(entry, start, res); } catch {}
+      }
       return res;
     }, (e) => {
-      flying.delete(entry);
-      try { record({ ...entry, error: String(e) }, start, e?.name === "AbortError"); } catch {}
+      if (flying.delete(entry)) {
+        try { record({ ...entry, error: String(e) }, start, e?.name === "AbortError"); } catch {}
+      }
       throw e;
     });
   });
@@ -377,7 +387,7 @@
     const req = xhrs.get(xhr);
     if (!req || req.start === null) return;
     xhrs.delete(xhr);
-    flying.delete(req.entry);
+    if (!flying.delete(req.entry)) return;
     const { entry, start } = req;
     const answered = xhr.readyState === 4 && xhr.status > 0;
     if (answered) entry.status = xhr.status;
@@ -398,7 +408,7 @@
   });
   ours.send = wrap(plain.send, (send, self, args) => {
     const req = xhrs.get(self);
-    if (!req || req.start !== null) return Reflect.apply(send, self, args);
+    if (!net.on || !req || req.start !== null) return Reflect.apply(send, self, args);
     try {
       if (!listening.has(self)) {
         listening.add(self);
@@ -430,15 +440,18 @@
     if (XHR.open === from.open) XHR.open = to.open;
     if (XHR.send === from.send) XHR.send = to.send;
   };
-  state.logNet = () => swap(plain, ours);
-  document.addEventListener("__sh_net_off", () => {
-    net.on = false;
+  const setNet = (on) => {
+    net.on = on;
     net.log.length = 0;
     failures.length = 0;
+    for (const k of kept) k.cancel?.();
     kept.length = 0;
     flying.clear();
-    swap(ours, plain);
-  });
+    if (on) swap(plain, ours);
+    else swap(ours, plain);
+  };
+  state.setNet = setNet;
+  document.addEventListener("__sh_net_off", () => setNet(false));
   // New callers use a request ID; old ones can use an unambiguous address and time.
   document.addEventListener("__sh_net_body_ask", (e) => {
     let ask;
@@ -492,13 +505,18 @@
     try { why = e.reason instanceof Error ? e.reason.message : String(e.reason); } catch {}
     thrown(`unhandled rejection: ${why}`);
   });
-  const loads = new Map(); // image or WebSocket -> when its load or last send began
-  const heeded = new WeakSet();
+  const loads = new Map();
+  const loadKeys = new WeakMap();
+  const idle = new FinalizationRegistry((key) => loads.delete(key));
   const settles = (target, types) => {
-    loads.set(target, Date.now());
-    if (heeded.has(target)) return;
-    heeded.add(target);
-    for (const type of types) listen.call(target, type, () => loads.delete(target));
+    let key = loadKeys.get(target);
+    if (!key) {
+      key = {};
+      loadKeys.set(target, key);
+      idle.register(target, key);
+      for (const type of types) listen.call(target, type, () => loads.delete(key));
+    }
+    loads.set(key, Date.now());
   };
   const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
   Object.defineProperty(HTMLImageElement.prototype, "src", {

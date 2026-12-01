@@ -1983,6 +1983,14 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "the page can read event-stream responses without retaining their bodies in the request log",
+    page: "blank.html",
+    steps: [
+      { pageEval: "(() => { Date.now = () => 1000; return fetch('data:text/event-stream,data%3A%20fixture').then((response) => response.text()); })()", answer: { value: "data: fixture" } },
+      { op: "netBody", args: [{ url: "data:text/event-stream,data%3A%20fixture", t: 1000 }], answer: { error: expect.stringContaining("no longer kept") } },
+    ],
+  },
+  {
     name: "two responses with the same displayed address and timestamp retain different request bodies",
     page: "net-body.html",
     steps: [
