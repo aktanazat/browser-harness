@@ -376,7 +376,7 @@ function printId(result: unknown): void {
 
 function flag(name: string, argv: string[], tool?: string): string | undefined {
   const i = argv.findIndex((a, idx) => a === `--${name}` && (tool === undefined || !isFlagValue(idx, argv, tool)));
-  if (i >= 0 && i + 1 < argv.length) return argv[i + 1];
+  if (i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) return argv[i + 1];
   const eq = argv.find((a, idx) => a.startsWith(`--${name}=`) && (tool === undefined || !isFlagValue(idx, argv, tool)));
   return eq ? eq.slice(name.length + 3) : undefined;
 }
@@ -574,7 +574,7 @@ function flagArgs(cmd: string, tool: string, argv: string[]): Record<string, unk
       continue;
     }
     const v = eq < 0 ? argv[i + 1] : a.slice(eq + 1);
-    if (v === undefined) fail(`--${given} needs a value`, 2);
+    if (v === undefined || (eq < 0 && v.startsWith("--"))) fail(`--${given} needs a value`, 2);
     args[name] = p.type === "number" ? Number(v) : p.type === "object" ? JSON.parse(v) : p.type === "array" ? (v.startsWith("[") ? JSON.parse(v) : [v]) : v;
   }
   return args;
@@ -1120,14 +1120,14 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       if (args.do === "search" || args.do === "recall") args.query = positional.slice(1).join(" ") || undefined;
       break;
     }
-    case "tabs": args.host = flag(FLAG_FOR.tabs.host, rest) ?? jargs?.host ?? null; break;
+    case "tabs": args.host = flag(FLAG_FOR.tabs.host, rest, named) ?? jargs?.host ?? null; break;
     case "open": {
       // open opens a tab of its own: `open <url> --tab 12153` opened tab
       // 13608 and left 12153 on its old page (S99PartC).
       const openTab = args.tab ?? jargs?.tab;
       if (openTab !== undefined) fail(`open takes no --tab: it opens a tab of its own. To load the page in tab ${String(openTab)}, run: browser goto ${positional[0] ?? String(jargs?.url ?? "<url>")} --tab ${String(openTab)}`, 2);
       if (positional[0] !== undefined) args.url = positional[0];
-      args.background = hasFlag("bg", rest) || jargs?.background === true;
+      args.background = hasFlag("bg", rest, named) || jargs?.background === true;
       break;
     }
     case "goto": if (positional[0] !== undefined) args.url = positional[0]; break;
@@ -1136,13 +1136,13 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     // must be a number"
     case "close": case "focus": case "activate": case "keep": if (positional[0] !== undefined) args.tab = Number(positional[0]); break;
     case "snapshot": {
-      const root = flag("root", rest);
+      const root = flag("root", rest, named);
       if (root) args.root = root;
-      const query = flag("query", rest);
+      const query = flag("query", rest, named);
       if (query) args.query = query;
-      const max = flag("max", rest);
+      const max = flag("max", rest, named);
       if (max) args.maxNodes = Number(max);
-      if (hasFlag("diff", rest)) args.diff = true;
+      if (hasFlag("diff", rest, named)) args.diff = true;
       break;
     }
     case "click": if (positional[0] !== undefined) args.ref = positional[0]; break;
@@ -1171,12 +1171,12 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "press": {
       if (positional[0] !== undefined) args.key = positional[0];
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
       break;
     }
     case "select": {
-      const ref = flag("ref", rest) ?? (typeof jargs?.ref === "string" || typeof jargs?.ref === "number" ? String(jargs.ref) : undefined);
+      const ref = flag("ref", rest, named) ?? (typeof jargs?.ref === "string" || typeof jargs?.ref === "number" ? String(jargs.ref) : undefined);
       const words = ref === undefined ? positional.slice(1) : positional;
       if (ref !== undefined || positional[0] !== undefined) args.ref = ref ?? positional[0];
       if (words.length) args.option = words.join(" ");
@@ -1185,54 +1185,54 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     case "hover": if (positional[0] !== undefined) args.ref = positional[0]; break;
     case "upload": {
       if (positional.length) args.paths = positional;
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
       break;
     }
     case "eval": {
       // --timeout is in seconds, as the error that suggests it says
-      const secs = flag("timeout", rest);
+      const secs = flag("timeout", rest, named);
       if (secs !== undefined) args.timeoutMs = Number(secs) * 1000;
       // --file carries a script with no quoting to get right; the code may
       // also come as --expression, as a --reader saved with learn, or on stdin
-      const file = flag("file", rest);
+      const file = flag("file", rest, named);
       if (file !== undefined) args.expression = await Bun.file(resolve(file)).text();
       else if (positional.length) args.expression = positional.join(" ");
-      args.page = hasFlag("page", rest) || jargs?.page === true;
+      args.page = hasFlag("page", rest, named) || jargs?.page === true;
       break;
     }
     case "extract": {
-      const sel = flag("selector", rest);
+      const sel = flag("selector", rest, named);
       if (sel) args.selector = sel;
       break;
     }
     case "info": break;
     case "wait": {
-      const ms = positional[0] ?? flag("ms", rest);
+      const ms = positional[0] ?? flag("ms", rest, named);
       if (ms !== undefined) args.ms = Number(ms);
       // --timeout in seconds, as eval's: agents wrote wait --timeout, and
       // it was refused (S99PartC)
-      const secs = flag("timeout", rest);
+      const secs = flag("timeout", rest, named);
       if (secs !== undefined) args.ms = Number(secs) * 1000;
-      const sel = flag("selector", rest);
+      const sel = flag("selector", rest, named);
       if (sel) args.selector = sel;
-      const text = flag("text", rest);
+      const text = flag("text", rest, named);
       if (text) args.text = text;
-      if (hasFlag("front", rest)) args.front = true;
+      if (hasFlag("front", rest, named)) args.front = true;
       // --quiet waits for the page to go quiet, and quiets the output too
-      if (hasFlag("quiet", rest)) args.quiet = true;
+      if (hasFlag("quiet", rest, named)) args.quiet = true;
       break;
     }
     case "net": case "console": {
       if (cmd === "net" && positional[0] === "pages") args.pages = Number(positional[1] ?? 5);
       else if (positional[0]) args.do = positional[0];
-      const body = flag("body", rest);
+      const body = flag("body", rest, named);
       if (cmd === "net" && body !== undefined) args.body = body;
       break;
     }
     case "cookies": {
       if (positional[0]) args.do = positional[0];
-      const u = flag("url", rest);
+      const u = flag("url", rest, named);
       if (u) args.url = u;
       break;
     }
@@ -1240,22 +1240,22 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       // A path is this terminal's, and one given as a word is the file too:
       // from 10-04 a 99point agent's `--out ui-evidence/...` shots went to
       // the daemon's folder (S99PartB), which now refuses a relative one.
-      const given = flag("out", rest);
+      const given = flag("out", rest, named);
       if (given !== undefined && positional[0] !== undefined) fail(`shot takes one path, not both --out ${given} and ${positional[0]}`, 2);
       const out = given ?? positional[0];
       if (out !== undefined) args.out = out;
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
-      args.annotate = hasFlag("annotate", rest) || jargs?.annotate === true;
-      args.fullPage = hasFlag("full", rest) || jargs?.fullPage === true;
+      args.annotate = hasFlag("annotate", rest, named) || jargs?.annotate === true;
+      args.fullPage = hasFlag("full", rest, named) || jargs?.fullPage === true;
       break;
     }
     case "shots": {
       if (positional.length) args.urls = positional;
       else if (jargs?.urls === undefined) args.urls = [];
-      const widths = flag("widths", rest);
+      const widths = flag("widths", rest, named);
       if (widths !== undefined) args.widths = widths.split(",").map(Number);
-      args.fullPage = hasFlag("full", rest) || jargs?.fullPage === true;
+      args.fullPage = hasFlag("full", rest, named) || jargs?.fullPage === true;
       break;
     }
     case "download": {
@@ -1282,15 +1282,15 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "window": {
       // --css-width N --height N: the page's CSS width (window's cssWidth)
-      const css = flag("css-width", rest);
+      const css = flag("css-width", rest, named);
       if (css !== undefined) {
-        const height = flag("height", rest) ?? /^\d+x(\d+)$/i.exec(flag("size", rest) ?? "")?.[1];
+        const height = flag("height", rest, named) ?? /^\d+x(\d+)$/i.exec(flag("size", rest, named) ?? "")?.[1];
         if (!/^\d+$/.test(css) || height === undefined) fail("--css-width takes CSS px with --height N in points, as --css-width 390 --height 844", 2);
         args = { tab: args.tab, cssWidth: Number(css), height: Number(height) };
         break;
       }
       // --size WIDTHxHEIGHT too, as agents wrote it (S99PartC)
-      const size = flag("size", rest);
+      const size = flag("size", rest, named);
       const wh = size === undefined ? positional : /^(\d+)x(\d+)$/i.exec(size)?.slice(1);
       if (wh === undefined) fail(`--size takes WIDTHxHEIGHT in points, as 390x844, not ${size}`, 2);
       if (wh[0] !== undefined) args.width = Number(wh[0]);
@@ -1299,7 +1299,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "history-search": case "browsing-history": {
       // --any a b c: each word a text of its own, as in browsing_history's any
-      const any = flag("any", rest);
+      const any = flag("any", rest, named);
       args = any === undefined || any.startsWith("[") ? { ...(positional.length ? { text: positional.join(" ") } : {}) } : { any: [any, ...positional] };
       break;
     }
@@ -1311,9 +1311,9 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       // A bare JSON array is the steps too: `run --json '[…]'` failed then.
       // A file may hold the MCP call's object, {"steps": […], "tab": N}, as
       // the guide shows it: two agents' files so were refused (10-22).
-      const file = flag("steps-file", rest);
+      const file = flag("steps-file", rest, named);
       const bare = positional[0]?.trimStart().startsWith("[") ? positional.join(" ") : undefined;
-      const steps = file !== undefined ? await Bun.file(resolve(file)).text() : flag("steps", rest) === "-" ? await readStdin() : bare;
+      const steps = file !== undefined ? await Bun.file(resolve(file)).text() : flag("steps", rest, named) === "-" ? await readStdin() : bare;
       if (steps === undefined) break;
       try {
         const parsed: unknown = JSON.parse(steps);
@@ -1354,6 +1354,9 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       if (args[k] === undefined || Number.isNaN(args[k])) args[k] = v;
     }
   }
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "number" && !Number.isFinite(value)) fail(`--${key} needs a finite number`, 2);
+  }
   // A path is this terminal's, as a word or as a flag (PATH_PARAMS).
   for (const key of PATH_PARAMS[name ?? ""] ?? []) {
     const v = args[key];
@@ -1383,7 +1386,7 @@ const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true
 // trip` opened no window for trip. Only that tool's: open's site is a
 // boolean, and passwords' a site's name.
 function isFlagValue(i: number, argv: string[], tool?: string): boolean {
-  if (i <= 0 || isFlagValue(i - 1, argv, tool)) return false;
+  if (i <= 0 || argv[i].startsWith("--") || isFlagValue(i - 1, argv, tool)) return false;
   const prev = argv[i - 1];
   if (prev === "-j") return true;
   const bare = (name: string) => Object.hasOwn(BOOLEAN_FLAGS, name) || (tool !== undefined && paramFor(toolsOf(tool), tool, name)?.[1].type === "boolean");

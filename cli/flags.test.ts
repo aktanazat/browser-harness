@@ -64,6 +64,22 @@ test("a true or false after a flag that takes no value sets that flag and is not
   ]);
 });
 
+test("boolean switches do not swallow the next switch or its value", async () => {
+  calls.length = 0;
+  const script = join(home, "flag-script.js");
+  writeFileSync(script, "document.title");
+  expect((await safari(["eval", "--read", "--file", script, "--tab", "7"])).code).toBe(0);
+  expect((await safari(["snapshot", "--interactive", "--max", "200", "--tab", "7"])).code).toBe(0);
+  expect((await safari(["wait", "--ready", "--timeout", "5", "--tab", "7"])).code).toBe(0);
+  expect(calls).toMatchObject([
+    { tool: "eval", args: { expression: "document.title", read: true, tab: 7 } },
+    { tool: "snapshot", args: { interactive: true, maxNodes: 200, tab: 7 } },
+    { tool: "wait", args: { ready: true, ms: 5_000, tab: 7 } },
+  ]);
+  expect(await safari(["wait", "--ready", "--timeout", "Infinity", "--tab", "7"])).toMatchObject({ code: 2, err: expect.stringContaining("finite number") });
+  expect(calls).toHaveLength(3);
+});
+
 // The page after an action, whole or for some words, comes in its answer
 // (PAGE in tools.ts). A word after a bare --snapshot stays the command's.
 test("--snapshot reads the page after an action whole, and --snapshot=<words> only its lines that have them", async () => {
