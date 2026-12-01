@@ -464,3 +464,39 @@ test("raster masks cover fractional edges and do not color unrelated rows or col
     18, 52, 86, 255, 18, 52, 86, 255, 0, 0, 0, 0,
   ]);
 });
+
+test("an expired replacement removes only its owned predecessor and an unrepresentable replacement leaves ownership intact", async () => {
+  const common = { domain: ".example.test", path: "/", value: "fixture" };
+  const unrepresentable = { ...common, name: "not-representable" };
+  const expired = { ...common, name: "expired-before-apply" };
+  const initial = [{ cookie: unrepresentable }, { cookie: expired }];
+  const { rows } = await host.call<{ rows: Array<{ position: number; signature: string }> }>("webkit:prepareCookies", { set: initial });
+  const { set: stored } = await host.call<{ set: Array<{ position: number; digest: string }> }>("webkit:syncCookies", {
+    set: initial.map((row, i) => ({ ...row, ...rows[i] })), remove: [],
+  });
+  expect(stored).toHaveLength(2);
+  const set = [
+    { cookie: { ...unrepresentable, expirationDate: Number.MAX_VALUE }, previous: stored[0].digest },
+    { cookie: { ...expired, expirationDate: 100 }, previous: stored[1].digest },
+  ];
+  expect(await host.call("webkit:syncCookies", { set, remove: [] })).toEqual({
+    set: [{ position: 0, preservePrevious: true }, { position: 1 }], removed: [],
+  });
+  const { cookies } = await host.call<{ cookies: Array<{ name: string }> }>("storage.getCookies");
+  expect(cookies.map(({ name }) => name)).toContain(unrepresentable.name);
+  expect(cookies.map(({ name }) => name)).not.toContain(expired.name);
+  await host.call("storage.deleteCookies", { filter: { name: unrepresentable.name } });
+});
+
+test("a cookie removed after preparation is not recreated by the pending import", async () => {
+  const cookie = { name: "prepared-delete", value: "fixture", domain: ".example.test", path: "/" };
+  const { rows: [first] } = await host.call<{ rows: Array<{ position: number; signature: string; requiresCurrent: boolean }> }>("webkit:prepareCookies", { set: [{ cookie }] });
+  const { set: [stored] } = await host.call<{ set: Array<{ position: number; digest: string }> }>("webkit:syncCookies", { set: [{ cookie, ...first }], remove: [] });
+  expect(stored.digest).toMatch(/^[a-f0-9]{64}$/);
+  const updated = { ...cookie, value: "new fixture" };
+  const { rows: [update] } = await host.call<{ rows: Array<{ position: number; signature: string; requiresCurrent: boolean }> }>("webkit:prepareCookies", { set: [{ cookie: updated, previous: stored.digest }] });
+  expect(await host.call("storage.deleteCookies", { filter: { name: cookie.name } })).toEqual({ deleted: 1 });
+  expect(await host.call("webkit:syncCookies", { set: [{ cookie: updated, previous: stored.digest, ...update }], remove: [] })).toEqual({ set: [{ position: 0 }], removed: [] });
+  const { cookies } = await host.call<{ cookies: Array<{ name: string }> }>("storage.getCookies");
+  expect(cookies.map(({ name }) => name)).not.toContain(cookie.name);
+});

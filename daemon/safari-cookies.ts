@@ -85,14 +85,15 @@ type Entry = { domain: string; name: string; path: string; source: string; store
 type Intent = Entry & { signature: string };
 type Checkpoint = { stamp: string; entries: Record<string, Entry>; pending?: Intent[] };
 type ImportResult = { imported: number; unresolved?: number; unchanged?: true };
-type Receipt = { set: { position: number; digest?: string }[]; removed: number[] };
-type Update = { cookie: SafariCookie; previous?: string; signature?: string };
+type Receipt = { set: { position: number; digest?: string; preservePrevious?: boolean }[]; removed: number[] };
+type Update = { cookie: SafariCookie; previous?: string; signature?: string; requiresCurrent?: true };
+export type CookiePreparation = { position: number; signature: string; requiresCurrent?: boolean };
 // held: of the cookies it acknowledged storing, the positions it still
 // holds unchanged.
 type Destination = {
   identity: () => Promise<string>;
   held: (stored: Entry[]) => Promise<number[]>;
-  prepare: (set: Update[]) => Promise<{ position: number; signature: string }[]>;
+  prepare: (set: Update[]) => Promise<CookiePreparation[]>;
   recover: (pending: Intent[]) => Promise<{ position: number; digest: string }[]>;
   apply: (set: Update[], remove: Entry[]) => Promise<Receipt>;
 };
@@ -100,6 +101,13 @@ type Destination = {
 const keyOf = (c: Pick<SafariCookie, "domain" | "name" | "path">) => JSON.stringify([c.domain.toLowerCase(), c.name, c.path]);
 const digestOf = (c: SafariCookie) => createHash("sha256").update(JSON.stringify([c.value, c.expirationDate, c.secure, c.httpOnly, c.sameSite])).digest("hex");
 const missing = (e: unknown) => e instanceof Error && "code" in e && e.code === "ENOENT";
+
+function currentStamp(): string | undefined {
+  try { return stampOf(statSync(SAFARI_COOKIES, { bigint: true })); }
+  catch (error) {
+    if (!missing(error) && !(error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM"))) throw error;
+  }
+}
 
 function statusFile(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); }
@@ -189,7 +197,10 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
     if (watermark(path, stamp)) return { store, imported: 0, unchanged: true };
     const raw = statusFile(path);
     const checkpoint = raw === undefined ? undefined : JSON.parse(raw.slice(raw.indexOf("\n") + 1)) as Checkpoint;
-    if (checkpoint && stamp !== checkpoint.stamp && timeOf(stamp) <= timeOf(checkpoint.stamp)) throw new Error("an older Safari cookie snapshot was not applied");
+    const current = currentStamp();
+    if (current !== undefined ? current !== stamp : checkpoint && stamp !== checkpoint.stamp && timeOf(stamp) <= timeOf(checkpoint.stamp)) {
+      throw new Error("an older Safari cookie snapshot was not applied");
+    }
     const entries: Record<string, Entry> = checkpoint?.entries ?? {};
     if (checkpoint?.pending?.length) {
       for (const { position, digest } of await destination.recover(checkpoint.pending)) {
@@ -239,11 +250,12 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
     const pending: Intent[] = [];
     const pendingAt: number[] = [];
     if (set.length) {
-      for (const { position, signature } of await destination.prepare(set)) {
+      for (const { position, signature, requiresCurrent } of await destination.prepare(set)) {
         const item = set[position];
         if (!item || !identityPattern.test(signature)) continue;
         const { domain, name, path } = item.cookie;
         item.signature = signature;
+        if (requiresCurrent === true) item.requiresCurrent = true;
         pending.push({ domain, name, path, source: digests[position]!, signature, ...(restoring[position] ? { restored: true as const } : {}) });
         pendingAt.push(position);
       }
@@ -255,15 +267,16 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
     // A restored cookie's source is what the checkpoint held already, so a
     // row counts once by its position.
     const settled = new Set<number>();
-    for (const { position, digest } of receipt.set) {
+    for (const { position, digest, preservePrevious } of receipt.set) {
       const key = keys[position];
       const item = set[position];
       if (key === undefined || item === undefined || settled.has(position) ||
           (digest !== undefined && (!item.signature || !identityPattern.test(digest)))) continue;
       settled.add(position);
       const { domain, name, path } = item.cookie;
-      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }),
-        ...(digest !== undefined && restoring[position] ? { restored: true as const } : {}) };
+      const stored = digest ?? (preservePrevious === true ? item.previous : undefined);
+      entries[key] = { domain, name, path, source: digests[position]!, ...(stored === undefined ? {} : { stored }),
+        ...(stored !== undefined && (preservePrevious ? entries[key]?.restored : restoring[position]) ? { restored: true as const } : {}) };
       if (digest !== undefined) imported++;
       unresolved--;
     }

@@ -340,9 +340,10 @@ extension Host {
     Task { @MainActor in
       let before = await cookieIndex()
       let rows: [JSON] = set.enumerated().compactMap { index, row in
-        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie),
-              canReplaceCookie(before[CookieKey(cookie)], row["previous"] as? String) else { return nil }
-        return ["position": index, "signature": cookieIntent(cookie)]
+        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else { return nil }
+        let current = before[CookieKey(cookie)]
+        guard canReplaceCookie(current, row["previous"] as? String) else { return nil }
+        return ["position": index, "signature": cookieIntent(cookie), "requiresCurrent": current?.isEmpty == false]
       }
       Wire.success(id, ["rows": rows])
     }
@@ -380,6 +381,7 @@ extension Host {
       var applied: [JSON] = []
       var updates: [(Int, CookieKey, HTTPCookie)] = []
       var deletions: [(Int, CookieKey, String)] = []
+      var expired: [(Int, CookieKey, String)] = []
       var toDelete: [HTTPCookie] = []
       for (index, row) in remove.enumerated() {
         guard let key = CookieKey(row), let digest = row["stored"] as? String else { continue }
@@ -389,9 +391,27 @@ extension Host {
         deletions.append((index, key, digest))
       }
       for (index, row) in set.enumerated() {
-        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else { continue }
+        guard let props = row["cookie"] as? JSON else { continue }
+        let previous = row["previous"] as? String
+        guard let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else {
+          let earlier = CookieKey(props).flatMap { before[$0] }
+          let keep = previous.map { digest in earlier?.contains { fingerprint($0) == digest } == true } ?? false
+          applied.append(keep ? ["position": index, "preservePrevious": true] : ["position": index])
+          continue
+        }
         let key = CookieKey(cookie)
-        if !canReplaceCookie(before[key], row["previous"] as? String) {
+        let current = before[key]
+        if let expires = cookie.expiresDate, expires <= Date() {
+          if let previous, current?.contains(where: { fingerprint($0) == previous }) == true {
+            if current?.count == 1, let existing = current?.first { toDelete.append(existing) }
+            expired.append((index, key, previous))
+          } else {
+            applied.append(["position": index])
+          }
+          continue
+        }
+        if !canReplaceCookie(current, previous) ||
+           (row["requiresCurrent"] as? Bool == true && current?.isEmpty != false) {
           applied.append(["position": index])
         } else if row["signature"] as? String == cookieIntent(cookie) {
           updates.append((index, key, cookie))
@@ -409,9 +429,16 @@ extension Host {
       }
       let after = changed ? await cookieIndex() : before
       for (index, key, expected) in updates {
+        let previous = set[index]["previous"] as? String
         if let matches = after[key], matches.count == 1, let cookie = matches.first, matchesWrite(cookie, expected) {
           applied.append(["position": index, "digest": fingerprint(cookie)])
+        } else if let expires = expected.expiresDate, expires <= Date(),
+                  after[key]?.contains(where: { fingerprint($0) == previous }) != true {
+          applied.append(["position": index])
         }
+      }
+      for (index, key, expected) in expired where after[key]?.contains(where: { fingerprint($0) == expected }) != true {
+        applied.append(["position": index])
       }
       let removed: [Int] = deletions.compactMap { (index, key, expected) in
         after[key]?.contains { fingerprint($0) == expected } == true ? nil : index

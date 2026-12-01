@@ -106,7 +106,8 @@ test("the receiving browser resumes partial imports, removes only old imported c
         identity: async () => hash(name),
         held: async (stored) => stored.flatMap(({ name: key, stored: digest }, position) => jar.has(key) && hash(jar.get(key)) === digest ? [position] : []),
         async prepare(set) {
-          return set.flatMap(({ cookie, previous }, position) => !jar.has(cookie.name) || hash(jar.get(cookie.name)) === previous
+          return set.flatMap(({ cookie, previous }, position) => cookie.value !== "not representable" &&
+            (!jar.has(cookie.name) || hash(jar.get(cookie.name)) === previous)
             ? [{ position, signature: hash(cookie.value) }] : []);
         },
         async recover(pending) {
@@ -118,6 +119,7 @@ test("the receiving browser resumes partial imports, removes only old imported c
           return {
             set: set.flatMap(({ cookie, signature }, position) => {
               if (name === "first" && attempts === 1 && cookie.name === "retry") return [];
+              if (cookie.value === "not representable") return [{ position, preservePrevious: true }];
               if (!signature) return [{ position }];
               jar.set(cookie.name, cookie.value);
               return [{ position, digest: hash(cookie.value) }];
@@ -143,7 +145,10 @@ test("the receiving browser resumes partial imports, removes only old imported c
     first.jar.set("renewed", "renewed by browser");
     await send(first, 2, []);
     const stale = await send(first, 1, rows).then(() => false, (e) => /older/.test(e.message));
-    console.log(JSON.stringify({ partial, retry, skipped, isolated, newStore, stale, runs: first.runs(),
+    const refusedReplacement = await send(second, 2, [cookie("renewed", "not representable")]);
+    const afterRefusal = [...second.jar.keys()].sort();
+    await send(second, 3, []);
+    console.log(JSON.stringify({ partial, retry, skipped, isolated, newStore, stale, refusedReplacement, afterRefusal, runs: first.runs(),
       first: [...first.jar.keys()].sort(), second: [...second.jar.keys()].sort(), rebuilt: [...rebuilt.jar.keys()].sort() }));
   `;
   try {
@@ -153,8 +158,48 @@ test("the receiving browser resumes partial imports, removes only old imported c
     expect(JSON.parse(out)).toEqual({
       partial: { imported: 2, unresolved: 1 }, retry: { imported: 1 }, skipped: { imported: 0, unchanged: true },
       isolated: { imported: 3 }, newStore: { imported: 3 }, stale: true, runs: 3,
-      first: ["independent", "renewed"], second: ["independent", "remove", "renewed", "retry"], rebuilt: ["independent", "remove", "renewed", "retry"],
+      refusedReplacement: { imported: 0 }, afterRefusal: ["independent", "renewed"],
+      first: ["independent", "renewed"], second: ["independent"], rebuilt: ["independent", "remove", "renewed", "retry"],
     });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("Safari's current file wins equal and backwards clock times without admitting the superseded version", async () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-cookie-clock-"));
+  const source = `
+    import * as fs from "node:fs";
+    import { mock } from "bun:test";
+    import { dirname, join } from "node:path";
+    import { receiveSafariCookies } from ${JSON.stringify(import.meta.resolve("./safari-cookies.ts"))};
+    const file = join(process.env.HOME, "Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies");
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file + ".next", "fixture metadata only");
+    const readStat = fs.statSync;
+    const info = readStat(file + ".next", { bigint: true });
+    mock.module("node:fs", () => ({ ...fs, statSync(path, ...args) {
+      const stat = readStat(path, ...args);
+      return path === file ? { ...stat, ctimeNs: info.ctimeNs } : stat;
+    } }));
+    const stamp = (ino, ctime) => [info.dev, ino, info.size, info.mtimeNs, ctime].join(":");
+    const family = "fixture store family";
+    const destination = (letter) => ({ identity: async () => letter.repeat(64), held: async () => [], prepare: async () => [],
+      recover: async () => [], apply: async () => ({ set: [], removed: [] }) });
+    const tied = stamp(info.ino + 1n, info.ctimeNs);
+    const future = stamp(info.ino + 2n, info.ctimeNs + 10_000_000_000n);
+    await receiveSafariCookies(family, tied, [], destination("a"));
+    await receiveSafariCookies(family, future, [], destination("b"));
+    fs.renameSync(file + ".next", file);
+    const current = stamp(info.ino, info.ctimeNs);
+    const tiedResult = await receiveSafariCookies(family, current, [], destination("a"));
+    const rewindResult = await receiveSafariCookies(family, current, [], destination("b"));
+    const stale = await receiveSafariCookies(family, future, [], destination("b")).then(() => false, (e) => /older/.test(e.message));
+    console.log(JSON.stringify({ tied: tiedResult.imported, rewind: rewindResult.imported, stale }));
+  `;
+  try {
+    const child = Bun.spawn([process.execPath, "-e", source], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+    const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(exit, err).toBe(0);
+    expect(JSON.parse(out)).toEqual({ tied: 0, rewind: 0, stale: true });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -185,7 +230,11 @@ test("unchanged callers read only the watermark in the selected store's checkpoi
       return readFile(path, ...args);
     }, readSync: (...args) => { headerReads++; return read(...args); } }));
     const unchanged = await syncSafariCookies("http://127.0.0.1:19001");
-    const changed = await receiveSafariCookies("fixture", stamp.slice(0, stamp.lastIndexOf(":") + 1) + (version.ctimeNs + 1n), entries, destination);
+    const sourcePath = ${JSON.stringify(file)};
+    fs.copyFileSync(sourcePath, sourcePath + ".next");
+    fs.renameSync(sourcePath + ".next", sourcePath);
+    const next = statSync(sourcePath, { bigint: true });
+    const changed = await receiveSafariCookies("fixture", [next.dev,next.ino,next.size,next.mtimeNs,next.ctimeNs].join(":"), entries, destination);
     console.log(JSON.stringify({ unchanged, changed: changed.imported, fullReads, headerReads }));
   `;
   try {

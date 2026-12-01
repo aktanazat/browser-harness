@@ -24,7 +24,7 @@ import { readBridgeKey } from "../daemon/bridge-pairing.ts";
 import { bridgeHash } from "../daemon/codehash.ts";
 import { replacePrivateText } from "../daemon/flock.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
-import { receiveSafariCookies, recheckSafariCookies, type SafariCookie } from "../daemon/safari-cookies.ts";
+import { receiveSafariCookies, recheckSafariCookies, type CookiePreparation, type SafariCookie } from "../daemon/safari-cookies.ts";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
@@ -996,7 +996,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         return receiveSafariCookies(namespace, stamp, list, {
           identity: async () => store,
           held: (stored) => b.host.call<{ positions: number[] }>("webkit:heldCookies", { stored }).then((reply) => reply.positions),
-          prepare: (set) => b.host.call<{ rows: { position: number; signature: string }[] }>("webkit:prepareCookies", { set }).then((reply) => reply.rows),
+          prepare: (set) => b.host.call<{ rows: CookiePreparation[] }>("webkit:prepareCookies", { set }).then((reply) => reply.rows),
           recover: (pending) => b.host.call<{ rows: { position: number; digest: string }[] }>("webkit:recoverCookies", { pending }).then((reply) => reply.rows),
           apply: (set, remove) => b.host.call("webkit:syncCookies", { set, remove }),
         });
