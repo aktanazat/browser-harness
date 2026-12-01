@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as dispatch from "./tools.ts";
-import { answer, apiKey, apiRoute, ask, htmlText, plan, read, savedFacts } from "./web-api.ts";
+import { answer, apiKey, apiRoute, ask, askHistory, htmlText, plan, read, savedFacts } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -150,6 +150,27 @@ test("the phone remembers a fact and forgets it when he asks", async () => {
     expect((await ask("forget my tire size", true, undefined, besides)).answer).toBe("Forgotten: His tire size is 225/45R18.");
   });
   expect(savedFacts(besides)).toEqual([]);
+});
+
+test("a new phone answer keeps the newest history file and replaces the older archive", async () => {
+  const folder = mkdtempSync(join(dir, "history-"));
+  const beside = join(folder, "phone-key");
+  const current = join(folder, "ask-history.jsonl");
+  const old = (question: string) => JSON.stringify({ at: 1, question, answer: "A fixture", sources: [] }) + "\n";
+  const retained = old("most recent earlier question");
+  const previous = old("expired history");
+  const capacity = 4 * 1024 * 1024;
+  writeFileSync(`${current}.previous`, previous, { mode: 0o600 });
+  writeFileSync(current, "x".repeat(capacity + 100) + "\n" + retained, { mode: 0o600 });
+  const response = { status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ route: "remember", fact: "His receipt is in the drawer." }) }], usage: { input_tokens: 1, output_tokens: 1 } }) };
+  await withVault(`#!/bin/sh\nprintf '%s' '${JSON.stringify(response)}'\n`, async () => {
+    expect((await ask("remember my receipt is in the drawer", true, undefined, beside)).kind).toBe("memory");
+  });
+  expect(statSync(current).size).toBeLessThan(capacity);
+  expect(statSync(current).mode & 0o777).toBe(0o600);
+  expect(statSync(`${current}.previous`).size).toBe(Buffer.byteLength(retained));
+  const history = await askHistory(beside, "", null);
+  expect(history.entries.map((e) => e.question)).toEqual(["remember my receipt is in the drawer", "most recent earlier question"]);
 });
 
 // A calendar event is only shown until he says yes; no adds nothing.

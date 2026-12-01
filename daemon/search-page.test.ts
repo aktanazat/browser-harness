@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +127,28 @@ test("his phone's history comes newest first, and only with his session", async 
   expect((await send("/search/history", { authorization: `Bearer ${apiKeyOfOtherApps}` })).status).toBe(401);
   const res = await send("/search/history", await signIn());
   expect((JSON.parse(res.body) as { entries: { question: string }[] }).entries.map((e) => e.question)).toEqual(["second", "first"]);
+});
+
+test("history filters all retained questions and the next page survives rotation without duplicates", async () => {
+  const path = join(dir, "ask-history.jsonl");
+  const row = (i: number) => JSON.stringify({ at: 1000, question: `Question ${i}`, answer: `Réponse ${i % 2 ? "odd" : "even"}`, sources: [] });
+  writeFileSync(path, Array.from({ length: 60 }, (_, i) => row(i) + "\n").join(""), { mode: 0o600 });
+  const auth = await signIn();
+  const query = new URLSearchParams({ q: "réponse odd" });
+  const result = await send(`/search/history?${query}`, auth);
+  expect(result.status).toBe(200);
+  const page = JSON.parse(result.body) as { entries: { question: string }[]; more?: string };
+  expect(page.entries.map((e) => e.question)).toEqual(Array.from({ length: 25 }, (_, i) => `Question ${59 - 2 * i}`));
+  expect(page.more).toBeString();
+  query.set("before", page.more!);
+  renameSync(path, `${path}.previous`);
+  writeFileSync(path, row(61) + "\n", { mode: 0o600 });
+  const next = JSON.parse((await send(`/search/history?${query}`, auth)).body);
+  expect(next.entries.map((e: { question: string }) => e.question)).toEqual(["Question 9", "Question 7", "Question 5", "Question 3", "Question 1"]);
+  expect(next.more).toBeUndefined();
+  rmSync(`${path}.previous`);
+  expect(JSON.parse((await send(`/search/history?${query}`, auth)).body)).toEqual({ entries: [], expired: true });
+  expect((await send("/search/history?before=today", auth)).status).toBe(400);
 });
 
 test("the library tab streams its results as a line of JSON, with no answer line when answers are off", async () => {

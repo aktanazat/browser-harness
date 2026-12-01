@@ -7,14 +7,15 @@
 // (apiKey), sent the way that provider sends its key.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { open, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { explicitPrivateHost, NonPublicDestination, publicResponse } from "./browser-memory-public.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import { addressedNote, fence, markLines, shieldExtract } from "./injection.ts";
 import { DAEMONS, httpPort, wsPort } from "./front.ts";
-import { replacePrivateText, withLockedDirectory } from "./flock.ts";
+import { replacePrivateText, withAsyncFileLock, withLockedDirectory } from "./flock.ts";
 import { MAP_SIGNAL } from "./map.ts";
 import { callTool } from "./tools.ts";
 import type { SearchResult } from "./sites/google-search.ts";
@@ -573,6 +574,8 @@ export async function research(question: string): Promise<Research> {
 
 const PHONE_KEY = "phone-key";
 const HISTORY = "ask-history.jsonl";
+const HISTORY_BYTES = 4 * 1024 * 1024;
+const HISTORY_PAGE = 25;
 // Earlier questions a follow-up may lean on: the ones asked this recently.
 const THREAD_MS = 10 * 60_000;
 const PAGE_CHARS = 15_000;
@@ -671,27 +674,104 @@ const PAGE_SYSTEM = [
 
 export type Asked = { kind: "answer" | "research" | "page" | "photo" | "memory" | "action"; question: string; query: string; type: SearchType; answer: string; sources: { title: string; url: string; site: string }[]; addressedToAI?: number; costUsd: number; ms: number };
 
-// An answer already paid for goes back to him even when its history line
-// cannot be written; the log names only why.
-function remember(entry: Asked, keyFile: string): void {
-  const file = join(dirname(keyFile), HISTORY);
+type HistoryEntry = Asked & { at: number };
+const historyPath = (beside: string) => join(dirname(beside), HISTORY);
+
+async function historyFile(path: string) {
+  try { return await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+}
+
+async function compactOldHistory(path: string, size: number): Promise<void> {
+  const tail = new Uint8Array(await Bun.file(path).slice(size - HISTORY_BYTES - 1).arrayBuffer());
+  const newline = tail.indexOf(10);
+  const part = `${path}.${crypto.randomUUID()}.part`;
   try {
-    appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...entry })}\n`, { mode: 0o600 });
-    chmodSync(file, 0o600);
+    const file = await open(part, "wx", 0o600);
+    try {
+      await file.writeFile(tail.subarray(newline === -1 ? tail.length : newline + 1));
+      await file.sync();
+    } finally { await file.close(); }
+    await rename(part, path);
+  } finally { await rm(part, { force: true }); }
+}
+
+async function remember(entry: Asked, keyFile: string): Promise<void> {
+  const path = historyPath(keyFile);
+  const line = `${JSON.stringify({ at: Date.now(), ...entry })}\n`;
+  const bytes = Buffer.byteLength(line);
+  if (bytes > HISTORY_BYTES) return;
+  try {
+    await withAsyncFileLock(`${path}.lock`, async () => {
+      const append = () => open(path, constants.O_APPEND | constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+      const current = await append();
+      let rotatedSize = 0;
+      try {
+        const { size, mode } = await current.stat();
+        if ((mode & 0o777) !== 0o600) await current.chmod(0o600);
+        if (size + bytes > HISTORY_BYTES) rotatedSize = size;
+        else await current.appendFile(line);
+      } finally { await current.close(); }
+      if (rotatedSize) {
+        const previous = `${path}.previous`;
+        await rename(path, previous);
+        const next = await append();
+        try { await next.appendFile(line); } finally { await next.close(); }
+        if (rotatedSize > HISTORY_BYTES) await compactOldHistory(previous, rotatedSize);
+      }
+    });
   } catch (e) {
     console.error(`the ask history was not written: ${e instanceof Error && "code" in e ? String(e.code) : "error"}`);
   }
 }
 
-// Every question he asked from his phone, newest first. besideFile: a file
-// in the harness's data folder, where the history is.
-export async function askHistory(besideFile = KEY_FILE): Promise<(Asked & { at: number })[]> {
-  const file = Bun.file(join(dirname(besideFile), HISTORY));
-  if (!(await file.exists())) return [];
-  return (await file.text()).split("\n").flatMap((line) => {
-    const v = line ? parsed<Asked & { at: number }>(line) : undefined;
-    return v && typeof v.question === "string" ? [v] : [];
-  }).reverse();
+export async function askHistory(besideFile: string, query: string, before: string | null): Promise<{ entries: HistoryEntry[]; more?: string; expired?: true }> {
+  const path = historyPath(besideFile);
+  const cursor = before && /^(\d+:\d+:\d+):(\d+)$/.exec(before);
+  const offset = cursor ? Number(cursor[2]) : undefined;
+  if (before !== null && (!cursor || !Number.isSafeInteger(offset))) throw new HarnessError("invalid_argument", "invalid history page");
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return withAsyncFileLock(`${path}.lock`, async () => {
+    const entries: HistoryEntry[] = [];
+    let found = !cursor;
+    for (const segment of [path, `${path}.previous`]) {
+      const file = await historyFile(segment);
+      if (!file) continue;
+      try {
+        const { ino, dev, size, birthtimeNs } = await file.stat({ bigint: true });
+        const id = `${dev}:${ino}:${birthtimeNs}`;
+        const end = !found && cursor?.[1] === id ? offset! : Number(size);
+        if (!found && (cursor?.[1] !== id || end > size)) continue;
+        found = true;
+        const head = Math.max(0, Number(size) - HISTORY_BYTES);
+        if (end <= head) continue;
+        const bytes = Buffer.allocUnsafe(end - head);
+        let used = 0;
+        while (used < bytes.length) {
+          const { bytesRead } = await file.read(bytes, used, bytes.length - used, head + used);
+          if (!bytesRead) break;
+          used += bytesRead;
+        }
+        for (let pos = used; pos > 0;) {
+          const stop = bytes[pos - 1] === 10 ? pos - 1 : pos;
+          if (!stop) break;
+          const start = bytes.lastIndexOf(10, stop - 1) + 1;
+          const entry = start || !head ? parsed<HistoryEntry>(bytes.toString("utf8", start, stop)) : undefined;
+          if (entry && typeof entry.question === "string" && typeof entry.answer === "string" && typeof entry.at === "number") {
+            const haystack = words.length ? `${entry.question} ${entry.answer}`.toLowerCase() : "";
+            if (words.every((word) => haystack.includes(word))) {
+              if (entries.length >= HISTORY_PAGE) return { entries, more: `${id}:${head + pos}` };
+              entries.push(entry);
+            }
+          }
+          pos = start;
+        }
+      } finally { await file.close(); }
+    }
+    return { entries, ...(!found ? { expired: true as const } : {}) };
+  });
 }
 
 // ---- what he asked the phone to keep ----
@@ -934,7 +1014,7 @@ export async function ask(question: string, phone: boolean, force: "answer" | "r
   if (phone) {
     thread.push({ at: Date.now(), q: q.slice(0, 1000), a: done.answer, addressedToAI: done.addressedToAI });
     if (thread.length > THREAD_TURNS) thread.shift();
-    remember(done, keyFile);
+    await remember(done, keyFile);
   }
   return done;
 }

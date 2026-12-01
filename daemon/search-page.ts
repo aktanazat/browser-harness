@@ -13,7 +13,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { failureOf } from "./failures.ts";
+import { failureOf, HarnessError } from "./failures.ts";
 import { localRequest } from "./requests.ts";
 import type { SearchType } from "./sites/web-search.ts";
 import { AGENT_TYPES, answered, apiKey, askHistory, search, searchType, type Searched } from "./web-api.ts";
@@ -132,7 +132,12 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
   }
   // what he asked from his phone (web-api.ts ask), newest first
   if (route === "GET /search/history") {
-    return json({ entries: await askHistory(keyFile) });
+    try {
+      return json(await askHistory(keyFile, url.searchParams.get("q") ?? "", url.searchParams.get("before")));
+    } catch (error) {
+      if (error instanceof HarnessError && error.code === "invalid_argument") return json({ error: error.message }, 400);
+      throw error;
+    }
   }
   return json({ error: `no route ${route}` }, 404);
 }
@@ -205,6 +210,10 @@ form { margin: 0; }
 #tabs button { min-height: 44px; padding: 0 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; box-shadow: inset 0 -2px 0 transparent; transition: color 120ms, box-shadow 120ms; }
 #tabs button:hover { color: var(--text); }
 #tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--text); }
+.more-history { min-height: 44px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.more-history:hover { background: var(--wash); }
+.more-history:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.more-history:disabled { color: var(--muted); cursor: progress; }
 .toggle { display: flex; align-items: center; gap: 6px; min-height: 44px; color: var(--muted); font-size: 13px; cursor: pointer; white-space: nowrap; }
 .toggle input { accent-color: var(--accent); margin: 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
@@ -500,25 +509,34 @@ function showAnswer(said) {
 }
 
 // What he asked from his phone, filtered by the words in the box.
-async function showHistory(q, ctl) {
+async function showHistory(q, ctl, page) {
   answerEl.hidden = true;
   say("Loading…");
-  const res = await fetch("/search/history", { headers: { "${CSRF_HEADER}": csrf }, signal: ctl.signal, cache: "no-store" });
-  if (res.status === 401) {
-    return signedOut();
-  }
+  const params = new URLSearchParams({ q });
+  if (page) params.set("before", page.more);
+  const res = await fetch("/search/history?" + params, { headers: { "${CSRF_HEADER}": csrf }, signal: ctl.signal, cache: "no-store" });
+  ctl.signal.throwIfAborted();
+  if (type !== "history") return;
+  if (res.status === 401) return signedOut();
   if (!res.ok) return say("Your history did not load (HTTP " + res.status + ").", true);
-  const { entries } = await res.json();
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = entries.filter((e) => words.every((w) => (e.question + " " + e.answer).toLowerCase().includes(w)));
-  say(hits.length + (hits.length === 1 ? " question" : " questions") + (q ? " matching" : "") + " asked from your phone");
-  if (!hits.length) {
-    out.replaceChildren(el("p", "note", q ? "Nothing in your history matches." : "Nothing asked yet. What you ask Ask Search on your phone shows up here."));
+  const { entries: hits, more, expired } = await res.json();
+  ctl.signal.throwIfAborted();
+  if (type !== "history") return;
+  if (page && expired) {
+    page.button.remove();
+    say("These older questions are no longer available.");
     return;
   }
-  const list = el("ol", "hits");
+  if (!page && !hits.length) {
+    out.replaceChildren();
+    say(q ? "Nothing in your history matches." : "Nothing asked yet.");
+    return;
+  }
+  const list = page ? page.list : el("ol", "hits");
+  let first;
   for (const e of hits) {
     const li = el("li", "hit");
+    first ||= li;
     const d = el("div");
     const kind = ({ research: "Research", page: "Page summary", photo: "Photo", memory: "Saved facts", action: "Action" })[e.kind] || "Answer";
     d.append(el("p", "meta", [new Date(e.at).toLocaleString(), kind, e.type !== "web" ? e.type : ""].filter(Boolean).join(" · ")), el("p", "asked", e.question));
@@ -542,7 +560,27 @@ async function showHistory(q, ctl) {
     li.append(d);
     list.append(li);
   }
-  out.replaceChildren(list);
+  if (page) page.button.remove();
+  else out.replaceChildren(list);
+  if (more) {
+    const button = el("button", "more-history", "Older questions");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await showHistory(q, ctl, { more, list, button });
+      } catch (e) {
+        if (e.name !== "AbortError") say("Your history did not load: " + e.message, true);
+      } finally { button.disabled = false; }
+    });
+    out.append(button);
+  }
+  const count = list.childElementCount;
+  say(count + (count === 1 ? " question" : " questions") + (q ? " matching" : "") + (more ? " loaded" : ""));
+  if (page && first) {
+    first.tabIndex = -1;
+    first.focus();
+  }
 }
 
 async function go(push) {
