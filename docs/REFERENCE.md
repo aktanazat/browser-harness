@@ -3336,11 +3336,14 @@ browser routine history tv
 - Each run opens the page in a background tab, reads the value, and closes
   the tab. The first run only records the value. After that, a different
   value alerts `<name>: <old> -> <new> (<url>)`.
-- `--search "<query>"` (with `--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion|imessage`,
+- `--search "<query>"` (with `--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion`,
   default web) runs that search instead of reading a page. Its reading is
-  the results' addresses; a result no reading in the series holds alerts
+  the results' addresses (a calendar event's own id instead, one for every
+  occurrence of a repeating event); a result no reading in the series
+  holds alerts
   `<name>: <n> new for "<query>": <title> (<site>); … and <m> more. <url>`,
-  naming the first three. The first run only records.
+  naming the first three. The first run only records. `--type imessage`
+  is refused: watches run in the daemon, which cannot read Messages.
 - Every reading goes into the watch's series: its last 100, each cut to
   2,000 characters, in `~/.local/share/browser-harness/state/<name>.json`,
   which only the user's account can read. `browser routine history <name>`

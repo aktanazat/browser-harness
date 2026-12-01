@@ -97,7 +97,7 @@ async function texts(q: string, limit: number): Promise<SearchResult[]> {
     return found.flatMap((m) => {
       const url = links.get(m.chat);
       const text = m.text.replace(/\s+/g, " ").trim();
-      return url ? [{ title: text.slice(0, 120) || "(message)", url, snippet: text, site: m.chatName, by: m.from, age: ago(Date.parse(m.at)) }] : [];
+      return url ? [{ title: text.slice(0, 120) || "(message)", url, key: `imessage:${m.rowid}`, snippet: text, site: m.chatName, by: m.from, age: ago(Date.parse(m.at)) }] : [];
     });
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("cannot read Messages")) throw new HarnessError("unavailable", "cannot search iMessage from here: the program running this search has no Full Disk Access, which macOS requires to read Messages; search from omp's web_search, or give this program Full Disk Access in System Settings > Privacy & Security, then try again");
@@ -144,7 +144,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
         const when = Number.isFinite(at) ? new Date(at).toLocaleString("en-US", e.start?.dateTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium", timeZone: "UTC" }) : "";
         const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim().slice(0, 300)].filter(Boolean).join(" · ");
         const by = e.organizer?.displayName ?? e.organizer?.email;
-        return { title: e.summary || "(no title)", url: e.htmlLink ?? "https://calendar.google.com/", snippet: about, site: "Google Calendar", ...(by ? { by } : {}), ...(when ? { age: when } : {}) };
+        return { title: e.summary || "(no title)", url: e.htmlLink ?? "https://calendar.google.com/", key: `calendar:${e.recurringEventId ?? e.id}`, snippet: about, site: "Google Calendar", ...(by ? { by } : {}), ...(when ? { age: when } : {}) };
       });
   }
   if (type === "notion") {

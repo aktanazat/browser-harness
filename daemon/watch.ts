@@ -245,11 +245,13 @@ export function parseSearchWatch(query: string, type: string | undefined): Searc
   if (!query.trim()) throw new Error("--search needs a query");
   const t = SEARCH_TYPES.find((x) => x === (type ?? "web"));
   if (!t) throw new Error(`--type is ${SEARCH_TYPES.join(", ")}`);
+  if (t === "imessage") throw new Error("--type imessage cannot be watched: watches run in the browser daemon, which macOS gives no Full Disk Access, so it cannot read Messages");
   return { search: query.trim(), type: t };
 }
 
-// A search watch's run: the search's result addresses are its reading, and
-// an address no reading in the series holds is new.
+// A search watch's run: the search's result keys (a result's address
+// unless it has its own key) are its reading, and a key no reading in the
+// series holds is new.
 async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   const file = stateFile(name);
   const state = loadState(file);
@@ -264,7 +266,7 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
     await kit.close().catch(() => {});
   }
   const seen = new Set(state.readings.flatMap((r) => r.value.split("\n")));
-  const fresh = results.filter((r) => !seen.has(r.url));
+  const fresh = results.filter((r) => !seen.has(r.key ?? r.url));
   let note = state.readings.length === 0 ? `first run: recorded ${results.length} results` : fresh.length === 0 ? `nothing new in ${results.length} results` : `${fresh.length} new: ${fresh.map((r) => r.url).join(" ")}`;
   if (state.readings.length > 0 && fresh.length > 0) {
     const named = fresh.slice(0, NAMED).map((r) => `${clip(r.title)} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")})`).join("; ");
@@ -273,7 +275,7 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
     if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
     note += "; alerted the user";
   }
-  const value = results.map((r) => r.url).join("\n").slice(0, VALUE_MAX);
+  const value = results.map((r) => r.key ?? r.url).join("\n").slice(0, VALUE_MAX);
   writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);
   return { code: 0, note };
 }

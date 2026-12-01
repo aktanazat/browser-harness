@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
 import * as daemonRpc from "./rpc.ts";
 import * as tell from "./tell-aktan.ts";
-import { history, lastValue, runWatch, type Watch } from "./watch.ts";
+import { history, lastValue, parseSearchWatch, runWatch, type Watch } from "./watch.ts";
 
 // A watch routine reads one value off a page on a schedule, with no model,
 // and alerts the user's phone when it changes. Safari and the phone helper are
@@ -170,4 +170,30 @@ test("a search watch alerts only on results no earlier run found, naming the fir
   shown = ["c", "a", "d", "e", "f"];
   expect((await runWatch("pg", watch)).code).toBe(0);
   expect(texts).toEqual(['pg: 4 new for "postgres 19": Story c (news.example); Story d (news.example); Story e (news.example) and 1 more. https://news.example/c']);
+});
+
+// A calendar result's address is one occurrence's; a weekly event shows a
+// new occurrence each week, which is not news. gws is a stand-in on PATH.
+test("a calendar search watch counts a repeating event once, not each new occurrence of it", async () => {
+  const bin = mkdtempSync(join(dir, "bin-"));
+  writeFileSync(join(bin, "answer"), "");
+  writeFileSync(join(bin, "gws"), `#!/bin/sh\ncat "${bin}/answer"\n`);
+  chmodSync(join(bin, "gws"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const occurrence = (id: string, day: string) => JSON.stringify({ items: [{ id, recurringEventId: "standup", summary: "Standup", htmlLink: `https://www.google.com/calendar/event?eid=${id}`, start: { dateTime: `${day}T17:00:00Z` } }] });
+  try {
+    const watch: Watch = { search: "standup", type: "calendar" };
+    writeFileSync(join(bin, "answer"), occurrence("s1", "2026-11-30"));
+    expect(await runWatch("standup", watch)).toEqual({ code: 0, note: "first run: recorded 1 results" });
+    writeFileSync(join(bin, "answer"), occurrence("s2", "2026-12-07"));
+    expect(await runWatch("standup", watch)).toEqual({ code: 0, note: "nothing new in 1 results" });
+    expect(texts).toEqual([]);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("an iMessage search watch is refused, as watches run where Messages cannot be read", () => {
+  expect(() => parseSearchWatch("dinner", "imessage")).toThrow("--type imessage cannot be watched: watches run in the browser daemon, which macOS gives no Full Disk Access, so it cannot read Messages");
 });
