@@ -2699,7 +2699,7 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 | SerpAPI | `/serpapi` | `GET /search.json?q=&num=`, `tbm=nws`, `isch` or `vid` |
 | Jina Reader | `/jina` | `GET /r/<url>` |
 | Firecrawl | `/firecrawl` | `POST /v1/scrape` |
-| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /ask?q=&type=&research=0|1` (plain text: the answer or brief, then the results by number; without `research` Claude Haiku picks one from the question; his iPhone's Shortcuts reach this one route through `tailscale serve --https=8451 --set-path=/v1/ask http://127.0.0.1:37336/v1/ask`, by the Mac's tailnet name, with the key), `GET /read?url=` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /ask?q=&research=0|1` (the owner's phone; below), `GET /read?url=` |
 
 - The key goes the way each provider sends it: `Authorization: Bearer`,
   `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.
@@ -2707,13 +2707,37 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 - When both engines are busy the answer is 429 with `Retry-After`, as those
   APIs answer.
 
+### The owner's phone: /v1/ask
+
+His iPhone's "Ask Search" Shortcut reaches this one route through
+`tailscale serve --https=8451 --set-path=/v1/ask http://127.0.0.1:37336/v1/ask`,
+by the Mac's tailnet name. It answers in plain text Siri can read aloud:
+the answer, then its sources by number and site.
+
+- Claude Haiku plans each question: a quick answer or a research brief, the
+  search that answers it, and where to search. A question that follows on
+  from one asked in the last 10 minutes ("and how much does that cost") is
+  rewritten to stand alone. `research=0|1` forces one.
+- With his phone's own key, `~/.local/share/browser-harness/phone-key`
+  (0600; only this route takes it), the plan may search his Gmail,
+  calendar, Drive, X bookmarks and GitHub, by the few words the item would
+  contain; with the API key, only the web and news.
+- A question holding a web address reads that page and summarizes it, or
+  answers the rest of the question from it (what he shares to the
+  Shortcut).
+- Every question and its answer, with the full links, goes to
+  `~/.local/share/browser-harness/ask-history.jsonl` (0600), which his
+  search page shows under History.
+
 ### The owner's search page
 
 `browser my-search [words] [--type news]` opens the owner's own search
 page, `http://127.0.0.1:37336/search`, in his default browser: an answer
 by Claude Haiku on top (Answers on or off), results with site, age and
 snippet below, images as a grid, and a tab for every type `web_search`
-takes, his Gmail, Slack, GitHub and X bookmarks included. Keys: Enter
+takes, his Gmail, Slack, GitHub and X bookmarks included, and History: what
+he asked from his phone, newest first, filtered by the words in the box.
+Keys: Enter
 searches, `/` goes to the box, 1 to 9 pick a tab and `[` `]` step through
 them (with Option in the box), J and K move through results, A turns
 answers on or off.

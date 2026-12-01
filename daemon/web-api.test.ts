@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answer, apiKey, apiRoute, htmlText, read, route } from "./web-api.ts";
+import { answer, apiKey, apiRoute, ask, htmlText, plan, read } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -65,7 +65,7 @@ test("a search of a kind the harness does not have, or of the owner's own accoun
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("type must be web, news, images, videos, library");
   for (const type of ["gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"]) {
-    for (const route of ["/v1/search", "/v1/ask"]) expect((await call(`${route}?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
+    expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
   }
 });
 
@@ -94,13 +94,32 @@ test("an answer without its key in the vault names the key to add", async () => 
   });
 });
 
-// The owner's one way in: Haiku's word picks a brief or a quick answer, and
-// a router that cannot answer gives the quick one.
-test("a question goes to research only when Haiku says so, and to a quick answer when the router fails", async () => {
-  const says = (word: string) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: word }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
-  await withVault(says("research"), async () => expect(await route("rent or buy a car in SF")).toBe("research"));
-  await withVault(says("answer"), async () => expect(await route("when does costco close")).toBe("answer"));
-  await withVault(RUN_WITHOUT_KEY, async () => expect(await route("rent or buy a car in SF")).toBe("answer"));
+// The owner's one way in: Haiku plans each question (a quick answer or a
+// brief, the search standing alone, where to search); his own accounts only
+// with his phone's key, and a plan that fails is a quick web answer.
+test("a question's plan follows Haiku, keeps his accounts to his phone, and falls back to a quick web answer", async () => {
+  const says = (reply: unknown) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify(reply) }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  await withVault(says({ route: "research", query: "rent or buy a car in SF", type: "web" }), async () => expect(await plan("rent or buy a car in SF", [], false)).toEqual({ route: "research", query: "rent or buy a car in SF", type: "web" }));
+  await withVault(says({ route: "answer", query: "dentist appointment date", type: "calendar" }), async () => {
+    expect(await plan("when is my dentist appointment", [], true)).toEqual({ route: "answer", query: "dentist appointment date", type: "calendar" });
+    expect((await plan("when is my dentist appointment", [], false)).type).toBe("web");
+  });
+  await withVault(says({ route: "research", query: "my emails about rent", type: "gmail" }), async () => expect((await plan("compare my rent emails", [], true)).route).toBe("answer"));
+  await withVault(RUN_WITHOUT_KEY, async () => expect(await plan("rent or buy a car in SF", [], true)).toEqual({ route: "answer", query: "rent or buy a car in SF", type: "web" }));
+});
+
+// The phone route is the one on his tailnet: a page on his home network is
+// not read for it.
+test("a page the phone shares from his home network is refused before any read", async () => {
+  for (const address of ["http://192.168.1.1/", "http://10.0.0.2/admin", "http://localhost:37334/health", "http://nas.local/"]) {
+    await expect(ask(`${address} what is on it`, true, undefined, keyFile)).rejects.toThrow("the phone cannot read an address on your home network");
+  }
+});
+
+test("his phone's key opens only the phone's route", async () => {
+  const phoneKey = apiKey(join(dir, "phone-key"));
+  expect((await call("/v1/search?q=coffee", { headers: { authorization: `Bearer ${phoneKey}` } })).status).toBe(401);
+  expect((await call("/v1/read?url=https://example.com", { headers: { authorization: `Bearer ${phoneKey}` } })).status).toBe(401);
 });
 
 test("an answer Anthropic refused with a page instead of JSON says the status it answered", async () => {
