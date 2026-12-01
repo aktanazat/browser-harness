@@ -2706,6 +2706,27 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 - When both engines are busy the answer is 429 with `Retry-After`, as those
   APIs answer.
 
+### The owner's search page
+
+`browser my-search [words] [--type news]` opens the owner's own search
+page, `http://127.0.0.1:37336/search`, in his default browser: an answer
+by Claude Haiku on top (Answers on or off), results with site, age and
+snippet below, images as a grid, and a tab for every type `web_search`
+takes, his Gmail, Slack, GitHub and X bookmarks included. Keys: Enter
+searches, `/` goes to the box, 1 to 9 (or Option with a number in the
+box) switch tabs, J and K move through results, A turns answers on or off.
+
+- Only he can use it. The CLI reads its own key,
+  `~/.local/share/browser-harness/search-page-key` (0600; never the API key
+  above), trades it for a ticket that works once within a minute, and opens
+  the page with it; the page trades the ticket for a 30-day session kept in
+  that origin's storage and sent as `Authorization: Bearer` on each search.
+- The page answers only `127.0.0.1` or `localhost` as its host, refuses
+  another origin or a cross-site request, sends no CORS headers, and may
+  not be framed. The API key does not work on it, and its session does not
+  work on the API.
+- A new page key (delete the file) ends every session.
+
 ## download
 
 - `download` saves a file into `~/Downloads` and returns its path: pass the

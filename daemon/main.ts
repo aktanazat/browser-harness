@@ -44,6 +44,7 @@ import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
 import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
+import { searchPageRoute } from "./search-page.ts";
 import { forgetCookieStore } from "./safari-cookies.ts";
 
 const WS_PORT = wsPort();
@@ -277,6 +278,8 @@ const rpcServer = Bun.serve({
     if (page) return page;
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
+    const search = await searchPageRoute(req, url);
+    if (search) return search;
     if (!phoneRequest(req, url) && !allowed(req, url, "local")) return refuse(req, url);
     if (isApiPath(url.pathname)) {
       if (bridgeDeploy || stopping) return Response.json({ error: bridgeDeploy ? "Harness Browser is being updated; try again once the deployment finishes" : `the browser daemon is restarting (${stopping}); try again in a moment` }, { status: 503, headers: { "retry-after": "5" } });
