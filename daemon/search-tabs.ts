@@ -34,6 +34,7 @@ import { challengeOf } from "./challenge.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
 import { nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
 import { met } from "./reads.ts";
+import { requireAgentBrowser } from "./spaces.ts";
 import { closeTab, evaluate, heldSearchTab, navigate, openSearchTab, resolveTab } from "./tools.ts";
 
 // Each results page a search loads, by host and path, and the read that
@@ -106,16 +107,18 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
   const u = URL.parse(url);
   const read = u && u.protocol === "https:" && u.port === "" && !u.username && !u.password && Object.hasOwn(READS, `${u.hostname}${u.pathname}`) ? READS[`${u.hostname}${u.pathname}`] : undefined;
   if (!u || read === undefined) throw new HarnessError("invalid_argument", "url must be a results page of Google or Bing: https://www.google.com/search?q=…, or https://www.bing.com/search, /news/search, /images/search or /videos/search?q=…");
+  requireAgentBrowser();
   const engine = engines.get(u.hostname) ?? { queue: Promise.resolve(), waiting: 0 };
   engines.set(u.hostname, engine);
   const asked = Date.now();
+  const startsAt = () => Math.max(nextTurn(u.hostname), engine.loading === undefined ? 0 : engine.loading + SEARCH_GAP_MS) + engine.waiting * SEARCH_GAP_MS;
   const busy = (now: number): Busy => {
     const stalled = stalledSince(engine, now);
-    return stalled === undefined ? { busy: { at: nextTurn(u.hostname) + engine.waiting * SEARCH_GAP_MS } } : { busy: { at: now + STALL_RETRY_MS, stalled } };
+    return stalled === undefined ? { busy: { at: startsAt() } } : { busy: { at: now + STALL_RETRY_MS, stalled } };
   };
   if (maxWait !== undefined) {
     if (stalledSince(engine, asked) !== undefined && (engine.waiting > 0 || engine.loading !== undefined)) return busy(asked);
-    if (nextTurn(u.hostname) + engine.waiting * SEARCH_GAP_MS - asked > maxWait) return busy(asked);
+    if (startsAt() - asked > maxWait) return busy(asked);
   }
   engine.waiting++;
   // A load ahead of it may hang for the extension's whole limit (52 s on
@@ -131,7 +134,7 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
     if (left) return left;
     clearTimeout(timer);
     engine.waiting--;
-    if (maxWait !== undefined && engine.stalled !== undefined && asked < engine.stalled.found) return busy(Date.now());
+    if (maxWait !== undefined && (engine.stalled !== undefined && asked < engine.stalled.found || nextTurn(u.hostname) > asked + maxWait)) return busy(Date.now());
     const t = turn(u.hostname, SEARCH_GAP_MS);
     // A hold that began while it waited (Google's check met by the search
     // before it): one that can go elsewhere is told when the hold ends.

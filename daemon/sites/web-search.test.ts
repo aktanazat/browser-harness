@@ -17,7 +17,8 @@ const TEN = Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${i}`, url: `ht
 // search-tabs.ts tells it.
 function safari(pages?: (args: Record<string, unknown>) => unknown) {
   const loaded: string[] = [];
-  const google = { blocked: true };
+  const google: { blocked: boolean; failure?: Error } = { blocked: true };
+  const asked: string[] = [];
   const wait: Record<string, number> = { "www.google.com": 0, "www.bing.com": 0 };
   const saved = new Map<string, { engine: string; results: unknown[]; at: number }>();
   const store = pages ?? ((args: Record<string, unknown>) => {
@@ -31,15 +32,17 @@ function safari(pages?: (args: Record<string, unknown>) => unknown) {
     if (tool === "pages") return store(args);
     if (tool === "search_page") {
       const url = new URL(String(args.url));
+      asked.push(url.hostname);
       if (args.maxWait !== undefined && wait[url.hostname] > Number(args.maxWait)) return { busy: { at: Date.now() + wait[url.hostname] } };
       loaded.push(url.hostname);
       if (url.hostname === "www.bing.com") return { url: url.href, captcha: false, results: [{ title: "Keel Infrastructure", url: "https://example.com/keel", snippet: "Bitfarms is now Keel Infrastructure." }] };
+      if (google.failure) throw google.failure;
       if (google.blocked) return { url: `https://www.google.com/sorry/index?continue=${encodeURIComponent(url.href)}`, captcha: true, results: [], next: null };
       return { url: url.href, captcha: false, results: TEN, next: null };
     }
     throw new Error(`no ${tool} here`);
   };
-  return { loaded, google, wait, kit: new SiteKit(send) };
+  return { loaded, asked, google, wait, kit: new SiteKit(send) };
 }
 
 // Each test runs hours after the last on the clock pace.ts reads, so no
@@ -132,11 +135,21 @@ test("a search neither engine can start within 45 s fails at once, saying when t
 }));
 
 test("a search takes whichever engine starts it first", () => later(async () => {
-  const { google, wait, kit } = safari();
+  const { asked, google, wait, kit } = safari();
   google.blocked = false;
   wait["www.google.com"] = 10_000;
   wait["www.bing.com"] = 30_000;
   expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
+  expect(asked).toEqual(["www.bing.com", "www.google.com", "www.google.com"]);
+}));
+
+test("a preferred engine that cannot read its results still leaves the other engine usable", () => later(async () => {
+  const { loaded, google, kit } = safari();
+  google.failure = new Error("the results page closed");
+  expect(await webSearch(kit).search("Keel site:example.com")).toMatchObject({
+    engine: "bing", notes: ["Google could not answer (the results page closed)."],
+  });
+  expect(loaded).toEqual(["www.google.com", "www.bing.com"]);
 }));
 
 // The library answers from the pages agents already read, with no browser.

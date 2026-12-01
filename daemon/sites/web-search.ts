@@ -25,11 +25,8 @@ import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
 
-// The first wait asked of each engine's line; past it the other engine is
-// asked, then both again twice as long, so a search takes whichever load
-// starts first. One gap: an agent searching alone, one search after
-// another, stays on its first engine, and the other takes the searches
-// that would queue behind it.
+// One pacing turn on each preferred engine, then one queue entry on the
+// engine that says it can start sooner.
 const NEAR_MS = SEARCH_GAP_MS;
 // Search operators Google answers and Bing does not.
 const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
@@ -255,38 +252,37 @@ export function webSearch(kit: SiteKit) {
   // search again.
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
-    const busy: SearchBusy[] = [];
+    const busy = new Map<"bing" | "google", SearchBusy>();
     const order = SITE_QUERY.test(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
-    const open = { google: true, bing: true };
     const name = { google: "Google", bing: "Bing" };
     const deadline = Date.now() + MAX_WAIT_MS;
-    for (let step = NEAR_MS; ; step *= 2) {
-      for (const engine of order) {
-        if (!open[engine]) continue;
-        try {
-          const { results } = await (engine === "google" ? google : bing).search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-          if (results.length) return { engine, results, notes: engine !== order[0] && open[order[0]] ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
-          notes.push(`${name[engine]} returned no readable results.`);
-          open[engine] = false;
-        } catch (e) {
-          if (e instanceof SearchBusy) {
-            busy.push(e);
-            continue;
-          }
-          const until = limitedUntil(e);
-          if (engine === "bing") notes.push(`Bing could not answer (${message(e)}).`);
-          else if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
-          else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
-          else throw e;
-          open[engine] = false;
-        }
+    const attempt = async (engine: "google" | "bing", maxWait: number) => {
+      busy.delete(engine);
+      try {
+        const { results } = await (engine === "google" ? google : bing).search(query, { maxWait });
+        if (results.length) return { engine, results, notes: engine !== order[0] && busy.has(order[0]) ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+        notes.push(`${name[engine]} returned no readable results.`);
+      } catch (e) {
+        if (e instanceof SearchBusy) { busy.set(engine, e); return; }
+        const until = engine === "google" ? limitedUntil(e) : undefined;
+        if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
+        else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
+        else notes.push(`${name[engine]} could not answer (${message(e)}).`);
       }
-      if (!open.google && !open.bing) {
-        if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
-        throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
-      }
-      if (step >= MAX_WAIT_MS) throw busyError(busy);
+    };
+    for (const engine of order) {
+      const result = await attempt(engine, Math.max(0, Math.min(NEAR_MS, deadline - Date.now())));
+      if (result) return result;
     }
+    for (const [engine, estimate] of [...busy].sort((a, b) => a[1].at - b[1].at)) {
+      const now = Date.now();
+      if (now >= deadline || estimate.at > deadline) break;
+      const result = await attempt(engine, deadline - now);
+      if (result) return result;
+    }
+    if (busy.size) throw busyError([...busy.values()]);
+    if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
+    throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
   }
 
   return {
@@ -305,17 +301,12 @@ export function webSearch(kit: SiteKit) {
       }
       if (isSignedIn(type)) return { engine: type, results: await signedInSearch(kit, type, q, limit), notes: [], read: [], signedIn: true };
       if (type !== "web") {
-        const busy: SearchBusy[] = [];
-        const deadline = Date.now() + MAX_WAIT_MS;
-        for (let step = NEAR_MS; ; step *= 2) {
-          try {
-            const { results } = await bing.vertical(q, type, { limit, maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-            return { engine: "bing", results, notes: [], read: [] };
-          } catch (e) {
-            if (!(e instanceof SearchBusy)) throw e;
-            busy.push(e);
-          }
-          if (step >= MAX_WAIT_MS) throw busyError(busy);
+        try {
+          const { results } = await bing.vertical(q, type, { limit, maxWait: MAX_WAIT_MS });
+          return { engine: "bing", results, notes: [], read: [] };
+        } catch (e) {
+          if (!(e instanceof SearchBusy)) throw e;
+          throw busyError([e]);
         }
       }
       const [repeat, local] = await Promise.all([searched(kit, q, REPEAT_MS), readBefore(kit, q)]);
