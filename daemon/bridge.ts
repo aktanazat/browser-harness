@@ -656,7 +656,7 @@ export class Bridge {
       }
       await taken;
     }
-    if (this.sock && (placement || hello) && this.said.get(this.sock)?.windowPlacement === undefined && start) {
+    if (this.sock && start && (placement && this.extensionInfo?.windowPlacement === undefined || hello && this.said.get(this.sock)?.windowPlacement === undefined)) {
       await this.taken(PLACEMENT_CONNECT_MS, this.waitingForHello);
     }
     if (this.sock) {

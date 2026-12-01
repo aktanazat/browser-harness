@@ -129,12 +129,12 @@ test.each([
 // 127.0.0.1; the agent spent minutes on curl before trying the address
 // (01a10ea8). The server here is real: the check is whether one listens.
 const refused = () => ({ "tabs.list": () => ({ value: [] }), "windows.open": () => ({ value: { windowId: 3, tabId: 300 } }), "tabs.open": ([url]: unknown[]) => ({ error: `Safari could not open ${url}: the site did not answer` }) });
-test("an open of a localhost page Safari refused, whose server listens, names the loopback address to open instead", async () => {
+test.each([["view=main", "view=main"], ["code=x", "code=..."]])("a refused localhost address is explained without exposing a callback code (%s)", async (query, expected) => {
   const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   try {
     extension = refused();
-    const url = `http://localhost:${server.port}/callback?code=x`;
-    await expect(callTool("open", { url, background: true })).rejects.toThrow(`Open http://127.0.0.1:${server.port}/callback?code=x instead`);
+    const url = `http://localhost:${server.port}/callback?${query}`;
+    await expect(callTool("open", { url, background: true })).rejects.toThrow(`Open http://127.0.0.1:${server.port}/callback?${expected} instead`);
   } finally {
     server.stop(true);
   }

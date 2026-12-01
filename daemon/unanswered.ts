@@ -20,7 +20,7 @@ import { BROWSER_NAME } from "./front.ts";
 // eval's own fetch names the latest request that got no answer, and how
 // many more did ("Load failed for <url> and 2 more"; eval in content.js).
 const LOAD_FAILED = /^(?:TypeError: )?Load failed(?: for (\S+)(?: and (\d+) more)?)?$/;
-const UNOPENED = /^Safari could not open (\S+): the site did not answer$/;
+const UNOPENED = /^Safari could not open (\S+?):? the site did not answer$/;
 const NET = "net shows the addresses the page itself calls";
 
 // What DNS says of a host, asked as Safari asks it, through the system's

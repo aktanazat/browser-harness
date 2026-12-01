@@ -54,7 +54,7 @@ test("the content script reports focus and counts only trusted F20 keyups withou
   const window = {} as World;
   window.top = window;
   const globals = {
-    window, document, location: new URL("https://fixture.invalid/"), AbortController, Event, setTimeout,
+    window, document, location: new URL("https://fixture.invalid/"), AbortController, Event, setTimeout, crypto,
     addEventListener: (type: string, listener: (event: unknown) => void, options?: AddEventListenerOptions) => {
       page.addEventListener(type, (event) => listener(type === "keyup" ? (event as CustomEvent).detail : event), options);
     },
@@ -96,7 +96,7 @@ test("the current document refuses a protected Slack control without dispatching
   const window = {} as World;
   window.top = window;
   runInNewContext(source, {
-    window, document, location, navigation: new EventTarget(), AbortController, Event, CustomEvent, KeyboardEvent: Event, setTimeout,
+    window, document, location, navigation: new EventTarget(), AbortController, Event, CustomEvent, KeyboardEvent: Event, setTimeout, crypto,
     addEventListener: () => {}, removeEventListener: () => {},
     browser: { runtime: { sendMessage: async () => null, onMessage: { addListener: () => {} } } },
   });
