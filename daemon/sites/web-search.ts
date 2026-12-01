@@ -164,16 +164,15 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
       });
   }
   if (type === "notion") {
-    const { notion } = await import("./notion.ts");
-    const site = notion(kit);
+    const { notionClients } = await import("./notion.ts");
     const results: SearchResult[] = [];
-    for (const account of await site.listAccounts()) {
-      if (results.length >= limit) break;
-      const found = await (await site.getClient(account.userId)).search(q, { limit: limit - results.length });
+    for await (const account of notionClients(kit)) {
+      const found = await account.search(q, { limit: limit - results.length });
       for (const p of found.results) {
         const at = Date.parse(p.lastEditedTime);
         results.push({ title: p.title || "(untitled)", url: p.url, snippet: p.snippet ?? p.path ?? "", site: p.space || "Notion", ...(Number.isFinite(at) ? { age: ago(at) } : {}) });
       }
+      if (results.length >= limit) break;
     }
     return results;
   }
