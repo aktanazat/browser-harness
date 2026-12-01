@@ -90,6 +90,7 @@ beforeEach(() => {
   // install lock, contact its daemon, or continue into native app installation.
   writeFileSync(boundaries, `
 lockf() {
+  case "$4" in "$HOME/.local/share/browser-harness/routines/.locks/"*.run) command lockf "$@"; return ;; esac
   [ "$4" = /private/var/tmp/browser-harness-install.flock ] || return 99
   shift 4
   command lockf -k -t 0 "$HOME/install.lock" "$@"
@@ -129,6 +130,12 @@ curl() {
   command cat "$HOME/health.json"
 }
 bun() {
+  if [ "$1" = install ] && [ "\${DEPENDENCY_FIXTURE:-}" = 1 ]; then
+    [ "$2" = --cwd ] && [ "$4" = --frozen-lockfile ] && [ "$5" = --production ] || return 99
+    command mkdir -p "$3/node_modules"
+    printf 'installed\\n' >>"$HOME/dependency-installs"
+    return
+  fi
   if [ "$1" = -e ]; then "$REAL_BUN" "$@"; return; fi
   if [ "$1" = "$CHECKPOINTS" ] && [ "$2" = check ]; then
     "$REAL_BUN" "$@" || return $?
@@ -382,6 +389,15 @@ test("two app builds use one build folder and leave nothing in the Trash", () =>
 
 test("an app build in the reused folder starts without the products an earlier build left", () => {
   expect(buildTwice().map(([products]) => products)).toEqual(["clean", "clean"]);
+});
+
+test("oversized Xcode caches are discarded after their app archive is ready", () => {
+  const layer = join(root, "large-derived-data.sh");
+  writeFileSync(layer, `. "${env.BASH_ENV}"\ndu() { printf '1048577\\t%s\\n' "$2"; }\n`);
+  env.BASH_ENV = layer;
+  const folders = buildTwice().map(([, folder]) => folder);
+  expect(folders.map(path => existsSync(path))).toEqual([false, false]);
+  expect(readdirSync(join(data, "apps")).filter(name => name.endsWith(".zip"))).toHaveLength(2);
 });
 
 test("a sibling deployment is refused before it can create or switch a release", () => {
@@ -832,14 +848,17 @@ test("a deploy marks the daemon's restart for callers until it is done", () => {
 
 function pruneSandbox(identity = "") {
   git("update-ref", "refs/remotes/origin/master", descendant);
-  for (let i = 0; i < 7; i++) release(`recent-${i}`);
+  for (let i = 0; i < 12; i++) release(`recent-${i}`);
   const old = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 - 60000);
   for (const id of ["seven-days-old", "unused-old"]) utimesSync(release(id), old, old);
   const layer = join(root, "prune.sh");
   writeFileSync(layer, `
 . "${env.BASH_ENV}"
-mv() {
-  case "$1" in "$RELEASES"/*) echo "would trash $(basename "$1")" ;; *) command mv "$@" ;; esac
+rm() {
+  for path in "$@"; do
+    case "$path" in "$RELEASES"/*) echo "removed \${path##*/}" ;; esac
+  done
+  command rm "$@"
 }
 ${identity}
 `);
@@ -860,10 +879,9 @@ test.each(["command", "cwd", "exe"])("pruning keeps a seven-day-old release used
   try {
     const result = pruneSandbox(`lsof() { command lsof -a -p ${client.pid} "$@"; }`);
     expect(client.exitCode).toBeNull();
-    console.log(`${kind}: ${result.out.trim()}`);
     expect(result.code).toBe(0);
-    expect(result.out).not.toContain("would trash seven-days-old");
-    expect(result.out).toContain("would trash unused-old");
+    expect(existsSync(pinned)).toBe(true);
+    expect(existsSync(join(releases, "unused-old"))).toBe(false);
   } finally {
     client.kill();
     await client.exited;
@@ -872,8 +890,116 @@ test.each(["command", "cwd", "exe"])("pruning keeps a seven-day-old release used
 
 test.each(["ps() { return 1; }", "ps() { :; }", "ps() { echo unusable; }", "lsof() { return 1; }", "lsof() { :; }"])("pruning skips all cleanup with untrusted process identity: %s", identity => {
   const result = pruneSandbox(identity);
-  console.log(result.out.trim());
   expect(result.code).toBe(0);
   expect(result.out).toContain("cleanup skipped: process identity unavailable");
-  expect(result.out).not.toContain("would trash");
+  expect(existsSync(join(releases, "unused-old"))).toBe(true);
+});
+
+test("malformed process rows do not stop cleanup or pin all recently modified releases", () => {
+  const result = pruneSandbox('ps() { printf "?? <defunct>\\n"; command ps "$@"; }');
+  expect(result.code).toBe(0);
+  expect(existsSync(join(releases, "unused-old"))).toBe(false);
+  expect(readdirSync(releases).length).toBeLessThanOrEqual(10);
+  expect(existsSync(current)).toBe(true);
+  expect(existsSync(join(home, ".Trash"))).toBe(false);
+});
+
+test("release dependencies with the same lock share one installation and omit development fixtures", () => {
+  git("checkout", "--quiet", "--detach", descendant);
+  for (const path of ["daemon/main.ts", "daemon/mcp.ts", "cli/browser.ts", "extension/content.js", "Safari Harness/source.txt", "bench/run.ts", "daemon/example.test.ts", "daemon/example.fixture.ts"]) {
+    mkdirSync(join(checkout, path, ".."), { recursive: true });
+    writeFileSync(join(checkout, path), "");
+  }
+  writeFileSync(join(checkout, "package.json"), JSON.stringify({ safariHarnessCheckpointFormat: 2 }));
+  writeFileSync(join(checkout, "bun.lock"), "synthetic lock");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "release with fixtures");
+  const first = git("rev-parse", "HEAD");
+  env.DEPENDENCY_FIXTURE = "1";
+  expectAccepted(first);
+  writeFileSync(join(checkout, "daemon/main.ts"), "export const updated = true;");
+  git("add", "daemon/main.ts");
+  git("commit", "--quiet", "-m", "same dependencies");
+  const second = git("rev-parse", "HEAD");
+  expectAccepted(second);
+  expect(readlinkSync(join(releases, short(first), "node_modules"))).toBe(readlinkSync(join(releases, short(second), "node_modules")));
+  expect(readFileSync(join(home, "dependency-installs"), "utf8")).toBe("installed\n");
+  for (const sha of [first, second]) {
+    expect(["bench", "daemon/example.test.ts", "daemon/example.fixture.ts"].map(path => existsSync(join(releases, short(sha), path)))).toEqual([false, false, false]);
+  }
+});
+
+test("a routine job upgrade waits for the running routine's lease", async () => {
+  const locks = join(data, "routines/.locks");
+  mkdirSync(locks, { recursive: true });
+  const label = "at.aktan.browser-harness.routine.busy";
+  const plist = join(home, "Library/LaunchAgents", `${label}.plist`);
+  mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
+  const old = `<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>bun</string><string>/old/browser.ts</string></array></dict></plist>`;
+  writeFileSync(plist, old);
+  const layer = join(root, "routine-boundaries.sh");
+  writeFileSync(layer, `. "${env.BASH_ENV}"\nlaunchctl() { printf '%s\\n' "$*" >> "$HOME/routine-actions"; }\n`);
+  env.BASH_ENV = layer;
+  const client = Bun.spawn(["lockf", "-k", "-t", "0", join(locks, "busy.run"), process.execPath, "-e", 'console.log("locked"); await new Response(Bun.stdin.stream()).text();'], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  try {
+    expect(await client.stdout.pipeThrough(new TextDecoderStream()).getReader().read()).toEqual({ value: "locked\n", done: false });
+    expect(deployThrough(descendant).code).toBe(0);
+    expect(readFileSync(plist, "utf8")).toBe(old);
+    expect(existsSync(join(home, "routine-actions"))).toBe(false);
+    client.stdin.end();
+    expect(await client.exited).toBe(0);
+    expect(deployThrough(descendant).code).toBe(0);
+    expect(readFileSync(plist, "utf8")).toContain(`${current}/cli/browser.ts`);
+    expect(readFileSync(join(home, "routine-actions"), "utf8")).toContain("bootout");
+  } finally {
+    if (client.exitCode === null) client.kill();
+    await client.exited;
+  }
+});
+
+test("cleanup removes unused archives and legacy stores but preserves held paths and the current load journal", () => {
+  const apps = join(data, "apps");
+  mkdirSync(apps);
+  writeFileSync(join(apps, "orphan.zip"), "old app");
+  writeFileSync(join(apps, "app-key.zip"), "current app");
+  const legacy = join(data, "ladybird");
+  mkdirSync(legacy);
+  writeFileSync(join(legacy, "stale"), "old browser");
+  const held = join(data, "retired-rollbacks-2026-11-30");
+  mkdirSync(held);
+  writeFileSync(join(data, "tabs-48336.json"), "old scratch daemon");
+  writeFileSync(join(data, "loads-37336.jsonl"), "current journal");
+  const result = pruneSandbox(`lsof() { case "$*" in *-iTCP:48336*) return 1 ;; esac; printf 'p1\\nn%s\\n' ${JSON.stringify(held)}; }`);
+  expect(result.code).toBe(0);
+  expect(readdirSync(apps)).toEqual(["app-key.zip"]);
+  expect(existsSync(legacy)).toBe(false);
+  expect(existsSync(join(data, "tabs-48336.json"))).toBe(false);
+  expect(existsSync(held)).toBe(true);
+  expect(readFileSync(join(data, "loads-37336.jsonl"), "utf8")).toBe("current journal");
+});
+
+test("an unchanged app deployment also bounds an unused Xcode cache", () => {
+  const build = join(home, "Library/Caches/browser-harness/DerivedData");
+  mkdirSync(build, { recursive: true });
+  writeFileSync(join(build, "stale-index"), "cached build data");
+  const result = pruneSandbox("du() { printf '1048577\\t%s\\n' \"$2\"; }");
+  expect(result.code).toBe(0);
+  expect(existsSync(build)).toBe(false);
+});
+
+test("kept inactive releases share existing dependencies without reinstalling them", () => {
+  const copies = ["recent-a", "recent-b"].map(id => release(id));
+  const recent = new Date(Date.now() + 1000);
+  for (const path of copies) {
+    mkdirSync(join(path, "node_modules"));
+    writeFileSync(join(path, "node_modules/inert.txt"), "production dependency fixture");
+    writeFileSync(join(path, "bun.lock"), "identical fixture lock");
+    utimesSync(path, recent, recent);
+  }
+  const result = pruneSandbox();
+  expect(result.code).toBe(0);
+  const links = copies.map(path => readlinkSync(join(path, "node_modules")));
+  expect(links[0]).toBe(links[1]);
+  expect(readFileSync(join(links[0]!, "inert.txt"), "utf8")).toBe("production dependency fixture");
+  expect(readdirSync(join(data, "deps"))).toHaveLength(1);
 });

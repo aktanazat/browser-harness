@@ -73,6 +73,7 @@ TRANSITION="$DATA/deploy-transition.json"
 # 10-21 each build made a new one in /private/var/tmp and moved it to the
 # Trash: six of 217 MB in 3.5 hours.
 BUILD="$HOME/Library/Caches/browser-harness/DerivedData"
+BUILD_MAX_KIB=$((1024 * 1024))
 # Old paths may still identify a live process or an installation needing upgrade.
 OLD="$HOME/.local/share/safari-harness"
 OLD_LOGS="$HOME/Library/Logs/safari-harness"
@@ -87,8 +88,8 @@ daemons() {
   echo "webkit at.aktan.browser-harness.daemon.webkit http://127.0.0.1:37336 daemon-webkit.log"
   echo "safari at.aktan.browser-harness.daemon http://127.0.0.1:37334 daemon.log"
 }
-# releases kept besides the current one, however old
-KEEP=5
+# releases kept besides the current and live ones
+KEEP=8
 PATH="$PATH:/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
 
 same_tree=""
@@ -114,37 +115,53 @@ roots() {
   local m label base log
   while read -r m label base log; do health .root "$base"; done < <(daemons)
 }
-# in_use: pinned paths and every release current since the oldest live
-# client started. point touches each release as it stops being current.
+# in_use: releases named by a live process, working directory or executable.
 in_use() {
-  local processes files up cmd d h m s now oldest="" r physical
+  local processes files up cmd r physical valid=""
   processes="$(ps -axww -o etime=,command=)" || return 1
   [ -n "$processes" ] || return 1
   files="$(lsof -nP -d cwd,txt -Fn 2>/dev/null)" || return 1
   grep -q '^n/' <<<"$files" || return 1
-  now="$(date +%s)"
   while read -r up cmd; do
-    [[ "$up" =~ ^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$ ]] && [ -n "$cmd" ] || return 1
-    case "$cmd" in
-      *"$CURRENT/"* | *"$OLD/current/"* | *"$HOME/.bun/bin/browser"* | *"$HOME/.bun/bin/safari"*)
-        d=0 h=0
-        [[ "$up" != *-* ]] || { d="${up%%-*}"; up="${up#*-}"; }
-        [[ "$up" != *:*:* ]] || { h="${up%%:*}"; up="${up#*:}"; }
-        m="${up%:*}" s="${up#*:}"
-        up=$((now - ((10#$d * 24 + 10#$h) * 60 + 10#$m) * 60 - 10#$s))
-        [ -n "$oldest" ] && [ "$oldest" -le "$up" ] || oldest="$up" ;;
-    esac
+    [[ "$up" =~ ^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$ ]] && [ -n "$cmd" ] || continue
+    valid+="$cmd"$'\n'
   done <<<"$processes"
+  [ -n "$valid" ] || return 1
+  processes="$valid"
   for r in "$RELEASES"/*/; do
+    [ -d "$r" ] || continue
     r="${r%/}"
     physical="$(cd "$r" && pwd -P)" || return 1
     if grep -qF "$r" <<<"$processes" || grep -qF "$OLD/releases/$(basename "$r")" <<<"$processes" || grep -qF "$physical" <<<"$processes" || grep -qxF "n$physical" <<<"$files" || grep -qF "n$physical/" <<<"$files"; then
       basename "$r"
-    elif [ -n "$oldest" ]; then
-      [ "$(stat -f %m "$r")" -lt "$oldest" ] || basename "$r"
     fi
   done
   return 0
+}
+
+dependencies() {
+  local tree="$1" key cache staged
+  [ -f "$tree/bun.lock" ] || return 0
+  key="$(shasum -a 256 "$tree/bun.lock" | cut -d' ' -f1)"
+  cache="$DATA/deps/$key"
+  if [ ! -d "$cache/node_modules" ] && [ -d "$tree/node_modules" ] && [ ! -L "$tree/node_modules" ]; then
+    mkdir -p "$cache"
+    mv "$tree/node_modules" "$cache/node_modules"
+  fi
+  if [ ! -d "$cache/node_modules" ]; then
+    mkdir -p "$DATA/deps"
+    staged="$(mktemp -d "$DATA/deps/.new.XXXXXX")"
+    cp "$tree/package.json" "$tree/bun.lock" "$staged/"
+    if ! bun install --cwd "$staged" --frozen-lockfile --production; then
+      rm -rf -- "$staged"
+      return 1
+    fi
+    mkdir -p "$staged/node_modules"
+    rm -rf -- "$cache"
+    mv "$staged" "$cache"
+  fi
+  if [ -d "$tree/node_modules" ] && [ ! -L "$tree/node_modules" ]; then rm -rf -- "$tree/node_modules"; fi
+  ln -s "$cache/node_modules" "$tree/node_modules"
 }
 # trash PATH: moves it to the Trash under a name of its own
 trash() { mv "$1" "$HOME/.Trash/browser-harness-$(basename "$1")-$(date +%s)"; }
@@ -497,7 +514,7 @@ else
     echo "cannot identify the release in use; no release changed" >&2
     exit 1
   fi
-  for release in "$before" $running; do
+  while IFS= read -r release; do
     [ -n "$release" ] || continue
     case "$release" in
       releases/*) live="${release#releases/}" ;;
@@ -536,13 +553,13 @@ else
       } >&2
       exit 1
     fi
-  done
+  done <<<"$before"$'\n'"$running"
   left="$(git -C "$ROOT" status --porcelain -- daemon cli extension "Safari Harness" scripts docs omp webkit package.json | wc -l | tr -d ' ')"
   [ "$left" = 0 ] || echo "note: $left uncommitted change(s) in the checkout are not deployed"
   if [ ! -d "$RELEASES/$sha" ]; then
     tmp="$(mktemp -d "$RELEASES/.new.XXXXXX")"
-    git -C "$ROOT" archive "$full" | tar -x -C "$tmp"
-    if [ -f "$tmp/bun.lock" ]; then bun install --cwd "$tmp" --frozen-lockfile --production; fi
+    git -C "$ROOT" archive "$full" | tar --exclude=bench --exclude='*.test.ts' --exclude='*.fixture.ts' -x -C "$tmp"
+    dependencies "$tmp"
     for f in "$tmp"/extension/*.js; do node --check "$f"; done
     # what the app and extension are built from, as git names it
     git -C "$ROOT" rev-parse "$full:extension" "$full:Safari Harness" | shasum -a 256 | cut -c1-16 >"$tmp/.extension"
@@ -640,6 +657,8 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
     mkdir -p "$DATA/apps"
     (umask 077; ditto -c -k --keepParent "$built" "$app.part")
     mv "$app.part" "$app"
+    rm -rf "$BUILD/Build/Products"
+    if [ "$(du -sk "$BUILD" | cut -f1)" -gt "$BUILD_MAX_KIB" ]; then rm -rf -- "$BUILD"; fi
   fi
 fi
 
@@ -762,10 +781,21 @@ for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
   [ -f "$plist" ] || continue
   label="$(basename "$plist" .plist)"
   [ "$(job "$label")" = "$CURRENT/cli/browser.ts" ] && continue
-  plutil -replace ProgramArguments.1 -string "$CURRENT/cli/browser.ts" "$plist"
-  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$plist"
-  echo "routine ${label##*.}: now runs the deployed release"
+  locks="$DATA/routines/.locks"
+  mkdir -p "$locks"
+  status=0
+  lockf -k -t 0 "$locks/${label##*.}.run" /bin/bash -e -c '
+    plutil -replace ProgramArguments.1 -string "$1/cli/browser.ts" "$2"
+    launchctl bootout "gui/$(id -u)/$3" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$2"
+  ' routine-upgrade "$CURRENT" "$plist" "$label" || status=$?
+  if [ "$status" = 75 ]; then
+    echo "routine ${label##*.}: still running; its job upgrade is deferred"
+  elif [ "$status" != 0 ]; then
+    exit "$status"
+  else
+    echo "routine ${label##*.}: now runs the deployed release"
+  fi
 done
 
 want="$(bun "$REL/daemon/codehash.ts")"
@@ -891,23 +921,50 @@ journaled=""
 checkpoints=""
 retire
 
-# Kept: the current release, the newest KEEP others, any current in the
-# last week (an agent session's MCP server may still run it), and the one
-# the daemon runs, plus releases used by live clients. App zips no kept
-# release is built from go too.
+# Keep current, live releases and the newest KEEP others.
 if ! live="$(in_use)"; then
   echo "cleanup skipped: process identity unavailable"
   exit 0
 fi
 running="$(roots)"
 n=0
-for r in $(ls -t "$RELEASES"); do
+while IFS= read -r r; do
+  [ -d "$r" ] && [ ! -L "$r" ] || continue
+  id="${r##*/}"
+  if [ "$id" = "$sha" ] || grep -qxF "$r" <<<"$running" || grep -qxF "$id" <<<"$live"; then continue; fi
   n=$((n + 1))
-  if [ "$n" -gt $((KEEP + 1)) ] && ! grep -qxF "$RELEASES/$r" <<<"$running" && ! grep -qxF "$r" <<<"$live" && [ -z "$(find "$RELEASES/$r" -maxdepth 0 -mtime -7)" ]; then trash "$RELEASES/$r"; fi
-done
+  if [ "$n" -gt "$KEEP" ]; then rm -rf -- "$r"; fi
+done < <(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -exec stat -f '%m %N' {} + | sort -rn | cut -d' ' -f2-)
 for zip in "$DATA"/apps/*.zip; do
   [ -f "$zip" ] || continue
   app_source="$(basename "$zip" .zip)"
   if [[ "$app_source" =~ ^(.+)-[a-f0-9]{16}$ ]]; then app_source="${BASH_REMATCH[1]}"; fi
-  grep -qxs "$app_source" "$RELEASES"/*/.extension || trash "$zip"
+  grep -qxs "$app_source" "$RELEASES"/*/.extension || rm -f -- "$zip"
 done
+processes="$(ps -axww -o command=)" || exit 0
+files="$(lsof -nP -Fn 2>/dev/null)" || exit 0
+for r in "$RELEASES"/*; do
+  [ -d "$r/node_modules" ] && [ ! -L "$r/node_modules" ] && [ -f "$r/bun.lock" ] || continue
+  id="${r##*/}"
+  if [ "$id" = "$sha" ] || grep -qxF "$r" <<<"$running" || grep -qxF "$id" <<<"$live"; then continue; fi
+  dependencies "$r"
+done
+for cache in "$DATA"/deps/*; do
+  [ -d "$cache" ] || continue
+  if grep -qF "$cache" <<<"$processes" || grep -qF "n$cache" <<<"$files"; then continue; fi
+  used=""
+  for modules in "$RELEASES"/*/node_modules; do
+    [ "$(readlink "$modules" 2>/dev/null || true)" != "$cache/node_modules" ] || used=1
+  done
+  [ -n "$used" ] || rm -rf -- "$cache"
+done
+for stale in "$DATA/ladybird" "$DATA/retired-rollbacks-2026-11-30" "$DATA"/*-48336.*; do
+  [ -e "$stale" ] || continue
+  if grep -qF "$stale" <<<"$processes" || grep -qxF "n$stale" <<<"$files" || grep -qF "n$stale/" <<<"$files"; then continue; fi
+  if [[ "$stale" = *-48336.* ]] && lsof -nP -iTCP:48336 -sTCP:LISTEN >/dev/null 2>&1; then continue; fi
+  rm -rf -- "$stale"
+done
+if [ -d "$BUILD" ] && ! grep -qF "$BUILD" <<<"$processes" && ! grep -qF "n$BUILD" <<<"$files" &&
+   [ "$(du -sk "$BUILD" | cut -f1)" -gt "$BUILD_MAX_KIB" ]; then
+  rm -rf -- "$BUILD"
+fi
