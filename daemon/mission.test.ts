@@ -912,6 +912,8 @@ test("an action refused before it reaches the page reports effect none and holds
   const clicks = s.effects.length;
   await expect(call(a.pid, "click", { tab, ref: "1", snapshot: { maxNodes: -1 } })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   await expect(call(a.pid, "eval", { tab, expression: "(" })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "upload", { tab, paths: ["relative-file"] })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "cookies", { tab, do: "clear", url: "file:///fixture" })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   expect(s.effects.length).toBe(clicks);
   await call(a.pid, "click", { tab, ref: "1" });
   expect(s.effects.length).toBe(clicks + 1);

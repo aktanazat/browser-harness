@@ -15,6 +15,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { luhn } from "./card-vault.ts";
+import { HarnessError } from "./failures.ts";
 import { defused, markLines } from "./injection.ts";
 import { currentOwner, processName, watchOwner } from "./owner.ts";
 import { redactUrl, tabSecrets, unsecret } from "./redact.ts";
@@ -526,10 +527,10 @@ function refuseInstructions(text: string) {
 
 function sourceFor(host: string, given: unknown): string | undefined {
   if (given === undefined) return undefined;
-  if (typeof given !== "string") throw new Error("source must be a same-site http or https address");
+  if (typeof given !== "string") throw new HarnessError("invalid_argument", "source must be a same-site http or https address");
   const url = URL.parse(given);
   const sourceHost = url && pageHost(url.href);
-  if (!url || !sourceHost || (sourceHost !== host && !sourceHost.endsWith(`.${host}`))) throw new Error("source must be an http or https address on this site or one of its subdomains");
+  if (!url || !sourceHost || (sourceHost !== host && !sourceHost.endsWith(`.${host}`))) throw new HarnessError("invalid_argument", "source must be an http or https address on this site or one of its subdomains");
   url.username = "";
   url.password = "";
   url.search = "";
@@ -538,7 +539,7 @@ function sourceFor(host: string, given: unknown): string | undefined {
   try {
     path = redactUrl(decodeURIComponent(url.pathname));
   } catch {
-    throw new Error("source has an invalid encoded path");
+    throw new HarnessError("invalid_argument", "source has an invalid encoded path");
   }
   for (const tab of tabSecrets.keys()) path = String(unsecret(tab, path));
   path = path.split("/").map((part) => secretLook(part) ? "..." : part).join("/");
@@ -724,38 +725,38 @@ function forgetReader(host: string, name: string, agent: string, source?: string
 // learned there.
 // What is saved names the agent that learned it by its process name.
 export async function learn(a: Record<string, unknown>): Promise<string> {
-  if (typeof a.site !== "string") throw new Error("site must be a string: a host like cvs.com, or an address");
+  if (typeof a.site !== "string") throw new HarnessError("invalid_argument", "site must be a string: a host like cvs.com, or an address");
   const host = siteHost(a.site);
-  if (a.history !== undefined && typeof a.history !== "boolean") throw new Error("history is true or false");
+  if (a.history !== undefined && typeof a.history !== "boolean") throw new HarnessError("invalid_argument", "history is true or false");
   const given = ["fact", "reader", "forget", "real", "checks", "undo"].filter((key) => a[key] !== undefined);
   if (a.history === true) given.push("history");
-  if (given.length > 1) throw new Error(`give one of fact, reader, forget, real, checks, history, or undo, not ${given.join(" and ")}`);
+  if (given.length > 1) throw new HarnessError("invalid_argument", `give one of fact, reader, forget, real, checks, history, or undo, not ${given.join(" and ")}`);
   const source = sourceFor(host, a.source);
   if (a.history === true) return showHistory(host);
   if (a.undo !== undefined) {
-    if (typeof a.undo !== "string" || !a.undo.trim()) throw new Error("undo must name a learning edit from history");
+    if (typeof a.undo !== "string" || !a.undo.trim()) throw new HarnessError("invalid_argument", "undo must name a learning edit from history");
     return undo(host, a.undo, await agentName());
   }
   if (typeof a.forget === "string" && !/^\s*\d+\s*$/.test(a.forget)) return forgetReader(host, a.forget, await agentName(), source);
   if (a.forget !== undefined) return forget(host, Number(a.forget), await agentName(), source);
   if (a.checks !== undefined) {
-    if (String(a.checks).trim().toLowerCase() !== "false") throw new Error("checks takes false, to forget the bot check open and goto learned; they learn it themselves");
+    if (String(a.checks).trim().toLowerCase() !== "false") throw new HarnessError("invalid_argument", "checks takes false, to forget the bot check open and goto learned; they learn it themselves");
     return forgetCheck(host, await agentName(), source);
   }
   if (a.real !== undefined) {
     const on = String(a.real).trim().toLowerCase();
-    if (on !== "true" && on !== "false") throw new Error("real is true or false");
+    if (on !== "true" && on !== "false") throw new HarnessError("invalid_argument", "real is true or false");
     const agent = await agentName();
     return on === "true" ? markReal(host, agent, source) : unmarkReal(host, agent, source);
   }
   if (a.reader !== undefined) {
-    if (typeof a.reader !== "string") throw new Error("reader must be a string: the reader's name");
+    if (typeof a.reader !== "string") throw new HarnessError("invalid_argument", "reader must be a string: the reader's name");
     if (a.expression === undefined) return showReader(host, a.reader);
-    if (typeof a.expression !== "string") throw new Error("expression must be a string");
+    if (typeof a.expression !== "string") throw new HarnessError("invalid_argument", "expression must be a string");
     return saveReader(host, a.reader, a.expression, a.page === true, await agentName(), source);
   }
   if (a.fact === undefined) return notesSection(host) ?? `no notes or readers for ${host}`;
-  if (typeof a.fact !== "string") throw new Error("fact must be a string");
+  if (typeof a.fact !== "string") throw new HarnessError("invalid_argument", "fact must be a string");
   return save(host, a.fact, await agentName(), source);
 }
 

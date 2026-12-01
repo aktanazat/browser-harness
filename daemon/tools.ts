@@ -1935,10 +1935,12 @@ export async function hover(opts: { tab?: number; ref: number | string }) {
 export async function upload(opts: { tab?: number; ref?: number | string; paths?: string[]; find?: string }) {
   const tab = await resolveTab(opts.tab);
   if (opts.find !== undefined) return findFiles(str(opts.find, "find"));
-  if (!Array.isArray(opts.paths) || opts.paths.length === 0) throw new Error("upload needs paths: [\"/abs/file\", ...], or find: \"words\" to look for the file");
+  if (!Array.isArray(opts.paths) || opts.paths.length === 0) throw new HarnessError("invalid_argument", "upload needs paths: [\"/abs/file\", ...], or find: \"words\" to look for the file");
   const files = await Promise.all(opts.paths.map(async (p) => {
-    const f = Bun.file(str(p, "path"));
-    if (!(await f.exists())) throw new Error(`no such file: ${p}`);
+    const path = str(p, "path");
+    if (!isAbsolute(path)) throw new HarnessError("invalid_argument", `upload paths must be absolute: ${path}`);
+    const f = Bun.file(path);
+    if (!(await f.exists())) throw new HarnessError("invalid_argument", `no such file: ${path}`);
     return { name: basename(p), type: f.type, data: Buffer.from(await f.arrayBuffer()).toString("base64") };
   }));
   const at = opts.ref ?? null;
@@ -2730,7 +2732,7 @@ export async function clearSite(opts: { tab?: unknown; url?: string }) {
   const selected = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
   const info = selected === undefined ? undefined : await relay(selected, "tabInfo") as { url?: string };
   const address = URL.parse(opts.url ?? info?.url ?? "");
-  if (!address || !/^https?:$/.test(address.protocol)) throw new Error("clear needs an HTTP or HTTPS address");
+  if (!address || !/^https?:$/.test(address.protocol)) throw new HarnessError("invalid_argument", "clear needs an HTTP or HTTPS address");
   const { hostname, origin } = address;
   const owner = currentOwner();
   const task = currentTask();
@@ -2879,7 +2881,7 @@ async function scratchFile(prefix: string, name: string): Promise<string> {
 function absoluteOut(out: unknown): string | undefined {
   if (out === undefined) return undefined;
   const path = str(out, "out");
-  if (!isAbsolute(path)) throw new Error(`out must be an absolute path, not ${path}: the CLI makes a relative one absolute against its folder, a tool call cannot`);
+  if (!isAbsolute(path)) throw new HarnessError("invalid_argument", `out must be an absolute path, not ${path}: the CLI makes a relative one absolute against its folder, a tool call cannot`);
   return path;
 }
 
@@ -2984,10 +2986,10 @@ export async function screenshot(opts: ScreenshotOptions = {}): Promise<Conditio
 const SHOTS_QUIET_MS = 3000;
 
 export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unknown; fullPage?: boolean; tiles?: boolean; tileHeight?: number }) {
-  if (!Array.isArray(opts.urls) || opts.urls.length === 0) throw new Error('shots needs urls: ["https://…", …]');
-  if (!Array.isArray(opts.widths) || opts.widths.length === 0) throw new Error("shots needs widths: [390, 1440]");
+  if (!Array.isArray(opts.urls) || opts.urls.length === 0) throw new HarnessError("invalid_argument", 'shots needs urls: ["https://…", …]');
+  if (!Array.isArray(opts.widths) || opts.widths.length === 0) throw new HarnessError("invalid_argument", "shots needs widths: [390, 1440]");
   const dir = absoluteOut(opts.out);
-  if (dir === undefined) throw new Error("shots needs out: the folder for its PNGs");
+  if (dir === undefined) throw new HarnessError("invalid_argument", "shots needs out: the folder for its PNGs");
   const urls = [...new Set(opts.urls.map(webAddress))];
   const widths = [...new Set(opts.widths.map((w) => Math.round(num(w, "width"))))];
   const stems = stemsOf(urls);
@@ -3459,7 +3461,7 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
       }
     }
   }
-  if (opts.do !== undefined && opts.do !== "save") throw new Error("do must be save or read");
+  if (opts.do !== undefined && opts.do !== "save") throw new HarnessError("invalid_argument", "do must be save or read");
   const asked = absoluteOut(opts.out);
   const tab = await resolveTab(opts.tab);
   // Reading the page is an eval, which a page that navigates meanwhile
@@ -3576,7 +3578,7 @@ function pageSize(info: unknown): { width: number; height: number } | undefined 
 export async function dialogs(opts: { tab?: number; do?: string; text?: string }) {
   const tab = await resolveTab(opts.tab);
   const act = opts.do ?? "read";
-  if (act !== "read" && act !== "accept" && act !== "dismiss") throw new Error("do must be read, accept, or dismiss");
+  if (act !== "read" && act !== "accept" && act !== "dismiss") throw new HarnessError("invalid_argument", "do must be read, accept, or dismiss");
   const policy = act === "read" ? null : { accept: act === "accept", text: opts.text ?? null };
   return bridge.request("dialogs", [tab, policy]);
 }
@@ -5203,7 +5205,7 @@ type Step = { step: number; tool: string; value?: unknown; error?: string; failu
 type Steps = { steps: Step[]; notRun: number };
 
 function stepOf(step: unknown): { tool: string; args: Record<string, unknown> } {
-  if (!step || typeof step !== "object" || !("tool" in step) || typeof step.tool !== "string") throw new Error('each step needs a tool: {"tool": "open", "args": {…}}');
+  if (!step || typeof step !== "object" || !("tool" in step) || typeof step.tool !== "string") throw new HarnessError("invalid_argument", 'each step needs a tool: {"tool": "open", "args": {…}}');
   const args = "args" in step ? step.args ?? {} : {};
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new HarnessError("invalid_argument", "step args must be an object");
   return { tool: step.tool, args: args as Record<string, unknown> };

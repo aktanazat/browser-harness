@@ -1102,6 +1102,18 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   }
   let tool = ALIAS[cmd] ?? cmd;
   let args: Record<string, unknown> = { ...tabArg(rest, named), ...saveArg(rest, named), ...snapshotArg(rest, named) };
+  const first = positional[0];
+  const tabWord = first !== undefined && (/^\d+$/.test(first) || first === "latest" || first === "front");
+  const namedTab = args.tab !== undefined || jargs?.tab !== undefined;
+  if (cmd === "snapshot" || cmd === "extract" || cmd === "info") {
+    if (positional.length && (namedTab || positional.length !== 1 || !tabWord)) fail(`browser ${cmd} takes one tab id; give it as --tab N`, 2);
+    if (tabWord) args.tab = /^\d+$/.test(first) ? Number(first) : first;
+  } else if (cmd === "shot" && !namedTab && positional.length === 1 && tabWord) {
+    args.tab = /^\d+$/.test(first) ? Number(first) : first;
+    positional.shift();
+  } else if (cmd === "wait" && first !== undefined && !namedTab && !chained) {
+    fail(`wait treats a positional number as milliseconds; name the tab with --tab ${tabWord ? first : "N"}`, 2);
+  }
 
   switch (cmd) {
     case "memory": {

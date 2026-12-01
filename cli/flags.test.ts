@@ -133,6 +133,20 @@ test("MCP includes a whole snapshot for stale actions and held repeats without r
   expect(calls.filter((call) => call.tool === "snapshot").map((call) => call.args)).toEqual([{ tab: 81, full: true }, { tab: 81, full: true }]);
 });
 
+test("page readers accept a standalone positional tab while wait keeps milliseconds", async () => {
+  calls.length = 0;
+  for (const tool of ["snapshot", "extract", "info", "shot"]) {
+    expect((await safariOut([tool, "713", "--json"])).code).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ tool, args: { tab: 713 } });
+  }
+  const before = calls.length;
+  expect(await safariOut(["wait", "713", "--ready"])).toMatchObject({ code: 2, err: expect.stringContaining("--tab 713") });
+  expect(await safariOut(["info", "713", "--tab", "714"])).toMatchObject({ code: 2, err: expect.stringContaining("one tab id") });
+  expect(calls).toHaveLength(before);
+  expect((await safariOut(["wait", "500", "--tab", "713", "--json"])).code).toBe(0);
+  expect(calls.at(-1)).toMatchObject({ tool: "wait", args: { tab: 713, ms: 500 } });
+});
+
 // type replaces the field's text already; from 11-28 to 11-30 five calls
 // that said --clear failed, wherever the flag sat.
 test("type --clear types as type does, replacing the text, before or after its words", async () => {
