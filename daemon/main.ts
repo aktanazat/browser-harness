@@ -26,7 +26,7 @@ import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
 import { MAP_SIGNAL } from "./map.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
-import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
+import { flushCalls, lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { bridgeHash, codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
@@ -39,7 +39,7 @@ import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./fa
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
 import { openMissionHistory } from "./mission.ts";
-import { localRequest, phoneRequest } from "./requests.ts";
+import { localRequest, phoneRequest, SELF_TEST_HEADER } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
 import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
@@ -322,7 +322,7 @@ const rpcServer = Bun.serve({
         journal: recent(),
       });
     }
-    if (url.pathname === "/calls") return Response.json(lastDay());
+    if (url.pathname === "/calls") return Response.json(await lastDay());
     if (url.pathname === "/delegate-repl" && (req.method === "POST" || req.method === "DELETE")) {
       const claimed = await req.json().catch(() => null) as { caller?: unknown; transport?: unknown; proof?: unknown } | null;
       const caller = processId(claimed?.caller), transport = processId(claimed?.transport);
@@ -427,7 +427,7 @@ const rpcServer = Bun.serve({
         if (--inFlight === 0) for (const wake of idle) wake();
       }
       const text = JSON.stringify(reply);
-      logCall({ t, ms: Date.now() - t, owner, task, tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
+      logCall({ t, ms: Date.now() - t, owner, task, selfTest: req.headers.get(SELF_TEST_HEADER) === "1", tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
       return new Response(text, { headers: { "content-type": "application/json;charset=utf-8" } });
     }
     // The caller drains first, then releases the exact resources it was
@@ -503,6 +503,7 @@ async function stop(reason: string, drainMs: number) {
   // A drained call is done before its answer is written: exit once the rpc
   // connections have closed (a call the drain's timeout cut is cut here).
   await rpcServer.stop(inFlight > 0);
+  await flushCalls();
   process.exit(0);
 }
 

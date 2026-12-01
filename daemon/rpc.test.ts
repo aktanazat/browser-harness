@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { ownsLocalListener, ownsLocalSocket } from "./automation.ts";
 import { alive } from "./owner.ts";
 import { HarnessError, failureOf } from "./failures.ts";
-import { InputRoutingUnsupported, onDaemon, rpc, withReplWait } from "./rpc.ts";
+import { SELF_TEST_HEADER } from "./requests.ts";
+import { InputRoutingUnsupported, asSelfTest, onDaemon, rpc, withReplWait } from "./rpc.ts";
 
 // A stand-in daemon: answers /rpc calls in turn from answers, and /health ok.
 function daemon(answers: Response[], port = 0) {
@@ -46,6 +47,20 @@ test("a logical wait travels with each predicate check but not with unrelated wo
   expect(outside?.replWait).toBeUndefined();
   expect(later?.replWait).toMatch(/^[a-f0-9-]{36}$/);
   expect(later?.replWait).not.toBe(initial?.replWait);
+});
+
+test("smoke-test attribution is scoped to its own RPCs", async () => {
+  const tags: (string | null)[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    tags.push(req.headers.get(SELF_TEST_HEADER));
+    return Response.json({ ok: true, value: true });
+  } });
+  servers.push(server);
+  await onDaemon(server.url.origin, async () => {
+    expect(await asSelfTest(() => rpc("info", { tab: 7 }))).toBe(true);
+    expect(await rpc("info", { tab: 7 })).toBe(true);
+  });
+  expect(tags).toEqual(["1", null]);
 });
 
 test("routed input distinguishes old endpoints, safe referrals, and uncertain action failures", async () => {

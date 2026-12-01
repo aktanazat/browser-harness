@@ -1,3 +1,5 @@
+export const SELF_TEST_HEADER = "x-browser-harness-self-test";
+
 export function localRequest(req: Request, url: URL): boolean {
   if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return false;
   const origin = req.headers.get("origin");

@@ -22,6 +22,7 @@ import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
 import { DAEMONS, MODE, WEBKIT } from "./front.ts";
+import { SELF_TEST_HEADER } from "./requests.ts";
 
 // The daemon of the browser this process drives (front.ts MODE), unless the
 // call is made inside onDaemon: a turn end looks for print sheets left in
@@ -32,6 +33,11 @@ export function onDaemon<T>(base: string, fn: () => T): T {
 }
 export function daemonHttp(): string {
   return pinned.getStore() ?? process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${DAEMONS[MODE].http}`;
+}
+
+const selfTests = new AsyncLocalStorage<true>();
+export function asSelfTest<T>(fn: () => T): T {
+  return selfTests.run(true, fn);
 }
 
 // Every daemon an agent's pages may be in: each browser's this Mac runs
@@ -139,7 +145,8 @@ const BACK_MS: Record<Missed, number> = { refused: 15000, restarting: 75000 };
 
 async function attempt(url: string, base: string, body: string, effectful: boolean, signal?: AbortSignal): Promise<Response | Missed> {
   try {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal });
+    const headers = { "content-type": "application/json", ...(selfTests.getStore() ? { [SELF_TEST_HEADER]: "1" } : {}) };
+    const res = await fetch(url, { method: "POST", headers, body, signal });
     return res.status === 503 ? "restarting" : res;
   } catch (e) {
     if (connectionRefused(e)) return "refused";

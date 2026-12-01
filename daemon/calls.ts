@@ -5,7 +5,8 @@
 // and a half took reading the daemon's log (StormRootCause). A line holds
 // no argument, text, or address, only the host of a call's page.
 
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFile, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { failedValue, failureOf, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
@@ -21,24 +22,17 @@ const TRIM_EVERY = 1000;
 
 type Line = { t: string } & Record<string, unknown>;
 
-let file: string | undefined;
-let appended = 0;
+type Log = { path: string; appended: number; queued: string[]; trimming?: Promise<void> };
+let current: Log | undefined;
 
 // Appends to path from now on; anywhere else (tests) nothing is written.
 export function openCalls(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  file = path;
-  trim();
+  current = { path, appended: 0, queued: [] };
+  trim(current);
 }
 
-function lines(): Line[] {
-  if (!file) return [];
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return []; // no calls yet
-  }
+function lines(text: string): Line[] {
   const read: Line[] = [];
   for (const raw of text.split("\n")) {
     let v: unknown;
@@ -52,23 +46,54 @@ function lines(): Line[] {
   return read;
 }
 
-function trim() {
-  if (!file) return;
+async function readLog(path: string): Promise<string> {
+  try { return await readFile(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+const notWritten = (err: unknown) => console.error("[browser-harness] call log not written:", err instanceof Error ? err.message : err);
+
+function trim(log: Log): void {
+  const pending = `${log.path}.${process.pid}.new`;
   const since = new Date(Date.now() - KEPT_MS).toISOString();
-  writeFileSync(file, lines().filter((l) => l.t >= since).map((l) => `${JSON.stringify(l)}\n`).join(""));
-  appended = 0;
+  log.appended = 0;
+  log.trimming = (async () => {
+    try {
+      const kept = lines(await readLog(log.path)).filter((line) => line.t >= since);
+      await writeFile(pending, kept.map((line) => `${JSON.stringify(line)}\n`).join(""), { mode: 0o600 });
+      await rename(pending, log.path);
+    } catch (error) {
+      notWritten(error);
+      await rm(pending, { force: true }).catch(notWritten);
+    }
+    while (log.queued.length) {
+      const batch = log.queued;
+      log.queued = [];
+      try { await appendFile(log.path, batch.join(""), { mode: 0o600 }); }
+      catch (error) { notWritten(error); }
+    }
+    log.trimming = undefined;
+  })();
+}
+
+export async function flushCalls(): Promise<void> {
+  await current?.trimming;
 }
 
 // The log is written as calls answer and the link drops: a file it cannot
 // write (its folder deleted, the disk full) must stop neither.
 function append(line: Line) {
-  if (!file) return;
+  const log = current;
+  if (!log) return;
+  const text = `${JSON.stringify(line)}\n`;
+  if (log.trimming) { log.queued.push(text); return; }
   try {
-    appendFileSync(file, `${JSON.stringify(line)}\n`);
-    if (++appended >= TRIM_EVERY) trim();
-  } catch (err) {
-    console.error("[browser-harness] call log not written:", err instanceof Error ? err.message : err);
-  }
+    appendFileSync(log.path, text, { mode: 0o600 });
+    if (++log.appended >= TRIM_EVERY) trim(log);
+  } catch (error) { notWritten(error); }
 }
 
 // A call /rpc answered: when it came and how long it took, whose it was
@@ -76,7 +101,7 @@ function append(line: Line) {
 // its outcome (ok, or the failure's code, of a value that says it failed
 // too), the bytes of the reply, whether a read was cut, and its page's host.
 // The space calls of sessions from before 11-30 (tools.ts) are no agent's.
-export function logCall(call: { t: number; ms: number; owner: number | undefined; task: string | undefined; tool: string; args: Record<string, unknown>; reply: { ok: true; value: unknown } | { ok: false; failure: Failure }; bytes: number }): void {
+export function logCall(call: { t: number; ms: number; owner: number | undefined; task: string | undefined; selfTest?: boolean; tool: string; args: Record<string, unknown>; reply: { ok: true; value: unknown } | { ok: false; failure: Failure }; bytes: number }): void {
   if (call.tool === "space") return;
   const value = call.reply.ok && call.reply.value !== null && typeof call.reply.value === "object" ? call.reply.value as Record<string, unknown> : undefined;
   const outcome = !call.reply.ok ? call.reply.failure.code : failedValue(value) ? failureOf(value, { effectful: affectsPage(call.tool, call.args) }).code : "ok";
@@ -88,6 +113,7 @@ export function logCall(call: { t: number; ms: number; owner: number | undefined
     ms: call.ms,
     outcome,
     bytes: call.bytes,
+    ...(call.selfTest ? { selfTest: true } : {}),
     ...(call.tool === "map" && Array.isArray(value?.pages) ? { pages: mapCounts(value as MapAnswer) } : {}),
     ...(value && (value.truncated === true || !!value.cut || value.incomplete !== undefined) ? { truncated: true } : {}),
     ...(host ? { host } : {}),
@@ -104,18 +130,23 @@ export function logDrop(drop: { cause: string; code?: number; lost: number }): v
 
 // The last day (GET /calls, browser status): how many calls, those that
 // failed by code, and the link's drops by why.
-export function lastDay(): { since: string; calls: number; failures: Record<string, number>; drops: Record<string, number> } {
+type CallCounts = { calls: number; failures: Record<string, number> };
+export async function lastDay(): Promise<{ since: string; drops: Record<string, number>; selfTests: CallCounts } & CallCounts> {
   const since = new Date(Date.now() - DAY_MS).toISOString();
-  const failures: Record<string, number> = {};
+  const log = current;
+  await log?.trimming;
+  const live: CallCounts = { calls: 0, failures: {} };
+  const selfTests: CallCounts = { calls: 0, failures: {} };
   const drops: Record<string, number> = {};
-  let calls = 0;
-  for (const line of lines()) {
+  const entries = log ? lines(await readLog(log.path).catch((error) => { notWritten(error); return ""; })) : [];
+  for (const line of entries) {
     if (line.t < since) continue;
     if (typeof line.drop === "string") drops[line.drop] = (drops[line.drop] ?? 0) + 1;
     else if (typeof line.outcome === "string") {
-      calls++;
-      if (line.outcome !== "ok") failures[line.outcome] = (failures[line.outcome] ?? 0) + 1;
+      const bucket = line.selfTest === true ? selfTests : live;
+      bucket.calls++;
+      if (line.outcome !== "ok") bucket.failures[line.outcome] = (bucket.failures[line.outcome] ?? 0) + 1;
     }
   }
-  return { since, calls, failures, drops };
+  return { since, ...live, drops, selfTests };
 }

@@ -8,8 +8,9 @@ import type * as EvidenceModule from "../daemon/evidence.ts";
 import type * as ReplModule from "../daemon/repl.ts";
 
 const root = process.env.BROWSER_RESEARCH_ROOT ?? join(homedir(), ".local/share/browser-harness/current");
-const { invoke } = await import(join(root, "daemon/call.ts")) as typeof CallModule;
-const { ownCalls, daemonHttp } = await import(join(root, "daemon/rpc.ts")) as typeof RpcModule;
+const { invoke: call } = await import(join(root, "daemon/call.ts")) as typeof CallModule;
+const { asSelfTest, ownCalls, daemonHttp } = await import(join(root, "daemon/rpc.ts")) as typeof RpcModule;
+const invoke: typeof call = (...args) => asSelfTest ? asSelfTest(() => call(...args)) : call(...args);
 ownCalls();
 const headers = { "user-agent": "OpenAI File Downloader, XaiImageApiFetch/1.0" };
 const baseline = process.argv.includes("--baseline");
