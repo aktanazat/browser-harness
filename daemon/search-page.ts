@@ -27,7 +27,10 @@ const TICKET_MS = 60_000;
 const SESSION_MS = 30 * 86_400_000;
 // Kinds whose results are pictures, which an answer cannot be written from.
 const NO_ANSWER: SearchType[] = ["images", "videos"];
-const LABELS: Record<string, string> = { web: "All", news: "News", images: "Images", videos: "Videos", library: "Library", gmail: "Gmail", slack: "Slack", github: "GitHub", x: "X bookmarks" };
+const LABELS: Record<string, string> = { web: "All", news: "News", images: "Images", videos: "Videos", library: "Library", gmail: "Gmail", slack: "Slack", github: "GitHub", x: "X bookmarks", drive: "Drive", calendar: "Calendar", notion: "Notion" };
+// Types the daemon cannot search itself: it has no Full Disk Access to
+// read Messages, which omp's own tool reads instead.
+const NOT_ON_PAGE = ["imessage"];
 
 const tickets = new Map<string, number>();
 
@@ -267,13 +270,17 @@ function choose(id) {
   paintTabs();
   if (input.value.trim()) go(true);
 }
+// the tab before or after this one, for tabs past the ninth too
+function step(by) {
+  const i = types.findIndex((t) => t.id === type);
+  return types[(i + by + types.length) % types.length].id;
+}
 tabs.addEventListener("keydown", (e) => {
   if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
   e.preventDefault();
-  const i = types.findIndex((t) => t.id === type);
-  const next = types[(i + (e.key === "ArrowRight" ? 1 : -1) + types.length) % types.length];
-  choose(next.id);
-  document.getElementById("tab-" + next.id).focus();
+  const next = step(e.key === "ArrowRight" ? 1 : -1);
+  choose(next);
+  document.getElementById("tab-" + next).focus();
 });
 
 toggle.checked = localStorage.getItem(ANSWERS) !== "off";
@@ -298,6 +305,12 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       choose(t.id);
     }
+    return;
+  }
+  const bracket = e.code === "BracketLeft" ? -1 : e.code === "BracketRight" ? 1 : 0;
+  if (bracket && (e.altKey || !typing)) {
+    e.preventDefault();
+    choose(step(bracket));
     return;
   }
   if (typing) {
@@ -540,13 +553,13 @@ const HEADERS = {
 };
 
 function page(session: string): Response {
-  const types = Object.keys(AGENT_TYPES).map((id) => ({ id, label: LABELS[id] ?? id[0]!.toUpperCase() + id.slice(1) }));
+  const types = Object.keys(AGENT_TYPES).filter((id) => !NOT_ON_PAGE.includes(id)).map((id) => ({ id, label: LABELS[id] ?? id[0]!.toUpperCase() + id.slice(1) }));
   const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Search</title><style>${STYLE}</style></head>`
     + `<body data-types="${html(JSON.stringify(types))}" data-noanswer="${html(JSON.stringify(NO_ANSWER))}" data-session="${html(session)}"><main>`
     + `<form id="form" role="search"><input id="q" type="search" name="q" aria-label="Search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></form>`
     + `<div class="bar"><div id="tabs" role="tablist" aria-label="What to search"></div><label class="toggle" title="A"><input id="answers" type="checkbox" aria-keyshortcuts="A">Answers</label></div>`
     + `<p id="status" role="status" aria-live="polite"></p><section id="answer" aria-label="Answer" aria-live="polite" hidden></section><div id="out" role="tabpanel"></div>`
-    + `<p class="keys">Enter searches. / goes to the search box, 1 to 9 or Option with a number switch tabs, J and K move through results, A turns answers on or off.</p>`
+    + `<p class="keys">Enter searches. / goes to the search box, 1 to 9 pick a tab and [ and ] step through them (with Option in the box), J and K move through results, A turns answers on or off.</p>`
     + `</main><script>${SCRIPT}</script></body></html>`;
   return new Response(doc, { headers: HEADERS });
 }

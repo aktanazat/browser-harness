@@ -54,6 +54,7 @@ test("the page opens signed in for him once, from a ticket only his page key get
   const html = await res.text();
   expect(sessionOf(html)).toMatch(/^[0-9a-z]+\.[\w-]+\.[\w-]+$/);
   expect(html).toContain("&#34;id&#34;:&#34;gmail&#34;");
+  expect(html).not.toContain("&#34;id&#34;:&#34;imessage&#34;");
   expect(html).not.toContain(pageKey);
   // a ticket works once
   expect(sessionOf((await send(`/search?ticket=${t}`)).body)).toBe("");

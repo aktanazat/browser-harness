@@ -2713,8 +2713,9 @@ page, `http://127.0.0.1:37336/search`, in his default browser: an answer
 by Claude Haiku on top (Answers on or off), results with site, age and
 snippet below, images as a grid, and a tab for every type `web_search`
 takes, his Gmail, Slack, GitHub and X bookmarks included. Keys: Enter
-searches, `/` goes to the box, 1 to 9 (or Option with a number in the
-box) switch tabs, J and K move through results, A turns answers on or off.
+searches, `/` goes to the box, 1 to 9 pick a tab and `[` `]` step through
+them (with Option in the box), J and K move through results, A turns
+answers on or off.
 
 - Only he can use it. The CLI reads its own key,
   `~/.local/share/browser-harness/search-page-key` (0600; never the API key
