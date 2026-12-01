@@ -612,16 +612,17 @@ function cookieObject(c: BidiCookie) {
 // cookies.getAll's filters: the cookies a request to url would send, or
 // those of domain and its subdomains.
 function cookieMatches(c: BidiCookie, filter: { url?: string; domain?: string; name?: string }): boolean {
-  const bare = c.domain.replace(/^\./, "");
+  const bare = c.domain.replace(/^\./, "").toLowerCase();
   if (filter.name !== undefined && c.name !== filter.name) return false;
   if (filter.domain !== undefined) {
-    const want = filter.domain.replace(/^\./, "");
+    const want = filter.domain.replace(/^\./, "").toLowerCase();
     if (bare !== want && !bare.endsWith(`.${want}`)) return false;
   }
   if (filter.url !== undefined) {
     const u = new URL(filter.url);
     const hostOk = c.domain.startsWith(".") ? u.hostname === bare || u.hostname.endsWith(`.${bare}`) : u.hostname === bare;
-    if (!hostOk || !u.pathname.startsWith(c.path) || (c.secure && u.protocol !== "https:")) return false;
+    const pathOk = u.pathname === c.path || (u.pathname.startsWith(c.path) && (c.path.endsWith("/") || u.pathname[c.path.length] === "/"));
+    if (!hostOk || !pathOk || (c.secure && u.protocol !== "https:")) return false;
   }
   return true;
 }
@@ -906,7 +907,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const cookie = {
           name: d.name, value: { type: "string", value: d.value ?? "" }, domain, path: d.path ?? "/", secure: !!d.secure, httpOnly: !!d.httpOnly,
           ...(d.sameSite ? { sameSite: d.sameSite === "no_restriction" ? "none" : d.sameSite } : {}),
-          ...(d.expirationDate ? { expiry: Math.round(d.expirationDate) } : {}),
+          ...(d.expirationDate !== undefined ? { expiry: Math.round(d.expirationDate) } : {}),
         };
         await b.host.call("storage.setCookie", { cookie });
         return cookieObject({ ...cookie, sameSite: cookie.sameSite ?? "default" });

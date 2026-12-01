@@ -93,6 +93,7 @@ final class Host: NSObject {
   var registeredScripts: [String: String] = [:]
   var channels: Set<String> = []
   var keyResults: [String: KeyWait] = [:]
+  var cookieIdentity: Task<String?, Never>?
   private var downloads: [ObjectIdentifier: (tab: String, destination: (temporary: URL, folder: URL, name: String)?)] = [:]
   private var nextTab = 1
   private var nextWindow = 1

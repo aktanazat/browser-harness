@@ -34,6 +34,17 @@ test("Safari's cookies keep their SameSite, secure flag, domain, path and expiry
   for (const c of cookies) expect(c.expirationDate).toBeGreaterThan(Date.UTC(2026, 10, 30) / 1000);
 });
 
+test("an expiry before the 2001 epoch stays expired and only an exact zero denotes a session cookie", () => {
+  const bytes = Buffer.from(FIXTURE);
+  const first = 12 + bytes.readUInt32LE(20);
+  const second = 12 + bytes.readUInt32LE(24);
+  bytes.writeDoubleLE(-60, first + 40);
+  bytes.writeDoubleLE(0, second + 40);
+  const [expired, session] = parseBinaryCookies(bytes);
+  expect(expired.expirationDate).toBe(Date.UTC(2001, 0, 1) / 1000 - 60);
+  expect(session).not.toHaveProperty("expirationDate");
+});
+
 test("a skipped import never reports success or makes the next Safari snapshot unchanged", async () => {
   const home = mkdtempSync(join(tmpdir(), "bh-cookie-sync-"));
   const file = join(home, "Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies");

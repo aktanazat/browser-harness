@@ -65,13 +65,14 @@ export function parseBinaryCookies(file: Buffer): SafariCookie[] {
         return record.toString("utf8", from, end);
       };
       const flags = record.readUInt32LE(8);
-      const expires = record.readDoubleLE(40) + APPLE_EPOCH_S;
+      const appleExpiry = record.readDoubleLE(40);
+      const expires = appleExpiry + APPLE_EPOCH_S;
       if (!Number.isFinite(expires)) throw new Error("invalid Safari cookie expiry");
       out.push({
         domain: text(16), name: text(20), path: text(24), value: text(28),
         secure: (flags & 1) !== 0, httpOnly: (flags & 4) !== 0,
         ...((flags & 0x18) in SAME_SITE ? { sameSite: SAME_SITE[(flags & 0x18) as keyof typeof SAME_SITE] } : {}),
-        ...(expires > APPLE_EPOCH_S ? { expirationDate: Math.round(expires) } : {}),
+        ...(appleExpiry !== 0 ? { expirationDate: Math.round(expires) } : {}),
       });
     }
   }
@@ -130,6 +131,7 @@ export function forgetCookieStore(port: number): void {
 
 export function cookieStoreAt(port: number, identity: string): void {
   if (!identityPattern.test(identity)) throw new Error("Harness Browser did not identify its cookie store");
+  if (statusFile(portFile(port)) === identity) return;
   mkdirSync(STATE, { recursive: true, mode: 0o700 });
   replacePrivateText(portFile(port), identity);
 }
@@ -139,16 +141,21 @@ export async function syncSafariCookies(base?: string): Promise<ImportResult> {
   base ??= daemonHttp();
   const target = new URL(base);
   if (target.protocol !== "http:" || !target.port || !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)) throw new Error("Safari cookies can only synchronize to the local browser daemon");
-  const stamp = stampOf(statSync(SAFARI_COOKIES, { bigint: true }));
-  const store = statusFile(portFile(target.port));
-  if (store && identityPattern.test(store) && watermark(storeFile(store), stamp)) return { imported: 0, unchanged: true };
-  const fd = openSync(SAFARI_COOKIES, "r");
+  let stamp: string;
   let snapshot: Buffer;
-  try {
-    if (stampOf(fstatSync(fd, { bigint: true })) !== stamp) throw new Error("Safari's cookies changed before they could be read");
-    snapshot = readFileSync(fd);
-    if (stampOf(statSync(SAFARI_COOKIES, { bigint: true })) !== stamp) throw new Error("Safari's cookies changed during the read");
-  } finally { closeSync(fd); }
+  for (let attempt = 0; ; attempt++) {
+    stamp = stampOf(statSync(SAFARI_COOKIES, { bigint: true }));
+    const store = statusFile(portFile(target.port));
+    if (store && identityPattern.test(store) && watermark(storeFile(store), stamp)) return { imported: 0, unchanged: true };
+    const fd = openSync(SAFARI_COOKIES, "r");
+    try {
+      if (stampOf(fstatSync(fd, { bigint: true })) === stamp) {
+        snapshot = readFileSync(fd);
+        if (stampOf(statSync(SAFARI_COOKIES, { bigint: true })) === stamp) break;
+      }
+    } finally { closeSync(fd); }
+    if (attempt > 0) throw new Error("Safari's cookies changed during the read");
+  }
   const cookies = parseBinaryCookies(snapshot);
   const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }));
   if (!result || typeof result !== "object" || !("imported" in result) || typeof result.imported !== "number") throw new Error("Harness Browser did not acknowledge the cookie import");
@@ -167,7 +174,8 @@ export async function recheckSafariCookies(namespace: string, store: string): Pr
   if (!existsSync(storeFile(store))) return;
   await withAsyncFileLock(lockOf(namespace), async () => {
     const raw = statusFile(storeFile(store));
-    if (raw !== undefined && !raw.startsWith("\n")) replacePrivateText(storeFile(store), raw.slice(raw.indexOf("\n")));
+    const boundary = raw?.indexOf("\n") ?? -1;
+    if (raw !== undefined && boundary > 0) replacePrivateText(storeFile(store), raw.slice(boundary));
   });
 }
 

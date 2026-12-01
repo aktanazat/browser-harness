@@ -40,6 +40,9 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
               }
               if (method === "webkit:cookieNamespace") return { namespace: "fixture" };
               if (method === "webkit:cookieStore") return { store: "${"a".repeat(64)}" };
+              if (method === "storage.getCookies") return { cookies: [
+                { name: "scope", domain: ".EXAMPLE.TEST", path: "/private", value: {type: "string", value: "fixture"}, sameSite: "none" },
+              ] };
               return {};
             }
           }
@@ -103,6 +106,21 @@ test("open readers keep the old whole bridge state while new readers see the nex
     closeSync(oldStorage);
   }
 }));
+
+test("cookie paths stop at a separator, domains ignore case, and epoch expiry stays explicit", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("cookie scopes [1,0,1,0]");
+}, `
+  (async () => {
+    const parent = await browser.cookies.getAll({ url: "https://sub.example.test/private" });
+    const sibling = await browser.cookies.getAll({ url: "https://example.test/privately" });
+    const domain = await browser.cookies.getAll({ domain: ".eXample.test" });
+    const expired = await browser.cookies.set({ url: "https://example.test/", name: "old", expirationDate: 0 });
+    console.log("cookie scopes " + JSON.stringify([parent.length, sibling.length, domain.length, expired.expirationDate]));
+    process.exit(0);
+  })();
+`));
 
 test("extension-only reload keeps a live tab's ownership proof without persisting it to disk", () => bridgeFixture((dir, start) => {
   const result = start();

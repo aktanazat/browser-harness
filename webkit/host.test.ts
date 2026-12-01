@@ -46,6 +46,15 @@ async function page(html: string): Promise<string> {
   return context;
 }
 
+test("concurrent cookie importers receive the same cookie store identity", async () => {
+  const [first, second, third] = await Promise.all(Array.from({ length: 3 }, () => host.call<{ store: string }>("webkit:cookieStore")));
+  expect(first.store).toMatch(/^[a-f0-9]{64}$/);
+  expect(second.store).toBe(first.store);
+  expect(third.store).toBe(first.store);
+  await host.call("storage.deleteCookies", {});
+  expect(await host.call("webkit:cookieStore")).toEqual(first);
+});
+
 test("a registered script runs in two documents with independent arguments", async () => {
   const { script } = await host.call<{ script: string }>("webkit:registerScript", {
     functionDeclaration: "(suffix) => document.title + suffix",

@@ -207,6 +207,10 @@ export function verbatim<T>(fn: () => T): T {
 // call (safari-cookies.ts), which only a caller may read. A sync that fails
 // leaves the call to go on, and says so once.
 const cookieSync = new Map<string, Promise<void>>();
+const COOKIE_SYNC_CALLS: Record<string, true> = {
+  open: true, goto: true, history: true, map: true, repl: true, run: true, search_page: true,
+  web_search: true, web_fetch: true, web_research: true, fetch: true, download: true,
+};
 let cookieSyncFailed = false;
 function syncCookies(base: string): Promise<void> {
   const pending = cookieSync.get(base);
@@ -232,7 +236,7 @@ export class InputRoutingUnsupported extends Error {}
 // watches (guard.ts).
 export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false): Promise<unknown> {
   const base = daemonHttp();
-  if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
+  if (WEBKIT && pinned.getStore() === undefined && Object.hasOwn(COOKIE_SYNC_CALLS, tool) && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
   const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();

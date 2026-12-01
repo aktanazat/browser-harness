@@ -263,22 +263,27 @@ extension Host {
 
   private func cookieStoreIdentity(_ id: Int) {
     Task { @MainActor in
-      let matches = await store.allCookies().filter(Host.isStoreMarker)
-      if matches.count == 1, let value = matches.first?.value, UUID(uuidString: value) != nil {
-        Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
-        return
-      }
-      let value = UUID().uuidString
-      let properties: [HTTPCookiePropertyKey: Any] = [.name: Host.cookieStoreMarker, .value: value, .domain: Host.cookieStoreDomain,
-        .originURL: "https://\(Host.cookieStoreDomain)/", .path: "/", .secure: "TRUE", .expires: Date.distantFuture,
-        HTTPCookiePropertyKey("HttpOnly"): "TRUE", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict]
-      guard let marker = HTTPCookie(properties: properties) else { return Wire.failure(id, "unable to identify the browser cookie store") }
-      await store.setCookie(marker)
-      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist the browser cookie store identity") }
-      let verified = await store.allCookies().filter(Host.isStoreMarker)
-      guard verified.count == 1, verified.first?.value == value else { return Wire.failure(id, "the browser did not retain its cookie store identity") }
-      Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
+      if cookieIdentity == nil { cookieIdentity = Task { @MainActor in await loadCookieStoreIdentity() } }
+      if let value = await cookieIdentity?.value { return Wire.success(id, ["store": value]) }
+      cookieIdentity = nil
+      Wire.failure(id, "unable to identify and persist the browser cookie store")
     }
+  }
+
+  @MainActor private func loadCookieStoreIdentity() async -> String? {
+    let matches = await store.allCookies().filter(Host.isStoreMarker)
+    if matches.count == 1, let value = matches.first?.value, UUID(uuidString: value) != nil {
+      return Host.cookieHash(Data(value.utf8))
+    }
+    let value = UUID().uuidString
+    let props: [HTTPCookiePropertyKey: Any] = [.name: Host.cookieStoreMarker, .value: value, .domain: Host.cookieStoreDomain,
+      .originURL: "https://\(Host.cookieStoreDomain)/", .path: "/", .secure: "TRUE", .expires: Date.distantFuture,
+      HTTPCookiePropertyKey("HttpOnly"): "TRUE", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict]
+    guard let marker = HTTPCookie(properties: props) else { return nil }
+    await store.setCookie(marker)
+    guard await Private.flushCookies(store) else { return nil }
+    let verified = await store.allCookies().filter(Host.isStoreMarker)
+    return verified.count == 1 && verified.first?.value == value ? Host.cookieHash(Data(value.utf8)) : nil
   }
 
   private struct CookieKey: Hashable {
@@ -368,11 +373,11 @@ extension Host {
       var applied: [JSON] = []
       var updates: [(Int, CookieKey, HTTPCookie)] = []
       var deletions: [(Int, CookieKey, String)] = []
+      var toDelete: [HTTPCookie] = []
       for (index, row) in remove.enumerated() {
         guard let key = CookieKey(row), let digest = row["stored"] as? String else { continue }
         if let matches = before[key], matches.count == 1, let cookie = matches.first, fingerprint(cookie) == digest {
-          let current = await store.allCookies().filter { CookieKey($0) == key }
-          if current.count == 1, let existing = current.first, fingerprint(existing) == digest { await store.deleteCookie(existing) }
+          toDelete.append(cookie)
         }
         deletions.append((index, key, digest))
       }
@@ -383,11 +388,19 @@ extension Host {
           applied.append(["position": index])
         } else if row["signature"] as? String == cookieIntent(cookie) {
           updates.append((index, key, cookie))
-          await store.setCookie(cookie)
+        } else if before[key]?.isEmpty != false && row["previous"] != nil {
+          applied.append(["position": index])
         }
       }
-      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist Safari cookie changes") }
-      let after = await cookieIndex()
+      let changed = !updates.isEmpty || !toDelete.isEmpty
+      if changed {
+        await withTaskGroup(of: Void.self) { group in
+          for cookie in toDelete { group.addTask { @MainActor in await self.store.deleteCookie(cookie) } }
+          for (_, _, cookie) in updates { group.addTask { @MainActor in await self.store.setCookie(cookie) } }
+        }
+        guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist Safari cookie changes") }
+      }
+      let after = changed ? await cookieIndex() : before
       for (index, key, expected) in updates {
         if let matches = after[key], matches.count == 1, let cookie = matches.first, matchesWrite(cookie, expected) {
           applied.append(["position": index, "digest": fingerprint(cookie)])
@@ -405,7 +418,7 @@ extension Host {
       Wire.success(id, ["cookies": list.filter { !Host.isStoreMarker($0) }.map { c -> JSON in
         var out: JSON = ["name": c.name, "value": ["type": "string", "value": c.value], "domain": c.domain, "path": c.path,
                          "httpOnly": c.isHTTPOnly, "secure": c.isSecure,
-                         "sameSite": c.sameSitePolicy == .sameSiteStrict ? "strict" : c.sameSitePolicy == .sameSiteLax ? "lax" : "default"]
+                         "sameSite": c.sameSitePolicy == nil ? "default" : self.sameSite(c)]
         if let d = c.expiresDate { out["expiry"] = Int(d.timeIntervalSince1970) }
         return out
       }])
@@ -437,14 +450,19 @@ extension Host {
       group.enter()
       store.setCookie(cookie) { group.leave() }
     }
-    group.notify(queue: .main) { Wire.success(id, ["set": made.count, "skipped": list.count - made.count]) }
+    group.notify(queue: .main) {
+      Task { @MainActor in
+        if !made.isEmpty, !(await Private.flushCookies(self.store)) { return Wire.failure(id, "unable to persist cookie writes") }
+        Wire.success(id, ["set": made.count, "skipped": list.count - made.count])
+      }
+    }
   }
 
   private func deleteCookies(_ id: Int, _ filter: JSON) {
     store.getAllCookies { list in
       let doomed = list.filter { c in
         !Host.isStoreMarker(c) && ((filter["name"] as? String).map { $0 == c.name } ?? true)
-          && (filter["domain"] as? String).map { $0 == c.domain } ?? true
+          && (filter["domain"] as? String).map { $0.caseInsensitiveCompare(c.domain) == .orderedSame } ?? true
           && (filter["path"] as? String).map { $0 == c.path } ?? true
       }
       let group = DispatchGroup()
@@ -452,7 +470,12 @@ extension Host {
         group.enter()
         self.store.delete(c) { group.leave() }
       }
-      group.notify(queue: .main) { Wire.success(id, ["deleted": doomed.count]) }
+      group.notify(queue: .main) {
+        Task { @MainActor in
+          if !doomed.isEmpty, !(await Private.flushCookies(self.store)) { return Wire.failure(id, "unable to persist cookie deletions") }
+          Wire.success(id, ["deleted": doomed.count])
+        }
+      }
     }
   }
 }
