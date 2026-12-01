@@ -1591,7 +1591,7 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   // content.js), and a second wait here doubled the time a blank page took
   // to answer.
   const identifyDocument = updates || (opts.root === undefined && opts.query === undefined && opts.interactive !== true);
-  const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
+  const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes, interactive: opts.interactive, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
   const { page, missed } = await narrowed("root", opts.root, (root) => read(root));
   // A query that matches no line answers with the whole page (under its
   // root): in the logs to 11-30, 98 snapshots kept no line, 40 of them for
@@ -1601,7 +1601,8 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   const shielded = shieldSnapshot(unmatched ? await read(opts.root, true) : page);
   // interactive keeps the lines with refs, a view of the page as a root or
   // a query is, so the next diff still runs from the whole page
-  const snap = opts.interactive === true ? { ...shielded, snapshot: refLines(shielded.snapshot.split("\n")).join("\n") } : shielded;
+  const interactive = opts.interactive === true ? refLines(shielded.snapshot.split("\n")) : undefined;
+  const snap = interactive ? { ...shielded, nodes: interactive.length, snapshot: interactive.join("\n") } : shielded;
   const owner = currentOwner();
   const task = currentTask();
   const reader = owner === undefined || task === undefined ? undefined : [owner, task] as const;

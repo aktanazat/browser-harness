@@ -228,6 +228,22 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] link "Cart"\n[2] link "Help"' } } }],
   },
   {
+    name: "interactive snapshots spend their line budget on controls, not preceding prose or unbound labels",
+    page: "blank.html",
+    steps: [
+      { pageEval: "(document.body.innerHTML = '<h1>Some prose</h1>' + '<p>More background information.</p>'.repeat(30) + '<label>Unbound label</label><div role=\"spinbutton\" aria-label=\"Guests\"></div><button>Continue</button>', true)" },
+      { op: "snapshot", args: [{ maxNodes: 2, interactive: true }], answer: { value: { nodes: 2, truncated: false, snapshot: expect.stringMatching(/^\[1\] spinbutton "Guests"[^\n]*\n\[2\] button "Continue"$/) } } },
+    ],
+  },
+  {
+    name: "a required-field asterisk does not duplicate the field's name in the snapshot",
+    page: "blank.html",
+    steps: [
+      { pageEval: "(document.body.innerHTML = '<label for=\"email\">Email *</label><input id=\"email\" aria-label=\"Email\" required>', true)" },
+      { op: "snapshot", answer: { value: { nodes: 1, snapshot: expect.stringMatching(/^\[1\] textbox "Email"(?: \{.*\})?$/) } } },
+    ],
+  },
+  {
     name: "a fetch cut at maxBytes says how long the whole text was",
     page: "hidden.html",
     steps: [{ op: "fetch", args: [`data:text/plain,${"x".repeat(100_006)}`, { maxBytes: 50_000 }], answer: { value: { truncated: true, total: 100_006 } } }],

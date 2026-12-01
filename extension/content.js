@@ -93,8 +93,10 @@
 
   const INTERACTIVE_TAGS = new Set([
     "A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY", "DETAILS",
-    "LABEL", "OPTION", "VIDEO", "AUDIO", "IFRAME",
+    "OPTION", "VIDEO", "AUDIO", "IFRAME", "FRAME",
   ]);
+  const ACTION_ROLES = new Set(["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio",
+    "slider", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "spinbutton"]);
 
   // A control the page made of a plain element, with no role or tab stop
   // and its click handler added from script (CloudKit's "Add field" span),
@@ -105,14 +107,25 @@
   // named by a summary hidden in it, and a click on the row opens the
   // thread (09-30). Inside a control that shows the hand (inHand), the
   // hand is that control's.
-  function isInteractive(el, style, inHand = false) {
+  function isInteractive(el, style, inHand = false, role) {
     if (el.tabIndex >= 0 && !el.hasAttribute("disabled")) return true;
-    const role = getExplicitRole(el);
-    if (role && ["button", "link", "textbox", "checkbox", "radio", "combobox", "listbox", "menuitem", "tab", "slider", "switch"].includes(role)) return true;
+    if (ACTION_ROLES.has(role === undefined ? getExplicitRole(el) : role)) return true;
     if (el.onclick || el.onmousedown || el.onpointerdown) return true;
-    if (INTERACTIVE_TAGS.has(el.tagName)) return true;
+    if (INTERACTIVE_TAGS.has(el.tagName) || (el.tagName === "LABEL" && labelHasControl(el))) return true;
     if (inHand || !(el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") || el.hasAttribute("title") || el.hasAttribute("data-testid"))) return false;
     return (style ?? (el.ownerDocument.defaultView || window).getComputedStyle(el)).cursor === "pointer";
+  }
+
+  function labelHasControl(label) {
+    if (label.control && isInteractive(label.control)) return true;
+    for (const child of label.querySelectorAll("*")) {
+      if (child.tagName !== "LABEL" && isInteractive(child)) return true;
+    }
+    if (!label.id) return false;
+    for (const control of label.getRootNode().querySelectorAll(`[aria-labelledby~="${CSS.escape(label.id)}"]`)) {
+      if (control.tagName !== "LABEL" && isInteractive(control)) return true;
+    }
+    return false;
   }
 
   // In a list floating over the page, a dropdown's options or a menu, the
@@ -1118,8 +1131,6 @@
   // opts.query keeps only lines containing that text (case-insensitive), as
   // a flat list, so an agent can find one element without reading the page;
   // "a|b" keeps lines containing either.
-  const ACTION_ROLES = new Set(["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio",
-    "slider", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "spinbutton"]);
   const BREAK = 0; // a block edge: the text on each side prints on its own line
   const CELL = 1; // a table cell's edge: joined with " | "
 
@@ -1179,7 +1190,7 @@
       if ((hidden || boxed) && (el.tagName === "IFRAME" || el.tagName === "FRAME")) return;
       const role = getExplicitRole(el);
       const aloft = afloat || floats(style);
-      const actionable = ACTION_ROLES.has(role) || isInteractive(el, style, inHand) || el.tagName === "IFRAME" || el.tagName === "FRAME" || (aloft && handStarts(el, style, inHand));
+      const actionable = isInteractive(el, style, inHand, role) || (aloft && handStarts(el, style, inHand));
       let node = parent;
       if (!hidden && (actionable || (role && NAMED_ROLES.has(role)))) {
         node = { el, role: role || el.tagName.toLowerCase(), actionable, name: ownName(el), kids: [] };
@@ -1289,6 +1300,7 @@
     const gave = new Map();
     let attachedAlerts;
     const push = (depth, text, n, lead = "") => {
+      if (opts.interactive && !n) return;
       // an embedded frame's line stays, whatever the query: the extension
       // puts the frame's own matching lines in its place
       if (query && !query(lead + text) && !text.includes(FRAME_MARK)) return;
@@ -1360,7 +1372,7 @@
     // label no line of its own. Lever's application form printed 51 such
     // pairs, a quarter of its snapshot (11-08). A label keeps its line
     // where its field is hidden (a styled checkbox) or named otherwise.
-    const squash = (t) => t.replace(/\s+/g, "").toLowerCase();
+    const squash = (t) => t.replace(/[\s*]+$/, "").replace(/\s+/g, "").toLowerCase();
     const sameAsField = (n) => {
       const field = n.role === "label" && n.name ? fields.get(n.el.control) : undefined;
       return !!field?.name && squash(field.name) === squash(n.name);
@@ -1382,11 +1394,19 @@
       for (let i = 0; i < kids.length && !truncated;) {
         const c = kids[i];
         if (typeof c !== "object") {
+          if (opts.interactive) {
+            do { i++; } while (i < kids.length && typeof kids[i] !== "object");
+            continue;
+          }
           let { items, next } = textItems(kids, i);
           i = next;
           if ((node.fromText && !node.long) || node.choice) continue; // already the name, or the choice it shows
           // text a stated name already carries (aria-label ".cargo, (Directory)" over ".cargo")
-          if (node.name && !node.fromText) items = items.filter((t) => !node.name.toLowerCase().includes(t.toLowerCase()));
+          if (node.name && !node.fromText) {
+            const name = node.name.toLowerCase();
+            const label = node.role === "label" ? squash(name) : "";
+            items = items.filter((t) => !name.includes(t.toLowerCase()) && (!label || squash(t) !== label));
+          }
           // short neighbours share a line ("£51.77 · In stock"); table rows and long text keep their own
           let line = "";
           for (const it of items) {
@@ -1403,6 +1423,7 @@
         if (sameAsField(c) || (c.role === "label" && !c.name && !hittable(c.el))) { render(c, depth); continue; }
         if (!c.actionable && c.role === "img" && node.actionable) continue;
         if (c.actionable && c.fromPic && hrefOf(c) && textHrefs.has(hrefOf(c))) continue;
+        if (opts.interactive && !c.actionable && c.role !== "heading") { render(c, depth + 1); continue; }
         const ek = elementKids(c);
         const texts = allText(c);
         // a heading that only holds a link: one line

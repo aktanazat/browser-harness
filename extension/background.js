@@ -1271,7 +1271,7 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
       const afterDocument = await identifyDocument();
       if (beforeDocument && beforeDocument === afterDocument) value.documentId = afterDocument;
     }
-    rememberSnapshot(tabId, kept, !!(options.query || options.root) && frameId === 0);
+    rememberSnapshot(tabId, kept, !!(options.query || options.root || options.interactive) && frameId === 0);
     return { value };
   }
   const send = async (id, kept = null) => READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline);
