@@ -21,11 +21,12 @@ browser repl --list                  # sessions still running
 browser repl --close work            # end one; its tabs close, kept ones stay
 ```
 
-Without `--session`, a call runs in your agent's own session, `agent-<pid>`:
-the omp, claude or codex above your shell, else the first program above it
-that is not a shell. What one plain call binds (`globalThis.x = …`, a
-top-level `const`), your next plain call reads, and its tabs stay yours as
-any session's do. It ends when that agent exits or after 30 minutes unused.
+Without `--session`, a call runs in your agent's own session,
+`agent-<pid>-<browser>`. The process is the OMP, Claude or Codex above your
+shell, or the first program above it that is not a shell. Bindings such as
+`globalThis.x` or a top-level `const` are available to your next call, and
+the tabs stay yours. The session ends when the agent exits or after
+30 minutes without use.
 Subagents of one harness share it and take turns, so parallel work wants a
 `--session` name each. A call with only shells above it (launchd) runs in a
 session of its own, whose bindings and tabs end with it.
@@ -50,10 +51,10 @@ pending handoffs and personal pages remain protected.
 
 This identity follows every REPL run, including a named session reused by
 another helper. Reusing bindings does not reuse the previous caller's page
-ownership. The omp extension adds the reserved `__safariTask` MCP argument,
-and `__safariVerbatim` to the model's own calls, not an eval cell's, when
-the current release has `daemon/mcp-marks.txt`; the MCP boundary removes
-every `__safari` argument before the browser validates the tool arguments.
+ownership. The OMP extension adds the reserved `__safariTask` argument and
+adds `__safariVerbatim` only to direct model calls, not calls from an eval
+cell. The MCP boundary removes those arguments before validating the tool
+arguments.
 Shell commands run as written. Before each one runs, the extension saves
 its identity under the session id omp gives the command (`PI_SESSION_ID`),
 and the CLI calls the command makes, directly or through scripts, read it
