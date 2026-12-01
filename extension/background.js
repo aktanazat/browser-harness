@@ -1290,13 +1290,49 @@ api.tabs.onRemoved.addListener((id) => { snapshotRefs.delete(id); });
 // The first frame to show a local condition can answer a simple wait.
 // Composite waits keep current evidence from each document instead.
 const frameWaits = new Map(); // tabId -> Map of wait id -> { join, stop }
+const WAIT_RECHECK_MS = 250;
+
+function stopPageWait(tabId, frameId, id, won = false, token) {
+  const msg = { __safariHarness: 1, id: nextId(), op: "waitStop", args: [id, won], ...(token && { frameToken: token }) };
+  const scripted = ways.get(tabId)?.get(frameId) === "script";
+  return sendUntilNavigation(tabId, msg, QUICK_MS, frameId, scripted).then((answer) =>
+    answer ?? (scripted ? undefined : sendUntilNavigation(tabId, msg, QUICK_MS, frameId, true)));
+}
+
+function waitMembers(found) {
+  const top = found.get(0);
+  if (!Array.isArray(top?.required)) {
+    const complete = found.has(0) && [...found.values()].every((e) => typeof e?.token === "string" && Number.isInteger(e.children)) &&
+      1 + [...found.values()].reduce((n, e) => n + e.children, 0) === found.size;
+    return { complete, members: found };
+  }
+  const index = new Map([...found.entries()].filter(([, e]) => typeof e?.path === "string").map(([id, e]) => [e.path, id]));
+  const members = new Map([[0, top]]);
+  const walk = [...top.required];
+  let complete = typeof top.token === "string";
+  while (walk.length) {
+    const id = index.get(walk.pop());
+    const frame = found.get(id);
+    if (!frame || typeof frame.token !== "string" || !Array.isArray(frame.required)) {
+      complete = false;
+      continue;
+    }
+    if (members.has(id)) { complete = false; continue; }
+    members.set(id, frame);
+    for (const path of frame.required) walk.push(path);
+  }
+  return { complete, members };
+}
+
+const waitShape = (entry) => JSON.stringify(entry?.required ?? entry?.children ?? null);
 
 async function waitInFrames(tabId, args, timeoutMs) {
-  // A run's look before an action must reach every current frame before
-  // the action starts; the first frame's answer alone is not enough.
+  // A run needs the top document's baseline. A frame can vanish before
+  // taking its own; it cannot then answer a changed-since-baseline wait.
   if (args[1]?.look != null) {
     const tokens = await frameTokens(tabId);
-    const [top] = await Promise.all([0, ...tokens.values()].map((frameId) => toTab(tabId, "wait", args, timeoutMs, frameId)));
+    const [top] = await Promise.all([toTab(tabId, "wait", args, timeoutMs),
+      ...[...tokens.values()].map((frameId) => toTab(tabId, "wait", args, timeoutMs, frameId).catch(() => null))]);
     return top;
   }
   const id = args[2] ?? nextId();
@@ -1318,11 +1354,12 @@ async function waitInFrames(tabId, args, timeoutMs) {
     const end = (settle) => {
       if (!waits.delete(id)) return;
       if (waits.size === 0 && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
-      const stop = { __safariHarness: 1, id: nextId(), op: "waitStop", args: [id] };
-      for (const frameId of asked.keys()) api.tabs.sendMessage(tabId, stop, { frameId }).catch(() => {});
+      for (const [frameId, token] of asked) void stopPageWait(tabId, frameId, id, false, token).catch(() => {});
       settle();
     };
-    const stop = () => toTab(tabId, "waitStop", [id], 1000, primary).catch(() => end(() => resolve({ value: { found: false } })));
+    const stop = () => stopPageWait(tabId, primary, id, false, asked.get(primary)).then((result) => {
+      if (!result?.value?.ok) end(() => resolve({ value: { found: false } }));
+    }, () => end(() => resolve({ value: { found: false } })));
     const join = (frameId, token) => {
       if ((pinned || topOnly) && frameId !== primary) return;
       if (!active() || (asked.has(frameId) && (token == null || asked.get(frameId) === token))) return;
@@ -1357,6 +1394,7 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
     let version = 0;
     let checking = false;
     let stopping = false;
+    let retryTimer;
     const active = () => waits.has(id);
     let replacedTop = false;
     const miss = (value = { found: false }) => {
@@ -1372,12 +1410,11 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
     const end = (value, winner, error) => {
       if (!waits.delete(id)) return;
       clearTimeout(timer);
+      clearTimeout(retryTimer);
       if (!waits.size && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
+      for (const [frameId, state] of states)
+        void stopPageWait(tabId, frameId, state.id, state === winner, state.token).catch(() => {});
       if (error) { reject(error); return; }
-      for (const [frameId, state] of states) {
-        const msg = { __safariHarness: 1, id: nextId(), op: "waitStop", args: [state.id, state === winner] };
-        api.tabs.sendMessage(tabId, msg, { frameId }).catch(() => {});
-      }
       resolve({ value });
     };
     const stop = () => {
@@ -1385,12 +1422,20 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       stopping = true;
       const top = states.get(0);
       if (!top || top.finished) return miss(top?.finished);
-      toTab(tabId, "waitStop", [top.id], 1000, 0).catch(() => miss());
+      stopPageWait(tabId, 0, top.id, false, top.token).then((result) => { if (!result?.value?.ok) miss(); }, () => miss());
     };
     const timer = setTimeout(() => miss(), timeoutMs);
+    const again = (fn) => {
+      if (retryTimer || !active() || stopping || deadline - Date.now() <= WAIT_RECHECK_MS) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        fn();
+      }, WAIT_RECHECK_MS);
+    };
     const condition = (samples) => {
       const top = samples.get(0);
       if (!top?.gate) return null;
+      if (requireAbsence && (!complete || [...samples.values()].some((sample) => sample?.gone !== true))) return null;
       if (locator) {
         for (const frameId of order) {
           const sample = samples.get(frameId);
@@ -1399,7 +1444,6 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
         }
         return null;
       }
-      if (requireAbsence && (!complete || [...samples.values()].some((sample) => sample?.gone !== true))) return null;
       for (const [frameId, sample] of samples) if (sample?.local?.found === true) return { frameId, value: sample.local };
       return null;
     };
@@ -1414,14 +1458,15 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       const earlier = locator ? new Set(order.slice(0, order.indexOf(chosen.frameId) + 1)) : null;
       const candidates = [...states].filter(([frameId]) => requireAbsence || (earlier ? earlier.has(frameId) : frameId === 0 || frameId === chosen.frameId));
       Promise.all(candidates.map(async ([frameId, state]) => {
-        const result = await toTab(tabId, "waitSample", [state.id], left, frameId).catch(() => null);
+        const result = await toTab(tabId, "waitSample", [state.id], Math.min(left, QUICK_MS), frameId).catch(() => null);
         return [frameId, result?.value];
       })).then((observed) => {
         checking = false;
         if (!active() || stopping) return;
         if (version !== verified) return finish();
         const fresh = new Map(observed);
-        if (requireAbsence && 1 + [...fresh.values()].reduce((n, sample) => n + (sample?.children ?? 0), 0) !== states.size) {
+        if (observed.some(([, sample]) => !sample)) { again(finish); return; }
+        if (requireAbsence && observed.some(([frameId, sample]) => waitShape(sample) !== states.get(frameId)?.shape)) {
           refresh();
           return;
         }
@@ -1432,13 +1477,18 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
         end({ ...match.value, ...(already && { already }), ...(hint && { hint }) }, states.get(match.frameId));
       });
     };
-    const join = (frameId, token, children = null) => {
-      if (!active() || typeof token !== "string" || states.get(frameId)?.token === token) return;
+    const join = (frameId, token, shape) => {
+      const previous = states.get(frameId);
+      if (!active() || typeof token !== "string") return;
+      if (previous?.token === token && !previous.finished) {
+        if (shape !== undefined) previous.shape = shape;
+        return;
+      }
       const left = deadline - Date.now();
       if (left <= 0) return;
-      if (frameId === 0 && states.has(0)) replacedTop = true;
+      if (frameId === 0 && previous && previous.token !== token) replacedTop = true;
       version++;
-      const state = { id: nextId(), token, children, sample: null, initial: false, finished: null };
+      const state = { id: nextId(), token, shape, sample: null, initial: false, finished: null };
       states.set(frameId, state);
       const spec = frameId === 0 ? want : local;
       toTab(tabId, "wait", [selector, spec, state.id, { token, wait: id }], left, frameId).then((res) => {
@@ -1447,14 +1497,14 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
         state.sample = null;
         version++;
         if (frameId === 0 && stopping) miss(state.finished);
-        else refresh();
+        else again(refresh);
       }, (error) => {
         if (!active() || states.get(frameId) !== state) return;
         state.finished = { found: false };
         state.sample = null;
         version++;
-        if (frameId !== 0) refresh();
-        else api.tabs.get(tabId).then(() => stopping ? miss(state.finished) : refresh(), () => end(null, null, error));
+        if (frameId !== 0) again(refresh);
+        else api.tabs.get(tabId).then(() => stopping ? miss(state.finished) : again(refresh), () => end(null, null, error));
       });
     };
     const refresh = () => {
@@ -1464,15 +1514,22 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       if (locator) { order = []; version++; }
       scan = contentIn(tabId).then(() => api.scripting.executeScript({
         target: { tabId, allFrames: true },
-        func: () => ({ token: window.__safariHarnessFrame || null, children: window.length }),
+        func: (checkAbsence) => (checkAbsence && window.__safariHarnessWaitInventory?.()) ||
+          { token: window.__safariHarnessFrame || null, children: window.length },
+        args: [requireAbsence],
       })).then((frames) => {
         if (!active() || stopping || rescan) return;
         const found = new Map(frames.map(({ frameId, result }) => [frameId, result]));
         if (locator && found.has(0)) order = [0, ...[...found.keys()].filter((frameId) => frameId !== 0)];
-        complete = found.has(0) && [...found.values()].every((entry) => typeof entry?.token === "string" && Number.isInteger(entry.children)) &&
-          1 + [...found.values()].reduce((n, entry) => n + entry.children, 0) === found.size;
-        if (complete) for (const frameId of states.keys()) if (!found.has(frameId)) { states.delete(frameId); version++; }
-        for (const [frameId, entry] of found) join(frameId, entry?.token, entry?.children);
+        const result = waitMembers(found);
+        complete = result.complete;
+        if (complete) for (const [frameId, state] of states) if (!result.members.has(frameId)) {
+          states.delete(frameId);
+          version++;
+          void stopPageWait(tabId, frameId, state.id, false, state.token).catch(() => {});
+        }
+        for (const [frameId, entry] of result.members) join(frameId, entry?.token, waitShape(entry));
+        if (requireAbsence && !complete) again(refresh);
       }).catch(() => {}).finally(() => {
         scan = null;
         if (rescan) { rescan = false; refresh(); }
@@ -1485,14 +1542,13 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       version++;
       state.sample = msg.sample;
       state.initial = msg.initial === true;
-      if (state.children !== null && state.children !== msg.sample.children) refresh();
-      state.children = msg.sample.children;
+      if (state.shape !== undefined && state.shape !== waitShape(msg.sample)) refresh();
       finish();
     };
     waits.set(id, {
       join: (frameId, token) => {
         if (states.get(frameId)?.token !== token) {
-          join(frameId, token);
+          if (!requireAbsence) join(frameId, token);
           refresh();
         }
       },

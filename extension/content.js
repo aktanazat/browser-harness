@@ -1051,6 +1051,51 @@
     return out;
   }
 
+  function waitTree() {
+    const parts = [];
+    for (let view = window; view !== view.top; view = view.parent) {
+      const parent = view.parent;
+      let index = 0;
+      while (index < parent.length && parent[index] !== view) index++;
+      if (index === parent.length) return null;
+      parts.unshift(index);
+    }
+    const path = parts.join(".");
+    const required = [];
+    const bodies = [];
+    const visit = (view, doc, prefix) => {
+      const elements = new Map(deepQueryAll("iframe, frame", doc).map((el) => [el.contentWindow, el]));
+      for (let index = 0; index < view.length; index++) {
+        const child = view[index];
+        const el = elements.get(child);
+        const address = prefix ? `${prefix}.${index}` : String(index);
+        if (el) {
+          const box = el.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          const inline = inlineDoc(el);
+          if (inline && (inline.URL === "about:blank" || inline.URL === "about:srcdoc")) {
+            bodies.push(inline.body);
+            visit(child, inline, address);
+            continue;
+          }
+        }
+        required.push(address);
+      }
+    };
+    visit(window, document, path);
+    return { path, required, bodies };
+  }
+  window.__safariHarnessWaitInventory = () => {
+    const tree = waitTree();
+    return tree && { path: tree.path, required: tree.required, token: frameToken };
+  };
+
+  function watchNavigation(fn) {
+    const nav = window.navigation;
+    nav?.addEventListener("navigate", fn);
+    return () => nav?.removeEventListener("navigate", fn);
+  }
+
   // One walk over the page. What an agent can act on prints with a ref;
   // headings, landmarks, and the page's own text print without one, each
   // run of text once, where it sits. Names come from the text gathered on
@@ -1773,7 +1818,7 @@
       clickedLink = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     };
     const onPopup = () => { popped = true; };
-    navigation.addEventListener("navigate", onNav);
+    const stopNav = watchNavigation(onNav);
     addEventListener("submit", onSubmit, true);
     addEventListener("click", onClick, true);
     document.addEventListener("__sh_popup", onPopup);
@@ -1781,7 +1826,7 @@
     try {
       res = act();
     } finally {
-      navigation.removeEventListener("navigate", onNav);
+      stopNav();
       removeEventListener("submit", onSubmit, true);
       if (submit) EventTarget.prototype.removeEventListener.call(submit.target, "formdata", onFormData);
       removeEventListener("click", onClick, true);
@@ -4754,7 +4799,7 @@
       left = true;
     };
     const popped = () => { left = true; };
-    navigation.addEventListener("navigate", stay);
+    const stopNav = watchNavigation(stay);
     addEventListener("submit", stay);
     addEventListener("click", stay);
     document.addEventListener("__sh_popup", popped);
@@ -4762,7 +4807,7 @@
       const res = act();
       return left ? { ...res, left } : res;
     } finally {
-      navigation.removeEventListener("navigate", stay);
+      stopNav();
       removeEventListener("submit", stay);
       removeEventListener("click", stay);
       document.removeEventListener("__sh_popup", popped);
@@ -5486,10 +5531,16 @@
 
   // Watches the page, shadow roots included, and hands seen each batch of
   // the changes the page made (madeByPage), and the whole batch.
-  function watchPage(seen) {
+  function watchPage(seen, inline = false) {
     const opts = { childList: true, subtree: true, characterData: true, attributes: true };
     // a change inside a shadow root reaches only an observer on that root
-    const watch = () => { for (const r of shadowRoots()) observer.observe(r, opts); };
+    const watch = () => {
+      for (const r of shadowRoots()) observer.observe(r, opts);
+      if (inline) for (const body of waitTree()?.bodies ?? []) {
+        observer.observe(body, opts);
+        for (const r of shadowRoots(body)) observer.observe(r, opts);
+      }
+    };
     const observer = new MutationObserver((records) => {
       watch();
       seen(records.filter(madeByPage), records);
@@ -5688,7 +5739,7 @@
         open = false;
         clearTimeout(timer);
         off();
-        navigation.removeEventListener("navigate", onNav);
+        stopNav();
         tally(observer.takeRecords().filter(madeByPage));
         observer.disconnect();
         if (away) return resolve({ ...res, expect: "load" });
@@ -5717,7 +5768,7 @@
         });
       };
       const off = watchDeadline(check);
-      navigation.addEventListener("navigate", onNav);
+      const stopNav = watchNavigation(onNav);
       wake = check;
       check();
     });
@@ -5737,8 +5788,8 @@
   // Flutter page's words are its semantics nodes' labels, which hold no
   // text: GEICO's choice "Get an Email" was only a radio's label, and a
   // wait for it never met (09-29).
-  function pageText() {
-    const text = [document.body, ...inlineBodies()].map((b) => (b ? readText(b, (el) => el.innerText ?? "") : "")).join("\n");
+  function pageText(bodies = inlineBodies()) {
+    const text = [document.body, ...bodies].map((b) => (b ? readText(b, (el) => el.innerText ?? "") : "")).join("\n");
     const labels = document.querySelector("flutter-view, flt-glass-pane") ? deepQueryAll("flt-semantics[aria-label], flt-semantics [aria-label]").map((el) => el.getAttribute("aria-label")) : [];
     return [text, ...labels].join("\n").replace(INVISIBLE, "");
   }
@@ -5926,7 +5977,7 @@
       else lastLook.set(region, lines);
       return { ...m, added: addedOf(added) };
     };
-    const read = () => texts !== null || want.gone != null || want.any != null ? pageText() : "";
+    const read = (bodies) => texts !== null || want.gone != null || want.any != null ? pageText(bodies) : "";
     const target = () => want.visible == null ? null : resolve(want.visible);
     const met = () => gate() ? local(read(), target()) : null;
     // A wait met as it begins says so: Visible's text to go answered found
@@ -5940,9 +5991,10 @@
       let published = null;
       let sampledChange = null;
       const measure = () => {
-        const body = read();
+        const tree = want.gone != null ? waitTree() : null;
+        const body = read(tree?.bodies);
         const element = target();
-        return { local: unsecret(local(body, element)), gone: want.gone == null || !shows(body, want.gone), gate: gate(), children: window.length, ...(want.visible == null ? {} : { target: !!element }) };
+        return { local: unsecret(local(body, element)), gone: want.gone == null || !shows(body, want.gone), gate: gate(), children: window.length, ...(tree && { required: tree.required }), ...(want.visible == null ? {} : { target: !!element }) };
       };
       const observe = (initial) => {
         const sample = measure();
@@ -5971,12 +6023,15 @@
       const observer = watchPage((records) => {
         if (records.length) last = Date.now();
         check();
-      });
+      }, true);
+      const urlEvents = new AbortController();
+      let urlTimer;
       const done = (answer) => {
         observer.disconnect();
         clearTimeout(timer);
         off?.();
-        navigation.removeEventListener("currententrychange", check);
+        urlEvents.abort();
+        clearInterval(urlTimer);
         if (want.ready) document.removeEventListener("readystatechange", check);
         if (want.visible != null) {
           document.removeEventListener("transitionend", check, true);
@@ -5997,7 +6052,18 @@
       } };
       pendingWaits.set(id, mine);
       // the address can change with no change to the page (pushState)
-      if (want.url != null) navigation.addEventListener("currententrychange", check);
+      if (want.url != null) {
+        const options = { signal: urlEvents.signal };
+        window.navigation?.addEventListener("currententrychange", check, options);
+        window.addEventListener("popstate", check, options);
+        window.addEventListener("hashchange", check, options);
+        let address = location.href;
+        urlTimer = setInterval(() => {
+          if (address === location.href) return;
+          address = location.href;
+          check();
+        }, 250);
+      }
       if (want.ready) document.addEventListener("readystatechange", check);
       if (want.visible != null) {
         document.addEventListener("transitionend", check, true);
@@ -6287,21 +6353,21 @@
       const reload = src.search(/\blocation\s*\.\s*reload\s*\(/);
       let leaves = top && reload >= 0 && !/=>|\bfunction\b/.test(src.slice(0, reload));
       const onNav = (e) => { if (top && !e.destination.sameDocument) leaves = true; };
-      navigation.addEventListener("navigate", onNav);
+      const stopNav = watchNavigation(onNav);
       const answer = (v) => {
-        navigation.removeEventListener("navigate", onNav);
+        stopNav();
         return { ok: true, result: safeClone(v), ...observed, ...(leaves ? { expect: "load" } : {}) };
       };
       let result;
       try {
         result = run(SH, fetching);
       } catch (e) {
-        navigation.removeEventListener("navigate", onNav);
+        stopNav();
         throw e;
       }
       if (result && typeof result.then === "function") {
         return result.then(answer, (e) => {
-          navigation.removeEventListener("navigate", onNav);
+          stopNav();
           const url = e !== null && typeof e === "object" ? unanswered.get(e) : undefined;
           if (url === undefined) throw e;
           throw new Error(`Load failed for ${url}${failed > 1 ? ` and ${failed - 1} more` : ""}`);

@@ -1312,6 +1312,34 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a text wait sees a later change inside readable srcdoc",
+    page: "blank.html",
+    steps: [{
+      op: "eval", args: [`(async () => {
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>Pending</p>';
+        const loaded = new Promise(resolve => frame.addEventListener('load', resolve, {once:true}));
+        document.body.append(frame);
+        await loaded;
+        const waiting = window.__safariHarnessRun({ op: 'wait', args: [null, { text: 'Confirmed in frame' }, 'inline'] });
+        frame.contentDocument.querySelector('p').textContent = 'Confirmed in frame';
+        return (await waiting).value;
+      })()`], answer: { value: { result: { found: true } } },
+    }],
+  },
+  {
+    name: "a wait for a new address notices pushState without the Navigation API",
+    page: "blank.html",
+    steps: [{
+      op: "eval", args: [`(async () => {
+        Object.defineProperty(window, 'navigation', { value: undefined, configurable: true });
+        const waiting = window.__safariHarnessRun({ op: 'wait', args: [null, { url: '#confirmed' }, 'url-only'] });
+        history.pushState({}, '', '#confirmed');
+        return (await waiting).value;
+      })()`], answer: { value: { result: { found: true } } },
+    }],
+  },
+  {
     name: "a wait whose text shows when it begins says it held already",
     page: "wait.html",
     steps: [{ op: "wait", args: [null, { text: "Search" }], answer: { value: { found: true, already: true } } }],

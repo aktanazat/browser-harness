@@ -2906,12 +2906,13 @@ async function sheerid() {
   return { b, tab, form };
 }
 
-type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number; target?: boolean };
+type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number; target?: boolean; required?: string[] };
 
 type WaitStateSender = { waitState(tab: Tab, frameId: number, monitor: { wait: string; token: string }, id: string, sample: WaitSample, initial: boolean): void };
 
 function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, initial: WaitSample) {
   let sample = initial;
+  let misses = 0;
   let watch: { id: string; monitor: { wait: string; token: string } } | undefined;
   const reply = Promise.withResolvers<unknown>();
   const publish = (first: boolean) => {
@@ -2919,7 +2920,7 @@ function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, 
   };
   doc.does = (op, msg) => {
     if (op === "waitStop") { reply.resolve({ found: false, meanwhile: ["the page did not change"] }); return { ok: true }; }
-    if (op === "waitSample") return msg.args?.[0] === watch?.id ? sample : null;
+    if (op === "waitSample") return misses-- > 0 ? null : msg.args?.[0] === watch?.id ? sample : null;
     if (op !== "wait") return { url: doc.url };
     const monitor = msg.args?.[3] as { wait: string; token: string } | undefined;
     if (!monitor) return frameId === 0 ? { found: initial.gone, already: true } : reply.promise;
@@ -2932,6 +2933,7 @@ function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, 
       sample = { ...sample, ...next };
       if (announce) publish(false);
     },
+    missNextSample() { misses = 1; },
     fail() { reply.reject(new Error("the frame did not answer")); },
   };
 }
@@ -2977,6 +2979,45 @@ test("a wait for text to go holds while an embedded frame still shows it, and en
   child.update({ gone: true });
   await b.clock.advance(0);
   expect(answer).toEqual({ value: { found: true } });
+});
+
+test("absence checks again after a transient frame read misses without needing another page change", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: true, children: 1 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, children: 0 });
+  child.missNextSample();
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Loading" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(250);
+  expect(answer?.value).toMatchObject({ found: true });
+});
+
+test("absence ignores a frame known to show nothing but still checks visible children", async () => {
+  const { b, tab, form } = await sheerid();
+  const read = { local: { found: true as const }, gone: true, gate: true, children: 1 };
+  let required = ["0"];
+  tab.doc.world.__safariHarnessWaitInventory = () => ({ path: "", required, token: tab.doc.world.__safariHarnessFrame });
+  form.world.__safariHarnessWaitInventory = () => ({ path: "0", required: [], token: form.world.__safariHarnessFrame });
+  const top = watchPageWait(b, tab, tab.doc, 0, { ...read, required });
+  watchPageWait(b, tab, form, 5, { ...read, children: 0, required: [], gone: false });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Loading" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  required = [];
+  top.update({ required });
+  await b.clock.advance(0);
+  expect(answer?.value).toMatchObject({ found: true });
+});
+
+test("a look for a later wait still reaches the top page when a frame vanishes", async () => {
+  const { b, tab, form } = await sheerid();
+  tab.doc.does = () => ({ found: true });
+  form.does = () => { throw new Error("the embedded frame left before recording the baseline"); };
+  expect(await b.ask(tab, "wait", [null, { look: "baseline" }])).toMatchObject({ value: { found: true } });
 });
 
 test("an unreadable frame is not proof of absence; confirmed removal is", async () => {
