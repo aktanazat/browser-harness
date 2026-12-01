@@ -153,9 +153,9 @@ async function withFixtureVault(run: (vault: ReturnType<typeof memSecretVault>, 
   const records: Record<string, string> = {};
   const store = spyOn(transport, "memSecretStore").mockReturnValue({
     open: async () => ({ memSecret: "fixture", key: "fixture", names: Object.keys(records) }),
-    call: async ([command], stdin) => {
+    call: async ([command, ...args], stdin) => {
       if (command === "list") return Object.keys(records).join("\n");
-      if (command === "run") return Object.entries(records).map(([key, value]) => `${key}=${value}`).join("\n");
+      if (command === "run") return JSON.stringify(args.slice(0, args.indexOf("--")).filter(key => Object.hasOwn(records, key)).map(key => [key, records[key]]));
       if (command === "batch" && stdin !== undefined) {
         const { set, remove } = JSON.parse(stdin) as { set: Record<string, string>; remove: string[] };
         for (const key of remove) delete records[key];
@@ -344,4 +344,8 @@ test.each([
 
 test("a key with no digits or period gives the 6-digit code of a 30-second step, as authenticator apps do", () => {
   expect(totp(`otpauth://totp/RFC?secret=${KEYS.SHA1}`, 59_000)).toBe("287082");
+});
+
+test.each(["period=14", "period=121", "algorithm=MD5", "issuer=Line\nBreak", "issuer=Back\\Slash"])("the authenticator refuses an unsupported URI setting: %s", (setting) => {
+  expect(() => totp(`otpauth://totp/RFC?secret=${KEYS.SHA1}&${setting}`, 59_000)).toThrow("verification-code key");
 });

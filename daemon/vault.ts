@@ -107,7 +107,7 @@ export function refusal(login: Login): string | undefined {
 }
 
 // These hosts let unrelated users publish forms or scripts under the provider's domain.
-const PUBLISHED_CONTENT = /(?:^|\.)(?<host>(?:docs|sites|script)\.google\.com|forms\.(?:office|microsoft)\.com)$/;
+export const PUBLISHED_CONTENT = /(?:^|\.)(?<host>(?:docs|sites|script)\.google\.com|forms\.(?:office|microsoft)\.com)$/;
 
 export function credentialSite(host: string): { domain: string; brand?: string } {
   const publisher = PUBLISHED_CONTENT.exec(host)?.groups?.host;
@@ -130,10 +130,16 @@ const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 // The current code of an otpauth://totp/ key (RFC 6238), as an
 // authenticator app shows it.
 export function totp(uri: string, now = Date.now()): string {
-  const q = new URL(uri).searchParams;
+  const url = URL.parse(uri);
+  if (/[\p{Cc}\\]/u.test(uri) || url?.protocol !== "otpauth:" || url.hostname !== "totp" || url.username || url.password) {
+    throw new Error("the verification-code key must be a TOTP URI without control characters or backslashes");
+  }
+  const q = url.searchParams;
   const digits = Number(q.get("digits") ?? 6);
   const period = Number(q.get("period") ?? 30);
-  if (!Number.isInteger(digits) || digits < 6 || digits > 8 || !Number.isSafeInteger(period) || period <= 0) throw new Error("the verification-code key has invalid digits or period");
+  const algorithm = (q.get("algorithm") ?? "SHA1").toUpperCase();
+  if (!Number.isInteger(digits) || digits < 6 || digits > 8 || !Number.isInteger(period) || period < 15 || period > 120) throw new Error("the verification-code key has invalid digits or period");
+  if (algorithm !== "SHA1" && algorithm !== "SHA256" && algorithm !== "SHA512") throw new Error("the verification-code key needs SHA1, SHA256, or SHA512");
   const bits = [...(q.get("secret") ?? "").toUpperCase().replace(/[=\s-]/g, "")].map((c) => {
     const v = BASE32.indexOf(c);
     if (v < 0) throw new Error("the vault's verification-code key is not base32");
@@ -143,7 +149,7 @@ export function totp(uri: string, now = Date.now()): string {
   if (!secret.length) throw new Error("the verification-code key is empty");
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(now / 1000 / period)));
-  const mac = createHmac((q.get("algorithm") ?? "SHA1").toLowerCase(), secret).update(counter).digest();
+  const mac = createHmac(algorithm.toLowerCase(), secret).update(counter).digest();
   const n = mac.readUInt32BE(mac[mac.length - 1] & 0xf) & 0x7fffffff;
   return String(n % 10 ** digits).padStart(digits, "0");
 }
@@ -247,12 +253,12 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
     },
 
     async copies(username, password) {
-      const all = (await store.call(["list"])).split("\n").filter((n) => n.startsWith("LOGIN_") && (n.endsWith("_USERNAME") || n.endsWith("_PASSWORD")));
-      const env = await values(all);
-      return all.flatMap((n) => {
-        if (!n.endsWith("_USERNAME") || env.get(n) !== username) return [];
-        return env.get(`${n.slice(0, -"_USERNAME".length)}_PASSWORD`) === password ? [hostOf(n)] : [];
-      }).sort();
+      const all = new Set((await store.call(["list"])).split("\n"));
+      const usernames = [...all].filter((n) => n.startsWith("LOGIN_") && n.endsWith("_USERNAME"));
+      const userValues = await values(usernames);
+      const matching = usernames.filter(n => userValues.get(n) === username).map(n => `${n.slice(0, -"_USERNAME".length)}_PASSWORD`).filter(n => all.has(n));
+      const passwords = await values(matching);
+      return matching.filter(n => passwords.get(n) === password).map(hostOf).sort();
     },
 
     keep: (logins) => write(() => batch(entries(logins))),

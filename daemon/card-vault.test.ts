@@ -38,9 +38,9 @@ test("card values keep equals signs and preserve an empty optional field", async
   const env = { LABEL: "Example=Test", EXP: "09/2039", BRAND: "Test Card", LAST4: "0000", NAME: "Fixture=Name", NUMBER: "0000000000000000", CSC: "000", ZIP: "" };
   const call = spyOn(transport, "memSecretStore").mockReturnValue({
     open: async () => ({ memSecret: "fixture", key: "fixture", names: [] }),
-    call: async ([command]) => {
+    call: async ([command, ...args]) => {
       if (command === "list") return `CARD_${id}_LABEL`;
-      if (command === "run") return Object.entries(env).map(([key, value]) => `CARD_${id}_${key}=${value}`).join("\n");
+      if (command === "run") return JSON.stringify(Object.entries(env).flatMap(([key, value]) => args.includes(`CARD_${id}_${key}`) ? [[`CARD_${id}_${key}`, value]] : []));
       throw new Error(`unexpected fixture command ${command}`);
     },
   });

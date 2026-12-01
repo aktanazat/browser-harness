@@ -12,8 +12,10 @@
 // tools never answer with one, not a lock on the store.
 
 import { randomBytes } from "node:crypto";
+import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { tryLock } from "./flock.ts";
 import { memSecretStore, secretValues } from "./mem-secret.ts";
 
 // What names a saved card: all an agent sees of one.
@@ -100,6 +102,17 @@ export function cardOf(input: { number?: unknown; exp?: unknown; csc?: unknown; 
 export function memSecretCards(dir = CARDS_DIR): CardVault {
   const store = memSecretStore(dir, "card vault");
 
+  async function update<T>(write: () => Promise<T>): Promise<T> {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const lock = await open(join(dir, ".harness-write.lock"), "a", 0o600);
+    try {
+      if (!(await tryLock(lock.fd))) throw new Error("another operation is writing the card vault; nothing changed");
+      return await write();
+    } finally {
+      await lock.close();
+    }
+  }
+
   async function values(vars: string[]): Promise<(name: string) => string> {
     const env = await secretValues(store, vars);
     return (name) => env.get(name) ?? "";
@@ -128,8 +141,7 @@ export function memSecretCards(dir = CARDS_DIR): CardVault {
       return card;
     },
 
-    async keep(cards) {
-      if (!cards.length) return [];
+    keep: (cards) => cards.length === 0 ? Promise.resolve([]) : update(async () => {
       await store.open(true);
       const saved = await list();
       const set: Record<string, string> = {};
@@ -153,10 +165,10 @@ export function memSecretCards(dir = CARDS_DIR): CardVault {
       }
       await store.call(["batch"], JSON.stringify({ version: 1, set, remove: [...remove] }));
       return kept;
-    },
+    }),
 
-    async remove(id) {
+    remove: (id) => update(async () => {
       await store.call(["batch"], JSON.stringify({ version: 1, set: {}, remove: PARTS.map((p) => part(id, p)) }));
-    },
+    }),
   };
 }

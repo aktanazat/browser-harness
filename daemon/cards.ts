@@ -12,6 +12,7 @@ import { type Card, cardOf, type Listed, memSecretCards } from "./card-vault.ts"
 import { INPUT_TOOLS } from "./input.ts";
 import { navigatedOf } from "./navigated.ts";
 import { rpc } from "./rpc.ts";
+import { credentialSite, PUBLISHED_CONTENT } from "./vault.ts";
 
 // Embedded card fields served by Stripe, Braintree, Adyen, Cybersource
 // Unified Checkout (AAA's renewal, 10-19), or Shopify's card vault (a
@@ -21,7 +22,7 @@ const PROCESSOR_FRAME = /^(?:[a-z0-9-]+\.)*js\.stripe\.com$|^(?:[a-z0-9-]+\.)+br
 
 type Reply = Record<string, unknown>;
 // A frame of the checkout holding card fields (cardForm in content.js).
-type Frame = { frame: number; host: string; https: boolean; fields: string[] };
+type Frame = { frame: number; origin: string; host: string; https: boolean; fields: string[] };
 // A field of a frame the page did not take the card into (fillCard).
 type Miss = { field: string; token: string; ref?: string };
 
@@ -65,7 +66,7 @@ function framesOf(value: unknown): Frame[] {
   return value.flatMap((v: unknown) => {
     if (!v || typeof v !== "object" || !("frame" in v) || typeof v.frame !== "number" || !("origin" in v) || typeof v.origin !== "string" || !("fields" in v) || !Array.isArray(v.fields)) return [];
     const url = URL.parse(v.origin);
-    return url ? [{ frame: v.frame, host: url.hostname, https: url.protocol === "https:", fields: v.fields.map(String) }] : [];
+    return url ? [{ frame: v.frame, origin: url.origin, host: url.hostname.toLowerCase().replace(/\.+$/, ""), https: url.protocol === "https:", fields: v.fields.map(String) }] : [];
   });
 }
 
@@ -129,7 +130,10 @@ async function fill(a: Reply): Promise<unknown> {
   if (!top) throw new Error("the page did not answer; reload it with goto and try again");
   if (!top.https) throw new Error(`a card goes only to an https page, and ${top.host || "this one"} is not one`);
   const holding = frames.filter((f) => f.fields.length > 0);
-  const trusted = holding.filter((f) => f.https && (f.host === top.host || f.host.endsWith(`.${top.host}`) || PROCESSOR_FRAME.test(f.host)));
+  const domain = credentialSite(top.host).domain;
+  const trusted = holding.filter((f) => f.https && (f.origin === top.origin || PROCESSOR_FRAME.test(f.host) ||
+    (!PUBLISHED_CONTENT.test(top.host) && !PUBLISHED_CONTENT.test(f.host) &&
+      f.host.endsWith(`.${top.host}`) && credentialSite(f.host).domain === domain)));
   const skipped = holding.filter((f) => !trusted.includes(f)).map((f) => f.host);
   if (trusted.length === 0) {
     throw new Error(skipped.length ? `the card fields here sit in frames from ${skipped.join(", ")}, neither ${top.host} nor a card processor the harness knows; nothing was filled` : "the page shows no card fields: open the step that asks for the card, then call card-fill again");
@@ -160,11 +164,11 @@ async function fill(a: Reply): Promise<unknown> {
       }
       try {
         const now = framesOf(await rpc("card_form", { tab }));
-        if (!now.some((n) => n.frame === 0 && n.https && n.host === top.host) || !now.some((n) => n.frame === f.frame && n.https && n.host === f.host)) {
+        if (!now.some((n) => n.frame === 0 && n.origin === top.origin) || !now.some((n) => n.frame === f.frame && n.origin === f.origin)) {
           unfilled.push(miss.field);
           continue;
         }
-        const receipt = await INPUT_TOOLS.real_input.run({ tab, do: "type", ref: f.frame === 0 ? miss.ref : `f${f.frame}:${miss.ref}`, text });
+        const receipt = await INPUT_TOOLS.real_input.run({ tab, do: "type", ref: f.frame === 0 ? miss.ref : `f${f.frame}:${miss.ref}`, text, routeOrigin: top.origin });
         if (receipt && typeof receipt === "object" && "kept" in receipt && receipt.kept === true) typed.push(miss.field);
         else unfilled.push(miss.field);
       } catch {
