@@ -326,7 +326,14 @@ export type CheckLearned = {
   passedGapMs?: number;
 };
 
+// This Mac's own address is every local server's, whatever its port: a
+// check one of them showed (check-live's fixtures teach "cloudflare turned
+// the browser away") is not another's, so none is learned or applied there.
+// On 11-30 every page an agent opened on 127.0.0.1 carried that check.
+const LOCAL = new Set(["localhost", "127.0.0.1"]);
+
 function readCheck(host: string): CheckLearned | undefined {
+  if (LOCAL.has(host)) return undefined;
   const text = readText(checksOf(host));
   // the daemon's own file, written only by learnCheck
   return text === null ? undefined : JSON.parse(text) as CheckLearned;
@@ -357,7 +364,7 @@ export function checkWords(c: CheckLearned): string {
 // change is written under the history learn shows and undoes.
 export function learnCheck(url: unknown, update: (was: CheckLearned | undefined) => CheckLearned | undefined): void {
   const host = pageHost(url);
-  if (host === undefined) return;
+  if (host === undefined || LOCAL.has(host)) return;
   const was = readCheck(host);
   const now = update(was);
   if (now === undefined || JSON.stringify(now) === JSON.stringify(was)) return;

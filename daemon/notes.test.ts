@@ -6,7 +6,7 @@ import { bridge } from "./bridge.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
 import { guide } from "./guides.ts";
 import { runAs } from "./owner.ts";
-import { firstNotes, learn as learnSite, learnCheck, readerFor, readerOfPage, realInputSite, realInputSites } from "./notes.ts";
+import { checkLearned, firstNotes, learn as learnSite, learnCheck, readerFor, readerOfPage, realInputSite, realInputSites } from "./notes.ts";
 import { keepSecret, tabSecrets } from "./redact.ts";
 import { callTool, formatResult } from "./tools.ts";
 
@@ -525,6 +525,15 @@ test("history is private and bounded while a current fact keeps its source", asy
 
 // On 11-17, 12 answers on Google Forms and Meet pages carried "bot check
 // learned for google.com: recaptcha wall", learned on search pages.
+// This Mac's own address serves unrelated local apps on every port: a
+// check one of them showed is never learned there, nor shown on another.
+test("no bot check is learned or shown for this Mac's own address", () => {
+  for (const url of ["http://127.0.0.1:56563/challenge", "http://localhost:3000/"]) {
+    learnCheck(url, () => ({ kind: "cloudflare", where: "block", signal: "title", last: "2026-11-30" }));
+    expect(checkLearned(url.replace(/:\d+\//, ":4000/"))).toBeUndefined();
+  }
+});
+
 test("a bot check learned on a site shows on its pages and www, not on its other subdomains' pages, even after one of those", () => {
   learnCheck("https://google.com/search?q=x", () => ({ kind: "recaptcha", where: "page", signal: "fixture", last: "2026-11-17" }));
   expect(runAs(990101, () => firstNotes("https://docs.google.com/forms/d/x/viewform")).notes ?? "").not.toContain("bot check");
