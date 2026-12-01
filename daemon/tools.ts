@@ -51,7 +51,7 @@ import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
-import { answered, fencedAnswer, formatResults, read as webRead, search as webSearch, searchType, type Hit } from "./web-api.ts";
+import { answered, fencedAnswer, formatResearch, formatResults, read as webRead, research, search as webSearch, searchType, type Hit } from "./web-api.ts";
 
 // front: the active tab of the window the user had in front last; shown: the
 // active tab of the window Safari shows in front, agent windows included;
@@ -4334,6 +4334,24 @@ export const TOOLS: Record<string, Tool> = {
       const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true));
       const { results, said, unanswered } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true);
       return formatResults(found.engine, results, unanswered ? [...found.notes, `no answer: ${unanswered}`] : found.notes, said);
+    },
+  },
+  web_research: {
+    desc: "Research a question: plans searches from several sides, runs them with the question itself, reads the top 15 pages at once, and writes a cited brief of at most 450 words with Claude Haiku (about $0.003, 10-25 s). Use it for a question that needs several sources; web_search for one fact.",
+    params: { question: { type: "string", description: "the question, in plain words" } },
+    required: ["question"],
+    run: async (a) => formatResearch(await research(str(a.question, "question"))),
+  },
+  // omp's web_search asks this for a brief as data: the brief fenced and
+  // its sources without their text.
+  web_research_data: {
+    desc: "A research brief as data: report, fenced, queries, sources, cost.",
+    params: { question: { type: "string", description: "the question" } },
+    required: ["question"],
+    hidden: true,
+    run: async (a) => {
+      const r = await research(str(a.question, "question"));
+      return { ...r, fenced: formatResearch(r), sources: r.sources.map(({ text: _text, ...hit }) => hit) };
     },
   },
   // omp's web_search, which searches in its own process, asks this for the
