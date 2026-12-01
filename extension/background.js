@@ -1193,20 +1193,20 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     return { value: frames.some((result) => result?.value === true) };
   }
   if (domOp === "snapshot") {
-    const identify = args?.[0]?.identifyDocument === true;
+    const options = args?.[0] ?? {};
+    const identify = options.identifyDocument === true;
     const identifyDocument = () => beforeDeadline(deadline, "document identity", () => upgradeDocumentId(tabId)).catch(() => undefined);
     const beforeDocument = identify ? await identifyDocument() : undefined;
     const received = new Map();
     const res = await snapshotFrame(tabId, args, deadline, frameId, received);
     if (!res || !res.value || typeof res.value.snapshot !== "string") return res;
     const kept = new Map();
-    const value = await stitchFrames(tabId, res.value, (args && args[0]) || {}, frameId, received, kept, deadline);
+    const value = await stitchFrames(tabId, res.value, options, frameId, received, kept, deadline);
     if (identify) {
       const afterDocument = await identifyDocument();
       if (beforeDocument && beforeDocument === afterDocument) value.documentId = afterDocument;
     }
-    for (const stored of kept.values()) delete stored.refLines;
-    snapshotRefs.set(tabId, kept);
+    rememberSnapshot(tabId, kept, !!(options.query || options.root) && frameId === 0);
     return { value };
   }
   const send = async (id, kept = null) => READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline);
@@ -1300,9 +1300,29 @@ function prefixed(res, frameId) {
 // page calls its ref stale goes once more with that ref's fingerprint, and
 // the page heals the ref only at that address, its hash aside (adopt in
 // content.js). A stale answer means the page did nothing, so sending again
-// never acts twice. One snapshot per tab, kept until the next one or until
-// the tab closes.
+// never acts twice. A full snapshot starts over; a narrower one keeps the
+// other refs already shown at that address.
 const snapshotRefs = new Map(); // tabId -> Map of frameId -> { url, last, fingerprints }
+
+function rememberSnapshot(tabId, current, narrow) {
+  for (const stored of current.values()) delete stored.refLines;
+  const previous = narrow ? snapshotRefs.get(tabId) : undefined;
+  const main = current.get(0);
+  if (main?.url && previous?.get(0)?.url === main.url) {
+    for (const [frameId, saved] of previous) {
+      const stored = current.get(frameId);
+      if (!stored) current.set(frameId, saved);
+      else if (stored.url === saved.url) {
+        stored.last = Math.max(stored.last, saved.last);
+        stored.fingerprints = { ...saved.fingerprints, ...stored.fingerprints };
+        const refs = Object.keys(stored.fingerprints);
+        // Match the number of refs the page itself can keep.
+        for (let i = 0; i < refs.length - 5000; i++) delete stored.fingerprints[refs[i]];
+      }
+    }
+  }
+  snapshotRefs.set(tabId, current);
+}
 
 // What an action whose answer calls its ref stale goes again with: the
 // ref's fingerprint from the tab's latest snapshot, with that frame's

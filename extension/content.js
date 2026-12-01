@@ -660,10 +660,11 @@
   // The opening text in box outside el, read from its text nodes: reading
   // a whole large box, or laying it out for innerText, would cost every
   // ref a snapshot gives.
-  function textAround(box, el) {
+  function textAround(box, el, record = false) {
     const walker = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => n === el || NO_TEXT.has(n.nodeName) ? NodeFilter.FILTER_REJECT
-        : n.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+      acceptNode: (n) => n === el || NO_TEXT.has(n.nodeName) ||
+        (record && n.nodeName === "TIME" && /^\d+\s*(?:[smhd]|(?:seconds?|minutes?|hours?|days?)\s+ago)$/i.test(n.textContent.trim()))
+        ? NodeFilter.FILTER_REJECT : n.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
     });
     let t = "";
     for (let n = walker.nextNode(); n && t.length < NEAR_MAX; n = walker.nextNode()) {
@@ -687,8 +688,9 @@
   function recordOf(el) {
     for (let box = parentOf(el); box && box !== el.ownerDocument.body; box = parentOf(box)) {
       if (!box.matches("tr, article, li, [role=row], [role=article], [role=listitem]")) continue;
-      const text = norm(textAround(box, el).replace(COUNTS, " "));
-      const key = box.getAttribute("data-record-id") || box.getAttribute("data-key") || box.id;
+      const explicit = box.getAttribute("data-record-id") || box.getAttribute("data-key") || (STABLE_ID.test(box.id) ? box.id : "");
+      const key = explicit || box.id;
+      const text = norm(textAround(box, el, !!explicit).replace(COUNTS, " "));
       return key || text ? JSON.stringify([key, text]) : undefined;
     }
     return undefined;
@@ -788,10 +790,18 @@
     if (!fp) return null;
     return withCensus(() => {
       const els = tagged(fp.tag);
-      const m = matchFingerprint(fp, els.map((el) => candidateOf(el)));
-      if (!("index" in m)) return null;
-      const el = els[m.index];
-      if (!sameRecord(el, fp)) return null;
+      const candidates = els.map((el) => candidateOf(el));
+      const m = matchFingerprint(fp, candidates);
+      let el = "index" in m ? els[m.index] : null;
+      if (!el && fp.count === 1 && fp.record) {
+        const key = lookalikeKey(fp);
+        for (const [i, candidate] of candidates.entries()) {
+          if (lookalikeKey(candidate) !== key) continue;
+          if (el) return null;
+          el = els[i];
+        }
+      }
+      if (!el || !sameRecord(el, fp)) return null;
       if (peeking) return el;
       healedNow = { ref, now: ensureRef(el) };
       refMap.set(ref, el);

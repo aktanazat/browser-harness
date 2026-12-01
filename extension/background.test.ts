@@ -1758,6 +1758,22 @@ test("an action whose ref went stale with a load goes again with that ref's fing
   expect(kept).toEqual([undefined, { url, last: 6, fingerprints: { 2: button("Save") } }]);
 });
 
+test.each(["query", "root"] as const)("a narrowed snapshot by %s keeps the earlier full ref available after a reload", async (by) => {
+  const b = await start();
+  const url = "https://example.com/inbox";
+  const tab = b.open(url);
+  const button = (name: string) => ({ role: "button", name, tag: "button", near: "", count: 1 });
+  tab.doc.does = () => ({ url, snapshot: '[1] button "Archive"\n[2] button "Save"', last: 2, fingerprints: { 1: button("Archive"), 2: button("Save") } });
+  await b.ask(tab, "snapshot", [{}]);
+  tab.doc.does = () => ({ url, snapshot: '[2] button "Save"', last: 2, fingerprints: { 2: button("Save") } });
+  await b.ask(tab, "snapshot", [{ [by]: "Save" }]);
+  const fresh = new Doc(url);
+  fresh.does = (_op, m) => (m.kept as { fingerprints?: Record<string, { name: string }> } | undefined)?.fingerprints?.[1]?.name === "Archive"
+    ? { ok: true, clicked: "Archive" } : { error: "stale ref 1; re-run snapshot" };
+  b.navigate(tab, fresh);
+  expect((await b.ask(tab, "click", ["1"])).value).toEqual({ ok: true, clicked: "Archive" });
+});
+
 test("a tab that appears while a click runs is not the click's unless its page says one is coming", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");

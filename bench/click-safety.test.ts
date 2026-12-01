@@ -668,6 +668,29 @@ benchRows("replacement identity in WebKit", [
     ],
   },
   {
+    name: "a connected invoice action keeps its ref as the relative timestamp and generated row ID update",
+    page: `${identity}?single`,
+    steps: [
+      evaluate(`(() => {
+        const row = document.querySelector("#orders button").parentElement;
+        const age = Object.assign(document.createElement("time"), { textContent: "2m" });
+        row.append(age);
+        row.id = "render-482";
+        row.dataset.recordId = "invoice-a";
+        return true;
+      })()`, true),
+      { op: "snapshot" },
+      evaluate(`(() => {
+        const age = document.querySelector("time");
+        age.textContent = "3m";
+        age.parentElement.id = "render-915";
+        return true;
+      })()`, true),
+      { op: "click", args: ["1"], answer: { value: { ok: true } } },
+      approvals(["A"]),
+    ],
+  },
+  {
     name: "cloned reference attributes cannot authorize a different indistinguishable replacement",
     page: `${identity}?identical`,
     steps: [
