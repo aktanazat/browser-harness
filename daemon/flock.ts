@@ -28,9 +28,28 @@ export async function withLockedDirectory<T>(dir: string, transaction: () => T):
   }
 }
 
-// The lock must cover an asynchronous browser acknowledgement. Block in a
-// child so neither another request nor the acknowledgement waits on our JS.
+const turns = new Map<string, Promise<void>>();
+
+// Most imports can take the kernel lock without starting another process.
+// A different process holding it is the only case that needs a blocking waiter.
 export async function withAsyncFileLock<T>(path: string, transaction: () => Promise<T>): Promise<T> {
+  const prior = turns.get(path);
+  const turn = Promise.withResolvers<void>();
+  turns.set(path, turn.promise);
+  try {
+    await prior;
+    const fd = openSync(path, "a", 0o600);
+    try {
+      if (await tryLock(fd)) return await transaction();
+    } finally { closeSync(fd); }
+    return await withChildLock(path, transaction);
+  } finally {
+    if (turns.get(path) === turn.promise) turns.delete(path);
+    turn.resolve();
+  }
+}
+
+async function withChildLock<T>(path: string, transaction: () => Promise<T>): Promise<T> {
   const child = Bun.spawn([process.execPath, import.meta.path, path], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const ready = child.stdout.getReader();
   try {

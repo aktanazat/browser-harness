@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { tryLock, withAsyncFileLock } from "./flock.ts";
 import { parseBinaryCookies } from "./safari-cookies.ts";
 
 // A Cookies.binarycookies CFNetwork wrote on 11-30 (Safari's own format),
@@ -306,4 +307,36 @@ test("a cookie the browser lost comes back from Safari once its store is checked
       jar: { rotated: "set by the site" },
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("cookie operations share a kernel lock and the next operation runs after a rejected one", async () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-cookie-lock-"));
+  const lock = join(home, "store.lock");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const finished: string[] = [];
+  const first = withAsyncFileLock(lock, async () => {
+    entered.resolve();
+    await release.promise;
+    finished.push("failed");
+    throw new Error("store did not answer");
+  }).catch((error: Error) => error.message);
+  const second = withAsyncFileLock(lock, async () => {
+    finished.push("recovered");
+    return "next";
+  });
+  try {
+    await entered.promise;
+    const fd = openSync(lock, "a");
+    try { expect(await tryLock(fd)).toBe(false); } finally { closeSync(fd); }
+    expect(finished).toEqual([]);
+    release.resolve();
+    expect(await first).toBe("store did not answer");
+    expect(await second).toBe("next");
+    expect(finished).toEqual(["failed", "recovered"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, second]);
+    rmSync(home, { recursive: true, force: true });
+  }
 });
