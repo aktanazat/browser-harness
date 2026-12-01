@@ -33,6 +33,8 @@ const PATH = [join(HOME, ".bun", "bin"), join(HOME, ".local", "bin"), "/opt/home
 const SCRIPT_MS = 30 * 60_000;
 // A script's words are cut to this in the text to the phone; the log keeps all.
 const SAID_MAX = 1500;
+const RUN_LOGS = 20;
+const LAUNCHD_LOG_BYTES = 1024 ** 2;
 
 // Preamble written into every routine prompt file, so the file on disk is
 // exactly what omp receives.
@@ -68,7 +70,7 @@ function plist(label: string, args: string[], schedule: string, logBase: string,
 ${args.map((a) => `    <string>${xml(a)}</string>`).join("\n")}
   </array>
   <key>EnvironmentVariables</key>
-  <dict>${Object.entries({ PATH, HOME, ...env }).map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("")}</dict>
+  <dict>${Object.entries({ PATH, HOME, BROWSER_HARNESS_LAUNCHD: label, ...env }).map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("")}</dict>
 ${schedule}
   <key>StandardOutPath</key><string>${xml(logBase)}.log</string>
   <key>StandardErrorPath</key><string>${xml(logBase)}.log</string>
@@ -433,10 +435,36 @@ export async function routineRemove(name: string | undefined): Promise<string> {
   });
 }
 
+async function pruneRoutineLogs(n: string): Promise<void> {
+  const dir = join(LOGS, "routines");
+  const logs = (await readdir(dir)).filter(name => name.startsWith(`${n}-`)
+    && /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{8}\.log$/.test(name.slice(n.length + 1))).sort().reverse();
+  await Promise.all(logs.slice(RUN_LOGS).map(name => rm(join(dir, name), { force: true })));
+  let file: FileHandle;
+  try { file = await open(join(dir, `${n}.launchd.log`), "r+"); } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  try {
+    const { size } = await file.stat();
+    if (size <= LAUNCHD_LOG_BYTES) return;
+    const tail = Buffer.allocUnsafe(LAUNCHD_LOG_BYTES);
+    const { bytesRead } = await file.read(tail, 0, tail.length, size - tail.length);
+    const last = tail.subarray(0, bytesRead);
+    const start = last.indexOf(10) + 1;
+    const kept = last.subarray(start);
+    await file.writeFile(kept);
+    await file.truncate(kept.length);
+  } finally { await file.close(); }
+}
+
 async function recordRun(n: string, ran: RunResult, dry = false): Promise<RunResult> {
   const dir = join(LOGS, "routines");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `${n}.last`), `${new Date().toISOString()} exit ${ran.code}${dry ? " (dry)" : ""} ${ran.log}${ran.note ? ` ${ran.note.split("\n")[0]}` : ""}\n`);
+  await pruneRoutineLogs(n).catch((error: unknown) => {
+    console.error(`[browser-harness] routine logs could not be expired: ${error instanceof Error ? error.message : String(error)}`);
+  });
   return ran;
 }
 

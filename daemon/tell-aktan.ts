@@ -9,8 +9,8 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const TELL = join(homedir(), ".local", "bin", "tell-aktan");
 export const TELL_SHOWN = "~/.local/bin/tell-aktan";
-// Bound an alert process that never returns a delivery result.
-const SEND_MS = 60_000;
+// The helper drafts, then sends; each browser command has 120 seconds.
+const SEND_MS = 2 * 120_000 + 5000;
 
 // Why no alert can go, when the command is not there to run. On 10-23 it
 // was gone after the Mac moved, and handoff, ask, and passwords still told
@@ -36,7 +36,8 @@ export async function sendAlert(line: string, picture?: string): Promise<void> {
   } catch (e) {
     const details = e && typeof e === "object" ? e as { stderr?: unknown; code?: unknown } : undefined;
     const message = `the phone alert failed: ${String(details?.stderr ?? "").trim() || (e instanceof Error ? e.message : String(e))}`;
-    if (details?.code === "ENOENT" || details?.code === "EACCES" || details?.code === "ENOEXEC") throw new AlertNotSent(message);
+    if (details?.code === 2 || details?.code === "ENOENT" || details?.code === "EACCES" || details?.code === "ENOEXEC"
+      || /macOS has not allowed this app to control Messages|Messages send could not start:|\[Errno (?:2|8|13)\]/.test(String(details?.stderr ?? ""))) throw new AlertNotSent(message);
     throw new Error(message);
   }
 }

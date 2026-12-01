@@ -17,10 +17,6 @@ export type Load = { from: number; to: number; urls: string[] };
 // Agents loaded at least 1,877 pages on 09-28 (example.com and the daemon's
 // pages alone), so the file keeps several days of loads, in 2 MB or so.
 const MAX = 10_000;
-// The storage sweep (storage-sweep.ts) tells an agent's site from his by
-// these loads, and takes an origin left a week: two weeks of them cover it
-// between weekly sweeps.
-const KEEP_MS = 14 * 86_400_000;
 
 let file: string | undefined;
 let appended = 0;
@@ -41,30 +37,21 @@ export function addressKey(url: string): string {
   return redactUrl(u?.href ?? url);
 }
 
-// The file holds the latest MAX loads and every load of the last KEEP_MS,
-// and fewer than MAX more: it starts over from those when a daemon opens it
-// and after every MAX appends, as the journal does. The new file takes the
-// old one's place in one rename, so browsing_history, reading it from
-// another process, never finds it half written.
-function rewrite(path: string) {
+// Keep no more than MAX loads, even when all are recent. The new file
+// takes the old one's place in one rename, so readers never see half a write.
+function rewrite(path: string, next?: string) {
   let lines: string[] = [];
   try {
     lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
   } catch {
     // no loads yet
   }
-  const since = Date.now() - KEEP_MS;
-  const recent = lines.findIndex((line) => {
-    try {
-      return (JSON.parse(line) as Load).to >= since;
-    } catch {
-      return false;
-    }
-  });
-  lines = lines.slice(Math.min(recent < 0 ? lines.length : recent, Math.max(0, lines.length - MAX)));
-  writeFileSync(`${path}.new`, lines.map((line) => `${line}\n`).join(""), { mode: 0o600 });
-  renameSync(`${path}.new`, path);
-  appended = 0;
+  if (next !== undefined) lines.push(next);
+  if (lines.length > MAX) lines = lines.slice(-MAX);
+  const part = `${path}.${process.pid}.new`;
+  writeFileSync(part, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600 });
+  renameSync(part, path);
+  appended = lines.length;
 }
 
 // Keeps the loads an earlier daemon noted in path, and notes new ones there.
@@ -85,8 +72,12 @@ export function noteLoad(load: { from: number; to: number; urls: (string | undef
   // deleted, the disk full) must not fail the call, as the journal's must
   // not stop the bridge.
   try {
-    appendFileSync(file, `${JSON.stringify({ from: load.from, to: load.to, urls })}\n`);
-    if (++appended >= MAX) rewrite(file);
+    const line = JSON.stringify({ from: load.from, to: load.to, urls });
+    if (appended >= MAX) rewrite(file, line);
+    else {
+      appendFileSync(file, `${line}\n`, { mode: 0o600 });
+      appended++;
+    }
   } catch (err) {
     console.error("[browser-harness] load not noted:", err instanceof Error ? err.message : err);
   }

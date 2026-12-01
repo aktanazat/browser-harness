@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
@@ -69,6 +69,30 @@ test("a failed confirmation of delivery still counts against the cap", async () 
   for (let i = 1; i < 6; i++) await phone.alert(`sent ${i}`);
   await expect(phone.alert("one too many")).rejects.toThrow("the most it may");
   expect(send).toHaveBeenCalledTimes(6);
+});
+
+test("only a confirmed launchd delivery establishes unattended alert readiness", async () => {
+  spyOn(tell, "alertsOff").mockReturnValue(undefined);
+  const previous = process.env.XPC_SERVICE_NAME;
+  const previousLauncher = process.env.BROWSER_HARNESS_LAUNCHD;
+  const now = Date.UTC(2026, 11, 1, 12);
+  setSystemTime(now);
+  try {
+    delete process.env.XPC_SERVICE_NAME;
+    delete process.env.BROWSER_HARNESS_LAUNCHD;
+    await phone.alert("terminal fixture");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now });
+    process.env.BROWSER_HARNESS_LAUNCHD = "at.aktan.browser-harness.daemon.webkit";
+    await phone.alert("launchd fixture");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now, launchdAt: now });
+    appendFileSync(join(dir, "alerts.jsonl"), JSON.stringify({ id: "interrupted-fixture", at: now + 1, pid: 1234 }) + "\n");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 1, launchdAt: now, lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true });
+  } finally {
+    if (previous === undefined) delete process.env.XPC_SERVICE_NAME;
+    else process.env.XPC_SERVICE_NAME = previous;
+    if (previousLauncher === undefined) delete process.env.BROWSER_HARNESS_LAUNCHD;
+    else process.env.BROWSER_HARNESS_LAUNCHD = previousLauncher;
+  }
 });
 
 test("separate alert processes cannot both take the last place in the same hour", async () => {

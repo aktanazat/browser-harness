@@ -1,12 +1,18 @@
 // WebKit scans all LocalStorage before opening a site with no cookies.
 // The caller can read both Safari's history and its website data.
 
-import { readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getDomain } from "tldts";
 import { safariStorageHosts, type SafariStorageHosts } from "./safari-history.ts";
+import { loadsFile, readLoads } from "./loads.ts";
+import { DAEMONS } from "./front.ts";
 
-const DATA = join(homedir(), "Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default");
+const DATA = [
+  join(homedir(), "Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/Default"),
+  join(homedir(), "Library/WebKit/at.aktan.browser-harness.webkit/WebsiteData/Default"),
+];
 const STAMP = join(homedir(), ".local/share/browser-harness/storage-sweep");
 const WEEK_MS = 7 * 86_400_000;
 // An origin used this recently may still have a page open, whose files
@@ -40,51 +46,61 @@ export function topHost(file: Buffer): string | undefined {
   }
 }
 
-// A host's site, near enough to keep every origin of a site he uses: its
-// last two labels, or an address whole.
-const siteOf = (host: string) => (/^[\d.]+$|:/.test(host) ? host : host.split(".").slice(-2).join("."));
+const siteOf = (host: string) => getDomain(host, { allowPrivateDomains: true }) ?? host.toLowerCase().replace(/\.+$/, "");
 
 export type SweepResult = { removed: number; kept: number };
 
 export function sweepAgentStorage(opts: { dryRun?: boolean; now?: number; data?: string; hosts?: SafariStorageHosts } = {}): SweepResult {
   const now = opts.now ?? Date.now();
-  const data = opts.data ?? DATA;
-  const { agent, user } = opts.hosts ?? safariStorageHosts();
-  const sites = new Set([...user].map(siteOf));
+  const stores = opts.data === undefined ? DATA : [opts.data];
+  const safari = opts.hosts ?? safariStorageHosts();
+  const sites = new Set([...safari.user].map(siteOf));
   const result: SweepResult = { removed: 0, kept: 0 };
-  // Beside the buckets of origin folders sits WebKit's salt file.
-  for (const entry of readdirSync(data, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const bucket = entry.name;
-    const folders = readdirSync(join(data, bucket), { withFileTypes: true });
-    let left = folders.length;
-    for (const folder of folders) {
-      const dir = join(data, bucket, folder.name);
-      const storage = join(dir, "LocalStorage");
-      const only = folder.isDirectory() && readdirSync(dir).sort().join() === "LocalStorage,origin";
-      const host = only ? topHost(readFileSync(join(dir, "origin"))) : undefined;
-      const firstAgentLoad = host === undefined ? undefined : agent.get(host);
-      const born = firstAgentLoad === undefined ? 0 : statSync(dir).birthtimeMs;
-      if (host === undefined || firstAgentLoad === undefined || !born || born < firstAgentLoad || sites.has(siteOf(host))) {
-        result.kept++;
-        continue;
+  for (const data of stores) {
+    const agent = opts.hosts || data !== DATA[1] ? safari.agent : new Map<string, number>();
+    if (!opts.hosts && data === DATA[1]) {
+      for (const load of readLoads(loadsFile(DAEMONS.webkit.http), 0)) {
+        for (const url of load.urls) {
+          const host = URL.parse(url)?.hostname;
+          if (host) agent.set(host, Math.min(agent.get(host) ?? Infinity, load.from));
+        }
       }
-      // WebKit touches the origin file as a page opens the origin's storage.
-      const written = Math.max(statSync(join(dir, "origin")).mtimeMs, statSync(storage).mtimeMs, ...readdirSync(storage).map((f) => statSync(join(storage, f)).mtimeMs));
-      if (now - written < IDLE_MS) {
-        result.kept++;
-        continue;
-      }
-      if (!opts.dryRun) rmSync(dir, { recursive: true, force: true });
-      result.removed++;
-      left--;
     }
-    // A folder WebKit made in the bucket since it was listed stays.
-    if (left === 0 && !opts.dryRun) {
-      try {
-        rmdirSync(join(data, bucket));
-      } catch (e) {
-        if (!(e instanceof Error && "code" in e && e.code === "ENOTEMPTY")) throw e;
+    let buckets: Dirent[];
+    try { buckets = readdirSync(data, { withFileTypes: true }); } catch { continue; }
+    for (const entry of buckets) {
+      if (!entry.isDirectory()) continue;
+      const bucket = join(data, entry.name);
+      let folders: Dirent[];
+      try { folders = readdirSync(bucket, { withFileTypes: true }); } catch { continue; }
+      for (const folder of folders) {
+        const dir = join(bucket, folder.name);
+        try {
+          const storage = join(dir, "LocalStorage");
+          const only = folder.isDirectory() && readdirSync(dir).sort().join() === "LocalStorage,origin";
+          const host = only ? topHost(readFileSync(join(dir, "origin"))) : undefined;
+          const firstAgentLoad = host === undefined ? undefined : agent.get(host);
+          const born = firstAgentLoad === undefined ? 0 : statSync(dir).birthtimeMs;
+          if (host === undefined || firstAgentLoad === undefined || !born || born < firstAgentLoad || sites.has(siteOf(host))) {
+            result.kept++;
+            continue;
+          }
+          const written = Math.max(statSync(join(dir, "origin")).mtimeMs, statSync(storage).mtimeMs, ...readdirSync(storage).map(f => statSync(join(storage, f)).mtimeMs));
+          if (now - written < IDLE_MS) {
+            result.kept++;
+            continue;
+          }
+          if (!opts.dryRun) rmSync(dir, { recursive: true, force: true });
+          result.removed++;
+        } catch {
+          // An origin WebKit changed while it was inspected stays.
+          result.kept++;
+        }
+      }
+      if (!opts.dryRun) {
+        try { rmdirSync(bucket); } catch {
+          // WebKit may have added a new origin since the listing.
+        }
       }
     }
   }

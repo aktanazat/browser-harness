@@ -72,8 +72,7 @@ export type Probes = {
   health: () => Promise<Health | null>;
   launchd: () => Promise<boolean>;
   extensionKeys: () => Promise<{ deployed?: string; installed?: string }>;
-  // how many tabs the browser has, as the daemon lists them for an agent
-  tabs: () => Promise<number>;
+  tabs: (opts: { all: true }) => Promise<number>;
   roundTrip: () => Promise<number>;
   accessibility: () => Promise<void>;
   messages: () => Promise<void>;
@@ -126,9 +125,8 @@ const LIVE: Probes = {
   },
   launchd: async () => daemonLoaded(MODE),
   extensionKeys: async () => ({ deployed: record(join(DATA, "current", ".extension")), installed: record(join(DATA, "installed-extension")) }),
-  tabs: async () => {
-    // the tabs tool's answer (tools.ts)
-    const listed = (await rpc("tabs", {})) as { tabs: unknown[] };
+  tabs: async (opts) => {
+    const listed = (await rpc("tabs", opts)) as { tabs: unknown[] };
     return listed.tabs.length;
   },
   // Through the page's own script and back: the doctor's /space page runs
@@ -196,12 +194,13 @@ function daemonCheck(health: Health | null, loaded: boolean, deploying: number |
 // 10-23 it was missing and nothing said so (HD-5).
 function alertsCheck(a: AlertHealth): Check {
   const name = "phone alerts";
-  if (!a.on) return { name, status: "fail", detail: `${a.why}, so handoff, ask, and watch routines cannot reach the user's phone`, fix: `put back ${TELL_SHOWN}: it reads the text on stdin, takes a picture's path as its one argument, and exits 0 once sent` };
+  if (!a.on) return { name, status: "fail", detail: `${a.why}, so handoff, ask, and watch routines cannot reach the user's phone`, fix: `put back ${TELL_SHOWN}: it reads text on stdin, takes a picture's path as its one argument, exits 0 once sent, and exits 2 before sending on bad usage or configuration` };
   if (a.lastFailed !== undefined && a.lastAt !== undefined) return {
     name, status: "warn", detail: `the last alert, at ${new Date(a.lastAt).toLocaleString("sv").slice(5, 16)}, ${a.lastUnconfirmed ? "was unconfirmed" : "failed"}: ${a.lastFailed}`,
-    fix: a.lastUnconfirmed ? "check the phone before repeating the alert" : `send one by hand to see why: echo test | ${TELL_SHOWN}`,
+    fix: a.lastUnconfirmed ? "check the phone before repeating the alert" : "check the alert helper's configuration and System Settings > Privacy & Security > Automation: the launchd browser runner must be allowed to control Messages; terminal access alone does not grant it",
   };
-  return { name, status: "ok", detail: `${TELL_SHOWN} is there to run${a.lastAt === undefined ? "" : `; the last alert went at ${new Date(a.lastAt).toLocaleString("sv").slice(5, 16)}`}` };
+  if (a.launchdAt === undefined) return { name, status: "warn", detail: `${TELL_SHOWN} is there to run; delivery from launchd has not been confirmed`, fix: "System Settings > Privacy & Security > Automation: check that the launchd browser runner may control Messages; this read-only check cannot grant or verify that permission by sending" };
+  return { name, status: "ok", detail: `${TELL_SHOWN} confirmed delivery from launchd at ${new Date(a.launchdAt).toLocaleString("sv").slice(5, 16)}` };
 }
 
 function launchdCheck(loaded: boolean, answering: boolean): Check {
@@ -326,7 +325,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   // daemon would answer it at once that it is.
   const listed = async () => {
     const started = performance.now();
-    return { tabs: await probe.tabs(), ms: Math.round(performance.now() - started) };
+    return { tabs: await probe.tabs({ all: true }), ms: Math.round(performance.now() - started) };
   };
   const [[loaded, keys, access, messages, safari, free, swap], tabs, passwords, trip] = await Promise.all([
     facts,

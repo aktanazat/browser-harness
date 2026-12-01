@@ -146,9 +146,7 @@ test("the user's hosts are those of his own visits; a host only agents' loads we
   expect(agent).toEqual(new Map([["both.example", at + 120_000], ["research.example", at]]));
 });
 
-// The sweep takes an origin left a week and runs weekly: its loads must
-// reach back two weeks even when agents load more than MAX pages in them.
-test("the loads file keeps every load of the last 14 days past the latest 10,000, and drops older ones", () => {
+test("the loads file keeps at most the latest 10,000 recent loads", () => {
   const dir = mkdtempSync(join(tmpdir(), "safari-history-"));
   const loads = join(dir, "loads.jsonl");
   const day = 86_400_000;
@@ -158,5 +156,5 @@ test("the loads file keeps every load of the last 14 days past the latest 10,000
   writeFileSync(loads, [...old, ...recent].join("\n") + "\n");
   openLoads(loads);
   const kept = readLoads(loads, 0);
-  expect([kept.length, kept[0].urls[0]]).toEqual([11_000, "https://site0.example/"]);
+  expect([kept.length, kept[0].urls[0]]).toEqual([10_000, "https://site1000.example/"]);
 });
