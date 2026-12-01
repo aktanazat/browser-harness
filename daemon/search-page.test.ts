@@ -24,13 +24,14 @@ afterAll(() => {
 });
 
 // A raw request, so a test can send the Host header a rebound name would.
-function send(path: string, headers: Record<string, string> = {}, method = "GET"): Promise<{ status: number; body: string }> {
-  const { promise, resolve, reject } = Promise.withResolvers<{ status: number; body: string }>();
+type Reply = { status: number; body: string; cookie?: string };
+function send(path: string, headers: Record<string, string> = {}, method = "GET"): Promise<Reply> {
+  const { promise, resolve, reject } = Promise.withResolvers<Reply>();
   const req = request({ host: "127.0.0.1", port: server.port, path, method, headers }, (res) => {
     let body = "";
     res.setEncoding("utf8");
     res.on("data", (c: string) => (body += c));
-    res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+    res.on("end", () => resolve({ status: res.statusCode ?? 0, body, cookie: res.headers["set-cookie"]?.[0] }));
   });
   req.on("error", reject);
   req.end();
@@ -38,9 +39,11 @@ function send(path: string, headers: Record<string, string> = {}, method = "GET"
 }
 
 const ticket = async () => (JSON.parse((await send("/search/ticket", { authorization: `Bearer ${pageKey}` }, "POST")).body) as { ticket: string }).ticket;
-const sessionOf = (html: string) => /data-session="([^"]*)"/.exec(html)?.[1] ?? "";
-async function signIn(): Promise<string> {
-  return sessionOf((await send(`/search?ticket=${await ticket()}`, { "sec-fetch-site": "none" })).body);
+const csrfOf = (html: string) => /data-csrf="([^"]*)"/.exec(html)?.[1] ?? "";
+const csrfHeader = "x-browser-harness-search";
+async function signIn(): Promise<Record<string, string>> {
+  const res = await send(`/search?ticket=${await ticket()}`, { "sec-fetch-site": "none" });
+  return { cookie: res.cookie!.split(";", 1)[0], [csrfHeader]: csrfOf(res.body) };
 }
 
 test("the page opens signed in for him once, from a ticket only his page key gets, and never in a frame", async () => {
@@ -52,12 +55,15 @@ test("the page opens signed in for him once, from a ticket only his page key get
   expect(res.headers.get("referrer-policy")).toBe("no-referrer");
   expect(res.headers.get("access-control-allow-origin")).toBeNull();
   const html = await res.text();
-  expect(sessionOf(html)).toMatch(/^[0-9a-z]+\.[\w-]+\.[\w-]+$/);
+  const cookie = res.headers.get("set-cookie")!;
+  expect(cookie).toContain("Path=/search; HttpOnly; SameSite=Strict");
+  expect(csrfOf(html)).toMatch(/^[\w-]{43}$/);
+  expect(html).not.toContain(cookie.split(";", 1)[0].split("=")[1]);
   expect(html).toContain("&#34;id&#34;:&#34;gmail&#34;");
   expect(html).not.toContain("&#34;id&#34;:&#34;imessage&#34;");
   expect(html).not.toContain(pageKey);
   // a ticket works once
-  expect(sessionOf((await send(`/search?ticket=${t}`)).body)).toBe("");
+  expect((await send(`/search?ticket=${t}`)).cookie).toBeUndefined();
   // other apps hold the API key, not the page key; a web page sends an Origin
   expect((await send("/search/ticket", { authorization: `Bearer ${apiKeyOfOtherApps}` }, "POST")).status).toBe(401);
   expect((await send("/search/ticket", {}, "POST")).status).toBe(401);
@@ -65,8 +71,7 @@ test("the page opens signed in for him once, from a ticket only his page key get
 });
 
 test("a cross-site request or another host name is refused, even with his session", async () => {
-  const session = await signIn();
-  const auth = { authorization: `Bearer ${session}` };
+  const auth = await signIn();
   expect((await send("/search/results?q=x&type=maps", auth)).status).toBe(400);
   for (const headers of [
     { ...auth, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
@@ -83,16 +88,25 @@ test("a cross-site request or another host name is refused, even with his sessio
   expect((await send("/search/ticket", { authorization: `Bearer ${pageKey}`, host: `evil.example:${server.port}` }, "POST")).status).toBe(403);
 });
 
-test("his signed-in accounts are searched only with his session: never the API key, a made-up session, or a cookie", async () => {
-  const session = await signIn();
-  for (const authorization of [undefined, `Bearer ${apiKeyOfOtherApps}`, `Bearer ${pageKey}`, `Bearer ${session.replace(/.$/, (c) => (c === "A" ? "B" : "A"))}`, `Bearer ${Date.now().toString(36)}.abc.def`]) {
-    const res = await send("/search/results?q=invoice&type=gmail", authorization ? { authorization } : { cookie: `session=${session}` });
-    expect(res.status).toBe(401);
+test("a cookie and its matching page header are both required to search", async () => {
+  const auth = await signIn();
+  const other = await signIn();
+  for (const headers of [
+    { authorization: `Bearer ${apiKeyOfOtherApps}` }, { authorization: `Bearer ${pageKey}` },
+    { cookie: auth.cookie }, { [csrfHeader]: auth[csrfHeader] }, { cookie: auth.cookie, [csrfHeader]: other[csrfHeader] },
+  ]) {
+    expect((await send("/search/results?q=invoice&type=gmail", headers)).status).toBe(401);
   }
-  // his session gets past the gate to the search itself: a type the page
-  // does not have is the search's own refusal, and gmail is not refused
-  const signedIn = await send("/search/results?q=x&type=maps", { authorization: `Bearer ${session}` });
+  const signedIn = await send("/search/results?q=x&type=maps", auth);
   expect(JSON.parse(signedIn.body).error).toContain("gmail, slack, github, x");
+});
+
+test("another dashboard cannot fetch the search page's CSRF header", async () => {
+  const auth = await signIn();
+  const requested = await send("/search", { cookie: auth.cookie, "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
+  expect(csrfOf(requested.body)).toBe("");
+  const navigation = await send("/search", { cookie: auth.cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "none" });
+  expect(csrfOf(navigation.body)).toBe(auth[csrfHeader]);
 });
 
 // What he asked from his phone shows on his page, newest first, only to
@@ -102,13 +116,12 @@ test("his phone's history comes newest first, and only with his session", async 
   const entry = (at: number, question: string) => JSON.stringify({ at, kind: "answer", question, query: question, type: "web", answer: "It is [1].", sources: [{ title: "A", url: "https://a.example/", site: "a.example" }], costUsd: 0.001, ms: 1 });
   writeFileSync(join(data, "ask-history.jsonl"), `${entry(1, "first")}\n${entry(2, "second")}\n`);
   expect((await send("/search/history", { authorization: `Bearer ${apiKeyOfOtherApps}` })).status).toBe(401);
-  const res = await send("/search/history", { authorization: `Bearer ${await signIn()}` });
+  const res = await send("/search/history", await signIn());
   expect((JSON.parse(res.body) as { entries: { question: string }[] }).entries.map((e) => e.question)).toEqual(["second", "first"]);
 });
 
 test("the library tab streams its results as a line of JSON, with no answer line when answers are off", async () => {
-  const session = await signIn();
-  const res = await send("/search/results?q=write-ahead&type=library&answer=0", { authorization: `Bearer ${session}`, "sec-fetch-site": "same-origin" });
+  const res = await send("/search/results?q=write-ahead&type=library&answer=0", { ...await signIn(), "sec-fetch-site": "same-origin" });
   expect(res.status).toBe(200);
   const lines = res.body.trim().split("\n").map((l) => JSON.parse(l) as { type: string; engine: string; results: unknown[] });
   expect(lines).toHaveLength(1);

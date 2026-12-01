@@ -278,7 +278,13 @@ const rpcServer = Bun.serve({
     if (page) return page;
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
-    const search = await searchPageRoute(req, url);
+    if (url.pathname === "/search/results" && (stopping || bridgeDeploy)) {
+      return Response.json({ error: "The browser daemon is restarting. Try again shortly." }, { status: 503, headers: { "retry-after": "5" } });
+    }
+    const search = await searchPageRoute(req, url, undefined, (work) => {
+      inFlight++;
+      void work.then(() => { if (--inFlight === 0) for (const wake of idle) wake(); });
+    });
     if (search) return search;
     if (!phoneRequest(req, url) && !allowed(req, url, "local")) return refuse(req, url);
     if (isApiPath(url.pathname)) {

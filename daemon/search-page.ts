@@ -7,10 +7,8 @@
 // Who may use it: `browser my-search` reads the page key (a file of its
 // own, 0600, never the API key other apps hold), trades it for a ticket
 // that works once within TICKET_MS, and opens the page with that ticket.
-// The page trades the ticket for a session, keeps the session in its own
-// origin's storage, and sends it in a header on every search: a web page
-// elsewhere cannot read it, send it, or make the browser send it, and an
-// app holding only the API key cannot make one.
+// The browser keeps the session in an HTTP-only cookie scoped to /search.
+// A search or history request also needs the page's session-bound header.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
@@ -25,6 +23,8 @@ export const PAGE_KEY_FILE = join(homedir(), ".local/share/browser-harness/searc
 const TICKET_MS = 60_000;
 // A session copied out of the browser stops working after this.
 const SESSION_MS = 30 * 86_400_000;
+const SESSION_COOKIE = "browser-harness-search";
+const CSRF_HEADER = "x-browser-harness-search";
 // Kinds whose results are pictures, which an answer cannot be written from.
 const NO_ANSWER: SearchType[] = ["images", "videos"];
 const LABELS: Record<string, string> = { web: "All", news: "News", images: "Images", videos: "Videos", library: "Library", gmail: "Gmail", slack: "Slack", github: "GitHub", x: "X bookmarks", drive: "Drive", calendar: "Calendar", notion: "Notion" };
@@ -59,6 +59,14 @@ function validSession(token: string | undefined, key: string): boolean {
   return age >= 0 && age < SESSION_MS && same(m[3], sign(key, `${m[1]}.${m[2]}`));
 }
 
+function sessionOf(req: Request, key: string): string | undefined {
+  const name = `${SESSION_COOKIE}=`;
+  const token = req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(name))?.slice(name.length);
+  return validSession(token, key) ? token : undefined;
+}
+
+const csrfOf = (session: string, key: string) => sign(key, `csrf:${session}`);
+
 function newTicket(): string {
   const now = Date.now();
   for (const [t, until] of tickets) if (until <= now) tickets.delete(t);
@@ -84,7 +92,7 @@ function refused(req: Request, url: URL): Response {
 const html = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // The answer to one of the page's routes; undefined for any other request.
-export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY_FILE): Promise<Response | undefined> {
+export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY_FILE, track?: (work: Promise<void>) => void): Promise<Response | undefined> {
   const path = url.pathname;
   if (path !== "/search" && !path.startsWith("/search/")) return undefined;
   // another host name (a rebound one), another origin, a cross-site request
@@ -102,14 +110,27 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
     if (!same(bearer(req), key)) return json({ error: "invalid or missing search page key" }, 401);
     return json({ ticket: newTicket() });
   }
-  if (route === "GET /search") return page(spend(url.searchParams.get("ticket")) ? newSession(key) : "");
+  const existing = sessionOf(req, key);
+  if (route === "GET /search") {
+    if (spend(url.searchParams.get("ticket"))) {
+      const session = newSession(key);
+      return page(csrfOf(session, key), `${SESSION_COOKIE}=${session}; Path=/search; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${url.protocol === "https:" ? "; Secure" : ""}`);
+    }
+    const navigation = req.headers.get("sec-fetch-mode") === "navigate" && req.headers.get("sec-fetch-dest") === "document";
+    return page(existing && navigation ? csrfOf(existing, key) : "");
+  }
+  if (route === "GET /search/results" || route === "GET /search/history") {
+    if (!existing || !same(req.headers.get(CSRF_HEADER) ?? undefined, csrfOf(existing, key))) {
+      return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
+    }
+  }
   if (route === "GET /search/results") {
-    if (!validSession(bearer(req), key)) return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
-    return results(url.searchParams);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    track?.(promise);
+    return results(url.searchParams, req.signal, resolve).catch((e) => { resolve(); throw e; });
   }
   // what he asked from his phone (web-api.ts ask), newest first
   if (route === "GET /search/history") {
-    if (!validSession(bearer(req), key)) return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
     return json({ entries: await askHistory(keyFile) });
   }
   return json({ error: `no route ${route}` }, 404);
@@ -117,31 +138,42 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
 
 // The results as one line of JSON, then, when asked, the answer as a
 // second: results never wait for the answer.
-async function results(q: URLSearchParams): Promise<Response> {
+async function results(q: URLSearchParams, request: AbortSignal, finished: () => void): Promise<Response> {
   let found: Searched;
   let type: SearchType;
   try {
+    request.throwIfAborted();
     type = searchType(q.get("type"), true);
     found = await search(q.get("q") ?? "", type === "web" ? 10 : 30, type);
+    request.throwIfAborted();
   } catch (e) {
+    finished();
     const f = failureOf(e);
     return json({ error: f.message }, f.code === "invalid_argument" ? 400 : f.code === "rate_limited" ? 429 : 502);
   }
   const ask = q.get("answer") === "1" && !NO_ANSWER.includes(type) && found.results.length > 0;
   const line = (v: unknown) => new TextEncoder().encode(`${JSON.stringify(v)}\n`);
-  let gone = false;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([request, controller.signal]);
   const body = new ReadableStream<Uint8Array>({
     async start(out) {
-      out.enqueue(line({ type, ...found }));
-      if (ask) {
-        const { said, unanswered } = await answered(found, 0, true);
-        if (gone) return;
-        out.enqueue(line(said ? { answer: said } : { unanswered }));
+      try {
+        signal.throwIfAborted();
+        out.enqueue(line({ type, ...found }));
+        if (ask) {
+          const { said, unanswered } = await answered(found, 0, true, undefined, signal);
+          signal.throwIfAborted();
+          out.enqueue(line(said ? { answer: said } : { unanswered }));
+        }
+        out.close();
+      } catch (e) {
+        try { out.error(e); } catch {}
+      } finally {
+        finished();
       }
-      out.close();
     },
-    cancel() {
-      gone = true;
+    cancel(reason) {
+      controller.abort(reason);
     },
   });
   return new Response(body, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
@@ -214,10 +246,10 @@ code { padding: 1px 6px; border-radius: 6px; background: var(--chip); font: 13.5
 `;
 
 const SCRIPT = String.raw`
-const STORE = "search-session";
 const ANSWERS = "search-answers";
 const body = document.body;
-if (body.dataset.session) localStorage.setItem(STORE, body.dataset.session);
+try { localStorage.removeItem("search-session"); } catch {}
+const csrf = body.dataset.csrf;
 const types = JSON.parse(body.dataset.types);
 const noAnswer = JSON.parse(body.dataset.noanswer);
 const form = document.getElementById("form");
@@ -467,12 +499,11 @@ function showAnswer(said) {
 }
 
 // What he asked from his phone, filtered by the words in the box.
-async function showHistory(q, ctl, session) {
+async function showHistory(q, ctl) {
   answerEl.hidden = true;
   say("Loading…");
-  const res = await fetch("/search/history", { headers: { authorization: "Bearer " + session }, signal: ctl.signal, cache: "no-store" });
+  const res = await fetch("/search/history", { headers: { "${CSRF_HEADER}": csrf }, signal: ctl.signal, cache: "no-store" });
   if (res.status === 401) {
-    localStorage.removeItem(STORE);
     return signedOut();
   }
   if (!res.ok) return say("Your history did not load (HTTP " + res.status + ").", true);
@@ -488,7 +519,7 @@ async function showHistory(q, ctl, session) {
   for (const e of hits) {
     const li = el("li", "hit");
     const d = el("div");
-    const kind = e.kind === "research" ? "research brief" : e.kind === "page" ? "page summary" : "answer";
+    const kind = ({ research: "Research", page: "Page summary", photo: "Photo", memory: "Saved facts", action: "Action" })[e.kind] || "Answer";
     d.append(el("p", "meta", [new Date(e.at).toLocaleString(), kind, e.type !== "web" ? e.type : ""].filter(Boolean).join(" · ")), el("p", "asked", e.question));
     shown = e.sources;
     for (const line of e.answer.split("\n")) {
@@ -521,11 +552,10 @@ async function go(push) {
   document.title = (q || "History") + " – Search";
   if (current) current.abort();
   const ctl = (current = new AbortController());
-  const session = localStorage.getItem(STORE);
-  if (!session) return signedOut();
+  if (!csrf) return signedOut();
   if (type === "history") {
     try {
-      return await showHistory(q, ctl, session);
+      return await showHistory(q, ctl);
     } catch (e) {
       if (e.name !== "AbortError") say("Your history did not load: " + e.message, true);
       return;
@@ -537,9 +567,8 @@ async function go(push) {
   waiting(ask);
   let answeredYet = false;
   try {
-    const res = await fetch("/search/results?" + params, { headers: { authorization: "Bearer " + session }, signal: ctl.signal, cache: "no-store" });
+    const res = await fetch("/search/results?" + params, { headers: { "${CSRF_HEADER}": csrf }, signal: ctl.signal, cache: "no-store" });
     if (res.status === 401) {
-      localStorage.removeItem(STORE);
       return signedOut();
     }
     if (!res.ok) {
@@ -599,7 +628,7 @@ if (start.has("ticket")) {
 }
 fromAddress();
 input.focus();
-if (!localStorage.getItem(STORE)) signedOut();
+if (!csrf) signedOut();
 else if (input.value.trim() || type === "history") go(false);
 `;
 
@@ -610,18 +639,19 @@ const HEADERS = {
   "content-security-policy": `default-src 'none'; script-src ${hash(SCRIPT)}; style-src ${hash(STYLE)}; connect-src 'self'; img-src https: http: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
+  "cross-origin-opener-policy": "same-origin",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
 };
 
-function page(session: string): Response {
+function page(csrf: string, cookie?: string): Response {
   const types = [...Object.keys(AGENT_TYPES).filter((id) => !NOT_ON_PAGE.includes(id)).map((id) => ({ id, label: LABELS[id] ?? id[0]!.toUpperCase() + id.slice(1) })), { id: "history", label: "History" }];
   const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Search</title><style>${STYLE}</style></head>`
-    + `<body data-types="${html(JSON.stringify(types))}" data-noanswer="${html(JSON.stringify(NO_ANSWER))}" data-session="${html(session)}"><main>`
+    + `<body data-types="${html(JSON.stringify(types))}" data-noanswer="${html(JSON.stringify(NO_ANSWER))}" data-csrf="${html(csrf)}"><main>`
     + `<form id="form" role="search"><input id="q" type="search" name="q" aria-label="Search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></form>`
     + `<div class="bar"><div id="tabs" role="tablist" aria-label="What to search"></div><label class="toggle" title="A"><input id="answers" type="checkbox" aria-keyshortcuts="A">Answers</label></div>`
     + `<p id="status" role="status" aria-live="polite"></p><section id="answer" aria-label="Answer" aria-live="polite" hidden></section><div id="out" role="tabpanel"></div>`
     + `<p class="keys">Enter searches. / goes to the search box, 1 to 9 pick a tab and [ and ] step through them (with Option in the box), J and K move through results, A turns answers on or off.</p>`
     + `</main><script>${SCRIPT}</script></body></html>`;
-  return new Response(doc, { headers: HEADERS });
+  return new Response(doc, { headers: cookie ? { ...HEADERS, "set-cookie": cookie } : HEADERS });
 }

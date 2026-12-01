@@ -340,14 +340,15 @@ export async function read(url: string, max = READ_MAX, mode: "public" | "agent"
 
 // The top count results with their text, read at once; a page still
 // unread at TEXT_MS keeps its snippet and says so.
-export async function withText(found: Searched, count: number, max: number, browserOnly = false): Promise<ReadHit[]> {
+export async function withText(found: Searched, count: number, max: number, browserOnly = false, signal?: AbortSignal): Promise<ReadHit[]> {
   const abort = new AbortController();
+  const reading = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
   const { promise: deadline, resolve } = Promise.withResolvers<"late">();
   const timer = setTimeout(() => { resolve("late"); abort.abort(); }, TEXT_MS);
   try {
     return await Promise.all(found.results.map(async (r, i): Promise<ReadHit> => {
       if (i >= count) return r;
-      const done = read(r.url, max, browserOnly ? "signed-in" : "public", abort.signal).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
+      const done = read(r.url, max, browserOnly ? "signed-in" : "public", reading).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
       const first = await Promise.race([done, deadline]);
       return first === "late" ? { ...r, error: `not read within ${TEXT_MS / 1000} s` } : first;
     }));
@@ -406,13 +407,15 @@ type Said = { text: string; inputTokens: number; outputTokens: number; costUsd: 
 // appointment" was answered with one six weeks past.
 type Block = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 
-async function haiku(system: string, user: string | Block[], maxTokens: number): Promise<Said> {
+async function haiku(system: string, user: string | Block[], maxTokens: number, signal?: AbortSignal): Promise<Said> {
+  signal?.throwIfAborted();
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const body = JSON.stringify({ model: ANSWER_MODEL, max_tokens: maxTokens, thinking: { type: "disabled" }, system: `Today is ${today}. ${system}`, messages: [{ role: "user", content: user }] });
   const vault = Bun.which("mem-secret", { PATH: process.env.PATH ?? "" }) ?? join(homedir(), ".local/bin/mem-secret");
   // the vault's own steps count too: a hung key load ends here
-  const child = Bun.spawn([vault, "run", ANSWER_KEY, "--", process.execPath, "-e", CALL], { stdin: new Blob([body]), stdout: "pipe", stderr: "pipe", timeout: ANSWER_MS + 10_000 });
+  const child = Bun.spawn([vault, "run", ANSWER_KEY, "--", process.execPath, "-e", CALL], { stdin: new Blob([body]), stdout: "pipe", stderr: "pipe", timeout: ANSWER_MS + 10_000, signal });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  signal?.throwIfAborted();
   if (child.signalCode) throw new HarnessError("timeout", `the answer took over ${(ANSWER_MS + 10_000) / 1000} s`);
   if (code !== 0) throw new HarnessError("unavailable", `the answer call failed: ${err.trim().split("\n").slice(-1)[0] || `exit ${code}`}`);
   const sent = parsed<{ status: number; body: string }>(out);
@@ -447,10 +450,10 @@ const numbered = (sources: ReadHit[], chars: number) =>
   sources.map((s, i) => `[${i + 1}]\n${fence([`${s.title} — ${s.url}`, [s.age, s.by].filter(Boolean).join(" · "), s.snippet, s.text?.slice(0, chars)].filter(Boolean).join("\n"))}`).join("\n\n");
 const placesIn = (sources: ReadHit[]) => sources.reduce((n, s) => n + (s.addressedToAI ?? 0), 0);
 
-export async function answer(query: string, sources: ReadHit[]): Promise<Answer> {
+export async function answer(query: string, sources: ReadHit[], signal?: AbortSignal): Promise<Answer> {
   const t = Date.now();
   sources = sources.map(shieldSource);
-  const said = await haiku(SYSTEM, `Question: ${query}\n\nSources:\n\n${numbered(sources, ANSWER_PAGE_CHARS)}`, ANSWER_TOKENS);
+  const said = await haiku(SYSTEM, `Question: ${query}\n\nSources:\n\n${numbered(sources, ANSWER_PAGE_CHARS)}`, ANSWER_TOKENS, signal);
   const places = placesIn(sources);
   return {
     answer: said.text,
@@ -485,15 +488,15 @@ export function fencedAnswer(said: Answer): string {
 // Browser does not keep, so an answer does not wait on reading them.
 const FROM_GWS = new Set(["gmail", "calendar", "drive"]);
 
-export async function answered(found: Searched, read: number, ask: boolean, max = 8000): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
+export async function answered(found: Searched, read: number, ask: boolean, max = 8000, signal?: AbortSignal): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
   const answerReads = ask && !FROM_GWS.has(found.engine) ? ANSWER_PAGES : 0;
   const pages = Math.min(found.results.length, Math.max(read, answerReads));
   if (pages === 0 && !ask) return { results: found.results };
-  const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true) : found.results;
+  const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true, signal) : found.results;
   const results = read > 0 ? hits.map((h, i) => (i < read ? h : found.results[i])) : found.results;
   if (!ask) return { results };
   try {
-    return { results, said: await answer(found.query, hits.slice(0, ANSWER_PAGES)) };
+    return { results, said: await answer(found.query, hits.slice(0, ANSWER_PAGES), signal) };
   } catch (e) {
     return { results, unanswered: e instanceof Error ? e.message : String(e) };
   }
