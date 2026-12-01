@@ -125,8 +125,9 @@ test("invalid action snapshot options refuse before the page receives an action"
 // On 11-16 open {snapshot: "words"} on a Hugging Face upload page answered
 // "(0 nodes)" and nothing more (LOCK#1893); the placeholder "words" was
 // given so 15 times. Safari here keeps the lines of that page's upload
-// form (LOCK#1898) that hold the snapshot's query.
-test("a snapshot whose words match no line says so, alone or after an action", async () => {
+// form (LOCK#1898) that hold the snapshot's query; a query matching none
+// answers with the whole form, so no second read is needed.
+test("a snapshot whose words match no line says so and gives the whole page, alone or after an action", async () => {
   const lines = ['[59] button "Upload file(s)"', '[64] textbox "Upload eval-v2.jsonl"', '[69] button "Commit changes to main"'];
   connect({
     send(data: string) {
@@ -138,9 +139,10 @@ test("a snapshot whose words match no line says so, alone or after an action", a
     },
     close() {},
   });
-  const none = 'no line of the page holds "words": a query keeps only the lines with its words; snapshot: true, or a snapshot with no query, reads the whole page';
-  expect(await callTool("snapshot", { tab: 9, query: "words" })).toMatchObject({ nodes: 0, note: none });
-  expect(await callTool("click", { tab: 9, ref: "Upload file(s)", snapshot: "words" })).toMatchObject({ page: { nodes: 0, note: none } });
+  const none = 'no line of the page holds "words" (a query keeps the lines holding that exact text; "a|b" keeps lines holding a or b), so this is the whole page';
+  const whole = { nodes: 3, snapshot: lines.join("\n"), note: none };
+  expect(await callTool("snapshot", { tab: 9, query: "words" })).toMatchObject(whole);
+  expect(await callTool("click", { tab: 9, ref: "Upload file(s)", snapshot: "words" })).toMatchObject({ page: whole });
   expect(await callTool("snapshot", { tab: 9, query: "Commit" })).not.toHaveProperty("note");
 });
 

@@ -1611,8 +1611,10 @@ the part you need.
   or a product name: the cheapest way to find one element on a long page.
   Matching ignores case and reaches into frames; a leading `(?i)` is
   dropped. `a|b` returns lines containing either alternative, as plain
-  text, not a regular expression; a query with regex characters that
-  matches nothing says so in a `hint`. `extract` takes the same `query`,
+  text, not a regular expression; several words are one phrase. A query
+  that matches no line answers with the whole page (under `root`) and a
+  `note` saying so; one with regex characters also says so in a `hint`.
+  `extract` takes the same `query`,
   and one that matches no line answers empty text with a `note` saying how
   much text the page has.
 - `root` (a CSS selector, or a ref from the latest snapshot: `"[23]"` or
