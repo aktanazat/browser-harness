@@ -500,6 +500,7 @@ async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = f
 }
 
 async function failureContextAfter(agent: Agent, call: Call, tab: number | undefined, at: number): Promise<void> {
+  if (call.code === "invalid_argument" || call.code === "eval_compile_refused" || call.code === "stale_view" || call.code === "privacy") return;
   let page: unknown;
   let network: unknown[] | undefined;
   let errors: unknown[] | undefined;
@@ -508,13 +509,13 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
   const readable = () => bridge.connected && current() && agent.hold === undefined && agent.stopped === undefined && agent.ended === undefined && tab !== undefined && followTab(tab) === tab;
   try {
     if (tab !== undefined && tab > 0 && readable()) {
-      const before = (await tabList(0))?.find((t) => t.id === tab)?.url;
+      const before = await tabUrl(tab, true);
       if (before && readable()) {
         const [net, logged] = (await Promise.allSettled([netRead({ tab }), consoleRead({ tab })])).map((result) => {
           const value: unknown = result.status === "fulfilled" ? result.value : undefined;
           return value && typeof value === "object" && "entries" in value && Array.isArray(value.entries) ? value.entries : undefined;
         });
-        const after = (await tabList(0))?.find((t) => t.id === tab)?.url;
+        const after = await tabUrl(tab, true);
         if (readable() && before === after) {
           page = unsecret(tab, before);
           network = net;

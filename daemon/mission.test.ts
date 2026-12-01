@@ -216,26 +216,29 @@ test("compile refusal evidence is not attached to a successful fallback check", 
   const a = agent();
   const tab = await open(a.pid, "https://wait-fallback.example/");
   const address = pageOf(tab);
-  const requested = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<unknown>();
-  const list = s.ops["tabs.list"]!;
-  s.ops["tabs.list"] = () => { requested.resolve(); return answer.promise; };
-  try {
-    const id = randomUUID();
-    const args = { tab, expression: "document.readyState" };
-    await expect(watched(a.pid, "eval", { ...args, page: true }, async () => {
-      throw new HarnessError("eval_compile_refused", "site cannot compile this code");
-    }, id)).rejects.toThrow("site cannot compile");
-    await requested.promise;
-    await watched(a.pid, "eval", args, async () => ({ ok: true }), id);
-  } finally {
-    s.ops["tabs.list"] = list;
-    answer.resolve(list([]));
-  }
+  const id = randomUUID();
+  const args = { tab, expression: "document.readyState" };
+  await expect(watched(a.pid, "eval", { ...args, page: true }, async () => {
+    throw new HarnessError("eval_compile_refused", "site cannot compile this code");
+  }, id)).rejects.toThrow("site cannot compile");
+  await watched(a.pid, "eval", args, async () => ({ ok: true }), id);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const { agent: { calls } } = await shown(address);
   expect(calls.filter((call) => call.tool === "eval")).toMatchObject([{ args: "waiting for a function (2 checks)", outcome: "ok" }]);
   expect(calls.find((call) => call.tool === "eval")).not.toHaveProperty("failureContext");
+});
+
+test.each(["invalid_argument", "eval_compile_refused", "stale_view", "privacy"] as const)("a %s refusal stays in history without collecting page evidence", async (code) => {
+  const a = agent();
+  const tab = await open(a.pid, "https://refusal-context.example/");
+  await expect(watched(a.pid, "eval", { tab, expression: "document.title" }, async () => {
+    throw new HarnessError(code, "the request was refused");
+  })).rejects.toThrow("the request was refused");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const { agent: { calls } } = await shown(pageOf(tab));
+  const failed = calls.find((call) => call.tool === "eval");
+  expect(failed).toMatchObject({ code, error: "the request was refused" });
+  expect(failed).not.toHaveProperty("failureContext");
 });
 // What a button on the page sends: the secret the page was served with,
 // from the page's own origin. Each change is what a page of another site,
