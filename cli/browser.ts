@@ -19,7 +19,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOOLS, formatResult, type Tool } from "../daemon/tools.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
-import { invoke } from "../daemon/call.ts";
+import { invoke, pageAfterRefusal } from "../daemon/call.ts";
 import { fillOrigin } from "../daemon/requests.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
@@ -1056,20 +1056,9 @@ async function main() {
   answer(result);
 }
 
-// An action refused before it reached the page, or held back as a repeat
-// of one whose effect is unknown, says to read the page first. The CLI
-// reads it and prints it under the refusal: from 11-28 to 11-30 agents met
-// 19 stale refs, 29 covers, 8 changed controls and 21 held repeats, and
-// read the page in a reply of its own before acting again. The read is a
-// whole snapshot of the tab, so it is the one that releases a held repeat.
-const REFUSAL_VIEW: Readonly<Record<string, true>> = {
-  click: true, clickat: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true,
-};
 async function refusedWithPage(e: unknown, tool: string, args: Record<string, unknown>): Promise<never> {
-  const refused = e instanceof HarnessError && args.tab !== undefined && Object.hasOwn(REFUSAL_VIEW, tool)
-    && ((e.code === "stale_view" && e.effect === "none") || (e.code === "effect_unknown" && e.message.includes("this call was not sent")));
-  if (!refused || json || quiet) throw e;
-  const page = await invoke("snapshot", { tab: args.tab }, true).catch(() => undefined);
+  if (json || quiet || !(e instanceof HarnessError)) throw e;
+  const page = await pageAfterRefusal(e, tool, args);
   if (page === undefined) throw e;
   say(`error: ${e.message}`);
   show(`the page now (tab ${args.tab}):`);

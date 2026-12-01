@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { callTool as mcpCall } from "../daemon/mcp-tools.ts";
+import { onDaemon } from "../daemon/rpc.ts";
 
 // A command's flags become its tool's parameters. The daemon here records
 // what each call asked for.
@@ -16,7 +18,11 @@ const server = Bun.serve({
     if (tool === "click" && args.tab === 81) {
       const failure = args.ref === "21"
         ? { ok: false, code: "stale_view", retryable: true, effect: "none", message: "stale ref 21; re-run snapshot", next: "read a fresh snapshot of this tab before acting again." }
-        : { ok: false, code: "command_failed", retryable: false, effect: "possibly_effected", message: "the page did not answer", next: "inspect the error" };
+        : args.ref === "23"
+          ? { ok: false, code: "effect_unknown", retryable: false, effect: "possibly_effected", repeatHeld: true, message: "the previous action may already have happened", next: "read the tab" }
+          : args.ref === "24"
+            ? { ok: false, code: "effect_unknown", retryable: false, effect: "possibly_effected", message: "this call was not sent", next: "inspect the error" }
+            : { ok: false, code: "command_failed", retryable: false, effect: "possibly_effected", message: "the page did not answer", next: "inspect the error" };
       return Response.json({ ok: false, error: failure.message, failure });
     }
     if (tool === "snapshot" && args.tab === 81) return Response.json({ ok: true, value: { url: "https://example.test/form", title: "Form", nodes: 1, truncated: false, snapshot: '[34] button "Continue"' } });
@@ -110,6 +116,21 @@ test("a click refused before it reached the page prints the page under the refus
   expect(await safariOut(["click", "21", "--tab", "81", "-q"])).toMatchObject({ code: 1, out: "" });
   expect(await safariOut(["click", "22", "--tab", "81"])).toMatchObject({ code: 1, out: "", err: "error: the page did not answer" });
   expect(calls.map((c) => c.tool)).toEqual(["click", "click"]);
+});
+
+test("MCP includes a whole snapshot for stale actions and held repeats without resending", async () => {
+  calls.length = 0;
+  await onDaemon(server.url.origin, async () => {
+    await expect(mcpCall("click", { tab: 81, ref: "21" })).rejects.toMatchObject({
+      code: "stale_view", effect: "none", message: expect.stringContaining('[34] button "Continue"'),
+    });
+    await expect(mcpCall("click", { tab: 81, ref: "23" })).rejects.toMatchObject({
+      code: "effect_unknown", repeatHeld: true, message: expect.stringContaining('[34] button "Continue"'),
+    });
+    await expect(mcpCall("click", { tab: 81, ref: "24" })).rejects.toThrow(/^this call was not sent$/);
+  });
+  expect(calls.map((call) => call.tool)).toEqual(["click", "snapshot", "click", "snapshot", "click"]);
+  expect(calls.filter((call) => call.tool === "snapshot").map((call) => call.args)).toEqual([{ tab: 81, full: true }, { tab: 81, full: true }]);
 });
 
 // type replaces the field's text already; from 11-28 to 11-30 five calls

@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { TOOLS, codeFrom, inputSchema, replyText, type Tool } from "./tools.ts";
 import { CALLER_GROUPS, CALLER_TOOLS } from "./caller.ts";
-import { invoke } from "./call.ts";
+import { invoke, pageAfterRefusal } from "./call.ts";
 import { checkCall } from "./guard.ts";
 import { HarnessError, readFailure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
@@ -110,8 +110,14 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
   const input = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
   const task = typeof __safariTask === "string" && __safariTask.trim() ? __safariTask : undefined;
   return withTask(task, async () => {
+    const run = () => invoke(name, input, true);
     const value = name === "repl" ? await REPL_TOOL.run(checkCall({ repl: REPL_TOOL }, name, input, true).args)
-      : __safariVerbatim === true ? await verbatim(() => invoke(name, input, true)) : await invoke(name, input, true);
+      : await (__safariVerbatim === true ? verbatim(run) : run()).catch(async (error: unknown) => {
+        if (!(error instanceof HarnessError)) throw error;
+        const page = await pageAfterRefusal(error, name, input);
+        if (page === undefined) throw error;
+        throw new HarnessError(error.code, `${error.message}\n\nThe page now (tab ${input.tab}):\n${await replyText(page)}`, error);
+      });
     const answer = await replyText(value);
     const runSteps: unknown[] | undefined = name === "run" && value !== null && typeof value === "object"
       && "steps" in value && Array.isArray(value.steps) ? value.steps : undefined;

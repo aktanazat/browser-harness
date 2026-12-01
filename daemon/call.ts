@@ -10,7 +10,7 @@ import { remoteCall } from "./host.ts";
 import { secretType, typeSecret, type EnvironmentFill } from "./secret.ts";
 import { TOOLS, pageRead, pageReadFailed, runSteps, type PageRead } from "./tools.ts";
 import { learnAgentAction } from "./playbooks.ts";
-import { NativeInputRequired } from "./failures.ts";
+import { HarnessError, NativeInputRequired } from "./failures.ts";
 
 // model: the call counts as the model's own, as invoke's does.
 export type Invoke = (tool: string, args: Record<string, unknown>, model?: boolean) => Promise<unknown>;
@@ -56,6 +56,17 @@ export async function invoke(tool: string, args: Record<string, unknown>, model 
   return (model && name !== "run" && name !== "playbooks") || name === "close" || name === "keep"
     ? await learnAgentAction(name, normalized, run, rpc, real)
     : await run();
+}
+
+const REFUSAL_VIEW: Readonly<Record<string, true>> = {
+  click: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true,
+};
+
+export async function pageAfterRefusal(error: unknown, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  const name = nameIn(DAEMON_NAMES, tool);
+  if (!(error instanceof HarnessError) || args.tab === undefined || name === undefined || !Object.hasOwn(REFUSAL_VIEW, name)) return;
+  if (!((error.code === "stale_view" && error.effect === "none") || error.repeatHeld === true)) return;
+  return invoke("snapshot", { tab: args.tab, full: true }, true).catch(() => undefined);
 }
 
 async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill): Promise<unknown> {

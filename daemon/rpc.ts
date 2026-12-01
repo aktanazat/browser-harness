@@ -292,7 +292,7 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   }
   if (!out.ok) {
     const failure = readFailure(out.failure);
-    if (failure) throw new HarnessError(failure.code, failure.message, { retryable: failure.retryable, effect: failure.effect, next: failure.next });
+    if (failure) throw new HarnessError(failure.code, failure.message, failure);
     throw new HarnessError("command_failed", out.error ?? "rpc failed", { effect: effectful ? "possibly_effected" : "none", next: effectful ? "read the page before repeating the action" : "check the error before trying again" });
   }
   return missed === undefined ? out.value : withQueued(out.value, waited, missed === "restarting" ? "the daemon restarting, as a deploy does" : "the daemon starting", sent);

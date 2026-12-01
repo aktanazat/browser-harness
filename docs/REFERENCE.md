@@ -1602,9 +1602,10 @@ the part you need.
   document or uncertain replacement needs a fresh snapshot. An action on a
   ref whose element the page redrew as another control (another role or
   name) is refused before any event until a snapshot prints it again.
-  The CLI prints a whole snapshot of the tab under a refusal like this,
-  and under a held repeat, which that read releases (not with -q or
-  --json).
+  The CLI and MCP include a fresh whole snapshot in these refusals and in
+  held repeats. A complete snapshot releases the hold so you can read what
+  happened before trying again. The CLI skips that extra read with `-q` or
+  `--json`.
   Covered, hidden and disabled controls refuse action; a covered one names
   up to three close controls of its cover by ref. A label's own control
   laid over it (Wikipedia's "Main menu" checkbox) is not a cover: the
