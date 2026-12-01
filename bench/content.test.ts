@@ -2213,5 +2213,23 @@ rows.push(
       { op: "snapshot", answer: { value: { snapshot: expect.not.stringContaining("Hidden label") } } },
     ],
   },
+  {
+    name: "visible extraction skips hidden subtrees and measures a clipped box only once",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<main id="sample"><div id="hiddenBranch" style="display:none"><span id="hiddenChild">Not drawn</span></div><p id="clipped" style="clip-path:inset(100%)">Clipped text</p><p style="visibility:hidden">Not visible <span style="visibility:visible">Visible words</span></p></main>'` },
+      { op: "eval", args: [`(() => {
+        const measure = Element.prototype.getBoundingClientRect;
+        window.layoutReads = { hiddenBranch: 0, hiddenChild: 0, clipped: 0 };
+        Element.prototype.getBoundingClientRect = function () {
+          if (Object.hasOwn(window.layoutReads, this.id)) window.layoutReads[this.id]++;
+          return measure.call(this);
+        };
+        return true;
+      })()`] },
+      { op: "extract", args: [{ selector: "#sample" }], answer: { value: { text: "Visible words" } } },
+      { op: "eval", args: ["window.layoutReads"], answer: { value: { result: { hiddenBranch: 0, hiddenChild: 0, clipped: 1 } } } },
+    ],
+  },
 );
 benchRows("Hidden text in WebKit", rows);

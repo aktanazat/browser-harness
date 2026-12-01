@@ -167,7 +167,7 @@
   // clipped to nothing, or one moved wholly left of or above the page. A
   // collapsed panel, flat one way only, stays: its text is a click away.
   // Most boxes sit in the flow unclipped and skip the layout read.
-  function unseenBox(el, style) {
+  function unseenBox(el, style, bounds) {
     const frame = el.tagName === "IFRAME" || el.tagName === "FRAME";
     const shut = style.overflowX !== "visible" && style.overflowY !== "visible" && style.display !== "inline" && style.display !== "contents";
     const placed = style.position !== "static";
@@ -175,7 +175,7 @@
     const transformed = style.transform !== "none" || (style.scale && style.scale !== "none");
     const indented = parseFloat(style.textIndent) < 0;
     if (!frame && !shut && !placed && !clipped && !transformed && !indented) return false;
-    const r = el.getBoundingClientRect();
+    const r = bounds ?? el.getBoundingClientRect();
     if (frame && (r.width < 2 || r.height < 2)) return true;
     if (shut && r.width <= 1 && r.height <= 1) return true;
     if ((shut || transformed) && (r.width < 2 || r.height < 2) && el.textContent.trim()) return true;
@@ -4223,25 +4223,40 @@
     const hidden = new Set();
     const rebuild = new Set();
     const faint = new Set();
+    const styles = new Map();
     const mark = (el) => {
       for (let at = el; at && !rebuild.has(at); at = at === root ? null : at.parentElement) rebuild.add(at);
     };
-    for (const el of [root, ...root.querySelectorAll("*")]) {
-      if (skipSelect && el.tagName === "SELECT") {
+    const inspect = (el) => {
+      const select = skipSelect && el.tagName === "SELECT";
+      const style = select ? null : getComputedStyle(el);
+      if (select || style.display === "none") {
         hidden.add(el);
-        mark(el);
-        continue;
+        if (select || el === root) mark(el);
+        return false;
       }
-      const style = getComputedStyle(el);
       const r = el.getBoundingClientRect();
-      const box = el.getClientRects().length > 0 && r.width <= 1 && r.height <= 1;
-      if (style.display === "none" || box || transparent(el, style) || unseenBox(el, style)) {
+      const box = r.width <= 1 && r.height <= 1 && el.getClientRects().length > 0;
+      if (box || transparent(el, style) || unseenBox(el, style, r)) {
         hidden.add(el);
-        if (el === root || (style.display !== "none" && el.textContent.trim())) mark(el);
-      } else if (faintText(el, style) && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue))) {
+        if (el === root || el.textContent.trim()) mark(el);
+        return false;
+      }
+      styles.set(el, style);
+      if (style.visibility === "visible" && faintText(el, style) && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue))) {
         faint.add(el);
         mark(el);
       }
+      return true;
+    };
+    for (let el = root; ;) {
+      if (inspect(el) && el.firstElementChild) {
+        el = el.firstElementChild;
+        continue;
+      }
+      while (el !== root && !el.nextElementSibling) el = el.parentElement;
+      if (el === root) break;
+      el = el.nextElementSibling;
     }
     if (!rebuild.size) return root.innerText || "";
     let text = "";
@@ -4256,7 +4271,7 @@
     };
     const read = (el) => {
       if (hidden.has(el)) return;
-      const style = getComputedStyle(el);
+      const style = styles.get(el);
       const display = style.display;
       const inline = display.startsWith("inline") || display === "contents";
       if (el.tagName === "BR") { append("\n", true); return; }
