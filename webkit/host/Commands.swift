@@ -24,9 +24,14 @@ extension Host {
         lastWindow = tab.clientWindow
         Wire.success(id)
       case "browsingContext.captureScreenshot": try screenshot(id, p)
+      case "webkit:registerScript":
+        let declaration = try string(p, "functionDeclaration")
+        let script = Host.cookieHash(Data(declaration.utf8))
+        registeredScripts[script] = declaration
+        Wire.success(id, ["script": script])
       case "script.addPreloadScript": Wire.success(id, ["script": try addPreload(p)])
-      case "script.callFunction": try call(id, declaration: string(p, "functionDeclaration"), p)
-      case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression")))", p)
+      case "script.callFunction": try call(id, declaration: declaration(p), p)
+      case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression"))\n)", p)
       case "webkit:refreshFrames":
         liveFrames(try tab(string(p, "context"))) { _ in Wire.success(id) }
       case "storage.getCookies": cookies(id)
@@ -116,6 +121,9 @@ extension Host {
     let window: String
     if p["type"] as? String == "window" {
       window = newWindow()
+    } else if let name = p["clientWindow"] as? String {
+      guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
+      window = name
     } else if let ref = p["referenceContext"] as? String {
       window = try tab(ref).clientWindow
     } else {
@@ -159,8 +167,14 @@ extension Host {
     }
   }
 
+  private func declaration(_ p: JSON) throws -> String {
+    guard let script = p["script"] as? String else { return try string(p, "functionDeclaration") }
+    guard let declaration = registeredScripts[script] else { throw CommandError("no such registered script") }
+    return declaration
+  }
+
   private func addPreload(_ p: JSON) throws -> String {
-    let declaration = try string(p, "functionDeclaration")
+    let declaration = try declaration(p)
     let sandbox = p["sandbox"] as? String
     let world = world(sandbox)
     let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
@@ -181,22 +195,26 @@ extension Host {
     let world = world(sandbox)
     let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
     let wait = p["awaitPromise"] as? Bool ?? true
+    let args = spec.enumerated().map { i, a -> String in
+      if let handler = a["handler"] as? String { return "(m) => window.webkit.messageHandlers[\(quoted(handler))].postMessage(m)" }
+      return "__values[\(i)]"
+    }.joined(separator: ", ")
+    let values = spec.map { $0["value"] ?? NSNull() }
     let body = """
-      const __args = JSON.parse(__spec).map((a) => a.type === "channel" ? ((m) => window.webkit.messageHandlers[a.handler].postMessage(m)) : a.value);
-      const __encode = (r) => typeof r === "string" ? ["string", r] : typeof r === "boolean" ? ["boolean", r] : typeof r === "number" ? ["number", r]
-        : r === undefined ? ["undefined"] : r === null ? ["null"] : ["object", String(r)];
+      const __encode = (r) => typeof r === "string" ? ["string", r] : typeof r === "boolean" ? ["boolean", r]
+        : typeof r === "number" ? ["number", r - r === 0 ? r : r !== r ? "NaN" : r > 0 ? "Infinity" : "-Infinity"]
+        : r === undefined ? ["undefined"] : r === null ? ["null"] : ["object", typeof r === "symbol" ? r.description : `${r}`];
       try {
-        const __r = (\(declaration))(...__args);
-        return JSON.stringify(__encode(\(wait ? "await __r" : "__r")));
+        const __r = (\(declaration)\n)(\(args));
+        return __encode(\(wait ? "await __r" : "__r"));
       } catch (e) {
-        return JSON.stringify(["exception", String(e)]);
+        return ["exception", `${e}`];
       }
       """
     let run = { (frame: WKFrameInfo?) in
-      Private.evaluate(tab.web, body, arguments: ["__spec": self.json(spec)], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
+      Private.evaluate(tab.web, body, arguments: ["__values": values], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
         if let error { return Wire.failure(id, Host.scriptError(error)) }
-        guard let text = value as? String, let data = text.data(using: .utf8), let r = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
-              let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
+        guard let r = value as? [Any], let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
         if kind == "exception" {
           return Wire.success(id, ["type": "exception", "exceptionDetails": ["text": r.count > 1 ? "\(r[1])" : "exception"]])
         }

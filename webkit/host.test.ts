@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Host, type HostEvent } from "./host.ts";
@@ -13,7 +13,7 @@ const events: HostEvent[] = [];
 beforeAll(async () => {
   const built = Bun.spawnSync([join(import.meta.dir, "build-app.sh"), dir], { stdout: "pipe", stderr: "pipe" });
   if (built.exitCode !== 0) throw new Error(built.stderr.toString());
-  host = await Host.launch(join(dir, "Harness Browser.app"));
+  host = await Host.launch(join(dir, "Harness Browser.app"), { ephemeral: true });
   host.on((e) => events.push(e));
 }, 120_000);
 
@@ -44,6 +44,67 @@ async function page(html: string): Promise<string> {
   await loaded;
   return context;
 }
+
+test("a registered script runs in two documents with independent arguments", async () => {
+  const { script } = await host.call<{ script: string }>("webkit:registerScript", {
+    functionDeclaration: "(suffix) => document.title + suffix",
+  });
+  for (const [title, suffix] of [["First", "!"], ["Second", "?"]] as const) {
+    const context = await page(`<title>${title}</title>`);
+    try {
+      const r = await host.call<Remote>("script.callFunction", {
+        script, target: { context }, arguments: [{ type: "string", value: suffix }],
+      });
+      expect(r.result?.value).toBe(title + suffix);
+    } finally {
+      await host.call("browsingContext.close", { context });
+    }
+  }
+});
+
+test("script evaluation accepts line comments and returns non-finite numbers", async () => {
+  const context = await page("<title>Expressions</title>");
+  try {
+    expect(await evaluate(context, "42 // trailing comment")).toBe(42);
+    expect(await evaluate(context, "0 / 0")).toBe("NaN");
+    expect(await evaluate(context, "1 / 0")).toBe("Infinity");
+    expect(await evaluate(context, "-1 / 0")).toBe("-Infinity");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("script argument and reply serialization does not depend on the page's JSON implementation", async () => {
+  const context = await page("<title>Expressions</title>");
+  try {
+    await evaluate(context, "(window.JSON = undefined, true)");
+    const r = await host.call<Remote>("script.callFunction", {
+      functionDeclaration: "(value) => value + '✓'",
+      target: { context }, arguments: [{ type: "string", value: "native" }],
+    });
+    expect(r.result?.value).toBe("native✓");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("a corrupt host reply rejects the pending command and closes the transport", async () => {
+  const app = join(dir, "Broken.app");
+  const executable = join(app, "Contents/MacOS/Harness Browser");
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  writeFileSync(executable, `#!/bin/sh
+printf '%s\\n' '{"type":"event","method":"webkit:ready"}'
+IFS= read -r command || exit 1
+printf '%s\\n' '{'
+`, { mode: 0o700 });
+  const broken = await Host.launch(app);
+  try {
+    await expect(broken.call("browsingContext.getTree")).rejects.toThrow("invalid message");
+    await expect(broken.call("browsingContext.getTree")).rejects.toThrow("Harness Browser closed");
+  } finally {
+    await broken.close();
+  }
+});
 
 test("a provisional navigation failure rejects the requested navigation, not the old document", async () => {
   const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("plain HTTP") });

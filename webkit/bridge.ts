@@ -56,9 +56,17 @@ class Ev {
 type Tab = { id: number; context: string; windowId: number; url: string; title: string; status: "loading" | "complete"; openerTabId?: number };
 type Frame = { context: string; tabId: number; frameId: number; url: string };
 type Win = { id: number; bounds?: [number, number, number, number] };
-type Info = { context: string; parent?: string | null; url?: string; originalOpener?: string | null; children?: Info[] | null };
+type Info = { context: string; clientWindow?: string; parent?: string | null; url?: string; originalOpener?: string | null; children?: Info[] | null };
 type Remote = { type: string; value?: unknown };
 type CallResult = { type: "success"; result: Remote } | { type: "exception"; exceptionDetails: { text: string } };
+type RegisteredScript = { script: string };
+type Script = RegisteredScript | { functionDeclaration: string };
+
+function scriptValue(result: Remote): unknown {
+  if (result.type === "undefined") return undefined;
+  if (result.type !== "string" || typeof result.value !== "string") throw new Error("Harness Browser returned a non-JSON script result");
+  return JSON.parse(result.value);
+}
 
 // dialogs.js, in every frame's page world at document_start.
 function pagePreload(dialogs: string): string {
@@ -69,9 +77,8 @@ ${dialogs}
 }`;
 }
 
-// Every frame's shim, in the extension's world: browser.runtime for
-// start.js and content.js, the reports of the top frame's title,
-// visibility, focus and bounds, then start.js (document_end).
+// Every frame's shim in the extension's world: browser.runtime for
+// start.js and content.js, plus reports of the top frame's title.
 function shimPreload(start: string): string {
   return `(send) => {
   const KEY = ${JSON.stringify(KEY)};
@@ -143,16 +150,24 @@ function shimPreload(start: string): string {
   if (window === window.top) {
     let last = "";
     const report = () => {
-      const state = { k: "page", title: document.title, visible: document.visibilityState === "visible", focused: document.hasFocus() };
+      const state = { k: "page", title: document.title };
       const now = JSON.stringify(state);
       if (now !== last) { last = now; post(state); }
     };
-    addEventListener("DOMContentLoaded", () => {
-      report();
-      new MutationObserver(report).observe(document.head || document.documentElement, { subtree: true, childList: true, characterData: true });
-    }, { once: true });
-    for (const type of ["load", "focus", "blur"]) addEventListener(type, report);
-    document.addEventListener("visibilitychange", report);
+    const watchTitle = () => {
+      const head = document.head;
+      const title = new MutationObserver(report);
+      const observeTitle = () => {
+        title.disconnect();
+        const el = head?.querySelector("title") ?? document.querySelector("title");
+        if (el) title.observe(el, { subtree: true, childList: true, characterData: true });
+        report();
+      };
+      if (head) new MutationObserver(observeTitle).observe(head, { childList: true });
+      observeTitle();
+    };
+    if (document.readyState === "loading") addEventListener("DOMContentLoaded", watchTitle, { once: true });
+    else watchTitle();
   }
   const start = () => { (function (browser, chrome) {
 ${start}
@@ -370,7 +385,9 @@ class Browser {
       const id = this.#nextTab++;
       this.#saveIds();
       const opener = info.originalOpener ? this.#tabOf.get(info.originalOpener) : undefined;
-      const windowId = this.#placeTab(opener);
+      const name = info.clientWindow;
+      const windowId = name ? this.#winOf.get(name) ?? this.#newWindow() : this.#placeTab(opener);
+      if (name) this.#winOf.set(name, windowId);
       const tab: Tab = { id, context: info.context, windowId, url: info.url ?? "about:blank", title: "", status: "complete", ...(opener !== undefined ? { openerTabId: opener } : {}) };
       this.tabs.set(id, tab);
       this.#tabOf.set(info.context, id);
@@ -447,24 +464,22 @@ class Browser {
   }
 
   #message(params: Record<string, unknown>) {
+    if (params.channel !== "harness") return;
     const source = params.source as { context?: string } | undefined;
     const frame = source?.context ? this.frames.get(source.context) : undefined;
     const data = params.data as Remote | undefined;
-    if (!frame || data?.type !== "string") return;
-    const m = JSON.parse(String(data.value)) as { k: string; id?: number; msg?: unknown; port?: string; name?: string; title?: string; visible?: boolean; focused?: boolean };
+    if (!frame || data?.type !== "string" || typeof data.value !== "string") return;
+    let m: { k: string; id?: number; msg?: unknown; port?: string; name?: string; title?: string };
+    try { m = JSON.parse(data.value); } catch { return; }
+    if (!m || typeof m !== "object") return;
     const tab = this.tabs.get(frame.tabId);
     if (!tab) return;
-    if (m.k === "msg") return this.events.message.emit(frame, m.id, m.msg);
+    if (m.k === "msg" && typeof m.id === "number") return this.events.message.emit(frame, m.id, m.msg);
     if (m.k === "connect" || m.k === "portMsg" || m.k === "portClose") return this.events.port.emit(frame, m);
     if (m.k !== "page" || frame.frameId !== 0) return;
-    if (m.title !== undefined && m.title !== tab.title) {
+    if (typeof m.title === "string" && m.title !== tab.title) {
       tab.title = m.title;
       this.events.tabUpdated.emit(tab.id, { title: m.title }, this.tabObject(tab));
-    }
-    if (m.visible) this.markActive(tab);
-    if (m.focused && this.lastFocused !== tab.windowId) {
-      this.lastFocused = tab.windowId;
-      this.events.winFocus.emit(tab.windowId);
     }
   }
 
@@ -495,24 +510,18 @@ class Browser {
 
   // A new tab, in a new window or beside the active tab of one.
   async create(where: number | "new", background: boolean): Promise<Tab> {
-    const ref = typeof where === "number" ? this.active.get(where) : undefined;
+    const name = typeof where === "number" ? await this.clientWindow(where) : undefined;
+    if (typeof where === "number" && name === undefined) throw new Error(`No window with id: ${where}.`);
     const { context } = await this.host.call<{ context: string }>("browsingContext.create", {
-      type: where === "new" ? "window" : "tab", background, ...(ref !== undefined ? { referenceContext: this.tab(ref).context } : {}),
+      type: where === "new" ? "window" : "tab", background, ...(name ? { clientWindow: name } : {}),
     });
     // Its contextCreated may come after the reply.
     if (!this.#tabOf.has(context)) {
       const tree = await this.host.call<{ contexts: Info[] }>("browsingContext.getTree", { root: context });
       for (const top of tree.contexts) this.#adopt(top, true);
     }
-    // The reply names the context, so it goes where it was asked, whichever
-    // window #placeTab put it in as it was announced.
     const tab = this.tab(this.#tabOf.get(context)!);
-    const alone = ![...this.tabs.values()].some((t) => t !== tab && t.windowId === tab.windowId);
-    const windowId = where === "new" ? (alone ? tab.windowId : this.#newWindow()) : where;
-    if (tab.windowId !== windowId) {
-      this.#move(tab, windowId);
-      this.#dropEmptyWindows();
-    }
+    if (!background) this.markActive(tab);
     return tab;
   }
 
@@ -535,14 +544,19 @@ class Browser {
     };
   }
 
-  #fileScripts = new Map<string, Promise<string>>();
+  #fileScripts = new Map<string, Promise<RegisteredScript>>();
 
-  scriptFiles(files: string[], world: string): Promise<string> {
+  register(functionDeclaration: string): Promise<RegisteredScript> {
+    return this.host.call("webkit:registerScript", { functionDeclaration });
+  }
+
+  scriptFiles(files: string[], world: string): Promise<RegisteredScript> {
     const key = JSON.stringify([world, files]);
     let script = this.#fileScripts.get(key);
     if (!script) {
       script = Promise.all(files.map((file) => Bun.file(join(EXT, file)).text()))
-        .then((sources) => injected(`function () {\n${sources.join("\n;\n")}\n}`, world));
+        .then((sources) => this.register(injected(`function () {\n${sources.join("\n;\n")}\n}`, world)))
+        .catch((e: unknown) => { this.#fileScripts.delete(key); throw e; });
       this.#fileScripts.set(key, script);
     }
     return script;
@@ -565,20 +579,20 @@ class Browser {
 
   // Runs one function in one frame, in the extension's world or (MAIN) the
   // page's.
-  async run(frame: Frame, decl: string, args: unknown[], preloads: Preloads, world: string): Promise<unknown> {
+  async run(frame: Frame, script: Script, args: unknown[], preloads: Preloads, world: string): Promise<unknown> {
     const target = { context: frame.context, ...(world === "MAIN" ? {} : { sandbox: SANDBOX }) };
     const call = () => this.callFunction({
-      functionDeclaration: decl, arguments: [{ type: "string", value: JSON.stringify(args) }], target, awaitPromise: true,
+      ...script, arguments: [{ type: "string", value: JSON.stringify(args) }], target, awaitPromise: true,
     });
     let r = await call();
     // A frame from before the preloads were added gets them now.
     if (r.type === "exception" && r.exceptionDetails.text.includes(`${KEY}:no-shim`)) {
-      await this.callFunction({ functionDeclaration: preloads.page, target: { context: frame.context }, awaitPromise: false });
-      await this.callFunction({ functionDeclaration: preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false });
+      await this.callFunction({ ...preloads.page, target: { context: frame.context }, awaitPromise: false });
+      await this.callFunction({ ...preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false });
       r = await call();
     }
     if (r.type === "exception") throw new Error(r.exceptionDetails.text);
-    return JSON.parse(String(r.result.value));
+    return scriptValue(r.result);
   }
 }
 
@@ -617,7 +631,7 @@ function cookieMatches(c: BidiCookie, filter: { url?: string; domain?: string; n
 type Extension = { api: { runtime: { onStartup: Ev }; storage: { local: { set(items: Record<string, unknown>): Promise<void> } } }; dispose: () => void };
 // The preloads every frame gets: dialogs.js in the page's world, the shim
 // and start.js in the extension's.
-type Preloads = { page: string; shim: string };
+type Preloads = { page: RegisteredScript; shim: RegisteredScript };
 
 type StorageArea = {
   get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>>;
@@ -673,7 +687,8 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
   const onPageMessage = ((frame: Frame, id: number, msg: unknown) => {
     const tab = b.tabs.get(frame.tabId);
     if (!tab) return;
-    const sender = { id: EXTENSION_ID, tab: b.tabObject(tab), frameId: frame.frameId, url: frame.url, origin: frame.url.startsWith("http") ? new URL(frame.url).origin : undefined };
+    const origin = /^https?:/.test(frame.url) ? URL.parse(frame.url)?.origin : undefined;
+    const sender = { id: EXTENSION_ID, tab: b.tabObject(tab), frameId: frame.frameId, url: frame.url, origin };
     let answer: Promise<unknown> | undefined;
     for (const fn of [...ev.message.fns]) {
       let out: unknown;
@@ -818,7 +833,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const act = typeof msg === "object" && msg !== null && "act" in msg && msg.act === true;
         const r = await b.host.call<CallResult>("script.callFunction", { functionDeclaration: deliver, arguments: [{ type: "string", value: JSON.stringify(msg) }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: true, ...(act ? { userActivation: true } : {}) });
         if (r.type === "exception") throw new Error(r.exceptionDetails.text);
-        return JSON.parse(String(r.result.value)) ?? undefined;
+        return scriptValue(r.result) ?? undefined;
       },
       async captureVisibleTab(windowId?: number, opts: { format?: string } = {}) {
         const win = windowId ?? b.lastFocused;
@@ -874,9 +889,9 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
       async executeScript(inj: { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...a: never[]) => unknown; args?: unknown[]; files?: string[]; world?: string }) {
         const world = inj.world ?? "ISOLATED";
         if (inj.target.allFrames) await b.host.call("webkit:refreshFrames", { context: b.tab(inj.target.tabId).context });
-        const decl = inj.func ? injected(inj.func.toString(), world) : await b.scriptFiles(inj.files ?? [], world);
+        const script = inj.func ? { functionDeclaration: injected(inj.func.toString(), world) } : await b.scriptFiles(inj.files ?? [], world);
         const frames = b.targets(inj.target, (inj.target.frameIds?.length ?? 0) > 1);
-        const results = await Promise.allSettled(frames.map((f) => b.run(f, decl, inj.args ?? [], ctx.preloads, world)));
+        const results = await Promise.allSettled(frames.map((f) => b.run(f, script, inj.args ?? [], ctx.preloads, world)));
         if (results.every((r) => r.status === "rejected") && results.length) throw (results[0] as PromiseRejectedResult).reason;
         return frames.map((f, i) => ({ frameId: f.frameId, documentId: f.context, result: results[i].status === "fulfilled" ? results[i].value : undefined }));
       },
@@ -1043,9 +1058,10 @@ async function main() {
     .catch((e: unknown) => console.error(`[webkit] cookie store not rechecked: ${e instanceof Error ? e.message : String(e)}`));
 
   const [dialogs, start] = await Promise.all(["dialogs.js", "start.js"].map((f) => Bun.file(join(EXT, f)).text()));
-  const preloads: Preloads = { page: pagePreload(dialogs), shim: shimPreload(start) };
-  await host.call("script.addPreloadScript", { functionDeclaration: preloads.page });
-  await host.call("script.addPreloadScript", { functionDeclaration: preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
+  const [page, shim] = await Promise.all([b.register(pagePreload(dialogs)), b.register(shimPreload(start))]);
+  const preloads: Preloads = { page, shim };
+  await host.call("script.addPreloadScript", page);
+  await host.call("script.addPreloadScript", { ...shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
 
   let current: Extension | null = null;
   let unload: (() => void) | null = null;
@@ -1060,7 +1076,10 @@ async function main() {
   };
   await load(true);
 
+  let stopping = false;
   const stop = async (why: string, code = 0) => {
+    if (stopping) return;
+    stopping = true;
     console.log(`[webkit] stopping: ${why}`);
     unload?.();
     current?.dispose();

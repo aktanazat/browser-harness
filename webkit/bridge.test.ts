@@ -14,7 +14,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
         if (typeof path === "string" && path.endsWith("/extension/background.js")) return { text: async () => background };
         if (typeof path === "string" && path.endsWith("/extension/content.js")) {
           console.log("opened release script");
-          return { text: async () => "" };
+          return { text: async () => "/* fixture content */" };
         }
         return file(path, ...args);
       };
@@ -26,11 +26,18 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
             closed = ${background === undefined ? 'Promise.resolve("fixture closed")' : 'new Promise(() => {})'};
             on() {}
             async close() {}
-            async call(method) {
+            async call(method, params) {
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
               if (method === "browser.getClientWindows") return { clientWindows: [] };
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
-              if (method === "script.callFunction") return { type: "success", result: { value: "true" } };
+              if (method === "webkit:registerScript") {
+                if (params.functionDeclaration.includes("/* fixture content */")) console.log("registered file script");
+                return { script: "registered" };
+              }
+              if (method === "script.callFunction") {
+                if (!params.script) throw new Error("file call needs its registered script");
+                return { type: "success", result: { type: "string", value: "true" } };
+              }
               if (method === "webkit:cookieNamespace") return { namespace: "fixture" };
               if (method === "webkit:cookieStore") return { store: "${"a".repeat(64)}" };
               return {};
@@ -122,6 +129,7 @@ test("repeated file injections reuse the same release script", () => bridgeFixtu
   const result = start();
   expect(result.exitCode).toBe(0);
   expect(result.stdout.match(/^opened release script$/gm)).toHaveLength(1);
+  expect(result.stdout.match(/^registered file script$/gm)).toHaveLength(1);
   expect(result.stdout.match(/^injected: true$/gm)).toHaveLength(2);
 }, `
   browser.runtime.onStartup.addListener(async () => {

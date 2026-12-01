@@ -3,6 +3,7 @@ import AppKit
 // Harness Browser: see Host.swift. Started by webkit/bridge.ts, which talks
 // to it over stdin and stdout (Wire.swift).
 
+Wire.start()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Typed text lands as typed: WebKit would otherwise correct and replace it
@@ -13,7 +14,7 @@ UserDefaults.standard.register(defaults: [
   "WebAutomaticQuoteSubstitutionEnabled": false, "WebAutomaticDashSubstitutionEnabled": false,
   "WebAutomaticLinkDetectionEnabled": false,
 ])
-let host = Host()
+let host = Host(ephemeral: CommandLine.arguments.dropFirst().contains("--ephemeral"))
 Wire.listen { id, method, params in host.handle(id, method, params) }
 Wire.event("webkit:ready", ["userAgentApplication": Host.safariName()])
 app.run()

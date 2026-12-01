@@ -76,15 +76,16 @@ final class Host: NSObject {
   var sizes: [String: NSSize] = [:]
   var lastWindow: String?
   var preloads: [Preload] = []
+  var registeredScripts: [String: String] = [:]
   var channels: Set<String> = []
   var keyResults: [String: KeyWait] = [:]
   private var nextTab = 1
   private var nextWindow = 1
   private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
 
-  override init() {
+  init(ephemeral: Bool) {
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .default()
+    configuration.websiteDataStore = ephemeral ? .nonPersistent() : .default()
     configuration.applicationNameForUserAgent = Host.safariName()
     Private.offScreen(configuration.preferences)
     self.configuration = configuration
