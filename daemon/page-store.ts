@@ -21,6 +21,8 @@ const TEXT_MAX = 200_000;
 const PAGES_MAX = 10_000;
 // Result lists kept, newest first.
 const SEARCHES_MAX = 5_000;
+const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const MAINTENANCE_WRITES = 64;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, readAt INTEGER NOT NULL);
@@ -96,6 +98,7 @@ function addressOnSite(raw: string, host: string, path: string): number {
 
 export class PageStore {
   private readonly db: Database;
+  private writesUntilMaintenance = 0;
 
   constructor(directory = join(homedir(), ".local/share/browser-harness/page-store")) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -105,18 +108,32 @@ export class PageStore {
     const path = join(directory, "pages.sqlite");
     if (!existsSync(path)) closeSync(openSync(path, "wx", 0o600));
     this.db = new Database(path, { create: true, strict: true });
-    this.db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+    this.db.exec("PRAGMA busy_timeout=3000; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=8388608; PRAGMA synchronous=NORMAL;");
     this.db.exec(SCHEMA);
     this.db.function("address_on_site", { deterministic: true }, addressOnSite);
+  }
+
+  private maintain(now: number): void {
+    if (this.writesUntilMaintenance-- > 0) return;
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM pages WHERE readAt < ?").run(now - KEEP_MS);
+      this.db.query("DELETE FROM searches WHERE at < ?").run(now - KEEP_MS);
+      this.db.query("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY readAt DESC, id DESC LIMIT -1 OFFSET ?)").run(PAGES_MAX);
+      this.db.query("DELETE FROM searches WHERE query IN (SELECT query FROM searches ORDER BY at DESC LIMIT -1 OFFSET ?)").run(SEARCHES_MAX);
+    })();
+    this.db.exec("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(PASSIVE);");
+    this.writesUntilMaintenance = MAINTENANCE_WRITES - 1;
   }
 
   put(page: { url: string; title: string; text: string; source: string; readAt?: number }): boolean {
     const url = canonicalUrl(page.url);
     const text = page.text.slice(0, TEXT_MAX);
-    if (!url || !text.trim()) return false;
+    const now = Date.now();
+    const readAt = page.readAt ?? now;
+    if (!url || !text.trim() || readAt < now - KEEP_MS) return false;
     this.db.query("INSERT INTO pages(url,title,text,source,readAt) VALUES(?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title, text=excluded.text, source=excluded.source, readAt=excluded.readAt WHERE excluded.readAt >= pages.readAt")
-      .run(url, page.title.slice(0, 500), text, page.source, page.readAt ?? Date.now());
-    this.db.query("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY readAt DESC LIMIT -1 OFFSET ?)").run(PAGES_MAX);
+      .run(url, page.title.slice(0, 500), text, page.source, readAt);
+    this.maintain(now);
     return true;
   }
 
@@ -127,28 +144,29 @@ export class PageStore {
     const site = siteOf(query);
     const match = matchOf(query);
     if (!match) return [];
-    return this.db.query<PageHit, [string, string | null, string | null, string | null, number]>(
-      "SELECT p.url, p.title, p.readAt, snippet(pages_fts, 1, '', '', ' … ', 32) AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND (? IS NULL OR address_on_site(p.url, ?, ?)) ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
-    ).all(match, site?.host ?? null, site?.host ?? null, site?.path ?? null, limit);
+    return this.db.query<PageHit, [string, number, string | null, string | null, string | null, number]>(
+      "SELECT p.url, p.title, p.readAt, snippet(pages_fts, 1, '', '', ' … ', 32) AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND p.readAt >= ? AND (? IS NULL OR address_on_site(p.url, ?, ?)) ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
+    ).all(match, Date.now() - KEEP_MS, site?.host ?? null, site?.host ?? null, site?.path ?? null, limit);
   }
 
   get(url: string): { url: string; title: string; text: string; readAt: number } | undefined {
     const key = canonicalUrl(url);
     if (!key) return undefined;
-    return this.db.query<{ url: string; title: string; text: string; readAt: number }, [string]>("SELECT url, title, text, readAt FROM pages WHERE url = ?").get(key) ?? undefined;
+    return this.db.query<{ url: string; title: string; text: string; readAt: number }, [string, number]>("SELECT url, title, text, readAt FROM pages WHERE url = ? AND readAt >= ?").get(key, Date.now() - KEEP_MS) ?? undefined;
   }
 
   // The results a search for query got, if no older than maxAge ms.
   searched(query: string, maxAge: number): { engine: string; results: StoredResult[]; at: number } | undefined {
-    const row = this.db.query<{ engine: string; results: string; at: number }, [string, number]>("SELECT engine, results, at FROM searches WHERE query = ? AND at >= ?").get(searchKey(query), Date.now() - maxAge);
+    const row = this.db.query<{ engine: string; results: string; at: number }, [string, number]>("SELECT engine, results, at FROM searches WHERE query = ? AND at >= ?").get(searchKey(query), Date.now() - Math.min(maxAge, KEEP_MS));
     return row ? { engine: row.engine, results: JSON.parse(row.results) as StoredResult[], at: row.at } : undefined;
   }
 
   saveSearch(query: string, engine: string, results: StoredResult[]): void {
     if (!results.length) return;
+    const now = Date.now();
     this.db.query("INSERT INTO searches(query,engine,results,at) VALUES(?,?,?,?) ON CONFLICT(query) DO UPDATE SET engine=excluded.engine, results=excluded.results, at=excluded.at")
-      .run(searchKey(query), engine, JSON.stringify(results), Date.now());
-    this.db.query("DELETE FROM searches WHERE query IN (SELECT query FROM searches ORDER BY at DESC LIMIT -1 OFFSET ?)").run(SEARCHES_MAX);
+      .run(searchKey(query), engine, JSON.stringify(results), now);
+    this.maintain(now);
   }
 
   close(): void {

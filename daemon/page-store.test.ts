@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,4 +49,23 @@ test("pages on private addresses or with a credential in the link are refused", 
     expect(store.put({ url, title: "Private", text, source: "read" })).toBe(false);
   }
   expect(store.find("zebracrossing")).toEqual([]);
+});
+
+test("expired cached pages and searches are not returned between maintenance writes", () => {
+  const now = Date.now();
+  const url = "https://retention.example.test/expired";
+  try {
+    setSystemTime(now);
+    store.put({ url, title: "Retention fixture", text: "distinctive retention fixture", source: "read" });
+    store.saveSearch("retention fixture", "example", [{ url, title: "Retention fixture", snippet: "distinctive retention fixture" }]);
+    expect(store.get(url)?.url).toBe(url);
+    expect(store.find("distinctive retention").map(p => p.url)).toEqual([url]);
+    expect(store.searched("retention fixture", Infinity)?.results[0].url).toBe(url);
+    setSystemTime(now + 31 * 24 * 60 * 60 * 1000);
+    expect(store.get(url)).toBeUndefined();
+    expect(store.find("distinctive retention")).toEqual([]);
+    expect(store.searched("retention fixture", Infinity)).toBeUndefined();
+  } finally {
+    setSystemTime();
+  }
 });
