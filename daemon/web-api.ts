@@ -384,8 +384,11 @@ type Said = { text: string; inputTokens: number; outputTokens: number; costUsd: 
 
 // One Haiku call without thinking: on 11-30 Haiku thought before answering
 // unless told not to, which doubled an answer's time.
+// Each call knows today's date: on 12-01 "when is my next dentist
+// appointment" was answered with one six weeks past.
 async function haiku(system: string, user: string, maxTokens: number): Promise<Said> {
-  const body = JSON.stringify({ model: ANSWER_MODEL, max_tokens: maxTokens, thinking: { type: "disabled" }, system, messages: [{ role: "user", content: user }] });
+  const today = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  const body = JSON.stringify({ model: ANSWER_MODEL, max_tokens: maxTokens, thinking: { type: "disabled" }, system: `Today is ${today}. ${system}`, messages: [{ role: "user", content: user }] });
   const vault = Bun.which("mem-secret", { PATH: process.env.PATH ?? "" }) ?? join(homedir(), ".local/bin/mem-secret");
   // the vault's own steps count too: a hung key load ends here
   const child = Bun.spawn([vault, "run", ANSWER_KEY, "--", process.execPath, "-e", CALL], { stdin: new Blob([body]), stdout: "pipe", stderr: "pipe", timeout: ANSWER_MS + 10_000 });
