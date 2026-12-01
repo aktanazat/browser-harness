@@ -348,13 +348,13 @@ export async function routineAddWatch(name: string | undefined, url: string, rea
   });
 }
 
-const watchOf = (w: Watch) => ("search" in w ? `${w.type === "web" ? "" : `${w.type} `}search for ${w.search}` : `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`);
+const watchOf = (w: Watch) => ("search" in w ? `${w.type === "web" ? "" : `${w.type} `}search for ${w.search}${w.digest ? ", with a digest" : ""}` : `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`);
 
 // A watch that runs a search and texts the phone when results no earlier
 // run found come up.
-export async function routineAddSearchWatch(name: string | undefined, query: string, type: string | undefined, schedule: Schedule): Promise<string> {
+export async function routineAddSearchWatch(name: string | undefined, query: string, type: string | undefined, schedule: Schedule, digest = false): Promise<string> {
   const n = checkName(name);
-  const watch = parseSearchWatch(query, type);
+  const watch = parseSearchWatch(query, type, digest);
   return replaceRoutine(n, async () => {
     if (existsSync(join(ROUTINES, `${n}.md`)) || existsSync(join(ROUTINES, `${n}.js`))) throw new Error(`routine ${n} runs a model or a script; remove it first, or give the watch another name`);
     await rm(stateFile(n), { force: true });

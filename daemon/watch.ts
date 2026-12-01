@@ -15,7 +15,7 @@ import type { Challenge } from "./challenge.ts";
 import { alert, alertFailure, dataFile, readJson, writeJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 import type { SearchResult } from "./sites/google-search.ts";
-import { SEARCH_TYPES, type SearchType } from "./sites/web-search.ts";
+import { SEARCH_TYPES, SIGNED_IN, type SearchType } from "./sites/web-search.ts";
 
 // How the value is read: a CSS selector's text, a regex over the page's
 // text (its first group, else the whole match), or a JS expression's value.
@@ -24,8 +24,9 @@ export type How = "selector" | "text" | "eval";
 // the series' lowest, or an opening after none.
 export type Kind = "price" | "availability";
 export type PageWatch = { url: string; how: How; what: string; kind?: Kind };
-// A search: its query and type (sites/web-search.ts).
-export type SearchWatch = { search: string; type: SearchType };
+// A search: its query and type (sites/web-search.ts); digest: the alert
+// carries a short summary of the new results, written by Claude Haiku.
+export type SearchWatch = { search: string; type: SearchType; digest?: true };
 export type Watch = PageWatch | SearchWatch;
 export type Ran = { code: number; note: string };
 
@@ -240,13 +241,33 @@ function watchAlertFailure(error: unknown): string {
 // Titles of new results an alert names; more are counted.
 const NAMED = 3;
 
-// The watch that `routine add --search query` with --type if given describes.
-export function parseSearchWatch(query: string, type: string | undefined): SearchWatch {
+// The watch that `routine add --search query` with --type and --digest if
+// given describes.
+export function parseSearchWatch(query: string, type: string | undefined, digest = false): SearchWatch {
   if (!query.trim()) throw new Error("--search needs a query");
   const t = SEARCH_TYPES.find((x) => x === (type ?? "web"));
   if (!t) throw new Error(`--type is ${SEARCH_TYPES.join(", ")}`);
   if (t === "imessage") throw new Error("--type imessage cannot be watched: watches run in the browser daemon, which macOS gives no Full Disk Access, so it cannot read Messages");
-  return { search: query.trim(), type: t };
+  return { search: query.trim(), type: t, ...(digest ? { digest: true as const } : {}) };
+}
+
+// A digest's pages: the newest results it reads and summarizes.
+const DIGEST_PAGES = 5;
+
+// The digest of new results: the daemon's answer to the watch's query from
+// their pages, or why there is none (the alert then names the results).
+async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?: string; why?: string }> {
+  const results = fresh.slice(0, DIGEST_PAGES).map((r) => ({ title: r.title, url: r.url, snippet: r.snippet, site: r.site ?? new URL(r.url).hostname.replace(/^www\./, "") }));
+  try {
+    const said: unknown = await rpc("web_answer", { query: w.search, results, signedIn: SIGNED_IN.some((t) => t === w.type) });
+    if (!said || typeof said !== "object" || !("answer" in said) || typeof said.answer !== "string") return { why: "the daemon gave no summary" };
+    // a page could have steered the summary, which goes to his phone as the
+    // harness's own words
+    if ("addressedToAI" in said && typeof said.addressedToAI === "number" && said.addressedToAI > 0) return { why: "their pages had text addressed to AI agents" };
+    return { text: said.answer };
+  } catch (e) {
+    return { why: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 // A search watch's run: the search's result keys (a result's address
@@ -271,9 +292,13 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   if (state.readings.length > 0 && fresh.length > 0) {
     const named = fresh.slice(0, NAMED).map((r) => `${clip(r.title)} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")})`).join("; ");
     const more = fresh.length > NAMED ? ` and ${fresh.length - NAMED} more` : "";
-    const failed = await alert(`${name}: ${fresh.length} new for "${w.search}": ${named}${more}. ${fresh[0].url}`).then(() => undefined, watchAlertFailure);
+    const digest = w.digest ? await digestOf(w, fresh) : undefined;
+    const line = digest?.text
+      ? `${name}: ${fresh.length} new for "${w.search}". ${digest.text}\n${fresh.slice(0, DIGEST_PAGES).map((r, i) => `[${i + 1}] ${r.url}`).join("\n")}`
+      : `${name}: ${fresh.length} new for "${w.search}": ${named}${more}. ${fresh[0].url}`;
+    const failed = await alert(line).then(() => undefined, watchAlertFailure);
     if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
-    note += "; alerted the user";
+    note += digest?.text ? "; sent the user a digest" : `; alerted the user${digest?.why ? ` (no digest: ${digest.why})` : ""}`;
   }
   const value = results.map((r) => r.key ?? r.url).join("\n").slice(0, VALUE_MAX);
   writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);

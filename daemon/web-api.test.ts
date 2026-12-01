@@ -65,7 +65,7 @@ test("a search of a kind the harness does not have, or of the owner's own accoun
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("type must be web, news, images, videos, library");
   for (const type of ["gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"]) {
-    expect((await call(`/v1/search?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
+    for (const route of ["/v1/search", "/v1/ask"]) expect((await call(`${route}?q=invoice&type=${type}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(400);
   }
 });
 
