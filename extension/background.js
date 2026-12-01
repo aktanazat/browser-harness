@@ -9,6 +9,7 @@ const DEFAULT_PORT = 37333;
 let ws = null;
 let pairedSocket = null;
 let reconnectTimer = null;
+let heartbeat = null;
 let backoff = 500;
 let port = DEFAULT_PORT;
 // When this page started and the code its last socket closed with, which
@@ -44,6 +45,8 @@ let reloadAsked = false;
 const PAIR_CLOSE = 4004;
 const PAIR_TIMEOUT = 4005;
 const PAIR_WAIT_MS = 10_000;
+const CONNECT_WAIT_MS = 10_000;
+const HEARTBEAT_MS = 20_000;
 const pairingWarnings = new Set();
 const PAIR_REASON = "the browser bridge and daemon are not paired; redeploy Browser Harness";
 const PAIR_HEX = /^[0-9a-f]{64}$/;
@@ -68,7 +71,7 @@ async function answerPair(client, message) {
 // whichever socket was newest. The daemon then saw each socket miss its
 // ping and swapped them every 1.5 s, failing every request (09-29).
 function connect() {
-  if (automationCopy) return;
+  if (automationCopy || reconnectTimer) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   getPort().then((p) => {
     // another wake-up may have connected while the port was read
@@ -85,14 +88,25 @@ function connect() {
     ws = sock;
     let phase = "challenge";
     let pairTimer;
+    let pongs = false;
+    let waitingForPong = false;
+    const connectTimer = setTimeout(() => rejectPair(PAIR_TIMEOUT, "browser bridge connection timed out"), CONNECT_WAIT_MS);
     const rejectPair = (code = PAIR_CLOSE, reason = PAIR_REASON) => { try { sock.close(code, reason); } catch {} };
-    sock.onopen = () => { pairTimer = setTimeout(() => rejectPair(PAIR_TIMEOUT, "bridge pairing timed out"), PAIR_WAIT_MS); };
+    sock.onopen = () => {
+      clearTimeout(connectTimer);
+      pairTimer = setTimeout(() => rejectPair(PAIR_TIMEOUT, "bridge pairing timed out"), PAIR_WAIT_MS);
+    };
     const connected = () => {
       clearTimeout(pairTimer);
       pairingWarnings.clear();
       pairedSocket = sock;
       backoff = 500;
       messageMax = DEFAULT_MESSAGE_MAX;
+      heartbeat = () => {
+        if (pongs && waitingForPong) return rejectPair(1000, "no heartbeat reply");
+        waitingForPong = pongs;
+        sendOn(sock, { op: "ping" });
+      };
       log("connected to daemon on", port);
       send({ op: "hello", role: "extension", ua: navigator.userAgent, started, closed, windowPlacement: true, draftCheckpoint: true, ...(api.harness && { code: api.harness.code }) });
       if (needsTicks()) send({ op: "ticks", on: true });
@@ -119,9 +133,11 @@ function connect() {
         return;
       }
       if (phase !== "ready") return;
+      if (msg.op === "pong") { waitingForPong = false; return; }
       if (msg.op === "tick") return tick();
       if (msg.op === "limit") {
         messageMax = msg.bytes;
+        pongs = msg.pong === true;
         return;
       }
       // The daemon asks for this once the extension has answered nothing
@@ -157,9 +173,11 @@ function connect() {
       });
     };
     sock.onclose = (ev) => {
+      clearTimeout(connectTimer);
       clearTimeout(pairTimer);
       if (ws !== sock) return;
       ws = null;
+      heartbeat = null;
       if (pairedSocket === sock) pairedSocket = null;
       closed = ev.code;
       if ((ev.code === PAIR_CLOSE || ev.code === PAIR_TIMEOUT) && !pairingWarnings.has(ev.code)) {
@@ -171,24 +189,23 @@ function connect() {
       memoryRevision = -1;
       if (ev.code === 4002) automationCopy = true;
       else {
-        if (ev.code === 4003 || ev.code === PAIR_CLOSE) backoff = OTHER_BROWSER_MS;
-        scheduleReconnect();
+        scheduleReconnect(ev.code === 4003 || ev.code === PAIR_CLOSE ? OTHER_BROWSER_MS : undefined);
       }
     };
-    sock.onerror = () => { try { sock.close(); } catch {} };
+    sock.onerror = () => { try { sock.close(1000, "browser bridge connection failed"); } catch {} };
   });
 }
 
 // The daemon comes back within seconds of a restart, and a request waits
 // for the extension only briefly (CONNECT_MS in bridge.ts), so retries stay
 // close together.
-function scheduleReconnect() {
+function scheduleReconnect(delay) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
-  }, backoff);
-  backoff = Math.min(backoff * 2, 2000);
+  }, delay ?? backoff);
+  if (delay === undefined) backoff = Math.min(backoff * 2, 2000);
 }
 
 function send(obj) {
@@ -203,14 +220,17 @@ function sendOn(sock, obj, asked) {
   if (pairedSocket !== sock || sock.readyState !== WebSocket.OPEN) return false;
   const text = JSON.stringify(obj);
   const bytes = overLimit(text);
-  if (bytes === 0) {
-    sock.send(text);
-    return true;
+  if (bytes !== 0) {
+    log("not sent:", bytes, "bytes, over", messageMax, asked ? asked.op : obj.op);
+    if (!asked) return false;
   }
-  log("not sent:", bytes, "bytes, over", messageMax, asked ? asked.op : obj.op);
-  if (!asked) return false;
-  sock.send(JSON.stringify({ id: asked.id, error: `answer too large: ${bytes} bytes (limit ${messageMax}); ${smaller(asked)}` }));
-  return true;
+  try {
+    sock.send(bytes === 0 ? text : JSON.stringify({ id: asked.id, error: `answer too large: ${bytes} bytes (limit ${messageMax}); ${smaller(asked)}` }));
+    return true;
+  } catch {
+    try { sock.close(1000, "browser bridge send failed"); } catch {}
+    return false;
+  }
 }
 
 // text's UTF-8 bytes if over messageMax, else 0. Counting walks the whole
@@ -253,9 +273,11 @@ function smaller(msg) {
 // keep the worker alive while connected
 function pingLoop() {
   setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN) send({ op: "ping" });
-    else connect();
-  }, 20000);
+    if (pairedSocket === ws && ws?.readyState === WebSocket.OPEN) {
+      api.runtime.getPlatformInfo?.().catch(() => {});
+      heartbeat?.();
+    } else connect();
+  }, HEARTBEAT_MS);
 }
 
 // ---------- request relay ----------
@@ -2450,8 +2472,11 @@ async function handle(msg) {
     case "daemonPort": {
       port = args[0];
       await api.storage.local.set({ daemonPort: port });
-      try { ws.close(); } catch {}
-      ws = null;
+      const old = ws;
+      try { old?.close(1000, "browser bridge port changed"); } catch {}
+      if (ws === old) ws = null;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       connect();
       return { ok: true };
     }
@@ -3521,6 +3546,7 @@ api.runtime.onConnect.addListener((port) => {
   const id = port.sender && port.sender.tab && port.sender.tab.id;
   if (id === undefined) return;
   if (port.name === "deadline") {
+    if (api.harness) return;
     const waking = !needsTicks();
     deadlinePorts.add(port);
     port.onDisconnect.addListener(() => {
@@ -3540,6 +3566,7 @@ api.runtime.onConnect.addListener((port) => {
 });
 
 function tick() {
+  if (api.harness) return;
   const now = Date.now();
   for (const [id, until] of awake) {
     if (until < now) awake.delete(id);

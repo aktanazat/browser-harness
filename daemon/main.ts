@@ -198,6 +198,7 @@ const server = Bun.serve<SocketState>({
   // and with more than backpressureLimit waiting to go out it dropped a send
   // (10-29, Bun 1.4.2: two of three 20 MB sends in a row).
   websocket: {
+    idleTimeout: 0,
     maxPayloadLength: MESSAGE_MAX,
     backpressureLimit: MESSAGE_MAX,
     open(ws) {

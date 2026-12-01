@@ -490,6 +490,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const told: { op: string; [key: string]: unknown }[] = [];
   const sockets: Socket[] = [];
   const fixtureKey = randomBytes(32);
+  let heartbeat: (() => void) | undefined;
   class Socket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -503,6 +504,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     constructor(url: string) {
       this.clientNonce = new URL(url).searchParams.get("pair") ?? "";
       sockets.push(this);
+      void this.accepted.promise.catch(() => {});
     }
     async accept() {
       this.readyState = Socket.OPEN;
@@ -533,7 +535,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   }
 
   new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", "getBridgeKey", SOURCE)(
-    browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
+    browser, Socket, clock.setTimeout, clock.clearTimeout, (beat: () => void) => { heartbeat = beat; return 0; }, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
     RasterCanvas, RasterReader, async (url: string, init?: RequestInit) => {
       fetched.push(url);
       const response = responses.get(url);
@@ -575,6 +577,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     jar,
     fetched,
     sockets,
+    beat() { heartbeat?.(); },
     tickPort(tab: Tab, name: "ticks" | "deadline") {
       const received: number[] = [];
       const onDisconnect = hook();
@@ -799,7 +802,7 @@ test("only the borrowed deadlines that are still open receive daemon clock pulse
   expect(subscriptions()).toEqual([true, false]);
 });
 
-test("a WebKit tab read does not arm Safari's clock, but an independent deadline still receives a pulse", async () => {
+test("WebKit needs neither owned-tab nor borrowed-deadline clock pulses from Safari", async () => {
   const b = await start(undefined, undefined, undefined, true);
   const tab = b.open("https://fixture.invalid/quiet");
   await b.own(tab);
@@ -811,8 +814,39 @@ test("a WebKit tab read does not arm Safari's clock, but an independent deadline
   const deadline = b.tickPort(tab, "deadline");
   b.pulse();
   deadline.close();
-  expect(deadline.received).toEqual([1]);
+  expect(deadline.received).toEqual([]);
   expect(ticks.received).toEqual([]);
+  expect(b.told.filter((event) => event.op === "ticks")).toEqual([]);
+});
+
+test("a refused browser waits its full retry interval and abandons a stuck connection", async () => {
+  const b = await start();
+  b.sockets[0]!.close(4003);
+  b.beat();
+  b.wake();
+  await settle();
+  expect(b.sockets).toHaveLength(1);
+  await b.clock.advance(10_000);
+  expect(b.sockets).toHaveLength(2);
+  await b.clock.advance(10_000);
+  expect(b.sockets[1]!.readyState).toBe(3);
+  await b.clock.advance(500);
+  expect(b.sockets).toHaveLength(3);
+});
+
+test("only a daemon that negotiated heartbeats has to answer them", async () => {
+  const b = await start();
+  const open = b.sockets[0]!;
+  b.beat();
+  b.beat();
+  expect(open.readyState).toBe(1);
+  open.onmessage({ data: JSON.stringify({ op: "limit", bytes: 1024, pong: true }) });
+  b.beat();
+  open.onmessage({ data: JSON.stringify({ op: "pong" }) });
+  b.beat();
+  expect(open.readyState).toBe(1);
+  b.beat();
+  expect(open.readyState).toBe(3);
 });
 
 test("a page that answered once takes each next request in one trip", async () => {
@@ -3737,6 +3771,7 @@ test("forget resynchronization does not immediately recapture the page and disco
   await b.clock.advance(2000);
   expect(b.told.filter((event) => event.op === "memory")).toEqual([]);
   b.disconnect();
+  await b.clock.advance(500);
   await b.reconnect();
   b.focus(tab);
   b.update(tab, { status: "complete" });

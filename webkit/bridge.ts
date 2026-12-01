@@ -1027,7 +1027,7 @@ async function runBackground(api: object, userAgent: string): Promise<() => void
     unloaded = true;
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    for (const s of sockets) s.close();
+    for (const s of sockets) s.close(1000, "browser bridge stopping");
   };
 }
 
