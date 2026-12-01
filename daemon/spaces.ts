@@ -184,8 +184,10 @@ export async function spaceWindow(group?: string, lost?: Space, isolated = false
       throw e;
     });
     if (inWindow === undefined ? had !== lost : inWindow.length > 0) {
+      const changed = had.done || Date.now() - (written.get(had) ?? 0) >= SWEEP_MS;
+      had.used = Date.now();
       delete had.done;
-      save();
+      if (changed) save();
       return had;
     }
     await end(had);
@@ -341,7 +343,10 @@ async function end(space: Space) {
       await bridge.request("dialogs", [page.id, { accept: false, text: null }], undefined, quiet);
       if (!space.done) return;
       const result = await bridge.request("tabs.close", [page.id], 10000, quiet) as { ok?: boolean };
-      if (result.ok !== true) return;
+      if (result?.ok !== true) {
+        failedClose(space, space.name, "the browser did not close the status page");
+        return;
+      }
       const tracked = taskTracked?.(space.owner);
       let why = "as its agent's turn ended";
       if (tracked === false) why = "as its agent's task ended";
@@ -432,7 +437,7 @@ async function sweepOnce() {
     inspectUntracked = making.size > 0;
   }
   for (const s of [...spaces.values(), ...ended]) {
-    if (Date.now() - (s.used ?? 0) >= IDLE_MS) s.done = true;
+    if (ended.has(s) && Date.now() - (s.used ?? 0) >= IDLE_MS) s.done = true;
     if (taskTracked && taskTracked(s.owner) === undefined && !s.done) {
       listed ??= await listTabs();
       const inWindow = await located(s, listed);
@@ -443,10 +448,7 @@ async function sweepOnce() {
     }
   }
   listed = await stillOpen(listed);
-  // A pass with no window to locate, and no ended one whose agent's turn has
-  // ended, is the last, and asks Safari nothing: a window that ended before
-  // its agent's turn did waits for turnEnded, which sweeps by itself.
-  if (spaces.size === 0 && ![...ended].some((s) => s.done)) {
+  if (spaces.size === 0 && ended.size === 0) {
     clearInterval(sweeping);
     sweeping = undefined;
     return;
@@ -458,7 +460,9 @@ async function sweepOnce() {
   for (const s of judged) {
     if (spaces.get(s.key) !== s) continue;
     const inWindow = await located(s, tabs);
-    if (taskTracked?.(s.owner) === false || inWindow.length === 0 || (s.done && pagesIn(inWindow, s).length === 0)) await end(s);
+    const empty = pagesIn(inWindow, s).length === 0;
+    if (empty && Date.now() - (s.used ?? 0) >= IDLE_MS) s.done = true;
+    if (taskTracked?.(s.owner) === false || inWindow.length === 0 || (s.done && empty)) await end(s);
   }
 }
 

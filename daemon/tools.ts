@@ -202,16 +202,7 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
     if (!front) throw new Error(listed.some((t) => typeof t.partial === "string") ? `${BROWSER_NAME} did not say which tab is in front within 2.5 s; try again, or name the tab by its id` : `${BROWSER_NAME} has no front tab`);
     id = front.id;
   } else if (tab === "latest") {
-    const owner = currentOwner();
-    const task = currentTask();
-    const named = owner === undefined ? undefined : lastNamed.get(taskKey(owner, task));
-    if (named !== undefined && availableTab(harnessTabs.get(followTab(named)))) id = named;
-    else {
-      let latest: [number, HarnessTab] | undefined;
-      for (const held of harnessTabs) if (owner !== undefined && availableTab(held[1]) && matchesTask(held[1], owner, task) && (latest === undefined || held[1].used > latest[1].used)) latest = held;
-      if (latest === undefined) throw new HarnessError("invalid_argument", 'tab "latest" names your tab opened or named last, and you have none open: open one first');
-      id = latest[0];
-    }
+    id = latestTab(false);
   } else {
     id = typeof tab === "number" ? tab : Number(tab);
     if (!Number.isFinite(id)) throw new HarnessError("invalid_argument", 'tab must be a tab id from open, "latest", or "front"');
@@ -235,6 +226,25 @@ export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = 
     if (mine.used - (written.get(mine) ?? 0) >= 60_000) save();
   }
   return now;
+}
+
+function latestTab(resuming: boolean): number {
+  const owner = currentOwner();
+  const task = currentTask();
+  const usable = (t: HarnessTab | undefined) => t !== undefined && matchesTask(t, owner, task) &&
+    (resuming ? !t.handoff : availableTab(t));
+  if (owner !== undefined) {
+    const named = lastNamed.get(taskKey(owner, task));
+    if (named !== undefined) {
+      const id = followTab(named);
+      const closed = closedTabs.get(id);
+      if (usable(harnessTabs.get(id)) || (closed?.agent === owner && resumeAddress(closed.url) !== undefined)) return id;
+    }
+    let latest: [number, HarnessTab] | undefined;
+    for (const held of harnessTabs) if (usable(held[1]) && (latest === undefined || held[1].used > latest[1].used)) latest = held;
+    if (latest) return latest[0];
+  }
+  throw new HarnessError("invalid_argument", 'tab "latest" names your tab opened or named last, and you have none open: open one first');
 }
 
 // An address the browser shows as a page the harness can read. A tab
@@ -352,7 +362,7 @@ async function alsoOn(tab: number, url: string): Promise<string | undefined> {
 const loading = new Set<number>();
 
 function availableTab(tab: HarnessTab | undefined): boolean {
-  return !tab?.handoff && !tab?.closing && !tab?.done;
+  return tab !== undefined && !tab.handoff && !tab.closing && !tab.done;
 }
 
 async function reuseTab(address: string, space: Space, among?: Set<number>, learnable = false): Promise<{ tab: TabInfo; was: string } | undefined> {
@@ -477,7 +487,7 @@ const activeCalls = new Map<number | string, OwnerCalls>();
 const calling = new AsyncLocalStorage<{ live: boolean; pending: Promise<void>; tabs: Set<HarnessTab> }>();
 export type TurnPreparation = { owner: number; task?: string; epoch: string; tabs: number[] };
 type TurnReceipt = { ok: true; closed: number; retained: number; failed: number; deferred: boolean; invalidated?: true };
-const endingTurns = new Map<number | string, Promise<TurnReceipt>>();
+const endingTurns = new Map<number | string, { task: string | null | undefined; receipt: Promise<TurnReceipt> }>();
 let sweepingTabs: Promise<void> | undefined;
 let sweepAgain = false;
 
@@ -616,6 +626,7 @@ function lost(tab: number, reopens: boolean): void {
   if (!t) return;
   recordClosed(tab, reconnectedSince(t) ? LOST_RECONNECTED : LOST_OUTSIDE, resumeAddress(t.url), reopens ? t.owner : undefined, true);
   forget(tab);
+  if (!reopens) unname(tab);
   save();
   note("tab gone", { tab, owner: t.owner ?? null });
 }
@@ -816,6 +827,11 @@ function forgetCalls(owner: number, task: string | null): void {
   activeCalls.delete(key);
 }
 
+function clearTurnCalls(owner: number, task: string | null | undefined, keys: (number | string)[]): void {
+  if (!activeCalls.get(owner)?.pending.size && tabsOpenedBy(owner) === 0) activeCalls.delete(owner);
+  if (task !== undefined) forgetCalls(owner, task);
+  if (keys.length > 1) forgetCalls(owner, null);
+}
 function callsFor(key: number | string, epoch?: string): OwnerCalls {
   let calls = activeCalls.get(key);
   if (!calls) {
@@ -857,12 +873,19 @@ export async function prepareTurnEnd(owner: number, task?: string | null): Promi
 
 export function endTurn(owner: number, prepared?: TurnPreparation, task?: string | null): Promise<TurnReceipt> {
   const keys = turnKeys(owner, task);
-  const pending = endingTurns.get(owner) ?? endingTurns.get(keys[0]);
-  if (pending) return pending;
+  const overlap = new Set(keys.map(key => endingTurns.get(key)).filter(ending => ending !== undefined));
+  const all = endingTurns.get(owner);
+  if (all) overlap.add(all);
+  if (task === undefined) {
+    for (const [key, ending] of endingTurns) if (typeof key === "string" && key.startsWith(`[${owner},`)) overlap.add(ending);
+  }
+  for (const ending of overlap) if (ending.task === task) return ending.receipt;
+  if (overlap.size) return Promise.allSettled([...overlap].map(ending => ending.receipt)).then(() => endTurn(owner, prepared, task));
   const owned: number[] = [];
   for (const [tab, t] of harnessTabs) if (inTurn(t, owner, task)) owned.push(tab);
   const epoch = keys.map(key => activeCalls.get(key)?.epoch ?? "none").join(" ");
   if (prepared && (prepared.owner !== owner || prepared.task !== (task ?? undefined) || prepared.epoch !== epoch || prepared.tabs.length !== owned.length || owned.some(tab => !prepared.tabs.includes(tab)))) {
+    clearTurnCalls(owner, task, keys);
     return Promise.resolve({ ok: true, closed: 0, retained: owned.length, failed: 0, deferred: false, invalidated: true });
   }
   // Install the barrier synchronously: later owner calls wait for release,
@@ -887,11 +910,11 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
     const failed = [...harnessTabs.values()].filter((t) => inTurn(t, owner, task) && t.failed).length;
     return { ok: true as const, closed: before - retained, retained, failed, deferred: !bridge.connected };
   }).finally(() => {
-    for (const key of keys) if (endingTurns.get(key) === ending) endingTurns.delete(key);
-    if (task === null || typeof task === "string") forgetCalls(owner, task);
-    if (keys.length > 1) forgetCalls(owner, null);
+    for (const key of keys) if (endingTurns.get(key)?.receipt === ending) endingTurns.delete(key);
+    clearTurnCalls(owner, task, keys);
   });
-  for (const key of keys) endingTurns.set(key, ending);
+  const endingTurn = { task, receipt: ending };
+  for (const key of keys) endingTurns.set(key, endingTurn);
   return ending;
 }
 
@@ -1067,15 +1090,24 @@ async function sweepOnce() {
   if (!bridge.connected) return;
   if (!harnessTabs.size && !keptMovePending(true)) return;
   const known = [...harnessTabs];
+  const link = bridge.extensionInfo?.connectedAt;
   const listed = await listTabs({ start: false }).catch(() => undefined);
-  if (listed === undefined) return;
+  if (listed === undefined || linkDropped(link)) return;
   const now = Date.now();
   const shown = new Map<number, TabInfo>(listed.map((t) => [t.id, t]));
-  if (handOver.size) await moveKeptTabs(shown, listed.some((t) => typeof t.partial === "string"));
+  const complete = !listed.some((t) => typeof t.partial === "string");
+  if (handOver.size) await moveKeptTabs(shown, !complete);
+  let removed = false;
   const due: typeof known = [];
   let ownerNames: Map<number, string | undefined> | undefined;
   for (const row of known) {
     const [tab, t] = row;
+    if (WEBKIT && complete && !stillFinding() && t.owner === undefined && t.unsafe && !shown.has(tab) && harnessTabs.get(tab) === t && busyFree(tab, t, now)) {
+      forget(tab);
+      unname(tab);
+      removed = true;
+      continue;
+    }
     if (t.owner !== undefined && activeCalls.get(taskKey(t.owner, t.task ?? null))?.pending.size) continue;
     const exited = t.orphan && t.owner !== undefined && !alive(t.owner);
     if (t.done || exited) {
@@ -1089,17 +1121,18 @@ async function sweepOnce() {
       due.push(row);
     }
   }
+  if (removed) save();
   if (due.length === 0) return;
   await Promise.all(due.map(async ([tab, t]) => {
     if (harnessTabs.get(tab) !== t) return;
     const page = shown.get(tab);
     if (!page) {
-      if (!reconnectedSince(t) || !stillFinding()) lost(tab, false);
+      if (complete && !linkDropped(link) && (!reconnectedSince(t) || !stillFinding())) lost(tab, false);
       return;
     }
     await closeTrackedTab(tab, t, page);
   }));
-  await Promise.all([...new Set(due.map(([, t]) => t.owner))].map(owner => turnEnded(owner)));
+  await sweepSpaces();
 }
 
 // Whether a close may take tab now: no call or close on it, its retry not
@@ -1146,6 +1179,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
       const why = reason ?? (t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused");
       recordClosed(tab, why, resumeAddress(shown?.url ?? t.url), t.owner, undefined, shown?.title);
       forget(tab);
+      if (t.owner === undefined || resumeAddress(shown?.url ?? t.url) === undefined) unname(tab);
       save();
       note("tab closed", { tab, owner: t.owner ?? null, why });
     }
@@ -4868,27 +4902,37 @@ export async function replyText(value: unknown): Promise<string> {
 // false leaves its caller's news (continuity.ts) to a later call, as
 // real_input's steps do (input.ts).
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
+  let checked: Checked;
+  try {
+    checked = checkCall(TOOLS, name, args, model);
+  } catch (e) {
+    if (e instanceof Error && !(e instanceof HarnessError)) throw new HarnessError("invalid_argument", e.message, { effect: "none" });
+    throw e;
+  }
   const owner = currentOwner();
-  if (name === "space" || calling.getStore()?.live) return invokeTool(name, args, model, news);
+  if (checked.tool === "space" || calling.getStore()?.live) return invokeTool(checked, model, news);
   const arrived = Date.now();
-  if (owner === undefined) return queuing(arrived, () => invokeTool(name, args, model, news));
+  if (owner === undefined) return queuing(arrived, () => invokeTool(checked, model, news));
   const task = currentTask();
   const key = taskKey(owner, task ?? null);
   let ended = 0;
   for (;;) {
     const ending = endingTurns.get(owner) ?? endingTurns.get(key);
-    if (!ending) break;
-    await ending;
-    ended = Date.now() - arrived;
-  }
-  if (harnessTabs.get(followTab(Number(args.tab)))?.closing && sweepingTabs) {
-    await sweepingTabs;
-    ended = Date.now() - arrived;
-  }
-  const capped = capClosing.get(followTab(Number(args.tab)));
-  if (capped) {
-    await capped.catch(() => {});
-    ended = Date.now() - arrived;
+    if (ending) {
+      await ending.receipt;
+      ended = Date.now() - arrived;
+      continue;
+    }
+    const latest = checked.args.tab === "latest" ? latestTab(true) : undefined;
+    const tab = latest ?? followTab(Number(checked.args.tab));
+    const closing = capClosing.get(tab) ?? (harnessTabs.get(tab)?.closing ? sweepingTabs : undefined);
+    if (closing) {
+      await closing.catch(() => {});
+      ended = Date.now() - arrived;
+      continue;
+    }
+    if (latest !== undefined) checked.args = { ...checked.args, tab: latest };
+    break;
   }
   const settled = Promise.withResolvers<void>();
   const epoch = randomUUID();
@@ -4906,7 +4950,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   if (resumed) save();
   const call = { live: true, pending: settled.promise, tabs: new Set<HarnessTab>() };
   try {
-    return await calling.run(call, () => queuing(arrived, () => invokeTool(name, args, model, news), ended, "your last turn's tabs closing"));
+    return await calling.run(call, () => queuing(arrived, () => invokeTool(checked, model, news), ended, "your last turn's tabs closing"));
   } finally {
     call.live = false;
     for (const tab of call.tabs) {
@@ -4922,14 +4966,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   }
 }
 
-async function invokeTool(name: string, args: Record<string, unknown>, model: boolean, news: boolean): Promise<unknown> {
-  let checked: Checked;
-  try {
-    checked = checkCall(TOOLS, name, args, model);
-  } catch (e) {
-    if (model && nameIn(["eval"], name) === "eval" && e instanceof Error) throw new HarnessError("invalid_argument", e.message);
-    throw e;
-  }
+async function invokeTool(checked: Checked, model: boolean, news: boolean): Promise<unknown> {
   // "latest" names one tab for the whole call: its lane, a reopen of a
   // closed tab and the note on a gone one all go by the number.
   const call = checked.args.tab === "latest" ? { ...checked, args: { ...checked.args, tab: await resolveTab("latest") } } : checked;
@@ -5173,7 +5210,7 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
       if (shut !== undefined) throw new Error(`tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`);
       const next = planned[i + 1];
       const acting = acts(tool, args) || tool === "real_input";
-      if (acting && next?.tool === "wait" && (next.args.text !== undefined || next.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {
+      if (tab !== undefined && acting && next?.tool === "wait" && (next.args.text !== undefined || next.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {
         // Look before the action, in every frame: a wait on EOIR's old
         // heading otherwise claimed Submit had worked (09-30).
         const token = crypto.randomUUID();

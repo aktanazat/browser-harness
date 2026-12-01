@@ -282,6 +282,48 @@ async function daemonOn(port: number, as: string) {
   }
 }
 
+test("reusing an empty daemon window extends its idle lifetime", async () => {
+  const s = safari();
+  const start = Date.now();
+  const daemon = await daemonOn(47354, "reuse-idle");
+  daemon.loadSpaces(join(dir, "reuse-idle.json"), () => true);
+  try {
+    const space = await daemon.spaceWindow("search");
+    setSystemTime(new Date(start + 90_000));
+    expect((await daemon.spaceWindow("search")).window).toBe(space.window);
+    setSystemTime(new Date(start + 130_000));
+    await daemon.sweep();
+    expect(pageIn(s.tabs, space.window)).toBeDefined();
+    setSystemTime(new Date(start + 220_000));
+    await daemon.sweep();
+    expect(pageIn(s.tabs, space.window)).toBeUndefined();
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a refused marker close is retried only after its retry time", async () => {
+  const s = safari();
+  const start = Date.now();
+  const daemon = await daemonOn(47355, "retry-marker");
+  daemon.loadSpaces(join(dir, "retry-marker.json"), () => true);
+  const space = await runAs(process.pid, () => daemon.spaceWindow("receipt"));
+  const marker = pageIn(s.tabs, space.window)!;
+  const close = s.ops["tabs.close"];
+  s.ops["tabs.close"] = () => ({ ok: false });
+  try {
+    await daemon.turnEnded(process.pid);
+    s.ops["tabs.close"] = close;
+    await daemon.sweep();
+    expect(s.tabs.has(marker.id)).toBe(true);
+    setSystemTime(new Date(start + 61_000));
+    await daemon.sweep();
+    expect(s.tabs.has(marker.id)).toBe(false);
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("each agent's tabs open in a window of its own, never the user's, and a task's later tabs join its window", async () => {
   safari();
   const [a, b] = [agent(), agent()];
