@@ -141,6 +141,9 @@ const LOOPS: Record<string, true> = { for: true, while: true, until: true, selec
 const DEV_NULL = /^(?:1|&)?>>?\/dev\/null$|^>&\/dev\/null$/;
 const STDOUT_REDIR = /^(?:1|&)?>>?$|^>&$/;
 const NO_QUIET: Record<string, true> = { serve: true, mcp: true };
+// A redirect of a command's output to /dev/null, with the stderr redirect
+// next to it, as one command's own words write it.
+const SILENCING = /(?:[ \t]+2>&1)?[ \t]+(?:[1&]?>>?|>&)[ \t]*\/dev\/null(?:[ \t]+2>&1|[ \t]+2>[ \t]*\/dev\/null)?(?=[ \t;]|$)/g;
 const ACTIONS_WITH_SNAPSHOT: Record<string, true> = {
   goto: true, back: true, forward: true, reload: true, history: true,
   click: true, clickat: true, type: true, press: true, refill: true,
@@ -190,6 +193,8 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
   if (typeof command !== "string" || !/(?:^|[\s;&|('"`])(?:browser|safari)\s/.test(command)) return undefined;
   const found = new Map<string, string>();
   const displays: { start: number; pipe: number; end: number; terminal: boolean }[] = [];
+  const silenced: { start: number; end: number; quiet: boolean }[] = [];
+  let silencedCommands = 0;
   let removedCuts = 0;
   let guardedCuts = 0;
   let depth = 0;
@@ -217,8 +222,10 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
       const sub = browserSubcommand(own);
       if (sub === undefined) continue;
       ran ??= sub;
-      if (!found.has("quiet") && own.some((w, i) => DEV_NULL.test(w) || (STDOUT_REDIR.test(w) && own[i + 1] === "/dev/null"))) {
-        found.set("quiet", quietAdvice(sub));
+      if (own.some((w, i) => DEV_NULL.test(w) || (STDOUT_REDIR.test(w) && own[i + 1] === "/dev/null"))) {
+        silencedCommands++;
+        if (top && commands.length === 1 && !Object.hasOwn(NO_QUIET, sub)) silenced.push({ start, end, quiet: own.includes("-q") || own.includes("--quiet") });
+        if (!found.has("quiet")) found.set("quiet", quietAdvice(sub));
       }
       if (depth > 0 && Object.hasOwn(LOOPED, sub) && !found.has("loop")) {
         found.set("loop", `a shell loop runs \`browser ${sub}\` a page at a time. The card says: ${CARD_LOOP} Read every address in one browser map call (--what eval --expression for a script on each page), take widths with one browser shots call, or put steps that must go page by page in one browser repl script.`);
@@ -236,12 +243,28 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
     removedCuts += pipes.length;
   }
   if (found.size === 0) return undefined;
-  if (found.size === 1 && guardedCuts === removedCuts && displays.length > 0) {
+  // A browser command alone whose output goes to /dev/null runs with -q
+  // instead, which is as silent when it works and says a miss: in the
+  // sessions from 11-28 to 11-30, 29 commands were refused for it, each
+  // a model turn to send again.
+  const quieted = silenced.flatMap(({ start, end, quiet }) => {
+    const words = [...command.slice(start, end).matchAll(SILENCING)];
+    return words.length === 0 ? [] : [{ start, end, text: `${command.slice(start, end).replace(SILENCING, "")}${quiet ? "" : " -q"}` }];
+  });
+  const pipesRewritten = !found.has("pipe") || (guardedCuts === removedCuts && displays.length > 0);
+  const quietsRewritten = !found.has("quiet") || (quieted.length === silencedCommands);
+  if (!found.has("loop") && pipesRewritten && quietsRewritten) {
+    const edits = [
+      ...displays.map(({ start, pipe, end, terminal }) => {
+        const original = command.slice(start, pipe);
+        return { start, end, text: terminal ? original : `( ${original} || printf '\\nbrowser: exit %d\\n' "$?" >&2 )` };
+      }),
+      ...quieted,
+    ].sort((a, b) => a.start - b.start);
     let rewritten = "";
     let cursor = 0;
-    for (const { start, pipe, end, terminal } of displays) {
-      const original = command.slice(start, pipe);
-      rewritten += command.slice(cursor, start) + (terminal ? original : `( ${original} || printf '\\nbrowser: exit %d\\n' "$?" >&2 )`);
+    for (const { start, end, text } of edits) {
+      rewritten += command.slice(cursor, start) + text;
       cursor = end;
     }
     return { input: { ...input, command: rewritten + command.slice(cursor) } };
