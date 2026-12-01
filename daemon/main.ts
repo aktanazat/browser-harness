@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
+import { MAP_SIGNAL } from "./map.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
 import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { bridgeHash, codeHash } from "./codehash.ts";
@@ -401,7 +402,7 @@ const rpcServer = Bun.serve({
           }
         }
         const terminal = trustedOwner !== undefined && connected === pid && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
-        const call = () => callTool(tool, args ?? {}, model === true, news !== false);
+        const call = () => callTool(tool, tool === "map" ? { ...args, [MAP_SIGNAL]: req.signal } : args ?? {}, model === true, news !== false);
         const dispatch = async () => {
           if (!routeInput) return call();
           try {
@@ -445,13 +446,14 @@ const rpcServer = Bun.serve({
       try {
         // A release that names no task reaches the tabs no task names
         // (inTurn in owner.ts), not every task's.
-        if (url.pathname === "/turn-end/prepare") return Response.json(await prepareTurnEnd(Number(owner), task ?? null));
+        if (url.pathname === "/turn-end/prepare") return Response.json(await prepareTurnEnd(Number(owner), task ?? null, req.signal));
         const prepared = body?.prepared;
         if (!prepared || typeof prepared !== "object" || !("owner" in prepared) || prepared.owner !== owner || !("epoch" in prepared) || typeof prepared.epoch !== "string" || !("tabs" in prepared) || !Array.isArray(prepared.tabs) || !prepared.tabs.every(tab => Number.isInteger(tab) && tab > 0)) {
           return Response.json({ ok: false, error: "a current owned-resource preparation is required" }, { status: 409 });
         }
-        return Response.json(await endTurn(Number(owner), prepared as TurnPreparation, task ?? null));
+        return Response.json(await endTurn(Number(owner), prepared as TurnPreparation, task ?? null, req.signal));
       } catch (e) {
+        if (req.signal.aborted) return Response.json({ ok: false, error: "turn completion was cancelled" }, { status: 409 });
         // Its tabs are marked done by then, and a later sweep closes them
         // (tools.ts): from 10-30 01:05Z to 01:50Z, while Safari left
         // tabs.list unanswered, every turn end escaped here as Bun's 500.

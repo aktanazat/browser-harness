@@ -23,7 +23,7 @@ const context = (kind: "main" | "sub", mode = "tui", id: string = kind): Context
 const task = JSON.stringify(["session-a", "helper"]);
 
 // daemon: what the stand-in daemon answers a path, before its usual answer.
-async function withHook(run: (end: (event: End, ctx: Context) => unknown, tool: (event: ToolCall, ctx: Context) => Promise<ToolResult>, requests: { path: string; body: unknown }[], start: (ctx: Context) => void, heard: (n: number) => Promise<void>) => Promise<void>, daemon?: (path: string) => Response | undefined) {
+async function withHook(run: (end: (event: End, ctx: Context) => unknown, tool: (event: ToolCall, ctx: Context) => Promise<ToolResult>, requests: { path: string; body: unknown }[], start: (ctx: Context) => void, heard: (n: number) => Promise<void>) => Promise<void>, daemon?: (path: string, request: Request) => Response | undefined | Promise<Response | undefined>) {
   const requests: { path: string; body: unknown }[] = [];
   const waiting: { n: number; resolve: () => void }[] = [];
   const heard = (n: number) => {
@@ -38,7 +38,7 @@ async function withHook(run: (end: (event: End, ctx: Context) => unknown, tool: 
     if (path === "/health") return Response.json({ ok: true });
     requests.push({ path, body: await request.json() });
     for (const w of waiting) if (requests.length >= w.n) w.resolve();
-    return daemon?.(path) ?? Response.json(path === "/rpc" ? { ok: true, value: { windows: [] } } : path === "/turn-end/prepare" ? prepared : { ok: true, closed: 1, retained: 0, failed: 0, deferred: false });
+    return (await daemon?.(path, request)) ?? Response.json(path === "/rpc" ? { ok: true, value: { windows: [] } } : path === "/turn-end/prepare" ? prepared : { ok: true, closed: 1, retained: 0, failed: 0, deferred: false });
   } });
   const before = process.env.BROWSER_HARNESS_HTTP;
   process.env.BROWSER_HARNESS_HTTP = `http://127.0.0.1:${server.port}`;
@@ -98,6 +98,28 @@ test("a lead's next run starting 200 ms after its end keeps its pages", async ()
     jest.advanceTimersByTime(15_000);
     await heard(2);
     expect(requests).toEqual(leadRelease);
+  });
+});
+
+test("resuming a lead while release is preparing cancels the request before closing its tabs", async () => {
+  const cancelled = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  await withHook(async (end, _tool, requests, start) => {
+    jest.useFakeTimers();
+    await end({}, context("main"));
+    jest.advanceTimersByTime(15_000);
+    await reached.promise;
+    start(context("main"));
+    await cancelled.promise;
+    expect(requests.map(r => r.path)).toEqual(["/turn-end/prepare"]);
+  }, async (path, request) => {
+    if (path !== "/turn-end/prepare") return;
+    const aborted = () => cancelled.resolve();
+    if (request.signal.aborted) aborted();
+    else request.signal.addEventListener("abort", aborted, { once: true });
+    reached.resolve();
+    await cancelled.promise;
+    return Response.json({ ok: false, error: "cancelled" });
   });
 });
 

@@ -277,6 +277,7 @@ function prune(now: number) {
     a.unwatch?.();
     agents.delete(owner);
   }
+  for (const id of spaceAgents.keys()) if (spaceById(id) === undefined) spaceAgents.delete(id);
 }
 
 function statusOf(a: Agent): Status {

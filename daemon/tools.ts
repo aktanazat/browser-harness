@@ -863,15 +863,17 @@ async function drainTask(owner: number, task: string | null | undefined): Promis
 
 // Drain only. The runtime rechecks its canonical completion authority after
 // this returns, then commits a release carrying these exact resources.
-export async function prepareTurnEnd(owner: number, task?: string | null): Promise<TurnPreparation> {
+export async function prepareTurnEnd(owner: number, task?: string | null, signal?: AbortSignal): Promise<TurnPreparation> {
   await drainTask(owner, task);
+  signal?.throwIfAborted();
   const epoch = turnKeys(owner, task).map(key => callsFor(key).epoch).join(" ");
   const tabs: number[] = [];
   for (const [tab, t] of harnessTabs) if (inTurn(t, owner, task)) tabs.push(tab);
   return { owner, ...(typeof task === "string" ? { task } : {}), epoch, tabs };
 }
 
-export function endTurn(owner: number, prepared?: TurnPreparation, task?: string | null): Promise<TurnReceipt> {
+export function endTurn(owner: number, prepared?: TurnPreparation, task?: string | null, signal?: AbortSignal): Promise<TurnReceipt> {
+  signal?.throwIfAborted();
   const keys = turnKeys(owner, task);
   const overlap = new Set(keys.map(key => endingTurns.get(key)).filter(ending => ending !== undefined));
   const all = endingTurns.get(owner);
@@ -880,7 +882,7 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
     for (const [key, ending] of endingTurns) if (typeof key === "string" && key.startsWith(`[${owner},`)) overlap.add(ending);
   }
   for (const ending of overlap) if (ending.task === task) return ending.receipt;
-  if (overlap.size) return Promise.allSettled([...overlap].map(ending => ending.receipt)).then(() => endTurn(owner, prepared, task));
+  if (overlap.size) return Promise.allSettled([...overlap].map(ending => ending.receipt)).then(() => endTurn(owner, prepared, task, signal));
   const owned: number[] = [];
   for (const [tab, t] of harnessTabs) if (inTurn(t, owner, task)) owned.push(tab);
   const epoch = keys.map(key => activeCalls.get(key)?.epoch ?? "none").join(" ");
@@ -892,6 +894,7 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
   // then read a freshly reopened safe URL rather than joining this sweep.
   const ending = Promise.resolve().then(async () => {
     await drainTask(owner, task);
+    signal?.throwIfAborted();
     if (task === undefined) conditionalCaptures.forgetCaller(owner);
     const before = turnTabs(owner, task);
     for (const t of harnessTabs.values()) {
