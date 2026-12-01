@@ -831,6 +831,27 @@ test("WebKit needs neither owned-tab nor borrowed-deadline clock pulses from Saf
   expect(b.told.filter((event) => event.op === "ticks")).toEqual([]);
 });
 
+test("overlapping actions in one tab are refused before delivery; a later action can run", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/");
+  const entered = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<{ ok: boolean }>();
+  let clicks = 0;
+  tab.doc.does = (op) => {
+    if (op !== "click") return { url: tab.doc.url };
+    if (++clicks > 1) return { ok: true };
+    entered.resolve();
+    return first.promise;
+  };
+  const pending = b.ask(tab, "click", ["first"]);
+  await entered.promise;
+  expect((await b.ask(tab, "click", ["second"])).failure).toEqual({ code: "unavailable", effect: "none" });
+  first.resolve({ ok: true });
+  expect((await pending).value).toEqual({ ok: true });
+  expect((await b.ask(tab, "click", ["third"])).value).toEqual({ ok: true });
+  expect(clicks).toBe(2);
+});
+
 test("a refused browser waits its full retry interval and abandons a stuck connection", async () => {
   const b = await start();
   b.sockets[0]!.close(4003);
@@ -1360,6 +1381,21 @@ test.each(loads.flatMap(([tool, load]) => downloads.map((url) => [tool, url, loa
   load(b, url).then((a) => { answer = a; });
   await b.clock.advance(6000);
   expect(answer?.value).toMatchObject({ url, file: "download", fileBytes: 70239759 });
+  expect(() => b.showing(file)).toThrow();
+});
+
+test.each([403, 405])("a possible download whose HEAD is refused with %s is not fetched or navigated", async (status) => {
+  const b = await start();
+  const url = "https://example.test/backup.zip";
+  const file = b.serveFile(url, {});
+  const methods: unknown[] = [];
+  b.respond(url, (options) => {
+    methods.push(options?.method);
+    return new Response(null, { status });
+  });
+  const window = await b.agentWindow();
+  expect((await b.request("tabs.open", [url, true, window])).value).toMatchObject({ url, file: "download" });
+  expect(methods).toEqual(["HEAD"]);
   expect(() => b.showing(file)).toThrow();
 });
 

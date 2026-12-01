@@ -562,8 +562,8 @@ async function fileAt(url, unanswered = null) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), FILE_PROBE_MS);
   try {
-    const res = await fetch(url, { credentials: "include", signal: stop.signal });
-    if (!res.ok) return null;
+    const res = await fetch(url, { method: "HEAD", credentials: "include", signal: stop.signal });
+    if (!res.ok) return [401, 403, 405, 501].includes(res.status) ? unanswered : null;
     const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     const size = Number(res.headers.get("content-length")) || undefined;
     const disposition = res.headers.get("content-disposition") || "";
@@ -695,6 +695,19 @@ async function unlessSilent(tabId, frameId, until) {
 // jumps in front while the agent works in a background tab is sent behind
 // the user's tab again. Its waits end by the action's time limit.
 async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
+  if (acting.has(tabId)) {
+    return { error: "another action is still running in this tab; wait for it to finish", failure: { code: "unavailable", effect: "none" } };
+  }
+  const action = { claim: null };
+  acting.set(tabId, action);
+  try {
+    return await actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, action);
+  } finally {
+    if (acting.get(tabId) === action) acting.delete(tabId);
+  }
+}
+
+async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, action) {
   const deadline = until ?? Date.now() + timeoutMs;
   const verb = op === "draftClick" ? "click" : op === "draftEnter" ? "press" : op;
   const routeOrigin = verb === "click" ? args[1]?.routeOrigin : verb === "type" ? args[2]?.routeOrigin : undefined;
@@ -714,7 +727,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
   if (op === "typeApprovedSecret" && (frameId !== 0 || URL.parse(source.url ?? "")?.origin !== args[2])) {
     return { error: "the approved fill origin does not match this tab; nothing was typed", failure: { code: "stale_view", effect: "none" } };
   }
-  const [front] = await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId }));
+  const front = source.active ? undefined : (await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId })))[0];
   let opened = null;
   let navigated = false;
   let wake = () => {};
@@ -733,7 +746,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
   const onUpdated = (id, info) => {
     if (id === tabId && (info.status === "loading" || (info.url && info.url !== source.url))) { navigated = true; wake(); }
   };
-  acting.set(tabId, claim);
+  action.claim = claim;
   api.tabs.onUpdated.addListener(onUpdated);
   try {
     const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(verb), until);
@@ -765,7 +778,7 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
     }
     if (expect === "tab" && opened === null && !navigated) value.next = POPUP_BLOCKED;
     if (opened !== null) {
-      if (front && !source.active) await api.tabs.update(front.id, { active: true });
+      if (front) await api.tabs.update(front.id, { active: true });
       if (await ownsTab(tabId)) await ownTab(opened);
       await waitReady(opened, Math.min(20000, deadline - Date.now()));
       const t = await api.tabs.get(opened);
@@ -774,7 +787,6 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
     }
     return { value };
   } finally {
-    if (acting.get(tabId) === claim) acting.delete(tabId);
     api.tabs.onUpdated.removeListener(onUpdated);
   }
 }
@@ -3497,7 +3509,7 @@ async function matchUnambiguous(entry, t, opener, intent) {
 // opener; a tab the user's own tabs open stays his. The daemon hears of it
 // once it has an address, which tells the agent what it is.
 function adoptPopup(t, opener) {
-  const claim = acting.get(opener);
+  const claim = acting.get(opener)?.claim;
   if (claim) return claim(t);
   setTimeout(async () => {
     if (drivenTabs.has(t.id) || !(await ownsTab(opener))) return;
