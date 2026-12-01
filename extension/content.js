@@ -2316,7 +2316,14 @@
       if (!hit || !(insideTarget(el, hit) || ownControl(el, hit))) return { error: hit ? `that target became covered by ${coveredBy(hit, el, " again")}` : "that target became covered; dismiss the cover before clicking again", reason: "covered", next: "check what changed and dismiss the cover before clicking again" };
       return frameCover(el.ownerDocument, point.x, point.y);
     }, stopAfterEvent);
-    if (clicked.error) return checks === 1 ? refused(el, clicked) : clicked;
+    if (clicked.error) {
+      if (checks === 1) return refused(el, clicked);
+      return {
+        ...clicked,
+        error: `the click started but did not finish: ${clicked.error}`,
+        failure: { code: "effect_unknown", effect: "possibly_effected", retryable: false, next: "read the page to check what happened before clicking again" },
+      };
+    }
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) el.focus();
     return { ok: true };
   }
@@ -2329,6 +2336,18 @@
     if (!el) return missing(ref);
     if (kind === "click" && asksPasskey(el)) return refused(el, PASSKEY_ASK);
     const point = clickPoint(el, true, kind === "select");
+    if (!point.unseen || kind !== "click") return clickProbeResult(el, point);
+    const key = String(ref).trim();
+    const fp = fingerprints.get(key) ?? Object.assign(candidateOf(target), { record: recordOf(target) });
+    return whenPage(() => !clickPoint(el, false).error, UNSEEN_MS).then(() => {
+      const guard = expectedClick(target, opts, prior);
+      if (guard) return guard;
+      if (changedSince(key, target, fp)) return missing(ref);
+      return clickProbeResult(el, clickPoint(el));
+    });
+  }
+
+  function clickProbeResult(el, point) {
     if (point.error) return refused(el, point);
     let { x, y } = point;
     for (let doc = el.ownerDocument; doc !== document;) {

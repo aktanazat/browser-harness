@@ -600,6 +600,21 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a control that disables on pointerdown reports a partially dispatched click and receives no final click",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<button>Start</button><output></output>';
+        const button = document.querySelector("button"), status = document.querySelector("output");
+        button.addEventListener("pointerdown", () => { status.textContent = "Started"; button.disabled = true; });
+        button.addEventListener("click", () => { status.textContent = "Finished"; });
+        return true;
+      })()` },
+      { op: "click", args: ["Start"], answer: { error: expect.stringMatching(/^the click started but did not finish:/), failure: { code: "effect_unknown", effect: "possibly_effected", retryable: false } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Started") } } },
+    ],
+  },
+  {
     name: "a bot check is named in a tab an agent came to after it loaded",
     page: "aws-waf.html",
     untouched: true,
