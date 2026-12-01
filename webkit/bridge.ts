@@ -23,7 +23,7 @@ import { parseArgs } from "node:util";
 import { readBridgeKey } from "../daemon/bridge-pairing.ts";
 import { bridgeHash } from "../daemon/codehash.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
-import { receiveSafariCookies, type SafariCookie } from "../daemon/safari-cookies.ts";
+import { receiveSafariCookies, recheckSafariCookies, type SafariCookie } from "../daemon/safari-cookies.ts";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
@@ -939,6 +939,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const { namespace } = await b.host.call<{ namespace: string }>("webkit:cookieNamespace");
         return receiveSafariCookies(namespace, stamp, list, {
           identity: () => b.host.call<{ store: string }>("webkit:cookieStore").then((reply) => reply.store),
+          held: (stored) => b.host.call<{ positions: number[] }>("webkit:heldCookies", { stored }).then((reply) => reply.positions),
           prepare: (set) => b.host.call<{ rows: { position: number; signature: string }[] }>("webkit:prepareCookies", { set }).then((reply) => reply.rows),
           recover: (pending) => b.host.call<{ rows: { position: number; digest: string }[] }>("webkit:recoverCookies", { pending }).then((reply) => reply.rows),
           apply: (set, remove) => b.host.call("webkit:syncCookies", { set, remove }),
@@ -1031,6 +1032,13 @@ async function main() {
   console.log(`[webkit] Harness Browser started, ${host.userAgent}`);
   const b = new Browser(host, idsFile, ids);
   await b.start();
+  // A site may drop an imported cookie at any time, and an import whose
+  // Safari cookies did not change stops at the watermark: the first import
+  // after the bridge starts checks the whole store (safari-cookies.ts). A
+  // store that cannot say who it is fails that import itself, with reason.
+  await Promise.all([host.call<{ namespace: string }>("webkit:cookieNamespace"), host.call<{ store: string }>("webkit:cookieStore")])
+    .then(([{ namespace }, { store }]) => recheckSafariCookies(namespace, store))
+    .catch((e: unknown) => console.error(`[webkit] cookie store not rechecked: ${e instanceof Error ? e.message : String(e)}`));
 
   const [dialogs, start] = await Promise.all(["dialogs.js", "start.js"].map((f) => Bun.file(join(EXT, f)).text()));
   const preloads: Preloads = { page: pagePreload(dialogs), shim: shimPreload(start) };
