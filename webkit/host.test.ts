@@ -442,3 +442,16 @@ test("a page's exception comes back as one, and a screenshot is the requested ta
   bytes[29] ^= 0x01;
   await expect(createImageBitmap(blob())).rejects.toThrow("checksum");
 });
+
+test("raster masks cover fractional edges and do not color unrelated rows or columns", async () => {
+  const canvas = new OffscreenCanvas(3, 2);
+  const drawing = canvas.getContext("2d");
+  drawing.fillStyle = "#123456";
+  drawing.fillRect(-1, 1.5, 2.5, 1);
+  drawing.fillRect(-4, 0, 2, 1);
+  const pixels = (await createImageBitmap(await canvas.convertToBlob())).data;
+  expect(Array.from(pixels)).toEqual([
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    18, 52, 86, 255, 18, 52, 86, 255, 0, 0, 0, 0,
+  ]);
+});

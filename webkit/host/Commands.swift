@@ -1,5 +1,7 @@
 import AppKit
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 
 // The commands the bridge sends, named and shaped as WebDriver BiDi's where
@@ -139,6 +141,8 @@ extension Host {
     return tab
   }
 
+  private static let screenshotEncoding = DispatchQueue(label: "browser-harness.screenshot", qos: .userInitiated)
+
   private func screenshot(_ id: Int, _ p: JSON) throws {
     let tab = try tab(string(p, "context"))
     let jpeg = ((p["format"] as? JSON)?["type"] as? String) == "image/jpeg"
@@ -146,11 +150,16 @@ extension Host {
       guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
         return Wire.failure(id, "unable to capture screen: \(error?.localizedDescription ?? "no image")")
       }
-      let rep = NSBitmapImageRep(cgImage: cg)
-      guard let data = jpeg ? rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) : rep.representation(using: .png, properties: [:]) else {
-        return Wire.failure(id, "unable to encode the screenshot")
+      Self.screenshotEncoding.async {
+        let data = NSMutableData()
+        let format = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
+        guard let output = CGImageDestinationCreateWithData(data, format, 1, nil) else {
+          return Wire.failure(id, "unable to encode the screenshot")
+        }
+        CGImageDestinationAddImage(output, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
+        guard CGImageDestinationFinalize(output) else { return Wire.failure(id, "unable to encode the screenshot") }
+        Wire.success(id, ["data": data.base64EncodedString()])
       }
-      Wire.success(id, ["data": data.base64EncodedString()])
     }
   }
 
