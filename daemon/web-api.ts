@@ -668,7 +668,9 @@ function keepFacts(facts: Fact[], besideFile: string): void {
   renameSync(`${file}.${process.pid}`, file);
 }
 
-const RECALL = "You answer the owner's question from his saved facts only, in one or two plain sentences. If they do not answer it, say so.";
+// The owner is Aktan: live on 12-01 "what's my tire size" was refused
+// because the saved fact was about "Aktan" and the question about "my".
+const RECALL = "You answer the owner's question from his saved facts only, in one or two plain sentences, speaking to him as \"you\". The owner is Aktan: I, me and my in his question mean Aktan. If the facts do not answer it, say so.";
 
 // ---- a photo he shares ----
 const VISION = [
