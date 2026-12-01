@@ -2728,9 +2728,10 @@ the answer, then its sources by number and site.
 - Every question and its answer, with the full links, goes to
   `~/.local/share/browser-harness/ask-history.jsonl` (0600), which his
   search page shows under History.
-- A photo he shares (POST JSON `{q, image: <base64>, media: "image/jpeg"}`,
-  his phone's key only) is described by Claude Haiku, and his question
-  about it is answered from a web search for what it shows.
+- A photo he shares (POSTed as the request's body, any format macOS's
+  `sips` reads, his question in `q`; his phone's key only) is turned into a
+  JPEG at most 1568 px on a side, described by Claude Haiku, and his
+  question about it answered from a web search for what it shows.
 - "Remember that ..." keeps a fact in
   `~/.local/share/browser-harness/ask-memory.json` (0600); a later question
   it answers is answered from it, and "forget ..." removes one.

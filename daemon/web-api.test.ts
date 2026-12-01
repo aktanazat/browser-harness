@@ -141,7 +141,27 @@ test("an event the phone proposes waits for his yes, and a no drops it", async (
     expect(proposed.answer).toStartWith("Add this to your calendar? Dentist, Tuesday, January 19");
     expect(proposed.answer).toEndWith("Say yes to add it.");
   });
-  expect((await ask("no thanks", true, undefined, besides)).answer).toBe("Okay, I didn't add it.");
+  expect((await ask("no", true, undefined, besides)).answer).toBe("Okay, I didn't add it.");
+});
+
+// An all-day event is shown on the day it is added, wherever the Mac is.
+test("an all-day event is proposed on its own date", async () => {
+  const says = (reply: unknown) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify(reply) }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  const besides = join(mkdtempSync(join(dir, "allday-")), "key");
+  await withVault(says({ route: "calendar", event: { summary: "Rent due", start: "2027-01-19", allDay: true } }), async () => {
+    expect((await ask("add rent due on January 19", true, undefined, besides)).answer).toBe("Add this to your calendar? Rent due, Tuesday, January 19. Say yes to add it.");
+  });
+  expect((await ask("no", true, undefined, besides)).answer).toBe("Okay, I didn't add it.");
+});
+
+// A photo is his phone's alone, and one macOS cannot read is refused
+// before any model sees it.
+test("a photo needs his phone's key, and one that is not an image is refused", async () => {
+  const photo = (authorization: string) => call("/v1/ask?q=what%20is%20this", { method: "POST", headers: { authorization, "content-type": "image/jpeg" }, body: new Uint8Array([1, 2, 3, 4]) });
+  expect((await photo(`Bearer ${key}`)).status).toBe(401);
+  const refused = await photo(`Bearer ${apiKey(join(dir, "phone-key"))}`);
+  expect(refused.status).toBe(400);
+  expect((await refused.json()).error).toStartWith("the photo could not be read");
 });
 
 test("his phone's key opens only the phone's route", async () => {
