@@ -70,6 +70,15 @@ test("the page opens signed in for him once, from a ticket only his page key get
   expect((await send("/search/ticket", { authorization: `Bearer ${pageKey}`, origin: base, "sec-fetch-site": "same-origin" }, "POST")).status).toBe(403);
 });
 
+test("opening another dashboard keeps earlier tabs signed in", async () => {
+  const auth = await signIn();
+  const second = await send(`/search?ticket=${await ticket()}`, { cookie: auth.cookie, "sec-fetch-site": "none" });
+  expect(second.status).toBe(200);
+  expect(second.cookie).toBeUndefined();
+  expect(csrfOf(second.body)).toBe(auth[csrfHeader]);
+  expect((await send("/search/history", auth)).status).toBe(200);
+});
+
 test("a cross-site request or another host name is refused, even with his session", async () => {
   const auth = await signIn();
   expect((await send("/search/results?q=x&type=maps", auth)).status).toBe(400);

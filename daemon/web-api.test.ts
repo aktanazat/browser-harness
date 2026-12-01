@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as dispatch from "./tools.ts";
 import { answer, apiKey, apiRoute, ask, htmlText, plan, read, savedFacts } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
@@ -116,6 +117,11 @@ test("a question's plan follows Haiku, keeps his accounts to his phone, and fall
     expect(await plan("when is my dentist appointment", [], false)).toMatchObject({ type: "web" });
   });
   await withVault(says({ route: "research", query: "my emails about rent", type: "gmail" }), async () => expect((await plan("compare my rent emails", [], true)).route).toBe("answer"));
+  for (const result of [{ route: "remember" }, { route: "answer", type: "gmail" }, { route: "answer", query: "family plans", type: "unknown" }]) {
+    await withVault(says(result), async () => {
+      await expect(ask("remember my private note", true, undefined, keyFile)).rejects.toThrow("was not sent to a web search");
+    });
+  }
   await withVault(RUN_WITHOUT_KEY, async () => {
     expect(await plan("coffee", [], false)).toMatchObject({ type: "web" });
     await expect(ask("remember this private note", true, undefined, keyFile)).rejects.toThrow("was not sent to a web search");
@@ -219,6 +225,18 @@ test("public reader addresses must be public before a connection is attempted", 
   await expect(read("http://127.0.0.1:37336/health")).rejects.toThrow("service ports");
   await expect(read("http://[::1]/")).rejects.toThrow("only connect to public web addresses");
   expect(requests).toBe(before);
+});
+
+test("an explicit agent can read a local dev page through its browser, but still cannot read daemon addresses", async () => {
+  const browser = spyOn(dispatch, "callTool").mockResolvedValue({ pages: [{ value: { url: `${base}/article`, text: "Browser fixture" } }] });
+  try {
+    await expect(read(`${base}/article`, 1000, "agent")).resolves.toMatchObject({ text: "Browser fixture", via: "browser" });
+    expect(browser).toHaveBeenCalledTimes(1);
+    await expect(read("http://127.0.0.1:37336/health", 1000, "agent")).rejects.toThrow("service ports");
+    expect(browser).toHaveBeenCalledTimes(1);
+  } finally {
+    browser.mockRestore();
+  }
 });
 
 test("every provider applies the public reader boundary, including body-key clients", async () => {

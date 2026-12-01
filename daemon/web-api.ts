@@ -10,7 +10,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NonPublicDestination, publicResponse } from "./browser-memory-public.ts";
+import { explicitPrivateHost, NonPublicDestination, publicResponse } from "./browser-memory-public.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 import { addressedNote, fence, markLines, shieldExtract } from "./injection.ts";
 import { DAEMONS, httpPort, wsPort } from "./front.ts";
@@ -303,7 +303,7 @@ export async function read(url: string, max = READ_MAX, mode: "public" | "agent"
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
   readAddress(u);
   max = Math.max(1, Math.min(200_000, Math.trunc(max)));
-  if (mode !== "signed-in") try {
+  if (mode !== "signed-in" && !(mode === "agent" && explicitPrivateHost(u.hostname))) try {
     const got = await plainFetch(u, signal);
     // A sealed Google link (sites/google-search.ts) answers its address with
     // a redirect, or with "Verifying your request" when Google is checking
@@ -643,7 +643,12 @@ export async function plan(question: string, earlier: Turn[], personal: boolean,
         return { route: "calendar", event: { summary: e.summary, start: e.start, ...(typeof e.end === "string" ? { end: e.end } : {}), ...(typeof e.location === "string" && e.location ? { location: e.location } : {}), ...(e.allDay === true ? { allDay: true } : {}) } };
       }
     }
-    const type = typeof got.type === "string" && got.type in kinds ? (got.type as SearchType) : "web";
+    if (personal && ((got.route !== "answer" && got.route !== "research") ||
+        typeof got.type !== "string" || !Object.hasOwn(kinds, got.type) ||
+        typeof got.query !== "string" || !got.query.trim())) {
+      throw new Error("the question planner returned an incomplete plan");
+    }
+    const type = typeof got.type === "string" && Object.hasOwn(kinds, got.type) ? (got.type as SearchType) : "web";
     const query = typeof got.query === "string" && got.query.trim() ? got.query.trim() : question;
     // a brief searches the web; his accounts get a quick answer
     const route = got.route === "research" && (type === "web" || type === "news") ? "research" : "answer";

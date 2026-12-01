@@ -23,17 +23,28 @@ export function publicHostname(value: string): string | undefined {
   return host;
 }
 
+export function explicitPrivateHost(name: string): boolean {
+  const host = publicHostname(name);
+  if (host === undefined) return true;
+  const family = isIP(host);
+  return family !== 0 && !publicIp(host, family);
+}
+
+function publicIp(address: string, family: number): boolean {
+  const { blocked, globalV6 } = blockLists();
+  return family === 4 ? !blocked.check(address, "ipv4") : globalV6.check(address, "ipv6") && !blocked.check(address, "ipv6");
+}
+
 export class NonPublicDestination extends Error {}
 
 export async function publicResponse(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<IncomingMessage> {
   const host = publicHostname(url.hostname);
   if (!host || url.username || url.password || !/^https?:$/.test(url.protocol)) throw new NonPublicDestination("not a public web address");
-  const { blocked, globalV6 } = blockLists();
   const get = url.protocol === "https:" ? httpsGet : httpGet;
   signal.throwIfAborted();
   const literal = isIP(host);
   const addresses = literal ? [{ address: host, family: literal }] : await resolvePublic(host, signal);
-  if (addresses.some(({ address, family }) => family === 4 ? blocked.check(address, "ipv4") : !globalV6.check(address, "ipv6") || blocked.check(address, "ipv6"))) {
+  if (addresses.some(({ address, family }) => !publicIp(address, family))) {
     throw new NonPublicDestination("the address resolves to a private network");
   }
   const pinned = addresses[0];

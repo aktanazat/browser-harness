@@ -113,6 +113,7 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
   const existing = sessionOf(req, key);
   if (route === "GET /search") {
     if (spend(url.searchParams.get("ticket"))) {
+      if (existing) return page(csrfOf(existing, key));
       const session = newSession(key);
       return page(csrfOf(session, key), `${SESSION_COOKIE}=${session}; Path=/search; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${url.protocol === "https:" ? "; Secure" : ""}`);
     }
