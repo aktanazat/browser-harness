@@ -1445,6 +1445,22 @@ test("a known page that stops answering fails at the ping time, not at the reque
   b.ask(tab, "tabInfo").then((a) => { answer = a; });
   await b.clock.advance(10000);
   expect(answer?.error).toStartWith("the page at https://example.com/ did not answer in 10 s");
+  expect(answer?.failure).toEqual({ code: "timeout", effect: "none" });
+});
+
+test("finishing a page request cancels the diagnostic ping still awaiting a reply", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  const reading = Promise.withResolvers<{ title: string }>();
+  tab.doc.does = () => reading.promise;
+  const pending = b.ask(tab, "tabInfo");
+  await b.clock.advance(0);
+  tab.doc.held = true;
+  await b.clock.advance(5000);
+  reading.resolve({ title: "Page" });
+  expect((await pending).value).toEqual({ title: "Page" });
+  await b.clock.advance(5000);
+  expect(b.told).not.toContainEqual(expect.objectContaining({ op: "note", kind: "silent", tab: tab.id }));
 });
 
 // On 09-30 an eval that scrolled and slept in a loop ran past its 30 s on a
@@ -1464,6 +1480,7 @@ test("an eval past its limit blames the code on a page that answers, and the pag
   expect(ran?.error).toMatch(/ran past 30 s/);
   expect(ran?.error).not.toMatch(/did not answer/);
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
+  expect(stuck?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
 });
 
 // On 10-23 a map's eval that awaited fetch() ran past its limit and was
@@ -1543,6 +1560,7 @@ test("a page-world eval answers its value, and past its limit blames the code on
   expect(ran?.error).toMatch(/ran past 30 s/);
   expect(ran?.error).not.toMatch(/did not answer/);
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
+  expect(stuck?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
 });
 
 test("page-world evaluation enforces the current document's draft-approval rule", async () => {

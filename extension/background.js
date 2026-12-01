@@ -339,10 +339,13 @@ const SLOW_MS = 2000;
 const LIST_MS = 2500;
 const MARK_MS = 2000;
 const FORM_MS = 3000;
-function bounded(step, phase, until) {
+function timedOut(message, effect = "none", extra) {
+  return Object.assign(new Error(message), { failure: { code: "timeout", effect }, ...extra });
+}
+function bounded(step, phase, until, effect) {
   const began = Date.now();
   const late = Promise.withResolvers();
-  const timer = setTimeout(() => late.reject(Object.assign(new Error(`${api.harness ? "Harness Browser" : "Safari"} did not answer ${phase} in time`), { phase })), Math.max(0, until - began));
+  const timer = setTimeout(() => late.reject(timedOut(`${api.harness ? "Harness Browser" : "Safari"} did not answer ${phase} in time`, effect, { phase })), Math.max(0, until - began));
   return Promise.race([step, late.promise]).finally(() => {
     clearTimeout(timer);
     const ms = Date.now() - began;
@@ -352,7 +355,7 @@ function bounded(step, phase, until) {
 
 function timeLeft(until) {
   const left = until - Date.now();
-  if (left <= 0) throw new Error("the page request reached its time limit");
+  if (left <= 0) throw timedOut("the page request reached its time limit");
   return left;
 }
 
@@ -426,7 +429,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       const known = knownWay(tabId, frameId, op);
       if (known) {
         sent = true;
-        const res = await unlessHeld(tabId, frameId, known === "script", sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, known === "script"), began);
+        const res = await unlessHeld(tabId, frameId, known === "script", sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, known === "script"), began, READS.has(op));
         if (res !== undefined) return frameToken && res?.frameToken !== frameToken ? null : withFrom(res);
         sent = false;
         ways.get(tabId)?.delete(frameId);
@@ -537,8 +540,7 @@ async function ranPast(tabId, ms, src = "") {
   if (/\bfetch\s*\(/.test(code)) why = " A fetch you awaited never answered: bound it with AbortSignal.timeout(ms), as in fetch(url, {signal: AbortSignal.timeout(5000)}).";
   else if (/\.play\s*\(|animat|\.finished\b|requestAnimationFrame/.test(code) && await api.tabs.get(tabId).then((t) => !t.active, () => false)) why = " This tab is behind another in its window, where a video's play() and an animation never settle: activate it first, or don't await them.";
   else if (/\bawait\b|\.then\s*\(|\bPromise\b/.test(code)) why = " A promise you awaited never settled: race it against a timeout, as AbortSignal.timeout(ms) bounds a fetch.";
-  const error = new Error(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`);
-  return Object.assign(error, { failure: { code: "timeout", effect: "possibly_effected" } });
+  return timedOut(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`, "possibly_effected");
 }
 
 // ---------- files ----------
@@ -610,7 +612,7 @@ function fileText(file) {
 async function openedOrFile(tabId, url, until, before = "", previousTitle) {
   files.delete(tabId);
   if (api.harness?.navigate) {
-    const result = await bounded(api.harness.navigate(tabId, url), "navigation", until);
+    const result = await bounded(api.harness.navigate(tabId, url), "navigation", until, "possibly_effected");
     if (result.interrupted) {
       const file = await fileAt(url);
       if (!file) throw new Error(`Harness Browser could not open ${url}: the navigation was interrupted`);
@@ -646,9 +648,9 @@ async function hasFrame(tabId, frameId) {
 // How a copy of the script that answers is reached in the frame: by
 // message, through executeScript (a page open since before a reload), or
 // not at all (null). since: when the request began, for its error.
-async function reach(tabId, frameId, ms, since, until) {
-  if (await ping(tabId, frameId, ms, false, since, until)) return "message";
-  return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until)) ? "script" : null;
+async function reach(tabId, frameId, ms, since, until, signal) {
+  if (await ping(tabId, frameId, ms, false, since, until, signal)) return "message";
+  return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until, signal)) ? "script" : null;
 }
 
 // Whether that copy answers, asked the one way: false at once when none
@@ -657,9 +659,9 @@ async function reach(tabId, frameId, ms, since, until) {
 // since the request began (since), or since an earlier one did while it
 // stayed silent. On 10-14 a page a print sheet held was said to have not
 // answered "within 5 s" after 43.7 s (AkylUsage).
-async function ping(tabId, frameId, ms, script, since = Date.now(), until) {
+async function ping(tabId, frameId, ms, script, since = Date.now(), until, signal) {
   try {
-    const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script);
+    const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script, signal);
     const answered = !!res && res.value === true;
     if (answered) silent.get(tabId)?.delete(frameId);
     return answered;
@@ -672,7 +674,7 @@ async function ping(tabId, frameId, ms, script, since = Date.now(), until) {
     if (!silent.has(tabId)) silent.set(tabId, new Map());
     silent.get(tabId).set(frameId, { from, at: Date.now() });
     const tab = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId)).catch(() => null);
-    throw new Error(`the page${tab ? ` at ${tab.url || "about:blank"}` : ""} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
+    throw timedOut(`the page${tab ? ` at ${tab.url || "about:blank"}` : ""} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
   }
 }
 
@@ -803,17 +805,20 @@ function onNewDocument(tabId, frameId, fn) {
 // against a new document in the frame. A message no copy of the script took
 // settles undefined, whether Safari says so or finds no listener; through
 // executeScript, only a copy this load put in takes it.
-function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false) {
+function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false, signal) {
   return new Promise((resolve, reject) => {
-    const stop = () => { clearTimeout(t); off(); };
+    signal?.throwIfAborted();
+    const stop = () => { clearTimeout(t); off(); signal?.removeEventListener("abort", abort); };
+    const abort = () => { stop(); reject(signal.reason); };
     const off = onNewDocument(tabId, frameId, () => {
       stop();
       reject(Object.assign(new Error("page navigated"), { navigated: true }));
     });
     const t = setTimeout(() => {
       stop();
-      reject(Object.assign(new Error(`the page did not answer ${msg.op} within ${Math.round(ms / 1000)} s`), { timedOut: true }));
+      reject(timedOut(`the page did not answer ${msg.op} within ${Math.round(ms / 1000)} s`, msg.op === "ping" || READS.has(msg.op) ? "none" : "possibly_effected", { timedOut: true }));
     }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
     const reply = script
       ? api.scripting.executeScript({
         target: { tabId, frameIds: [frameId] },
@@ -972,10 +977,14 @@ function knownWay(tabId, frameId, op) {
 // that too fails the request then, as the ping first would have, not at the
 // request's own limit, and a page busy with a long request (a wait, a slow
 // fetch) answers it and goes on.
-function unlessHeld(tabId, frameId, script, reply, since) {
+function unlessHeld(tabId, frameId, script, reply, since, read) {
   const held = Promise.withResolvers();
-  const timer = setTimeout(() => ping(tabId, frameId, PING_MS, script, since).catch(held.reject), PING_MS);
-  return Promise.race([reply, held.promise]).finally(() => clearTimeout(timer));
+  const controller = new AbortController();
+  const timer = setTimeout(() => ping(tabId, frameId, PING_MS, script, since, undefined, controller.signal).catch((error) => {
+    if (error.failure?.code === "timeout" && !read) error.failure.effect = "possibly_effected";
+    held.reject(error);
+  }), PING_MS);
+  return Promise.race([reply, held.promise]).finally(() => { clearTimeout(timer); controller.abort(); });
 }
 
 // Code in the page's own world runs by executeScript, which has no limit:
@@ -986,11 +995,16 @@ function unlessHeld(tabId, frameId, script, reply, since) {
 function pageTimed(tabId, frameId, ms, run, src) {
   const began = Date.now();
   const stop = Promise.withResolvers();
-  const held = setTimeout(() => reach(tabId, frameId, PING_MS, began).catch((e) => e.navigated || stop.reject(e)), PING_MS);
+  const controller = new AbortController();
+  const held = setTimeout(() => reach(tabId, frameId, PING_MS, began, undefined, controller.signal).catch((e) => {
+    if (e.failure?.code === "timeout") e.failure.effect = "possibly_effected";
+    if (!e.navigated) stop.reject(e);
+  }), PING_MS);
   const late = setTimeout(() => ranPast(tabId, ms, src).then(stop.reject), ms);
   return Promise.race([run, stop.promise]).finally(() => {
     clearTimeout(held);
     clearTimeout(late);
+    controller.abort();
   });
 }
 
