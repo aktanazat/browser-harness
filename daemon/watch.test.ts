@@ -197,3 +197,31 @@ test("a calendar search watch counts a repeating event once, not each new occurr
 test("an iMessage search watch is refused, as watches run where Messages cannot be read", () => {
   expect(() => parseSearchWatch("dinner", "imessage")).toThrow("--type imessage cannot be watched: watches run in the browser daemon, which macOS gives no Full Disk Access, so it cannot read Messages");
 });
+
+// A digest watch sends Haiku's summary of the new results instead of their
+// titles; when the summary fails, the titles go and the note says why.
+test("a digest search watch sends a summary of only the new results, and the titles when the summary fails", async () => {
+  let shown: string[] = [];
+  let asked: Record<string, unknown> | undefined;
+  let answering = true;
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") return { url: String(args.url), captcha: false, results: shown.map((s) => ({ title: `Story ${s}`, url: `https://news.example/${s}`, snippet: "" })) };
+    if (tool === "web_answer") {
+      asked = args;
+      if (!answering) throw new Error("answers need the key");
+      return { answer: "Postgres 19 adds C [1]." };
+    }
+    throw new Error(`no ${tool} here`);
+  });
+  const watch: Watch = { search: "postgres 19", type: "news", digest: true };
+  shown = ["a"];
+  await runWatch("pg", watch);
+  shown = ["c", "a"];
+  expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/c; sent the user a digest" });
+  expect(asked).toEqual({ query: "postgres 19", results: [{ title: "Story c", url: "https://news.example/c", snippet: "", site: "news.example" }], signedIn: false });
+  answering = false;
+  shown = ["d", "c", "a"];
+  expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/d; alerted the user (no digest: answers need the key)" });
+  expect(texts).toEqual(['pg: 1 new for "postgres 19". Postgres 19 adds C [1].\n[1] https://news.example/c', 'pg: 1 new for "postgres 19": Story d (news.example). https://news.example/d']);
+});

@@ -589,6 +589,19 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       }
       return json(n > 0 ? { ...found, results: await withText(found, n, max) } : found);
     }
+    // The phone's search (an iPhone Shortcut over the tailnet): plain text,
+    // the answer or brief first, then the results by number.
+    if (p === "/v1/ask") {
+      const asked = String(q.get("q") ?? body?.q ?? "");
+      const plain = (text: string) => new Response(`${text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
+      if (q.get("research") === "1" || body?.research === true) {
+        const r = await research(asked);
+        return plain([r.report, "", ...r.sources.map((s, i) => `[${i + 1}] ${s.title}\n${s.url}`)].join("\n"));
+      }
+      const found = await search(asked, num(q.get("count") ?? body?.count, 5), searchType(q.get("type") ?? body?.type));
+      const { said, unanswered } = await answered(found, 0, true);
+      return plain([said?.answer ?? `No answer: ${unanswered}`, "", ...found.results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}`)].join("\n"));
+    }
     if (p === "/v1/research") {
       const r = await research(String(q.get("q") ?? body?.q ?? ""));
       return json({ ...r, sources: r.sources.map(({ text: _text, ...hit }) => hit) });

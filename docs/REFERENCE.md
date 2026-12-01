@@ -2698,7 +2698,7 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 | SerpAPI | `/serpapi` | `GET /search.json?q=&num=`, `tbm=nws`, `isch` or `vid` |
 | Jina Reader | `/jina` | `GET /r/<url>` |
 | Firecrawl | `/firecrawl` | `POST /v1/scrape` |
-| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /read?url=` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /ask?q=&type=&research=1` (plain text: the answer or brief, then the results by number), `GET /read?url=` |
 
 - The key goes the way each provider sends it: `Authorization: Bearer`,
   `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.
@@ -3336,6 +3336,7 @@ browser routine add cart --every 15 --watch https://example.com/cart --eval "doc
 browser routine add tv --every 60 --watch https://example.com/tv --selector ".price" --kind price
 browser routine add dmv --every 15 --watch https://example.com/book --selector ".slot" --kind availability
 browser routine add pg19 --every 60 --search "postgres 19" --type news
+browser routine add ai-morning --at 08:00 --search "AI agents" --type news --digest
 browser routine history tv
 ```
 
@@ -3355,6 +3356,11 @@ browser routine history tv
   `<name>: <n> new for "<query>": <title> (<site>); … and <m> more. <url>`,
   naming the first three. The first run only records. `--type imessage`
   is refused: watches run in the daemon, which cannot read Messages.
+- `--digest` on a search watch sends, instead of the titles, a summary of
+  the new results by Claude Haiku from their top 5 pages, citing them by
+  number, then their addresses: `<name>: <n> new for "<query>". <summary>`
+  (about $0.001 a run with new results; the answers key). A summary that
+  fails sends the titles, and the run's note says why.
 - Every reading goes into the watch's series: its last 100, each cut to
   2,000 characters, in `~/.local/share/browser-harness/state/<name>.json`,
   which only the user's account can read. `browser routine history <name>`

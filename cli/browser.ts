@@ -235,9 +235,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              an availability watch when one opens; history
                                              prints its recent readings
   browser routine add <name> --at HH:MM|--every MIN --search "<query>"
-                      [--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion]
+                      [--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion] [--digest]
                                              a search watch: no model; texts your phone
-                                             the results no earlier run found
+                                             the results no earlier run found; --digest
+                                             adds a short summary of them by Claude Haiku
   browser routine add <name> --at HH:MM [--on YYYY-MM-DD] --script <file.js>
                                              a script: no model; runs a repl script and
                                              texts your phone what it printed; run --dry
@@ -809,7 +810,7 @@ async function main() {
       const query = flag("search", r);
       if (query !== undefined) {
         if (url !== undefined || script !== undefined || pos.length > 1) fail("a search watch takes a name, a schedule, --search and --type: no task, no --watch or --script");
-        console.log(await routineAddSearchWatch(pos[0], query, flag("type", r), schedule));
+        console.log(await routineAddSearchWatch(pos[0], query, flag("type", r), schedule, hasFlag("digest", r)));
       } else if (script !== undefined) {
         if (url !== undefined || pos.length > 1) fail("a script routine takes a name, a schedule, and --script: no task, no --watch");
         console.log(await routineAddScript(pos[0], resolve(script), schedule));
