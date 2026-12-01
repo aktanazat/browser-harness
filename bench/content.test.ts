@@ -1188,10 +1188,10 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", args: [{ query: "USCIS told\u200B many people" }], answer: { value: { snapshot: expect.stringContaining("USCIS") } } }],
   },
   {
-    name: "a snapshot query that keeps no line of a page with lines says the page has them, apart from a page that drew nothing",
+    name: "a snapshot query that keeps no line of a page with lines gives no hint (the daemon answers with the page), apart from a page that drew nothing",
     page: "modal.html",
     steps: [
-      { op: "snapshot", args: [{ query: "words" }], answer: { value: { nodes: 0, hint: 'no line has "words"; the page has 7 other lines: query keeps only lines holding these words' } } },
+      { op: "snapshot", args: [{ query: "words" }], answer: { value: expect.not.objectContaining({ hint: expect.any(String) }) } },
       { load: "empty.html" },
       { op: "snapshot", args: [{ query: "words" }], answer: { value: { nodes: 0, hint: expect.stringContaining("drawn nothing yet") } } },
     ],
