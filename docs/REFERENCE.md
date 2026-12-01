@@ -2638,13 +2638,14 @@ without it.
   plain reads (never a read in the browser, which may be signed in), best
   match first, each with how long ago it was read.
 - `type: "gmail"`, `"slack"`, `"github"`, `"x"`, `"drive"`, `"calendar"`,
-  `"notion"` or `"imessage"` searches the owner's own accounts: Gmail
-  (account 0), Slack (the workspace used last), Notion (every signed-in
-  account) and his X bookmarks (X's own bookmark search) through the
-  signed-in browser; GitHub issues and pull requests through his `gh`
-  login; Google Drive and Docs (full text, every word) and his primary
-  Google Calendar (a year back and ahead, the occurrence nearest now of
-  each recurring event) through his personal `gws` login; his texts from
+  `"notion"` or `"imessage"` searches the owner's own accounts: Slack (the
+  workspace used last), Notion (every signed-in account) and his X
+  bookmarks (X's own bookmark search) through the signed-in browser;
+  GitHub issues and pull requests through his `gh` login; Gmail (each
+  thread by its subject, last sender and snippet), Google Drive and Docs
+  (full text, every word) and his primary Google Calendar (a year back and
+  ahead, the occurrence nearest now of each recurring event) through his
+  personal `gws` login; his texts from
   Messages on this Mac, each linking to its conversation (`sms:`). A
   service not signed in fails with what to do. Messages needs Full Disk
   Access, which omp's `web_search` has and the daemon does not, so
