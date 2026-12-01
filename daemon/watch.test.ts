@@ -172,6 +172,19 @@ test("a search watch alerts only on results no earlier run found, naming the fir
   expect(texts).toEqual(['pg: 4 new for "postgres 19": Story c (news.example); Story d (news.example); Story e (news.example) and 1 more. https://news.example/c']);
 });
 
+test("a search watch remembers all ten results even when their addresses exceed the history preview", async () => {
+  const shown = Array.from({ length: 10 }, (_, i) => ({ title: `Story ${i}`, url: `https://news.example/${i}?ref=${"a".repeat(700)}`, snippet: "" }));
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") return { url: String(args.url), captcha: false, results: shown };
+    throw new Error(`no ${tool} here`);
+  });
+  const watch: Watch = { search: "long addresses", type: "news" };
+  expect(await runWatch("long", watch)).toEqual({ code: 0, note: "first run: recorded 10 results" });
+  expect(await runWatch("long", watch)).toEqual({ code: 0, note: "nothing new in 10 results" });
+  expect(texts).toEqual([]);
+});
+
 // A calendar result's address is one occurrence's; a weekly event shows a
 // new occurrence each week, which is not news. gws is a stand-in on PATH.
 test("a calendar search watch counts a repeating event once, not each new occurrence of it", async () => {

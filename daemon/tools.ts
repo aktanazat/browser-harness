@@ -4406,7 +4406,10 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => {
       const results = (Array.isArray(a.results) ? a.results : []).flatMap((r): Hit[] => {
         const hit = typeof r === "object" && r !== null ? (r as Record<string, unknown>) : {};
-        return typeof hit.url === "string" && typeof hit.title === "string" ? [{ title: hit.title, url: hit.url, snippet: typeof hit.snippet === "string" ? hit.snippet : "", site: typeof hit.site === "string" ? hit.site : "" }] : [];
+        return typeof hit.url === "string" && typeof hit.title === "string" ? [{
+          title: hit.title, url: hit.url, snippet: typeof hit.snippet === "string" ? hit.snippet : "", site: typeof hit.site === "string" ? hit.site : "",
+          ...(typeof hit.age === "string" ? { age: hit.age } : {}), ...(typeof hit.by === "string" ? { by: hit.by } : {}),
+        }] : [];
       });
       if (results.length === 0) throw new HarnessError("invalid_argument", "web_answer needs results with a title and url");
       const { said, unanswered } = await answered({ query: str(a.query, "query"), engine: "given", results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}) }, 0, true);
