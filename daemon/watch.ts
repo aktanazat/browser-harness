@@ -260,7 +260,11 @@ async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?:
   const results = fresh.slice(0, DIGEST_PAGES).map((r) => ({ title: r.title, url: r.url, snippet: r.snippet, site: r.site ?? new URL(r.url).hostname.replace(/^www\./, "") }));
   try {
     const said: unknown = await rpc("web_answer", { query: w.search, results, signedIn: SIGNED_IN.some((t) => t === w.type) });
-    return said && typeof said === "object" && "answer" in said && typeof said.answer === "string" ? { text: said.answer } : { why: "the daemon gave no summary" };
+    if (!said || typeof said !== "object" || !("answer" in said) || typeof said.answer !== "string") return { why: "the daemon gave no summary" };
+    // a page could have steered the summary, which goes to his phone as the
+    // harness's own words
+    if ("addressedToAI" in said && typeof said.addressedToAI === "number" && said.addressedToAI > 0) return { why: "their pages had text addressed to AI agents" };
+    return { text: said.answer };
   } catch (e) {
     return { why: e instanceof Error ? e.message : String(e) };
   }

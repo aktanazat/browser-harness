@@ -38,7 +38,7 @@ import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./fa
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
 import { openMissionHistory } from "./mission.ts";
-import { localRequest } from "./requests.ts";
+import { localRequest, phoneRequest } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
 import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
@@ -277,7 +277,7 @@ const rpcServer = Bun.serve({
     if (page) return page;
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
-    if (!allowed(req, url, "local")) return refuse(req, url);
+    if (!phoneRequest(req, url) && !allowed(req, url, "local")) return refuse(req, url);
     if (isApiPath(url.pathname)) {
       if (bridgeDeploy || stopping) return Response.json({ error: bridgeDeploy ? "Harness Browser is being updated; try again once the deployment finishes" : `the browser daemon is restarting (${stopping}); try again in a moment` }, { status: 503, headers: { "retry-after": "5" } });
       inFlight++;

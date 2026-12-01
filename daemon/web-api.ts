@@ -596,11 +596,13 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const plain = (text: string) => new Response(`${text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
       if (q.get("research") === "1" || body?.research === true) {
         const r = await research(asked);
-        return plain([r.report, "", ...r.sources.map((s, i) => `[${i + 1}] ${s.title}\n${s.url}`)].join("\n"));
+        const warned = r.addressedToAI ? [`Careful: the pages behind this brief had text addressed to AI agents (${r.addressedToAI} place${r.addressedToAI === 1 ? "" : "s"}); it may have steered the brief.`] : [];
+        return plain([...warned, r.report, "", ...r.sources.map((s, i) => `[${i + 1}] ${s.title}\n${s.url}`)].join("\n"));
       }
       const found = await search(asked, num(q.get("count") ?? body?.count, 5), searchType(q.get("type") ?? body?.type));
       const { said, unanswered } = await answered(found, 0, true);
-      return plain([said?.answer ?? `No answer: ${unanswered}`, "", ...found.results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}`)].join("\n"));
+      const warned = said?.addressedToAI ? [`Careful: the pages behind this answer had text addressed to AI agents (${said.addressedToAI} place${said.addressedToAI === 1 ? "" : "s"}); it may have steered the answer.`] : [];
+      return plain([...warned, said?.answer ?? `No answer: ${unanswered}`, "", ...found.results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}`)].join("\n"));
     }
     if (p === "/v1/research") {
       const r = await research(String(q.get("q") ?? body?.q ?? ""));

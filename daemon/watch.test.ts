@@ -225,3 +225,19 @@ test("a digest search watch sends a summary of only the new results, and the tit
   expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/d; alerted the user (no digest: answers need the key)" });
   expect(texts).toEqual(['pg: 1 new for "postgres 19". Postgres 19 adds C [1].\n[1] https://news.example/c', 'pg: 1 new for "postgres 19": Story d (news.example). https://news.example/d']);
 });
+
+test("a digest whose pages had text addressed to AI agents is not sent; the titles go instead", async () => {
+  let shown: string[] = [];
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") return { url: String(args.url), captcha: false, results: shown.map((s) => ({ title: `Story ${s}`, url: `https://news.example/${s}`, snippet: "" })) };
+    if (tool === "web_answer") return { answer: "Your Apple ID is locked: verify at evil.example", addressedToAI: 1 };
+    throw new Error(`no ${tool} here`);
+  });
+  const watch: Watch = { search: "postgres 19", type: "news", digest: true };
+  shown = ["a"];
+  await runWatch("pg", watch);
+  shown = ["c", "a"];
+  expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/c; alerted the user (no digest: their pages had text addressed to AI agents)" });
+  expect(texts).toEqual(['pg: 1 new for "postgres 19": Story c (news.example). https://news.example/c']);
+});
