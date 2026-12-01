@@ -152,6 +152,16 @@ test("body search returns related observations rather than the newest unrelated 
   expect(memory.list({ query: "lithium" }).pages[0].excerpt).toContain("Lithium battery recycling");
 });
 
+test("indexed candidates preserve exact word boundaries, cross-field terms, and Unicode case", async () => {
+  const memory = store();
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const result = required(await memory.capture({ ...input, title: "Jupiter", body: "La planète is close to the orbital station." }));
+  await memory.capture({ ...input, url: "https://example.com/other", title: "Not Jupiter", body: "La planète is close to the micro_orbit station." });
+  memory.edit(result.id, { note: "orbit reference-marker" });
+  expect(memory.list({ query: "jupiter planète orbit reference-marker" }).pages.map(({ id }) => id)).toEqual([result.id]);
+  expect(memory.list({ query: "PLANÈTE orbit" }).pages.map(({ id }) => id)).toEqual([result.id]);
+});
+
 test.each(["\" OR 1=1 --", "lithium OR refinancing", "*", "lithium NEAR(recycling)", "' UNION SELECT body FROM pages --"])("search treats hostile syntax as literal words: %s", async (query) => {
   const memory = store();
   memory.configure({ enabled: true, sites: ["example.com"] });
@@ -730,12 +740,61 @@ test("legacy SQLite migration preserves viewed ids, notes and text while removin
   db.close();
   const memory = store({ directory });
   expect(memory.detail("legacy-page")).toMatchObject({ observation: "viewed", body: input.body, summary: "Original summary.", note: "Original note." });
+  expect(memory.list({ query: "lithium note" }).pages.map((found) => found.id)).toEqual(["legacy-page"]);
+  {
+    const migrated = new Database(join(directory, "observations.sqlite"), { readonly: true });
+    try { expect(migrated.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 2 }); }
+    finally { migrated.close(); }
+  }
   memory.configure({ researchEnabled: true });
   const receipt = memory.holdResearch({ ...input, partial: false }, 123);
   if (!receipt) throw new Error("expected a held research read");
   const research = memory.saveResearch(receipt.id, 123, "Used the public source.");
   expect(research.id).not.toBe("legacy-page");
   expect(memory.status().total).toBe(2);
+});
+
+test("forgetting a page does not drop or misattribute another page's search entries after restart", async () => {
+  const directory = folder();
+  const memory = store({ directory });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const forgotten = required(await memory.capture({ ...input, body: "Violet indigo penguin." }));
+  const retained = required(await memory.capture({ ...input, url: "https://example.com/oranges", body: "Grapefruit oranges lemons." }));
+  expect(memory.forget({ id: forgotten.id }).total).toBe(1);
+  memory.close();
+  const reopened = store({ directory });
+  expect(reopened.list({ query: "violet penguin" }).total).toBe(0);
+  expect(reopened.list({ query: "grapefruit oranges" }).pages.map(({ id }) => id)).toEqual([retained.id]);
+});
+
+test("editing, replacing, and forgetting observations erase their retired index terms without waiting for a merge", async () => {
+  const directory = folder();
+  const memory = store({ directory });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const page = required(await memory.capture({ ...input, body: "Stored text zxqquartz." }));
+  const retained = required(await memory.capture({ ...input, url: "https://example.com/keep", body: "Keep these seasonal oranges." }));
+  memory.edit(page.id, { note: "Temporary note vjkmarker." });
+  const db = new Database(join(directory, "observations.sqlite"));
+  try {
+    const consolidate = () => db.exec("INSERT INTO pages_search(pages_search) VALUES('optimize')");
+    const onDisk = (term: string) => db.query<{ n: number }, [string]>(
+      "SELECT count(*) AS n FROM pages_search_data WHERE instr(block,cast(? AS blob))>0"
+    ).get(term)!.n > 0;
+    consolidate();
+    expect(onDisk("vjk")).toBe(true);
+    memory.edit(page.id, { note: "Updated note." });
+    expect(onDisk("vjk")).toBe(false);
+    expect(onDisk("zxq")).toBe(true);
+    await memory.capture({ ...input, body: "Replace with fjvwintertext." });
+    expect(onDisk("zxq")).toBe(false);
+    consolidate();
+    expect(onDisk("fjv")).toBe(true);
+    memory.forget({ id: page.id });
+    expect(onDisk("fjv")).toBe(false);
+    expect(memory.list({ query: "seasonal oranges" }).pages.map(({ id }) => id)).toEqual([retained.id]);
+  } finally {
+    db.close();
+  }
 });
 
 test("a saved source keeps the task that saved it, a search finds a task's sources with its helpers', and sources saved before stay readable", () => {
