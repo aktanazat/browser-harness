@@ -126,6 +126,7 @@ class Doc {
   readonly input = new Hook<[{ isTrusted: boolean }]>();
   readonly change = new Hook<[{ isTrusted: boolean }]>();
   held = false;
+  missingClick = false;
   stuck = false;
   slowMs = 0;
   // Safari lets the extension put no script in a blank tab, and says so.
@@ -360,6 +361,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         trips.push(frameId === 0 ? `message ${m.op}` : `message ${m.op} to frame ${frameId}`);
         if (!doc) return Promise.resolve(undefined);
         if (doc.held) return never();
+        if (doc.missingClick && m.op === "click") {
+          doc.missingClick = false;
+          return Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+        }
         for (const listener of doc.listeners) {
           const reply = listener(m);
           if (reply) return reply;
@@ -819,6 +824,29 @@ test("a page that answered once takes each next request in one trip", async () =
   expect(b.trips).toEqual(["message tabInfo"]);
 });
 
+test("a click that lost its reply after reaching the page is never replayed", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  await b.ask(tab, "tabInfo");
+  let clicks = 0;
+  tab.doc.does = () => {
+    if (++clicks === 1) throw new Error("The message port closed before a response was received.");
+    return { ok: true };
+  };
+  expect((await b.ask(tab, "click", ["1"])).error).toContain("message port closed");
+  expect(clicks).toBe(1);
+});
+
+test("a click can be sent once after a missing receiver confirms nothing took it", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  await b.ask(tab, "tabInfo");
+  tab.doc.missingClick = true;
+  tab.doc.does = () => ({ ok: true });
+  expect((await b.ask(tab, "click", ["1"])).value).toMatchObject({ ok: true });
+  expect(tab.doc.ran.filter((op) => op === "click")).toEqual(["click"]);
+});
+
 // A tab closed before an action was asked reached no page: the answer says
 // nothing ran, as a read's does (MineSessionC-6).
 test("an action asked of a tab already closed is answered as never sent", async () => {
@@ -1004,7 +1032,7 @@ test("an action whose page navigates while it runs is not sent again", async () 
     b.navigate(tab, next);
     return never();
   };
-  expect((await b.ask(tab, "click", ["5"])).value).toEqual({ ok: true, navigated: { url: "https://example.org/", title: "" } });
+  expect(await b.ask(tab, "click", ["5"])).toMatchObject({ failure: { code: "effect_unknown", effect: "possibly_effected" } });
   expect(first.ran).toEqual(["click"]);
   expect(next.ran).toEqual([]);
 });

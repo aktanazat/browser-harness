@@ -447,7 +447,10 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       if (sent && op === "eval") throw new Error("the page navigated while eval was running; its result was lost");
       if (sent && op === "inputState") throw new Error("the page navigated before it reported its native input state");
       if (sent && !READS.has(op)) {
-        return { value: { ok: true, ...(op === "draftClick" || op === "draftEnter" ? { draftUnconfirmed: true } : {}) } };
+        if (op === "draftClick" || op === "draftEnter") return { value: { ok: true, draftUnconfirmed: true } };
+        throw Object.assign(new Error("the page navigated before confirming the action; read the page before repeating it"), {
+          failure: { code: "effect_unknown", effect: "possibly_effected", next: "read the page before repeating the action" },
+        });
       }
       if (Date.now() >= deadline) throw new Error("the page kept navigating; read it again once it settles");
     }
@@ -638,6 +641,7 @@ async function ping(tabId, frameId, ms, script, since = Date.now(), until) {
     if (answered) silent.get(tabId)?.delete(frameId);
     return answered;
   } catch (e) {
+    if (script && /does not have access to this tab/i.test(String(e?.message ?? e))) return false;
     if (!e.timedOut) throw e;
     const was = silent.get(tabId)?.get(frameId);
     if (!was) send({ op: "note", kind: "silent", tab: tabId, frame: frameId, ms });
@@ -794,7 +798,11 @@ function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false) {
         args: [LOAD, msg],
       }).then(([r]) => r?.result ?? undefined)
       : api.tabs.sendMessage(tabId, msg, { frameId });
-    reply.then((v) => { stop(); resolve(v); }, () => { stop(); resolve(undefined); });
+    reply.then((v) => { stop(); resolve(v); }, (error) => {
+      stop();
+      if (/^(?:Could not establish connection\. )?Receiving end does not exist\.?$/i.test(String(error?.message ?? error))) resolve(undefined);
+      else reject(error);
+    });
   });
 }
 
