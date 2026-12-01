@@ -555,6 +555,9 @@ function flagArgs(cmd: string, tool: string, argv: string[]): Record<string, unk
     const eq = a.indexOf("=");
     const given = a.slice(2, eq < 0 ? undefined : eq);
     if (COMMON_FLAGS.includes(given) || own.includes(given) || (given === "out" && outIsSave(tool))) continue;
+    // type replaces the field's text unless --append: --clear asks for what
+    // it does already, and failed 5 calls from 11-28 to 11-30.
+    if (tool === "type" && given === "clear" && eq < 0) continue;
     const found = paramFor(tools, tool, given);
     if (found === undefined) {
       const miss = missFor(tool, given);
@@ -1372,7 +1375,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
 // Flags that take no value; the word after them is positional, unless it is
 // true or false: on 10-04 `eval --page true "const ..."` ran "true const
 // ..." and failed at its second word.
-const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
+const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, clear: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
 
 // So is a boolean parameter of the command's tool, however it is written,
 // as flagArgs reads it: left off the list above, open's --new took the word
