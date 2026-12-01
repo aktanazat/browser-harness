@@ -74,12 +74,12 @@ type View = { revision: number; stale: boolean; retries: Set<string>; native?: M
 
 // raised: the times it brought Safari to the front (front.ts); sites: its
 // uncertain requests that hold on every tab of their site (siteKey), each
-// with that site's origin
+// with that site's origin and the outermost call that sent it
 type Agent = {
   id: string;
   revision: number;
   views: Map<number, View>;
-  sites: Map<string, string>;
+  sites: Map<string, { origin: string; by: Call }>;
   pictures: boolean;
   inspectionOnly: boolean;
   takeovers: Set<Promise<number | undefined>>;
@@ -111,7 +111,7 @@ const nobody = fresh();
 const isHistoryTool = (name: string): boolean => Object.hasOwn(TOOLS, name);
 let history = new MissionHistory(isHistoryTool);
 let historyError: string | undefined;
-const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; delegated: boolean; nested: boolean; tab?: number }>();
+const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; root: Call; delegated: boolean; nested: boolean; tab?: number }>();
 const spaceAgents = new Map<string, string>();
 
 // A living owner without a runtime record is unknown after a restart or
@@ -328,7 +328,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
   agent.last = beganAt;
   const began = performance.now();
   let ran = false;
-  const context = { agent, call, delegated: false, nested: false, tab: call.tab };
+  const context = { agent, call, root: parent?.root ?? call, delegated: false, nested: false, tab: call.tab };
   rememberSoon(agent);
   try {
     return await scope.run(context, async () => {
@@ -666,7 +666,13 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   if (effectful && key !== undefined && (view?.all || view?.retries.has(key))) {
     throw new HarnessError("effect_unknown", `${ALREADY}; ${reads}only a snapshot or extract of this tab releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { next: `${reads}snapshot or extract this tab with no query, root, selector or ref, not cut short, and check whether the action already happened` });
   }
-  if (site !== undefined && agent.sites.has(site)) {
+  // A map that runs one eval on each of its pages asked for every one of
+  // them in one call: a page after one whose eval failed is not that page's
+  // repeat. From 11-28 to 11-30 a failed page stopped the rest of its site
+  // in 7 maps (depop.com, ebay.com, zimmerli.com), and no agent recovered.
+  const held = site === undefined ? undefined : agent.sites.get(site);
+  const root = scope.getStore()?.root;
+  if (held !== undefined && !(held.by === root && root.tool === "map")) {
     throw new HarnessError("effect_unknown", `${ALREADY}, from another tab on ${origin}; ${reads}only a snapshot or extract of any tab on ${origin} releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { next: `${reads}snapshot or extract a tab on ${origin} with no query, root, selector or ref, not cut short, and check whether the action already happened (tabs lists them)` });
   }
   return { tab, effectful, key, site };
@@ -684,9 +690,10 @@ async function withCode(tool: string, args: Record<string, unknown>): Promise<Re
 // An uncertain action holds its tab, and a site-wide one its site too.
 function holdUncertain(agent: Agent, tab: number, key: string | true, site: string | undefined, origin: string | undefined): void {
   invalidate(agent, tab, key);
-  if (site === undefined || origin === undefined) return;
+  const by = scope.getStore()?.root;
+  if (site === undefined || origin === undefined || by === undefined) return;
   if (agent.sites.size >= KEPT) agent.sites.delete(agent.sites.keys().next().value!);
-  agent.sites.set(site, origin);
+  agent.sites.set(site, { origin, by });
 }
 
 async function execute<T>(agent: Agent, tool: string, args: Record<string, unknown>, run: () => Promise<T>, dispatched: boolean, delegated: () => boolean = () => false): Promise<T> {
@@ -705,7 +712,7 @@ async function execute<T>(agent: Agent, tool: string, args: Record<string, unkno
       if (pending && pending.revision <= revision && !pending.native?.size) agent.views.delete(tab);
       // A whole read of a tab on a site releases what holds on that site.
       const seen = agent.sites.size > 0 ? await siteOf("snapshot", args, tab) : undefined;
-      if (seen !== undefined) for (const [held, at] of agent.sites) if (at === seen) agent.sites.delete(held);
+      if (seen !== undefined) for (const [held, { origin }] of agent.sites) if (origin === seen) agent.sites.delete(held);
     }
     if (!delegated() && dispatched && effectful && tab !== undefined && key !== undefined && value && typeof value === "object" && "ok" in value && value.ok === false) {
       const failure = failureOf(value, { effectful: true });
