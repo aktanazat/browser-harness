@@ -131,6 +131,25 @@ function participants(db: Database, chatId: number): string[] {
   return (db.query("SELECT h.id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = ?").all(chatId) as { id: string }[]).map((r) => r.id);
 }
 
+// A link that opens each conversation in Messages: sms:<handle> for one
+// person, sms://open?addresses=... with every participant for a group.
+export function chatLinks(guids: string[]): Map<string, string> {
+  const db = openChatDb();
+  try {
+    const links = new Map<string, string>();
+    const find = db.query(`SELECT ${CHAT_COLS} FROM chat c WHERE c.guid = ?`);
+    for (const guid of new Set(guids)) {
+      const c = find.get(guid) as ChatRow | null;
+      if (!c) continue;
+      const handles = participants(db, c.id);
+      links.set(guid, c.style === 43 || handles.length > 1 ? `sms://open?addresses=${handles.map(encodeURIComponent).join(",")}` : `sms:${encodeURIComponent(handles[0] ?? c.ident)}`);
+    }
+    return links;
+  } finally {
+    db.close();
+  }
+}
+
 function describe(db: Database, c: ChatRow, names: Map<string, string>): ChatInfo {
   const handles = participants(db, c.id);
   const label = (h: string) => names.get(handleKey(h)) ?? h;

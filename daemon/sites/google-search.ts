@@ -31,6 +31,9 @@ export type SearchResult = {
   thumb?: string;
   age?: string;
   by?: string;
+  // What tells this result from others when its address does not: every
+  // text in a conversation shares the conversation's link.
+  key?: string;
   views?: string;
   duration?: string;
   size?: string;
