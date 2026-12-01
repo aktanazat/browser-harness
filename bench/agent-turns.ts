@@ -126,10 +126,15 @@ try {
     const expression = `await (async () => {
       if (location.href !== ${JSON.stringify(url(formPath))} || window !== window.top || !window.__safariHarnessRun)
         throw new Error("not the benchmark tab in the extension's world");
-      const install = new Function(${JSON.stringify(content)});
+      // Safari's extension world has browser; Harness Browser's bridge hands
+      // its scripts the api from a window key of its own (webkit/bridge.ts).
+      const shim = Object.getOwnPropertyNames(window).find((key) => key.startsWith("__wkh_"));
+      const api = typeof browser !== "undefined" && browser.runtime ? browser : shim ? window[shim].api : undefined;
+      if (!api) throw new Error("no extension api in the benchmark tab's world");
+      const install = new Function("browser", "chrome", ${JSON.stringify(content)});
       const previous = window.__safariHarnessInjected;
       window.__safariHarnessInjected = null;
-      install();
+      install.call(window, api, undefined);
       if (!window.__safariHarnessInjected || window.__safariHarnessInjected === previous)
         throw new Error("benchmark content was not installed");
       if (!(await fetch(${JSON.stringify(url(loaded))})).ok) throw new Error("fixture did not record the swap");
