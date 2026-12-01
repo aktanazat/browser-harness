@@ -4,7 +4,7 @@ import { PACE_TOOL } from "../pace.ts";
 import { searchKey } from "../page-store.ts";
 import { googleSearch, HumanCheck } from "./google-search.ts";
 import { SiteKit } from "./kit.ts";
-import { webSearch } from "./web-search.ts";
+import { gws, webSearch } from "./web-search.ts";
 
 const TEN = Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${i}`, url: `https://example.com/keel/${i}`, snippet: "Bitfarms is now Keel Infrastructure." }));
 
@@ -235,6 +235,85 @@ async function withGws(answer: string, code: number, run: (args: () => string[])
     process.env.PATH = path;
   }
 }
+
+test("account command workers release blocked children on cancellation and daemon exit", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { createServer } = await import("node:net");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "search-proc-"));
+  const endpoint = join(dir, "control");
+  const previous = process.env.PATH;
+  const firstWave = Promise.withResolvers<void>();
+  const lastReady = Promise.withResolvers<void>();
+  const daemonChildReady = Promise.withResolvers<import("node:net").Socket>();
+  const started = new Set<number>();
+  const sockets = new Map<number, import("node:net").Socket>();
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (data) => {
+      const id = Number(data.toString());
+      started.add(id);
+      sockets.set(id, socket);
+      if (started.size === 5) firstWave.resolve();
+      if (id === 7) lastReady.resolve();
+      if (id === 8) daemonChildReady.resolve(socket);
+    });
+  });
+  const active = new AbortController();
+  const queued = new AbortController();
+  const cleanup = new AbortController();
+  const work: Promise<unknown>[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(endpoint, resolve));
+    writeFileSync(join(dir, "gws"), `#!${process.execPath}
+import { createConnection } from "node:net";
+const socket = createConnection(${JSON.stringify(endpoint)});
+socket.once("connect", () => socket.write(String(JSON.parse(process.argv.at(-1)).id)));
+socket.once("data", () => { console.log("{}"); socket.end(); });
+`, { mode: 0o700 });
+    process.env.PATH = `${dir}:${previous}`;
+    for (let id = 1; id <= 7; id++) {
+      const signal = id === 1 ? active.signal : id === 6 ? queued.signal : cleanup.signal;
+      work.push(gws("Gmail", ["gmail", "users", "threads", "get"], { id }, undefined, AbortSignal.any([signal, cleanup.signal])));
+    }
+    const settled = Promise.allSettled(work);
+    await firstWave.promise;
+    expect([...started].sort()).toEqual([1, 2, 3, 4, 5]);
+    queued.abort(new DOMException("no longer needed", "AbortError"));
+    active.abort(new DOMException("deadline elapsed", "TimeoutError"));
+    await lastReady.promise;
+    for (const [id, socket] of sockets) if (id !== 1) socket.end("done");
+    const result = await settled;
+    expect(result[0]).toMatchObject({ status: "rejected", reason: { code: "timeout", effect: "none" } });
+    expect(result[5]).toMatchObject({ status: "rejected", reason: { name: "AbortError" } });
+    expect(result[6]).toEqual({ status: "fulfilled", value: {} });
+    expect([...started].sort()).toEqual([1, 2, 3, 4, 5, 7]);
+
+    const parent = Bun.spawn([process.execPath, "-e", `
+      import { gws } from ${JSON.stringify(join(import.meta.dir, "web-search.ts"))};
+      process.on("SIGTERM", () => process.exit(0));
+      await gws("Gmail", ["gmail", "users", "threads", "get"], { id: 8 });
+    `], { env: { ...process.env, PATH: `${dir}:${previous}` }, stdout: "ignore", stderr: "inherit" });
+    try {
+      const socket = await Promise.race([daemonChildReady.promise, parent.exited.then(() => { throw new Error("fixture daemon exited before the child started"); })]);
+      const closed = (await import("node:events")).once(socket, "close", { signal: AbortSignal.timeout(1_500) });
+      parent.kill("SIGTERM");
+      expect(await parent.exited).toBe(0);
+      await closed;
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGTERM");
+      await parent.exited;
+    }
+  } finally {
+    cleanup.abort();
+    await Promise.allSettled(work);
+    for (const socket of sockets.values()) socket.destroy();
+    server.close();
+    process.env.PATH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a drive search asks Drive for every word, a quote in a word staying inside its term", async () => {
   await withGws('{"files":[{"id":"f1","name":"Budget","mimeType":"application/vnd.google-apps.spreadsheet","webViewLink":"https://docs.google.com/spreadsheets/d/f1/edit","owners":[{"displayName":"Aktan"}]}]}', 0, async (args) => {

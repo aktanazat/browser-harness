@@ -855,18 +855,19 @@ async function addressOf(to: string): Promise<{ name: string; email: string } | 
   const direct = (given?.[2] ?? to).trim();
   if (MAILBOX.test(direct)) return { name: oneLine(given?.[1] ?? "") || direct, email: direct };
   if (/[<@>]/.test(to)) return;
-  const { gws } = await import("./sites/web-search.ts");
+  const { accountDeadline, gws } = await import("./sites/web-search.ts");
+  const deadline = accountDeadline();
   const who = oneLine(to).replace(/"/g, "");
-  const listed = (await gws("Gmail", ["gmail", "users", "messages", "list"], { userId: "me", q: `from:"${who}" OR to:"${who}"`, maxResults: 10 })) as { messages?: { id: string }[] };
+  const listed = (await gws("Gmail", ["gmail", "users", "messages", "list"], { userId: "me", q: `from:"${who}" OR to:"${who}"`, maxResults: 10 }, undefined, deadline)) as { messages?: { id: string }[] };
   const seen = new Map<string, { name: string; count: number }>();
   const want = who.toLowerCase().split(/\s+/)[0] ?? "";
   // a whole word of the name or of the address before its @: "Ed" is not
   // ".edu", "Dan" is not "Jordan"
   const words = (v: string) => v.toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).filter(Boolean);
-  const profile = (await gws("Gmail", ["gmail", "users", "getProfile"], { userId: "me" })) as { emailAddress?: string };
+  const profile = (await gws("Gmail", ["gmail", "users", "getProfile"], { userId: "me" }, undefined, deadline)) as { emailAddress?: string };
   const mine = (profile.emailAddress ?? "").toLowerCase();
   for (const m of listed.messages ?? []) {
-    const got = (await gws("Gmail", ["gmail", "users", "messages", "get"], { userId: "me", id: m.id, format: "metadata", metadataHeaders: ["From", "To", "Cc"] })) as { payload?: { headers?: { name: string; value: string }[] } };
+    const got = (await gws("Gmail", ["gmail", "users", "messages", "get"], { userId: "me", id: m.id, format: "metadata", metadataHeaders: ["From", "To", "Cc"] }, undefined, deadline)) as { payload?: { headers?: { name: string; value: string }[] } };
     for (const h of got.payload?.headers ?? []) {
       for (const part of h.value.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
         const m2 = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(part) ?? /^\s*()([\w.+-]+@[\w.-]+)\s*$/.exec(part);
