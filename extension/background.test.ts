@@ -831,6 +831,16 @@ test("WebKit needs neither owned-tab nor borrowed-deadline clock pulses from Saf
   expect(b.told.filter((event) => event.op === "ticks")).toEqual([]);
 });
 
+test("WebKit records focus in the host session, not in the durable extension store", async () => {
+  const local = new Map<string, unknown>([["focusOrder", [90]]]);
+  const session = new Map<string, unknown>();
+  const b = await start(local, undefined, session, true);
+  b.focus(b.open("https://fixture.invalid/", true, 5));
+  await b.clock.advance(0);
+  expect(session.get("focusOrder")).toEqual([5]);
+  expect(local.get("focusOrder")).toEqual([90]);
+});
+
 test("overlapping actions in one tab are refused before delivery; a later action can run", async () => {
   const b = await start();
   const tab = b.open("https://fixture.invalid/");

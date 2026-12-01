@@ -3098,14 +3098,14 @@ function alias(map, was, now) {
 // kept here, and agent windows are left out when it is read. Both lists
 // outlive a reload (adopt maps them to the new ids); a Safari that starts
 // again numbers its windows anew, and they start empty.
-// The lists are read from storage.local once, as this page starts, and
-// kept here, each change written through. On 10-20 Safari left a read of
-// them for each tab list unanswered past 2.5 s, again and again for two
-// minutes, and tab: "front" failed for it. A read it leaves unanswered, or
-// refuses, is asked again, every LIST_MS at first, then less often, up to
-// every 30 s, and noted once: an empty answer in its place would be written
-// back by the next change, forgetting the agent windows.
+// The lists are read once as this page starts, then each change writes
+// through. Harness Browser's focus order only outlives an extension reload:
+// its old windows and their ids are gone when the host itself restarts.
+// Safari once left the list read unanswered long enough for tab: "front"
+// to fail. A read it refuses or leaves unanswered is retried, first every
+// LIST_MS, then less often. Never replace that read with an empty list.
 const windowLists = { agentWindows: [], focusOrder: [] };
+const focusStorage = api.harness ? api.storage.session : api.storage.local;
 function readLists() {
   return new Promise((resolve) => {
     const began = Date.now();
@@ -3118,7 +3118,10 @@ function readLists() {
       if (asks > 1 && !noted) noted = send({ op: "note", kind: "slow-phase", phase: "window lists", ms: Date.now() - began });
       if (asks > 3) wait = Math.min(wait * 2, 30_000);
       again = setTimeout(ask, wait);
-      api.storage.local.get(Object.keys(windowLists)).then((kept) => {
+      const keptLists = api.harness
+        ? Promise.all([api.storage.local.get("agentWindows"), focusStorage.get("focusOrder")]).then(([windows, focus]) => ({ ...windows, ...focus }))
+        : api.storage.local.get(Object.keys(windowLists));
+      keptLists.then((kept) => {
         clearTimeout(again);
         resolve(kept);
       }, () => {});
@@ -3136,7 +3139,8 @@ function updateList(key, change) {
   const next = listsChanged.then(() => {
     const list = change(windowLists[key]);
     windowLists[key] = list;
-    listsSaved = listsSaved.then(() => api.storage.local.set({ [key]: list })).catch(() => {});
+    const storage = key === "focusOrder" ? focusStorage : api.storage.local;
+    listsSaved = listsSaved.then(() => storage.set({ [key]: list })).catch(() => {});
   });
   listsChanged = next.catch(() => {});
   return next;

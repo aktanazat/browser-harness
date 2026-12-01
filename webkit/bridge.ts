@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readBridgeKey } from "../daemon/bridge-pairing.ts";
 import { bridgeHash } from "../daemon/codehash.ts";
+import { replacePrivateText } from "../daemon/flock.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
 import { receiveSafariCookies, recheckSafariCookies, type SafariCookie } from "../daemon/safari-cookies.ts";
 import { Host, type HostEvent } from "./host.ts";
@@ -226,6 +227,8 @@ function browserIds(path: string): { tab: number; win: number } {
   return { tab, win };
 }
 
+const ID_BATCH = 64;
+
 class Browser {
   readonly tabs = new Map<number, Tab>();
   readonly frames = new Map<string, Frame>();
@@ -246,6 +249,7 @@ class Browser {
   // new tab with an old one's id would take that tab's owner and marks.
   #nextTab: number;
   #nextWin: number;
+  #reserved: { tab: number; win: number };
   #nextFrame = new Map<number, number>();
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
@@ -257,10 +261,17 @@ class Browser {
   constructor(readonly host: Host, readonly idsFile: string, ids: { tab: number; win: number }) {
     this.#nextTab = ids.tab;
     this.#nextWin = ids.win;
+    this.#reserved = ids;
   }
 
-  #saveIds() {
-    writeState(this.idsFile, { tab: this.#nextTab, win: this.#nextWin });
+  #reserveIds() {
+    const old = this.#reserved;
+    if (this.#nextTab < old.tab && this.#nextWin < old.win) return;
+    const reserve = (id: number, until: number) => id < until ? until : Math.min(Number.MAX_SAFE_INTEGER, id + ID_BATCH);
+    const next = { tab: reserve(this.#nextTab, old.tab), win: reserve(this.#nextWin, old.win) };
+    if (next.tab <= this.#nextTab || next.win <= this.#nextWin) throw new Error("Harness Browser ran out of tab or window IDs");
+    replacePrivateText(this.idsFile, JSON.stringify(next));
+    this.#reserved = next;
   }
 
   async start() {
@@ -285,8 +296,8 @@ class Browser {
   }
 
   #newWindow(): number {
+    this.#reserveIds();
     const id = this.#nextWin++;
-    this.#saveIds();
     this.windows.set(id, { id });
     this.events.winCreated.emit(this.windowObject(id));
     return id;
@@ -391,8 +402,8 @@ class Browser {
       this.#nextFrame.set(tabId, frameId + 1);
       this.frames.set(info.context, { context: info.context, tabId, frameId, url: info.url ?? "about:blank" });
     } else if (!this.#tabOf.has(info.context)) {
+      this.#reserveIds();
       const id = this.#nextTab++;
-      this.#saveIds();
       const opener = info.originalOpener ? this.#tabOf.get(info.originalOpener) : undefined;
       const name = info.clientWindow;
       const windowId = name ? this.#winOf.get(name) ?? this.#newWindow() : this.#placeTab(opener);

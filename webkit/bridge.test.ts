@@ -24,10 +24,16 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
             static async launch() { return new Host(); }
             userAgent = "Fixture";
             closed = ${background === undefined ? 'Promise.resolve("fixture closed")' : 'new Promise(() => {})'};
-            on() {}
+            on(receive) { this.receive = receive; }
             async close() {}
             async call(method, params) {
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null, clientWindow: "window-1" }] };
+              if (method === "browsingContext.create") {
+                this.created = (this.created ?? 0) + 1;
+                const context = "new-" + this.created;
+                this.receive({ method: "browsingContext.contextCreated", params: { context, clientWindow: params.clientWindow, url: "about:blank" } });
+                return { context };
+              }
               if (method === "browser.getClientWindows") {
                 console.log("native window inventory");
                 return { clientWindows: [{ clientWindow: "window-1", active: true }] };
@@ -101,13 +107,40 @@ test("open readers keep the old whole bridge state while new readers see the nex
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(readFileSync(oldIds, "utf8"))).toEqual({ tab: 7, win: 5 });
     expect(JSON.parse(readFileSync(oldStorage, "utf8"))).toEqual({ fixture: true });
-    expect(JSON.parse(readFileSync(ids, "utf8"))).toEqual({ tab: 8, win: 6 });
+    const saved = JSON.parse(readFileSync(ids, "utf8"));
+    expect(saved.tab).toBeGreaterThan(7);
+    expect(saved.win).toBeGreaterThan(5);
     expect(JSON.parse(readFileSync(storage, "utf8"))).toMatchObject({ fixture: true, daemonPort: 47500 });
   } finally {
     closeSync(oldIds);
     closeSync(oldStorage);
   }
 }));
+
+test("the next bridge starts beyond all IDs the stopped bridge could have allocated", () => bridgeFixture((dir, start) => {
+  const ids = join(dir, "ids.json");
+  writeFileSync(ids, '{"tab":7,"win":5}');
+  const first = start();
+  expect(first.exitCode, first.stderr).toBe(0);
+  expect(first.stdout).toContain("used 7,5");
+  expect(first.stdout).toContain("reserved file unchanged for a second tab true");
+  const saved = JSON.parse(readFileSync(ids, "utf8"));
+  expect(saved.tab).toBeGreaterThan(8);
+  expect(saved.win).toBeGreaterThan(6);
+  const restarted = start();
+  expect(restarted.exitCode, restarted.stderr).toBe(0);
+  expect(restarted.stdout).toContain("used " + saved.tab + "," + saved.win);
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    console.log("used " + tab.id + "," + tab.windowId);
+    const file = Bun.file(process.argv[process.argv.indexOf("--state") + 1] + "/ids.json");
+    const before = (await file.stat()).ino;
+    await browser.tabs.create({ windowId: tab.windowId, active: false });
+    console.log("reserved file unchanged for a second tab " + (before === (await file.stat()).ino));
+    process.exit(0);
+  });
+`));
 
 test("cookie paths stop at a separator, domains ignore case, and epoch expiry stays explicit", () => bridgeFixture((_dir, start) => {
   const result = start();
