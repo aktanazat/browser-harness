@@ -2699,7 +2699,7 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 | SerpAPI | `/serpapi` | `GET /search.json?q=&num=`, `tbm=nws`, `isch` or `vid` |
 | Jina Reader | `/jina` | `GET /r/<url>` |
 | Firecrawl | `/firecrawl` | `POST /v1/scrape` |
-| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /ask?q=&type=&research=1` (plain text: the answer or brief, then the results by number; his iPhone's Shortcuts reach this one route through `tailscale serve --https=8451 --set-path=/v1/ask http://127.0.0.1:37336/v1/ask`, by the Mac's tailnet name, with the key), `GET /read?url=` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /ask?q=&type=&research=0|1` (plain text: the answer or brief, then the results by number; without `research` Claude Haiku picks one from the question; his iPhone's Shortcuts reach this one route through `tailscale serve --https=8451 --set-path=/v1/ask http://127.0.0.1:37336/v1/ask`, by the Mac's tailnet name, with the key), `GET /read?url=` |
 
 - The key goes the way each provider sends it: `Authorization: Bearer`,
   `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.

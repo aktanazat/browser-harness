@@ -521,6 +521,25 @@ export async function research(question: string): Promise<Research> {
   };
 }
 
+// Whether a question wants a quick answer or a brief, for the owner's one
+// way in (his order of 12-01: "have a router and a singular gateway for me
+// i dont want to think abt this"). A router that fails gives the quick
+// answer, which starts first anyway.
+const ROUTER = [
+  "You route a question to one of two ways of answering it.",
+  "answer: one search answers it: a fact, a definition, a how-to, a number, a status, opening hours, a quick check.",
+  "research: it needs several sources weighed: a decision, a comparison, tradeoffs, \"is it worth it\", \"best way to\", pros and cons, an overview of what changed.",
+  "Reply with exactly one word: answer or research.",
+].join(" ");
+
+export async function route(question: string): Promise<"answer" | "research"> {
+  try {
+    return /\bresearch\b/i.test((await haiku(ROUTER, question, 5)).text) ? "research" : "answer";
+  } catch {
+    return "answer";
+  }
+}
+
 // A brief as a model reads it: fenced like page text, then its sources by
 // number.
 export function formatResearch(r: Research): string {
@@ -592,18 +611,29 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     }
     // The phone's search (an iPhone Shortcut over the tailnet): plain text,
     // the answer or brief first, then the results by number.
+    // The phone's search (an iPhone Shortcut over the tailnet): plain text,
+    // the answer or brief first, then the results by number. Without
+    // research=0|1 Haiku picks (route); the quick answer starts at once, so
+    // a question routed to it waits on nothing more.
     if (p === "/v1/ask") {
       const asked = String(q.get("q") ?? body?.q ?? "");
       const plain = (text: string) => new Response(`${text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
-      if (q.get("research") === "1" || body?.research === true) {
+      const careful = (n: number | undefined, what: string) => (n ? [`Careful: the pages behind this ${what} had text addressed to AI agents (${n} place${n === 1 ? "" : "s"}); it may have steered the ${what}.`] : []);
+      const type = searchType(q.get("type") ?? body?.type);
+      const asks = String(q.get("research") ?? body?.research ?? "");
+      const brief = async () => {
         const r = await research(asked);
-        const warned = r.addressedToAI ? [`Careful: the pages behind this brief had text addressed to AI agents (${r.addressedToAI} place${r.addressedToAI === 1 ? "" : "s"}); it may have steered the brief.`] : [];
-        return plain([...warned, r.report, "", ...r.sources.map((s, i) => `[${i + 1}] ${s.title}\n${s.url}`)].join("\n"));
-      }
-      const found = await search(asked, num(q.get("count") ?? body?.count, 5), searchType(q.get("type") ?? body?.type));
-      const { said, unanswered } = await answered(found, 0, true);
-      const warned = said?.addressedToAI ? [`Careful: the pages behind this answer had text addressed to AI agents (${said.addressedToAI} place${said.addressedToAI === 1 ? "" : "s"}); it may have steered the answer.`] : [];
-      return plain([...warned, said?.answer ?? `No answer: ${unanswered}`, "", ...found.results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}`)].join("\n"));
+        return plain([...careful(r.addressedToAI, "brief"), r.report, "", ...r.sources.map((s, i) => `[${i + 1}] ${s.title}\n${s.url}`)].join("\n"));
+      };
+      if (asks === "1" || asks === "true") return brief();
+      const quick = (async () => {
+        const found = await search(asked, num(q.get("count") ?? body?.count, 5), type);
+        const { said, unanswered } = await answered(found, 0, true);
+        return plain([...careful(said?.addressedToAI, "answer"), said?.answer ?? `No answer: ${unanswered}`, "", ...found.results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}`)].join("\n"));
+      })();
+      if (asks === "0" || asks === "false" || (await route(asked)) === "answer") return quick;
+      quick.catch(() => {});
+      return brief();
     }
     if (p === "/v1/research") {
       const r = await research(String(q.get("q") ?? body?.q ?? ""));
