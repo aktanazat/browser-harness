@@ -13,6 +13,13 @@ const server = Bun.serve({
     const { tool, args }: { tool: string; args: Record<string, unknown> } = await req.json();
     calls.push({ tool, args });
     if (tool === "open" && args.url === "https://example.test/chain") return Response.json({ ok: true, value: { id: 73 } });
+    if (tool === "click" && args.tab === 81) {
+      const failure = args.ref === "21"
+        ? { ok: false, code: "stale_view", retryable: true, effect: "none", message: "stale ref 21; re-run snapshot", next: "read a fresh snapshot of this tab before acting again." }
+        : { ok: false, code: "command_failed", retryable: false, effect: "possibly_effected", message: "the page did not answer", next: "inspect the error" };
+      return Response.json({ ok: false, error: failure.message, failure });
+    }
+    if (tool === "snapshot" && args.tab === 81) return Response.json({ ok: true, value: { url: "https://example.test/form", title: "Form", nodes: 1, truncated: false, snapshot: '[34] button "Continue"' } });
     if (tool === "real_site" && args.tab === 73) return Response.json({ ok: true, value: null });
     if (tool === "type" && args.ref === "#height") return Response.json({
       ok: true,
@@ -70,6 +77,23 @@ test("--snapshot reads the page after an action whole, and --snapshot=<words> on
     { tab: 7, ms: 3000, snapshot: true },
     { tab: 7, ms: 3000 },
   ]);
+});
+
+// From 11-28 to 11-30 agents read the page in a reply of their own after
+// each refusal that said to; the refusal now comes with that read. A quiet
+// call stays one line, and a failure that may have reached the page is not
+// followed by a read.
+test("a click refused before it reached the page prints the page under the refusal, unless quiet", async () => {
+  calls.length = 0;
+  const stale = await safariOut(["click", "21", "--tab", "81"]);
+  expect(stale.code).toBe(1);
+  expect(stale.err).toBe("error: stale ref 21; re-run snapshot");
+  expect(stale.out).toContain('[34] button "Continue"');
+  expect(calls.map((c) => c.tool)).toEqual(["click", "snapshot"]);
+  calls.length = 0;
+  expect(await safariOut(["click", "21", "--tab", "81", "-q"])).toMatchObject({ code: 1, out: "" });
+  expect(await safariOut(["click", "22", "--tab", "81"])).toMatchObject({ code: 1, out: "", err: "error: the page did not answer" });
+  expect(calls.map((c) => c.tool)).toEqual(["click", "click"]);
 });
 
 // On 10-07 and 10-08 `browser snapshot --interactive` failed twice: the

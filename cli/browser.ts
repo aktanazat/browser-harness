@@ -30,7 +30,7 @@ import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } fr
 import { endLease, holdLease, ownerKey } from "../daemon/lease.ts";
 import type { JournalEvent } from "../daemon/journal.ts";
 import type { Overview } from "../daemon/mission.ts";
-import { failureOf, textNotKept } from "../daemon/failures.ts";
+import { failureOf, HarnessError, textNotKept } from "../daemon/failures.ts";
 import { redactedLine } from "../daemon/redact.ts";
 import { SAVED_DIR } from "../daemon/save.ts";
 import { isMode, MODES } from "../daemon/browser-modes.ts";
@@ -1043,7 +1043,7 @@ async function main() {
   if (cmd === "type" && !approved && (hasFlag("env", rest, "type") || hasFlag("origin", rest, "type"))) {
     fail('--env and --origin apply only to a direct browser type --secret env call', 2);
   }
-  const result = await invoke(tool, args, true, false, approved);
+  const result = await invoke(tool, args, true, false, approved).catch((e: unknown) => refusedWithPage(e, tool, args));
   if (raw) return printRaw(result);
   if (cmd === "open" && hasFlag("id", rest)) return printId(result);
   if (mapFile !== undefined) {
@@ -1051,6 +1051,27 @@ async function main() {
     return exitOnMiss(result, true);
   }
   answer(result);
+}
+
+// An action refused before it reached the page, or held back as a repeat
+// of one whose effect is unknown, says to read the page first. The CLI
+// reads it and prints it under the refusal: from 11-28 to 11-30 agents met
+// 19 stale refs, 29 covers, 8 changed controls and 21 held repeats, and
+// read the page in a reply of its own before acting again. The read is a
+// whole snapshot of the tab, so it is the one that releases a held repeat.
+const REFUSAL_VIEW: Readonly<Record<string, true>> = {
+  click: true, clickat: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true,
+};
+async function refusedWithPage(e: unknown, tool: string, args: Record<string, unknown>): Promise<never> {
+  const refused = e instanceof HarnessError && args.tab !== undefined && Object.hasOwn(REFUSAL_VIEW, tool)
+    && ((e.code === "stale_view" && e.effect === "none") || (e.code === "effect_unknown" && e.message.includes("this call was not sent")));
+  if (!refused || json || quiet) throw e;
+  const page = await invoke("snapshot", { tab: args.tab }, true).catch(() => undefined);
+  if (page === undefined) throw e;
+  say(`error: ${e.message}`);
+  show(`the page now (tab ${args.tab}):`);
+  print(page);
+  process.exit(1);
 }
 
 type ToolArgs = { tool: string; args: Record<string, unknown> };
