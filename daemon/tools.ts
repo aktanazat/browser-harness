@@ -4,7 +4,7 @@ import { bridge, type RequestOptions } from "./bridge.ts";
 import { localTime, loginForm, passwords } from "./passwords.ts";
 import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesByItself, settledChallenge, TEXT_MAX, type Challenge } from "./challenge.ts";
 import { forgetCheckVisit, handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
-import { followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
+import { cancelPopupWait, followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show, WEBKIT } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
@@ -20,7 +20,7 @@ import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_WAIT_CHECK, pagedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
+import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
 import { met, walled } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
@@ -3262,8 +3262,6 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
       const why = await unanswered(e, link);
       throw new Error(`${why instanceof Error ? why.message : String(why)}; the link goes to ${redactUrl(link)}, and fetching it again failed too: ${again instanceof Error ? again.message : String(again)}`);
     }
-  } finally {
-    clearTimeout(stop);
   }
 }
 
@@ -4236,7 +4234,9 @@ export const TOOLS: Record<string, Tool> = {
       // a model's map reads each page as its extract would (readerRead);
       // pages it saves keep their words
       const reader = fromModel() && (a.save === undefined || a.save === false);
-      return mapOffer(a, await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a, (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false)));
+      return mapOffer(a, await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a,
+        (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false),
+        { signal: signalOfMap(a) }));
     },
   },
   info: { desc: "URL, title, load state, and scroll position of a tab.", params: { tab: TAB }, required: ["tab"], run: (a) => tabInfo({ tab: a.tab as number | undefined }) },
@@ -4537,14 +4537,30 @@ export const TOOLS: Record<string, Tool> = {
   },
   popup_wait: {
     desc: "Wait for a popup reported from the specified opener.",
-    params: { tab: TAB, since: { type: "number", description: "when the popup wait began, in epoch milliseconds" }, ms: { type: "number", description: "how long to wait in milliseconds" } },
+    params: { tab: TAB, since: { type: "number", description: "when the popup wait began, in epoch milliseconds" }, ms: { type: "number", description: "how long to wait in milliseconds" }, waitId: { type: "string" } },
     required: ["tab", "since", "ms"],
     hidden: true,
     run: async (a) => {
       const owner = currentOwner();
       if (owner === undefined) return [];
-      const popup = await waitForPopupFrom(owner, num(a.tab, "tab"), num(a.since, "since"), num(a.ms, "ms"));
+      const since = num(a.since, "since");
+      const ms = Math.max(0, Math.min(WAIT_MAX_MS, num(a.ms, "ms")));
+      const id = typeof a.waitId === "string" ? a.waitId : undefined;
+      const left = id === undefined ? ms : Math.min(ms, since + ms - Date.now());
+      if (left <= 0) return [];
+      const popup = await waitForPopupFrom(owner, num(a.tab, "tab"), since, left, currentTask(), id);
       return popup ? [popup] : [];
+    },
+  },
+  popup_cancel: {
+    desc: "Stop this task's wait for a popup.",
+    params: { tab: TAB, waitId: { type: "string" }, until: { type: "number" } },
+    required: ["tab", "waitId", "until"],
+    hidden: true,
+    run: async (a) => {
+      const owner = currentOwner();
+      if (owner !== undefined) cancelPopupWait(owner, currentTask(), num(a.tab, "tab"), str(a.waitId, "waitId"), Math.min(num(a.until, "until"), Date.now() + WAIT_MAX_MS));
+      return {};
     },
   },
   // The element marked for the helper's press, and its window's size
@@ -4902,6 +4918,8 @@ export async function replyText(value: unknown): Promise<string> {
 // false leaves its caller's news (continuity.ts) to a later call, as
 // real_input's steps do (input.ts).
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
+  const signal = signalOfMap(args);
+  mapAdmission(signal);
   let checked: Checked;
   try {
     checked = checkCall(TOOLS, name, args, model);
@@ -4909,14 +4927,16 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
     if (e instanceof Error && !(e instanceof HarnessError)) throw new HarnessError("invalid_argument", e.message, { effect: "none" });
     throw e;
   }
+  if (checked.tool === "popup_cancel") return TOOLS.popup_cancel.run(checked.args);
   const owner = currentOwner();
-  if (checked.tool === "space" || calling.getStore()?.live) return invokeTool(checked, model, news);
+  if (checked.tool === "space" || calling.getStore()?.live) return invokeTool(checked, model, news, signal);
   const arrived = Date.now();
-  if (owner === undefined) return queuing(arrived, () => invokeTool(checked, model, news));
+  if (owner === undefined) return queuing(arrived, () => invokeTool(checked, model, news, signal));
   const task = currentTask();
   const key = taskKey(owner, task ?? null);
   let ended = 0;
   for (;;) {
+    mapAdmission(signal);
     const ending = endingTurns.get(owner) ?? endingTurns.get(key);
     if (ending) {
       await ending.receipt;
@@ -4950,7 +4970,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   if (resumed) save();
   const call = { live: true, pending: settled.promise, tabs: new Set<HarnessTab>() };
   try {
-    return await calling.run(call, () => queuing(arrived, () => invokeTool(checked, model, news), ended, "your last turn's tabs closing"));
+    return await calling.run(call, () => queuing(arrived, () => invokeTool(checked, model, news, signal), ended, "your last turn's tabs closing"));
   } finally {
     call.live = false;
     for (const tab of call.tabs) {
@@ -4966,11 +4986,22 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   }
 }
 
-async function invokeTool(checked: Checked, model: boolean, news: boolean): Promise<unknown> {
+function signalOfMap(args: Record<string, unknown>): AbortSignal | undefined {
+  return MAP_SIGNAL in args && args[MAP_SIGNAL] instanceof AbortSignal ? args[MAP_SIGNAL] : undefined;
+}
+
+function mapAdmission(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new HarnessError("aborted", "this map ended before the browser call was sent", { effect: "none" });
+}
+
+async function invokeTool(checked: Checked, model: boolean, news: boolean, signal?: AbortSignal): Promise<unknown> {
+  mapAdmission(signal);
+  if (checked.tool === "map" && signal) checked = { ...checked, args: { ...checked.args, [MAP_SIGNAL]: signal } };
   // "latest" names one tab for the whole call: its lane, a reopen of a
   // closed tab and the note on a gone one all go by the number.
   const call = checked.args.tab === "latest" ? { ...checked, args: { ...checked.args, tab: await resolveTab("latest") } } : checked;
   try {
+    mapAdmission(signal);
     let back = await reopen(call.tool, call.args);
     const result = redacted(withPageState(call.tool, await guard(call, model, async () => {
       for (let tries = 0; ; tries++) {
@@ -4993,13 +5024,16 @@ async function invokeTool(checked: Checked, model: boolean, news: boolean): Prom
                 route.tab = tab;
               }
             }
-            return scrapeOffer(call.tool, a, await ordered(call.tool, a, resolveTab, () => revived(call.tool, a)));
+            return scrapeOffer(call.tool, a, await ordered(call.tool, a, resolveTab, () => {
+              mapAdmission(signal);
+              return revived(call.tool, a);
+            }));
           };
           return await inLane(call.tool, call.args, resolveTab, () => missionCall(call.tool, call.args, (a) => news ? withTabNews(call.args.tab, () => read(a)) : read(a)));
         } catch (e) {
           const pinned = routedInput.getStore()?.tab;
           if (pinned !== undefined && e instanceof HarnessError && e.code === "stale_view") lastUrls.delete(pinned);
-          const again = tries === 0 ? await lostReopened(e, call.tool, call.args) : undefined;
+          const again = tries === 0 && !signal?.aborted ? await lostReopened(e, call.tool, call.args) : undefined;
           if (again === undefined) throw e;
           back = again.note ?? back;
         }

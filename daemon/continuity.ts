@@ -31,6 +31,30 @@ const popups = new Map<number, PendingPopup[]>();
 // Calls waiting for an agent's next popup (popupWaiting).
 const waiters = new Map<number, Set<() => void>>();
 const sourceWaiters = new Map<number, Set<PopupListener>>();
+type SourceRun = { stop: () => void; cancelled: boolean };
+const sourceRuns = new Map<number, Map<string, SourceRun>>();
+
+function popupKey(task: string | undefined, opener: number, id: string): string {
+  return JSON.stringify([task ?? null, opener, id]);
+}
+
+export function cancelPopupWait(owner: number, task: string | undefined, opener: number, id: string, until: number): void {
+  const key = popupKey(task, opener, id);
+  const runs = sourceRuns.get(owner) ?? new Map<string, SourceRun>();
+  const had = runs.get(key);
+  if (had?.cancelled) return;
+  had?.stop();
+  if (until <= Date.now()) return;
+  const stop = () => {
+    clearTimeout(timer);
+    runs.delete(key);
+    if (!runs.size) sourceRuns.delete(owner);
+  };
+  const timer = setTimeout(stop, until - Date.now());
+  timer.unref();
+  runs.set(key, { stop, cancelled: true });
+  sourceRuns.set(owner, runs);
+}
 
 // A tab swapped twice is reached by its first id too: every id that led to
 // the old one leads to the new one.
@@ -99,7 +123,10 @@ function takePopup(owner: number, matching: (entry: PendingPopup) => boolean): P
   return entry.popup;
 }
 
-export function waitForPopupFrom(owner: number, opener: number, since: number, ms: number): Promise<Popup | undefined> {
+export function waitForPopupFrom(owner: number, opener: number, since: number, ms: number, task?: string, id?: string): Promise<Popup | undefined> {
+  const key = id === undefined ? undefined : popupKey(task, opener, id);
+  const runs = sourceRuns.get(owner) ?? new Map<string, SourceRun>();
+  if (key !== undefined && runs.has(key)) return Promise.resolve(undefined);
   const matches = (entry: PendingPopup) => !entry.popup.kept && entry.at >= since &&
     entry.opener !== undefined && followTab(entry.opener) === followTab(opener);
   const held = takePopup(owner, matches);
@@ -109,6 +136,10 @@ export function waitForPopupFrom(owner: number, opener: number, since: number, m
     clearTimeout(timer);
     waiting.delete(listen);
     if (waiting.size === 0) sourceWaiters.delete(owner);
+    if (key !== undefined) {
+      runs.delete(key);
+      if (!runs.size) sourceRuns.delete(owner);
+    }
     resolve(popup);
   };
   const listen: PopupListener = (entry) => {
@@ -119,6 +150,10 @@ export function waitForPopupFrom(owner: number, opener: number, since: number, m
   const timer = setTimeout(finish, ms);
   const waiting = sourceWaiters.get(owner) ?? new Set<PopupListener>();
   sourceWaiters.set(owner, waiting.add(listen));
+  if (key !== undefined) {
+    runs.set(key, { stop: finish, cancelled: false });
+    sourceRuns.set(owner, runs);
+  }
   return promise;
 }
 
@@ -126,6 +161,7 @@ export function waitForPopupFrom(owner: number, opener: number, since: number, m
 // another process's.
 export function forgetPopups(owner: number): void {
   popups.delete(owner);
+  for (const run of sourceRuns.get(owner)?.values() ?? []) run.stop();
 }
 
 // Runs a tool call and adds its news to the result: replaced when the call

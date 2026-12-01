@@ -15,6 +15,7 @@ import { failureOf, HarnessError } from "./failures.ts";
 import { addressedNote, fence, markLines, shieldExtract } from "./injection.ts";
 import { DAEMONS, httpPort, wsPort } from "./front.ts";
 import { replacePrivateText, withLockedDirectory } from "./flock.ts";
+import { MAP_SIGNAL } from "./map.ts";
 import { callTool } from "./tools.ts";
 import type { SearchResult } from "./sites/google-search.ts";
 import type { SearchType } from "./sites/web-search.ts";
@@ -328,7 +329,7 @@ export async function read(url: string, max = READ_MAX, mode: "public" | "agent"
   }
   signal?.throwIfAborted();
   if (mode === "public") throw new HarnessError("unavailable", "the page did not return readable text without signing in or running scripts");
-  const mapped = (await callTool("map", { urls: [u.href], maxBytes: max }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string; addressedToAI?: number; truncated?: boolean }; error?: string }[] };
+  const mapped = (await callTool("map", { urls: [u.href], maxBytes: max, [MAP_SIGNAL]: signal }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string; addressedToAI?: number; truncated?: boolean }; error?: string }[] };
   const page = mapped.pages?.[0];
   if (!page?.value) throw new HarnessError("unavailable", `could not read ${u.href}${page?.error ? `: ${page.error}` : ""}`);
   const v = page.value;

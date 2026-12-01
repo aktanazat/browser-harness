@@ -6,7 +6,7 @@ import { bridge } from "./bridge.ts";
 import { paced, seenLater, settledVisit } from "./checks.ts";
 import { connect, historyFixture } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
-import { followPages, mapPages, pagedPages, type Listing, type Page } from "./map.ts";
+import { followPages, mapPages, pagedPages, MAP_SIGNAL, type Listing, type Page } from "./map.ts";
 import { checkLearned, learnCheck } from "./notes.ts";
 import { runAs } from "./owner.ts";
 import { met, walled } from "./reads.ts";
@@ -960,8 +960,9 @@ test("map does not dispatch an action if navigation answers after the deadline",
     return { result: true, source: { url } };
   });
   jest.advanceTimersByTime(50_000);
-  const answer = await run;
+  await settled();
   open.resolve({ id: 1, url });
+  const answer = await run;
   await closed.promise;
   expect(actions).toEqual([]);
   expect(answer).toMatchObject({ urls: [url], pages: [{ ok: false, failure: { effect: "none" } }] });
@@ -1390,4 +1391,185 @@ test("an eval that only reads is run again each time, never answered from this t
   await as("Lead", { urls: [page], what: "eval", expression: "cards()", read: true }, process.pid, "s10");
   await as("Helper", { urls: [page], what: "eval", expression: "cards()", read: true }, process.pid, "s10");
   expect(readUrls).toEqual([page, page]);
+});
+
+test.each([
+  ["map", mapPages, {}],
+  ["follow", followPages, { follow: { match: "/item/", max: 1 } }],
+  ["paged", pagedPages, { pages: 2 }],
+] as const)("%s closes a tab whose open answers during the cleanup grace before returning", async (_, run, extra) => {
+  jest.useFakeTimers();
+  const url = "https://grace.example/list";
+  const open = Promise.withResolvers<object>();
+  const entered = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const later: string[] = [];
+  const result = run({ urls: [url], ...extra }, async (tool) => {
+    if (tool === "open") {
+      entered.resolve();
+      return open.promise;
+    }
+    if (tool === "close") {
+      closing.resolve();
+      await closed.promise;
+      return { ok: true };
+    }
+    later.push(tool);
+    return {};
+  });
+  await entered.promise;
+  jest.advanceTimersByTime(50_000);
+  await settled();
+  open.resolve({ id: 17, url });
+  await closing.promise;
+  closed.resolve();
+  const answer = await result;
+  expect(later).toEqual([]);
+  expect(answer.pages).toMatchObject([{ ok: false }]);
+  expect(answer.note ?? "").not.toContain("did not confirm");
+});
+
+test.each([
+  ["map", mapPages, {}],
+  ["follow", followPages, { follow: { match: "/item/", max: 1 } }],
+  ["paged", pagedPages, { pages: 2 }],
+] as const)("%s never sends a late close or read after cleanup has retired its unresolved worker", async (_, run, extra) => {
+  jest.useFakeTimers();
+  const url = "https://retired.example/list";
+  const open = Promise.withResolvers<object>();
+  const entered = Promise.withResolvers<void>();
+  const later: string[] = [];
+  const result = run({ urls: [url], ...extra }, async (tool) => {
+    if (tool === "open") {
+      entered.resolve();
+      return open.promise;
+    }
+    later.push(tool);
+    return { ok: true };
+  });
+  await entered.promise;
+  jest.advanceTimersByTime(50_000);
+  await settled();
+  jest.advanceTimersByTime(5000);
+  const answer = await result;
+  expect(answer.note).toContain("some tabs did not confirm");
+  open.resolve({ id: 17, url });
+  await settled();
+  expect(later).toEqual([]);
+});
+
+test.each([false, true])("external cancellation keeps action uncertainty after dispatch (%s)", async (effectful) => {
+  jest.useFakeTimers();
+  const controller = new AbortController();
+  const pending = Promise.withResolvers<object>();
+  const entered = Promise.withResolvers<void>();
+  const url = "https://cancelled.example/";
+  let received: AbortSignal | undefined;
+  const result = mapPages({ urls: [url], what: "eval", expression: "readOrAct()", read: !effectful }, async (tool, args) => {
+    if (tool === "open") return { id: 17, url };
+    if (tool === "close") return { ok: true };
+    const signal = MAP_SIGNAL in args ? args[MAP_SIGNAL] : undefined;
+    received = signal instanceof AbortSignal ? signal : undefined;
+    entered.resolve();
+    return pending.promise;
+  }, { signal: controller.signal });
+  await entered.promise;
+  controller.abort();
+  pending.resolve({ result: "late", source: { url } });
+  const answer = await result;
+  expect(received?.aborted).toBe(true);
+  expect(answer.pages).toMatchObject([{ ok: false, failure: { effect: effectful ? "possibly_effected" : "none" } }]);
+  expect(answer.urls).toEqual(effectful ? undefined : [url]);
+});
+
+test("follow does not start another listing or item wave after its listing budget expires", async () => {
+  jest.useFakeTimers();
+  const first = "https://follow-budget.example/list/1";
+  const slow = "https://follow-budget.example/list/slow";
+  const item = "https://follow-budget.example/item/1";
+  const pending = Promise.withResolvers<object>();
+  const entered = Promise.withResolvers<void>();
+  const loaded: string[] = [];
+  const locations = new Map<number, string>();
+  const result = followPages({ urls: [first, slow], follow: { match: "/item/", max: 3 } }, async (tool, args) => {
+    if (tool === "close") return { ok: true };
+    if (tool === "open" || tool === "goto") {
+      loaded.push(String(args.url));
+      const id = tool === "open" ? loaded.length : Number(args.tab);
+      locations.set(id, String(args.url));
+      return { id, url: args.url };
+    }
+    if (tool === "wait") return { found: true };
+    const url = locations.get(Number(args.tab));
+    if (url === slow) {
+      entered.resolve();
+      return pending.promise;
+    }
+    return { result: { links: [item], next: "https://follow-budget.example/list/2" }, source: { url } };
+  });
+  await entered.promise;
+  await settled();
+  jest.advanceTimersByTime(50_000);
+  await settled();
+  jest.advanceTimersByTime(5000);
+  const answer = await result;
+  pending.resolve({ result: { links: [item] }, source: { url: slow } });
+  await settled();
+  expect(loaded).toEqual([first, slow]);
+  expect(answer.pages[0]).toMatchObject({ ok: true, items: [{ url: item, ok: false, failure: { effect: "none" } }] });
+  expect(answer.urls).toContain(item);
+});
+
+test("a refused map close is reported with its page instead of being treated as closed", async () => {
+  const url = "https://close-refusal.example/";
+  const answer = await mapPages({ urls: [url] }, async (tool) => {
+    if (tool === "open") return { id: 17, url };
+    if (tool === "close") return { ok: false };
+    return { url, title: "Article", text: "The page content." };
+  });
+  expect(answer.pages).toMatchObject([{ ok: true, closeError: "the browser did not confirm that the tab closed" }]);
+});
+
+test.each([
+  [mapPages, { urls: ["https://invalid.example/"], what: "wrong" }],
+  [mapPages, { urls: ["https://invalid.example/"], wait: {} }],
+  [mapPages, { urls: ["https://invalid.example/"], what: "eval" }],
+  [followPages, { urls: ["https://invalid.example/"], follow: { match: "/[/", max: 1 } }],
+  [pagedPages, { urls: ["https://invalid.example/"], pages: 0 }],
+] as const)("map validation reports that no action occurred", async (run, args) => {
+  const opened: string[] = [];
+  await expect(run(args, async (tool) => {
+    opened.push(tool);
+    return {};
+  })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  expect(opened).toEqual([]);
+});
+
+test("map keeps close cancellation live during cleanup and retires an unconfirmed close without changing its returned page later", async () => {
+  jest.useFakeTimers();
+  const url = "https://cleanup-signal.example/";
+  const entered = Promise.withResolvers<void>();
+  const close = Promise.withResolvers<object>();
+  let cleanup: AbortSignal | undefined;
+  const result = mapPages({ urls: [url] }, async (tool, args) => {
+    if (tool === "open") return { id: 17, url };
+    if (tool === "close") {
+      const signal = MAP_SIGNAL in args ? args[MAP_SIGNAL] : undefined;
+      cleanup = signal instanceof AbortSignal ? signal : undefined;
+      entered.resolve();
+      return close.promise;
+    }
+    return { url, text: "Article content." };
+  });
+  await entered.promise;
+  expect(cleanup?.aborted).toBe(false);
+  jest.advanceTimersByTime(5000);
+  const answer = await result;
+  expect(cleanup?.aborted).toBe(true);
+  expect(answer.note).toContain("some tabs did not confirm");
+  const before = answer.pages[0].closeError;
+  close.resolve({ ok: false });
+  await settled();
+  expect(answer.pages[0].closeError).toBe(before);
 });

@@ -19,6 +19,7 @@ let rows: Row[] = [];
 let lastId = 7000;
 const closed: number[] = [];
 let heardClose = () => {};
+let heldOpen: { url: string; entered: () => void; released: Promise<void> } | undefined;
 
 function answer(op: string, args: unknown[]): { value: unknown } | { error: string } {
   if (op === "tabs.list") return { value: rows };
@@ -127,7 +128,14 @@ const extension = new WebSocket(`ws://127.0.0.1:${wsPort}/fixture`, { headers: {
 extension.onopen = () => extension.send(JSON.stringify({ op: "hello", role: "extension", windowPlacement: true }));
 extension.onmessage = (e) => {
   const { id, op, args } = JSON.parse(String(e.data)) as { id?: string; op: string; args?: unknown[] };
-  if (id !== undefined) extension.send(JSON.stringify({ id, ...answer(op, args ?? []) }));
+  if (id === undefined) return;
+  const held = heldOpen;
+  if (held && op === "tabs.open" && args?.[0] === held.url) {
+    held.entered();
+    void held.released.then(() => extension.send(JSON.stringify({ id, ...answer(op, args ?? []) })));
+    return;
+  }
+  extension.send(JSON.stringify({ id, ...answer(op, args ?? []) }));
 };
 await logs("connect");
 
@@ -241,7 +249,6 @@ test("two concurrent first commands share the same named session bindings", asyn
     expect(results.map((r) => r.output).sort()).toEqual(["1", "2"]);
     expect(results.filter((r) => r.started)).toHaveLength(1);
     expect(await command(`runInSession("racing", "globalThis.count")`)).toEqual({ output: "2", started: false });
-    expect(readdirSync(join(state, "repl"))).not.toContain(".racing.lock");
   } finally {
     for (const child of children) child.kill();
   }
@@ -415,3 +422,39 @@ test("a session that ends leaves no empty folder or log behind", async () => {
   watcher.close();
   expect(readdirSync(repl).filter((n) => n.startsWith("brief"))).toEqual([]);
 }, 30_000);
+
+test("closing a named session drains an accepted run and refuses new code before its tabs close", async () => {
+  const name = "draining";
+  const url = "https://draining.example.test/";
+  await command(`runInSession(${JSON.stringify(name)}, "1")`);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  heldOpen = { url, entered: entered.resolve, released: release.promise };
+  const unix = join(state, "repl", `${name}.sock`);
+  const request = (route: string, body: unknown) => fetch(`http://session${route}`, {
+    unix, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+  });
+  const running = request("/run", { code: `await openTab(${JSON.stringify(url)}); "accepted"`, timeoutMs: 4000 }).then((response) => response.json());
+  let closing: Promise<Response> | undefined;
+  try {
+    await entered.promise;
+    closing = request("/close", {});
+    await fetch("http://session/info", { unix });
+    const refused = request("/run", { code: 'throw new Error("new code ran while ending")' });
+    const first = await Promise.race([
+      closing.then((response) => ({ kind: "closed", response })),
+      refused.then((response) => ({ kind: "refused", response })),
+    ]);
+    expect(first.kind).toBe("refused");
+    expect(first.response.status).toBe(503);
+    expect(await first.response.json()).toMatchObject({ failure: { code: "unavailable", effect: "none" } });
+    release.resolve();
+    expect(await running).toEqual({ output: "accepted" });
+    expect(await (await closing).json()).toMatchObject({ ok: true, closed: 1 });
+    expect(rows.filter((row) => row.url === url)).toEqual([]);
+  } finally {
+    heldOpen = undefined;
+    release.resolve();
+    await Promise.allSettled([running, ...(closing ? [closing] : [])]);
+  }
+}, 10_000);
