@@ -3499,6 +3499,20 @@ test.each([
   expect(page.y).toBe(0);
 });
 
+test("a top-document crop still masks protected pixels when an unrelated frame cannot answer", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/");
+  shotPage(tab);
+  const other = b.frame(tab, 5, "https://embedded.invalid/no-body");
+  other.does = () => ({ error: "screenshot privacy: no document body yet" });
+  b.focus(tab);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (x, y) => x >= 2 && x < 4 && y >= 1 && y < 3 ? 249 : 9))}`);
+  const shot = await b.request("shot", [tab.id, { ref: "#part" }]);
+  expect(shot.error).toBeUndefined();
+  expect(Array.from(readRaster((shot.value as ShotResult).data).pixels)).not.toContain(249);
+  expect(other.ran).not.toContain("capturePrivacy");
+});
+
 test("a failed privacy inspection returns no picture and restores the selected tab", async () => {
   const b = await start();
   const front = b.open("https://example.com/owner");
@@ -3865,26 +3879,49 @@ test("a bounded full-page screenshot marks missing rows rather than claiming the
   expect(readRaster(result.data).height).toBe(61);
 });
 
-test("a failed frame crop restores the child frame's scroll position as well as the selected tab", async () => {
+test("a failed frame crop restores only the target frame and its scrolling ancestors", async () => {
   const b = await start();
-  const front = b.open("https://example.com/owner");
-  const tab = b.open("https://example.com/private");
+  const front = b.open("https://fixture.invalid/owner");
+  const tab = b.open("https://fixture.invalid/private");
   shotPage(tab);
-  const frame = b.frame(tab, 5, "https://frame.example/private");
-  frame.world.__safariHarnessFrame = "capture-frame";
-  const page = shotPage({ id: tab.id, doc: frame });
-  const does = frame.does;
-  frame.does = (op, msg) => {
-    if (op === "locate") {
-      does("eval", { id: "scroll", op: "eval", args: ["scrollTo({top:4})"] });
-      return { x: 1, y: 1, width: 4, height: 3, innerWidth: 8, innerHeight: 6 };
-    }
-    return does(op, msg);
+  const parent = b.frame(tab, 3, "https://outer.invalid/");
+  const target = b.frame(tab, 5, "https://inner.invalid/");
+  const sibling = b.frame(tab, 8, "https://unrelated.invalid/");
+  sibling.does = () => ({ error: "screenshot privacy: no document body yet" });
+  tab.doc.world.__safariHarnessFrameLayout = () => ({ path: [], children: [13, 18] });
+  parent.world.__safariHarnessFrameLayout = () => ({ path: [0], children: [35] });
+  target.world.__safariHarnessFrameLayout = () => ({ path: [0, 0], children: [] });
+  sibling.world.__safariHarnessFrameLayout = () => ({ path: [1], children: [] });
+  const outside = shotPage({ id: tab.id, doc: parent });
+  const inside = shotPage({ id: tab.id, doc: target });
+  const box = { x: 1, y: 1, width: 4, height: 3, innerWidth: 8, innerHeight: 6 };
+  const scroll = { id: "scroll", op: "eval", args: ["scrollTo({top:4})"] };
+  const top = tab.doc.does, outer = parent.does, inner = target.does;
+  tab.doc.does = (op, msg) => op === "frameBox" ? box : top(op, msg);
+  parent.does = (op, msg) => {
+    if (op !== "frameBox") return outer(op, msg);
+    outer("eval", scroll);
+    return box;
+  };
+  target.does = async (op, msg) => {
+    if (op !== "locate") return inner(op, msg);
+    const crop = (msg.args?.[1] as { crop: string }).crop;
+    const token = target.world.__safariHarnessFrame;
+    expect(await b.message(tab, 5, { __safariHarnessCropFrame: 1, crop, token })).toBe(true);
+    inner("eval", scroll);
+    outer("eval", scroll);
+    return b.message(tab, 5, { __safariHarnessOffset: 1, crop, token, box });
   };
   b.focus(front);
-  b.captureWith(() => { throw new Error("capture refused"); });
+  b.captureWith(() => {
+    expect(inside.y).toBe(4);
+    expect(outside.y).toBe(4);
+    throw new Error("capture refused");
+  });
   expect(await b.request("shot", [tab.id, { ref: "f5:1" }])).toEqual({ error: "capture refused" });
-  expect(page.y).toBe(0);
+  expect(inside.y).toBe(0);
+  expect(outside.y).toBe(0);
+  expect(sibling.ran).not.toContain("capturePrivacy");
   expect(b.active()).toBe(front.id);
 });
 

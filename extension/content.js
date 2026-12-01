@@ -976,9 +976,16 @@
   const isBox = (b) => !!b && ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k])) && b.width > 0 && b.height > 0;
   const FRAME_POSITION = { error: "could not place this frame on the page; read the target again", failure: { code: "stale_view", effect: "none" } };
 
-  async function locate(ref) {
+  async function locate(ref, opts) {
     const el = resolve(ref);
     if (!el) return missing(ref);
+    const crop = opts?.crop;
+    if (crop && window !== window.top) {
+      try {
+        const prepared = await api.runtime.sendMessage({ __safariHarnessCropFrame: 1, token: frameToken, crop });
+        if (prepared !== true || !el.isConnected) return FRAME_POSITION;
+      } catch { return FRAME_POSITION; }
+    }
     el.scrollIntoView({ block: "center", behavior: "instant" });
     const { x, y, width, height } = el.getBoundingClientRect();
     let box = { x, y, width, height };
@@ -989,7 +996,7 @@
     }
     let placed = { ...box, innerWidth, innerHeight };
     if (window !== window.top) {
-      try { placed = await api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box }); }
+      try { placed = await api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box, crop }); }
       catch { return FRAME_POSITION; }
       if (!isBox(placed) || !Number.isFinite(placed.innerWidth) || !Number.isFinite(placed.innerHeight)) return FRAME_POSITION;
     }

@@ -1073,42 +1073,57 @@ async function frameTokens(tabId, until, forLink = false) {
   return found;
 }
 
-async function offsetFrame(tabId, frameId, token, box) {
-  const boxFields = ["x", "y", "width", "height"];
-  const isBox = (r) => r && boxFields.every((k) => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
-  if (!isBox(box) || frameId === 0 || typeof token !== "string") return null;
-  const until = Date.now() + 3000;
-  const topology = () => beforeDeadline(until, "frame positions", () => api.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: () => ({ token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() }),
-  }));
-  const frames = await topology();
+const framePath = (path) => Array.isArray(path) ? path.join(".") : null;
+const frameLayout = (tabId, until) => beforeDeadline(until, "frame positions", () => api.scripting.executeScript({
+  target: { tabId, allFrames: true },
+  func: () => ({ token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() }),
+}));
+
+function frameLineage(frames, frameId, token) {
   const child = frames.find((f) => f.frameId === frameId && f.result?.token === token);
   if (!Array.isArray(child?.result.path) || !child.result.path.length) return null;
   const lineage = [{ frame: child }];
-  const key = (path) => Array.isArray(path) ? path.join(".") : null;
-  let placed = box;
   for (let path = child.result.path; path.length;) {
     const index = path.at(-1);
     path = path.slice(0, -1);
-    const parent = frames.find((f) => key(f.result?.path) === key(path));
+    const parent = frames.find((f) => framePath(f.result?.path) === framePath(path));
     if (!parent || typeof parent.result.token !== "string" || (!path.length && parent.frameId !== 0)) return null;
     const slot = parent.result.children?.[index];
     if (!Number.isSafeInteger(slot)) return null;
+    lineage.push({ frame: parent, index, slot });
+  }
+  return lineage;
+}
+
+async function offsetFrame(tabId, frameId, token, box, crop) {
+  const fields = ["x", "y", "width", "height"];
+  const isBox = (r) => r && fields.every((k) => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
+  if (!isBox(box) || frameId === 0 || typeof token !== "string") return null;
+  const until = Date.now() + 3000;
+  const lineage = frameLineage(await frameLayout(tabId, until), frameId, token);
+  if (!lineage) return null;
+  if (crop) {
+    const scope = cropCaptures.get(crop);
+    if (scope?.tabId !== tabId || !lineage.every(({ frame }) => frame.frameId === 0 || scope.frames.get(frame.frameId)?.token === frame.result.token)) return null;
+  }
+  let placed = box;
+  for (const { frame: parent, index, slot } of lineage) {
+    if (index === undefined) continue;
     const reply = await toTab(tabId, "frameBox", [index, slot, placed], timeLeft(until), parent.frameId, null, false, until, parent.result.token);
     if (!isBox(reply?.value)) return null;
     placed = reply.value;
-    lineage.push({ frame: parent, index, slot });
   }
-  const fresh = await topology();
+  const fresh = await frameLayout(tabId, until);
   return lineage.every(({ frame, index, slot }) => fresh.some((f) =>
-    f.frameId === frame.frameId && f.result?.token === frame.result.token && key(f.result.path) === key(frame.result.path) &&
+    f.frameId === frame.frameId && f.result?.token === frame.result.token && framePath(f.result.path) === framePath(frame.result.path) &&
     (index === undefined || f.result.children?.[index] === slot))) ? placed : null;
 }
 
 api.runtime.onMessage.addListener((m, sender) => {
-  if (!sender.tab || m?.__safariHarnessOffset !== 1) return;
-  return offsetFrame(sender.tab.id, sender.frameId || 0, m.token, m.box).catch(() => null);
+  if (!sender.tab) return;
+  const id = sender.frameId || 0;
+  if (m?.__safariHarnessCropFrame === 1) return prepareCropRoute(sender.tab.id, m.crop, id, m.token).catch(() => false);
+  if (m?.__safariHarnessOffset === 1) return offsetFrame(sender.tab.id, id, m.token, m.box, m.crop).catch(() => null);
 });
 
 const MARK = / @@frame:([a-f0-9]{32})@@$/;
@@ -1277,7 +1292,12 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     rememberSnapshot(tabId, kept, !!(options.query || options.root || options.interactive) && frameId === 0);
     return { value };
   }
-  const send = async (id, kept = null) => READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline);
+  const send = async (id, kept = null) => {
+    const answer = await (READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline));
+    if (domOp === "locate" && args[1]?.crop && id !== 0 && answer?.value &&
+        !cropCaptures.get(args[1].crop)?.frames.has(id)) throw screenshotPrivacyError("the target frame could not preserve its scroll position");
+    return answer;
+  };
   let res = await send(frameId);
   // a ref from a snapshot taken before the page loaded anew (refs across a load)
   const again = keptFor(tabId, frameId, res);
@@ -2033,12 +2053,13 @@ const FULL_PAGE_MAX = 12; // screens
 const SETTLE_MS = 1000;
 
 const captureWindows = new Map();
+const cropCaptures = new Map();
 const screenshotPrivacyError = (message) => new Error(`screenshot privacy: ${message}`);
 
-async function protectedCapture(tabId, mark, phase, secrets, frameId = 0) {
+async function protectedCapture(tabId, mark, phase, secrets, frameId = 0, token) {
   let value;
   try {
-    const res = await toTab(tabId, "capturePrivacy", [mark, phase, secrets], 10000, frameId);
+    const res = await toTab(tabId, "capturePrivacy", [mark, phase, secrets], 10000, frameId, null, false, undefined, token);
     if (res?.error) throw new Error(res.error);
     value = res?.value;
   }
@@ -2048,6 +2069,32 @@ async function protectedCapture(tabId, mark, phase, secrets, frameId = 0) {
   }
   if (value?.ok !== true) throw screenshotPrivacyError("the page did not confirm protection");
   return value;
+}
+
+async function rememberCropFrame(tabId, mark, id, token) {
+  const crop = cropCaptures.get(mark);
+  if (crop?.tabId !== tabId || typeof token !== "string") return false;
+  if (id === 0) return true;
+  let frame = crop.frames.get(id);
+  if (!frame) {
+    frame = { token, ready: protectedCapture(tabId, mark, "start", [], id, token) };
+    crop.frames.set(id, frame);
+  }
+  if (frame.token !== token) return false;
+  await frame.ready;
+  return cropCaptures.get(mark) === crop;
+}
+
+async function prepareCropRoute(tabId, mark, id, token) {
+  if (cropCaptures.get(mark)?.tabId !== tabId || !id || typeof token !== "string") return false;
+  const until = Date.now() + 3000;
+  const lineage = frameLineage(await frameLayout(tabId, until), id, token);
+  if (!lineage) return false;
+  for (let at = lineage.length - 1; at >= 0; at--) {
+    const { frame } = lineage[at];
+    if (!await rememberCropFrame(tabId, mark, frame.frameId, frame.result.token)) return false;
+  }
+  return true;
 }
 
 async function privateGrab(tabId, windowId, mark, secrets) {
@@ -2141,7 +2188,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
   let box;
   let page;
   const shots = [];
-  const cropFrames = [];
+  const cropFrames = opts.ref ? new Map() : null;
   if (flip) api.tabs.onActivated.addListener(selectionChanged);
   try {
     // The tab comes to the front of its window before anything is measured:
@@ -2161,13 +2208,13 @@ async function screenshotInWindow(tabId, windowId, opts) {
     }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
-    if (opts.ref) {
-      for (const frameId of (await frameTokens(tabId)).values()) {
-        cropFrames.push(frameId);
-        await protectedCapture(tabId, mark, "start", secrets, frameId);
-      }
+    if (cropFrames) {
+      cropCaptures.set(mark, { tabId, frames: cropFrames });
+      const found = await relayOp(tabId, "locate", [opts.ref, { crop: mark }], 10000);
+      if (found?.error) throw new Error(found.error);
+      if (!found?.value) throw new Error("the screenshot target did not provide a position");
+      box = found.value;
     }
-    box = opts.ref ? await relayOp(tabId, "locate", [opts.ref], 10000).then((r) => { if (r && r.error) throw new Error(r.error); return r.value; }) : null;
     page = opts.fullPage && !box ? initial : null;
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
     const settle = async () => {
@@ -2259,7 +2306,11 @@ async function screenshotInWindow(tabId, windowId, opts) {
     failure = error;
   } finally {
     const clean = async (run) => { try { await run(); } catch (error) { failure ??= error; } };
-    for (const frameId of cropFrames) await clean(() => protectedCapture(tabId, mark, "restore", secrets, frameId));
+    cropCaptures.delete(mark);
+    for (const [id, { token, ready }] of cropFrames ?? []) {
+      await ready.catch(() => {});
+      await clean(() => protectedCapture(tabId, mark, "restore", [], id, token));
+    }
     if (started) await clean(() => protectedCapture(tabId, mark, "restore", secrets));
     if (annotated) await clean(() => pageValue(tabId, "annotate", [false]));
     if (stilled) await clean(() => pageValue(tabId, "stillPage", [false]));
