@@ -863,16 +863,16 @@
   }
 
   // ---------- embedded frames ----------
-  // Every frame of the tab runs this script. Each frame's copy has a token
-  // and tells its parent frame; the parent maps the <iframe> element to that
-  // token and prints it in the snapshot (FRAME_MARK), and the extension,
-  // which knows each frame's token and id, puts the frame's own snapshot
-  // there. The parent also says hello to frames loaded before it, so either
-  // may start first.
+  // Only the routing label travels between frames. The separate document
+  // proof stays in the isolated world and verifies extension requests.
+  // The parent asks for labels from frames loaded before it.
   const FRAME_MARK = "@@frame:";
-  const frameToken = Math.random().toString(36).slice(2, 10);
+  const frameNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const frameToken = frameNonce();
+  const frameLink = frameNonce();
   window.__safariHarnessFrame = frameToken;
-  const childToken = new WeakMap(); // <iframe> -> its document's token
+  window.__safariHarnessFrameLink = frameLink;
+  const childToken = new WeakMap();
   const greeted = new WeakSet(); // <iframe>s a snapshot found without a token and said hello to
   const offsetWaiters = new Map(); // request id -> resolve
 
@@ -889,7 +889,7 @@
   function frameOffset(box = null) {
     if (window === window.top) return Promise.resolve({ x: 0, y: 0, innerWidth, innerHeight });
     return new Promise((resolve) => {
-      const id = Math.random().toString(36).slice(2);
+      const id = frameNonce();
       offsetWaiters.set(id, resolve);
       parent.postMessage({ __shOffset: id, box }, "*");
       setTimeout(() => { if (offsetWaiters.delete(id)) resolve(null); }, 3000);
@@ -918,11 +918,11 @@
   addEventListener("message", (e) => {
     const d = e.data;
     if (!d || typeof d !== "object" || window.__safariHarnessInjected !== claim) return;
-    if (typeof d.__shFrame === "string") {
+    if (typeof d.__shFrame === "string" && /^[a-f0-9]{32}$/.test(d.__shFrame)) {
       const f = frameElementOf(e.source);
       if (f) childToken.set(f, d.__shFrame);
     } else if (d.__shHello === 1 && e.source === parent) {
-      parent.postMessage({ __shFrame: frameToken }, "*");
+      parent.postMessage({ __shFrame: frameLink }, "*");
     } else if (typeof d.__shOffset === "string") {
       const f = frameElementOf(e.source);
       if (!f) return;
@@ -953,7 +953,7 @@
       resolve({ x: d.x, y: d.y, innerWidth: d.innerWidth, innerHeight: d.innerHeight });
     }
   }, { signal: life.signal });
-  if (window !== window.top) parent.postMessage({ __shFrame: frameToken }, "*");
+  if (window !== window.top) parent.postMessage({ __shFrame: frameLink }, "*");
   for (const f of deepQueryAll("iframe, frame")) f.contentWindow?.postMessage({ __shHello: 1 }, "*");
 
   // The element's box in the top page's viewport, in CSS pixels, scrolled
@@ -2300,7 +2300,7 @@
       ({ x, y } = parentPoint);
       doc = frame.ownerDocument;
     }
-    return { x, y, frame: frameToken };
+    return { x, y, frame: frameLink };
   }
 
   function assertFrameClickable(token, point) {
@@ -2315,7 +2315,7 @@
     if (mapped.error) return { found: true, blocker: mapped.error };
     const hit = deepPoint(mapped.x, mapped.y);
     if (!hit || !insideTarget(frame, hit)) return { found: true, blocker: hit ? `that frame is covered by ${coveredBy(hit, frame)}` : "that frame has no visible target point; re-run snapshot" };
-    return { found: true, ...mapped, frame: frameToken };
+    return { found: true, ...mapped, frame: frameLink };
   }
 
   function hover(ref) {

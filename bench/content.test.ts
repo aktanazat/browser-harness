@@ -489,10 +489,20 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] iframe "Inline"\n  Inline frame text\n  [2] button "Inline button"' } } }],
   },
   {
-    name: "a snapshot marks a frame running its own copy with that copy's token, where its lines go",
+    name: "a snapshot marks an embedded frame with its public routing label",
     page: "frames.html",
     frames: 1,
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] iframe "Child" @@frame:<frame.html>@@' } } }],
+  },
+  {
+    name: "the public routing label differs from the embedded document's proof",
+    page: "frames.html",
+    frames: 1,
+    steps: [{
+      op: "eval", frame: "frame.html",
+      args: ["window.__safariHarnessFrame !== window.__safariHarnessFrameLink && /^[a-f0-9]{32}$/.test(window.__safariHarnessFrame) && /^[a-f0-9]{32}$/.test(window.__safariHarnessFrameLink)"],
+      answer: { value: { result: true } },
+    }],
   },
   {
     name: "a frame's own copy snapshots its document, its refs carrying the frame's prefix",

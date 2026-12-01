@@ -120,7 +120,12 @@ class Clock {
 // open on it) answers nothing, a stuck one (a frame stuck loading) runs
 // no script, and a slow one (a Safari in a storm) runs each slowMs late.
 class Doc {
-  readonly world: Record<string, unknown> = { document: { querySelectorAll: () => [] }, __safariHarnessFrame: crypto.randomUUID().replaceAll("-", ""), innerWidth: 800, innerHeight: 600 };
+  readonly world: Record<string, unknown> = {
+    document: { querySelectorAll: () => [] },
+    __safariHarnessFrame: crypto.randomUUID().replaceAll("-", ""),
+    __safariHarnessFrameLink: crypto.randomUUID().replaceAll("-", ""),
+    innerWidth: 800, innerHeight: 600,
+  };
   readonly listeners: ((m: Msg) => Promise<Reply> | undefined)[] = [];
   readonly ran: string[] = [];
   readonly input = new Hook<[{ isTrusted: boolean }]>();
@@ -1547,8 +1552,8 @@ test("a stale ref, a cover's close controls, or a heal in an embedded frame name
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.com/embedded");
   const healed = { ref: "3", now: "9" };
-  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrame, x: 10, y: 20, healed } : { ok: true, healed };
-  tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, frame: tab.doc.world.__safariHarnessFrame, x: 10, y: 20 } : { url: tab.doc.url };
+  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrameLink, x: 10, y: 20, healed } : { ok: true, healed };
+  tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, frame: tab.doc.world.__safariHarnessFrameLink, x: 10, y: 20 } : { url: tab.doc.url };
   expect((await b.ask(tab, "click", ["f5:3"])).value).toEqual({ ok: true, healed: { ref: "f5:3", now: "f5:9" } });
   frame.does = () => ({ error: "stale ref 3; re-run snapshot" });
   expect((await b.ask(tab, "click", ["f5:3"])).error).toBe("stale ref f5:3; re-run snapshot");
@@ -1582,7 +1587,7 @@ test("a stitched snapshot uses one line budget and keeps only the printed refs a
   const b = await start();
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.net/embedded");
-  const token = frame.world.__safariHarnessFrame;
+  const token = frame.world.__safariHarnessFrameLink;
   tab.doc.does = () => ({ snapshot: `[1] iframe "Embed" @@frame:${token}@@\n[2] button "End"`, nodes: 2, truncated: false, url: tab.doc.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } });
   frame.does = (op, msg) => op === "snapshot"
     ? { snapshot: '[f5:1] button "First child"\n[f5:2] button "Second child"', nodes: 2, truncated: false, url: frame.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } }
@@ -1603,8 +1608,8 @@ test.each(["snapshot", "extract"] as const)("%s reads healthy siblings before a 
   const frames = [first, second, third];
   first.does = action => action === op ? never() : { url: first.url };
   tab.doc.does = () => op === "snapshot"
-    ? { snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: 3, truncated: false }
-    : { text: "Top", truncated: false, frames: frames.map((doc, i) => ({ token: doc.world.__safariHarnessFrame, name: String(i) })) };
+    ? { snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrameLink}@@`).join("\n"), nodes: 3, truncated: false }
+    : { text: "Top", truncated: false, frames: frames.map((doc, i) => ({ token: doc.world.__safariHarnessFrameLink, name: String(i) })) };
   for (const [label, doc] of [["Second", second], ["Third", third]] as const) {
     doc.does = () => op === "snapshot" ? { snapshot: label, nodes: 1, truncated: false } : { text: label, truncated: false };
   }
@@ -1627,8 +1632,8 @@ test.each(["snapshot", "extract"] as const)("%s keeps deeply nested documents an
   const gone = b.frame(tab, 50, "https://fixture.invalid/gone");
   const sibling = b.frame(tab, 51, "https://fixture.invalid/sibling");
   const answer = (label: string, children: Doc[] = []) => op === "snapshot"
-    ? { snapshot: [label, ...children.map((d) => `iframe "Embedded" @@frame:${d.world.__safariHarnessFrame}@@`)].join("\n") }
-    : { text: label, ...(children.length && { frames: children.map((d) => ({ name: "Embedded", token: d.world.__safariHarnessFrame })) }) };
+    ? { snapshot: [label, ...children.map((d) => `iframe "Embedded" @@frame:${d.world.__safariHarnessFrameLink}@@`)].join("\n") }
+    : { text: label, ...(children.length && { frames: children.map((d) => ({ name: "Embedded", token: d.world.__safariHarnessFrameLink })) }) };
   for (const [i, doc] of levels.entries()) {
     const child = levels[i + 1];
     doc.does = () => answer(`Level ${i}`, i === 0 ? [gone, child, sibling] : child ? [child] : []);
@@ -1650,7 +1655,7 @@ test("a frame that fills the snapshot limit stops reads after one speculative si
   const b = await start();
   const tab = b.open("https://fixture.invalid/top");
   const frames = Array.from({ length: 10 }, (_, i) => b.frame(tab, i + 1, `https://fixture.invalid/frame/${i}`));
-  tab.doc.does = () => ({ snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: frames.length, truncated: false });
+  tab.doc.does = () => ({ snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrameLink}@@`).join("\n"), nodes: frames.length, truncated: false });
   for (const frame of frames) frame.does = (_op, message) => {
     const n = (message.args?.[0] as { maxNodes: number }).maxNodes;
     return { snapshot: Array.from({ length: n }, (_, i) => `Child ${i}`).join("\n"), nodes: n, truncated: true };
@@ -1675,7 +1680,7 @@ test("a frame click its parent page refuses before any event says nothing was se
   const b = await start();
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.com/embedded");
-  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrame, x: 10, y: 20 } : { ok: true };
+  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrameLink, x: 10, y: 20 } : { ok: true };
   tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, blocker: "that frame is covered by dialog \"Offer\"" } : { url: tab.doc.url };
   expect(await b.ask(tab, "click", ["f5:3"])).toMatchObject({ error: 'that frame is covered by dialog "Offer"', failure: { code: "stale_view", effect: "none" } });
   expect(frame.ran).toEqual(["clickProbe"]);
@@ -3137,7 +3142,7 @@ test("a composite wait ends when its tab closes", async () => {
 test("extract reads an embedded frame shown in what it read, which the page cannot read itself, after the page's own text", async () => {
   const { b, tab, form } = await sheerid();
   tab.doc.does = (op) => (op === "extract"
-    ? { url: tab.doc.url, title: "Adorama", text: "", truncated: false, note: 'no line on the page contains "documents" (the page has 0 characters of text)', frames: [{ token: "sheerid", name: 'iframe "SheerID Verification Form"' }] }
+    ? { url: tab.doc.url, title: "Adorama", text: "", truncated: false, note: 'no line on the page contains "documents" (the page has 0 characters of text)', frames: [{ token: form.world.__safariHarnessFrameLink, name: 'iframe "SheerID Verification Form"' }] }
     : { url: tab.doc.url });
   form.does = () => ({ url: form.url, title: "SheerID", text: "Add documents", truncated: false });
   expect(await b.ask(tab, "extract", [{ query: "documents" }])).toEqual({
@@ -3149,7 +3154,7 @@ test("extract reads an embedded frame shown in what it read, which the page cann
 // too would click and scroll on the same call's time.
 test("extract that gathers reads an embedded frame plain", async () => {
   const { b, tab, form } = await sheerid();
-  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: "Thread", truncated: false, frames: [{ token: "sheerid", name: "frame" }] } : { url: tab.doc.url });
+  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: "Thread", truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
   const asked: unknown[] = [];
   form.does = (op, m) => {
     if (op === "extract") asked.push(m.args?.[0]);
@@ -3187,7 +3192,7 @@ test("extract of a page and its frames past the limit answers their text up to w
   const { b, tab, form } = await sheerid();
   const own = "a".repeat(15_000);
   const framed = "b".repeat(12_000);
-  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: own, truncated: false, frames: [{ token: "sheerid", name: "frame" }] } : { url: tab.doc.url });
+  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: own, truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
   form.does = () => ({ url: form.url, title: "SheerID", text: framed, truncated: false });
   const whole = `${own}\n\nframe:\n${framed}`;
   expect(await b.ask(tab, "extract", [{ whole: 2_000_000 }])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole, truncated: true, total: whole.length } });

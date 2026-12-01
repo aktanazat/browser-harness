@@ -14,7 +14,7 @@
 //           opens URL, and answers once the page has loaded and content.js
 //           has reported in from it and from N embedded frames (default 0):
 //           {"url", "frames": [{"url", "token"}]}, token being the frame's
-//           window.__safariHarnessFrame. untouched: a tab no agent works
+//           window.__safariHarnessFrameLink. untouched: a tab no agent works
 //           in, whose frames get no content.js until an adopt; the load
 //           answers once start.js has reported in from the page and N
 //           embedded frames, with {"url", "frames": [{"url"}]}
@@ -100,7 +100,7 @@ let runtimeShim = #"""
           if (ended()) return Promise.reject(new Error("the extension reloaded"));
           if (msg && msg.__safariHarnessStart === 1) return window.webkit.messageHandlers.benchStart.postMessage({ url: location.href });
           if (!msg || msg.__safariHarnessReady !== 1) return Promise.resolve(undefined);
-          window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrame), url: location.href });
+          window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrameLink), url: location.href });
           const dialogs = location.hash === "#bench-borrowed" ? null : { accept: false, text: null };
           return Promise.resolve({ dialogs, tab: 1, window: 1, net: true });
         },

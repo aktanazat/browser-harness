@@ -1027,16 +1027,23 @@ function frameOf(args) {
   return m ? { frameId: Number(m[1]), args: [m[2], ...args.slice(1)] } : { frameId: 0, args };
 }
 
-// Frame id -> the token its content script printed into its parent's snapshot.
-async function frameTokens(tabId, until) {
+// Waits identify documents by proof; snapshot links resolve to a frame and its proof.
+async function frameTokens(tabId, until, forLink = false) {
   await beforeDeadline(until, "frame scripts", () => contentIn(tabId));
-  const results = await beforeDeadline(until, "frame discovery", () => api.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => window.__safariHarnessFrame || null }));
-  const byToken = new Map();
-  for (const r of results) if (r.frameId !== 0 && typeof r.result === "string") byToken.set(r.result, r.frameId);
-  return byToken;
+  const results = await beforeDeadline(until, "frame discovery", () => api.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => ({ token: window.__safariHarnessFrame, link: window.__safariHarnessFrameLink }),
+  }));
+  const found = new Map();
+  for (const { frameId, result } of results) {
+    if (frameId === 0 || typeof result?.token !== "string") continue;
+    if (!forLink) found.set(result.token, frameId);
+    else if (typeof result.link === "string") found.set(result.link, { frameId, token: result.token });
+  }
+  return found;
 }
 
-const MARK = / @@frame:([a-z0-9]+)@@$/;
+const MARK = / @@frame:([a-f0-9]{32})@@$/;
 
 // A frame that loaded before its parent's script listened may not have told
 // the parent which frame it is, so its lines have no place in the parent's
@@ -1076,7 +1083,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
     const { unlinked, ...read } = snap;
     return read;
   }
-  const tokens = await frameTokens(tabId, until).catch(() => null);
+  const tokens = await frameTokens(tabId, until, true).catch(() => null);
   const out = [];
   let truncated = false;
   let unread = false;
@@ -1095,9 +1102,9 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
       if (!marker) { ownedLines++; continue; }
       if (prints(line.slice(0, marker.index))) ownedLines++;
       if (ownedLines >= available) continue;
-      const token = marker[1];
-      const childId = tokens?.get(token);
-      if (childId === undefined || visited.has(childId)) continue;
+      const child = tokens?.get(marker[1]);
+      if (!child || visited.has(child.frameId)) continue;
+      const { frameId: childId, token } = child;
       visited.add(childId);
       pending.push({ i, childId, token, possible: available - ownedLines });
     }
@@ -1229,12 +1236,13 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
   const { frames, ...own } = value;
-  tokens ??= await frameTokens(tabId, until).catch(() => null);
+  tokens ??= await frameTokens(tabId, until, true).catch(() => null);
   if (!tokens) return { ...res, value: { ...own, incomplete: own.incomplete ?? FRAME_READ_INCOMPLETE } };
   let unread = false;
-  const parts = (await Promise.all(frames.map(async ({ token, name }) => {
-    const frameId = tokens.get(token);
-    if (frameId === undefined || visited.has(frameId) || Date.now() >= until) { unread = true; return null; }
+  const parts = (await Promise.all(frames.map(async ({ token: link, name }) => {
+    const child = tokens.get(link);
+    if (!child || visited.has(child.frameId) || Date.now() >= until) { unread = true; return null; }
+    const { frameId, token } = child;
     visited.add(frameId);
     const childUntil = Math.min(until, Date.now() + CHILD_READ_MS);
     const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil, token).catch(() => null);
