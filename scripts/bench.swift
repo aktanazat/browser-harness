@@ -99,6 +99,7 @@ let runtimeShim = #"""
           sent.push({ load, message: msg });
           if (ended()) return Promise.reject(new Error("the extension reloaded"));
           if (msg && msg.__safariHarnessStart === 1) return window.webkit.messageHandlers.benchStart.postMessage({ url: location.href });
+          if (msg?.__safariHarnessOffset === 1) return window.webkit.messageHandlers.benchOffset.postMessage(msg);
           if (!msg || msg.__safariHarnessReady !== 1) return Promise.resolve(undefined);
           window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrameLink), url: location.href });
           const dialogs = location.hash === "#bench-borrowed" ? null : { accept: false, text: null };
@@ -177,6 +178,7 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         super.init()
         scripts.add(self, contentWorld: world, name: "bench")
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchStart")
+        scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchOffset")
         scripts.add(self, contentWorld: .page, name: "bench")
         web.navigationDelegate = self
         configureScripts()
@@ -216,6 +218,7 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
                 let scripts = web.configuration.userContentController
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "benchStart", contentWorld: world)
+                scripts.removeScriptMessageHandler(forName: "benchOffset", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: .page)
                 window.contentView = nil
                 window.close()
@@ -373,10 +376,45 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         progress?()
     }
 
+    func offset(_ message: WKScriptMessage) async throws -> [String: Any]? {
+        guard let body = message.body as? [String: Any], let token = body["token"] as? String,
+              var box = body["box"] as? [String: Any] else { return nil }
+        func run(_ source: String, _ args: [String: Any] = [:], in frame: WKFrameInfo?) async throws -> Any {
+            try await withCheckedThrowingContinuation { continuation in
+                web.callAsyncJavaScript(source, arguments: args, in: frame, in: world) { continuation.resume(with: $0) }
+            }
+        }
+        let source = "return { token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() };"
+        guard let child = try await run(source, in: message.frameInfo) as? [String: Any],
+              child["token"] as? String == token, var path = child["path"] as? [Int], !path.isEmpty else { return nil }
+        var parents: [[Int]: (frame: WKFrameInfo?, token: String, children: [Int])] = [:]
+        for frame in [nil] + frames.map({ Optional($0.info) }) {
+            if let candidate = try await run(source, in: frame) as? [String: Any],
+               let address = candidate["path"] as? [Int], let proof = candidate["token"] as? String,
+               let children = candidate["children"] as? [Int] {
+                parents[address] = (frame, proof, children)
+            }
+        }
+        while let index = path.popLast() {
+            guard let parent = parents[path], parent.children.indices.contains(index),
+                  let next = try await run("return (await window.__safariHarnessRun({ op: 'frameBox', frameToken: proof, args: [index, slot, box] })).value",
+                    ["proof": parent.token, "index": index, "slot": parent.children[index], "box": box], in: parent.frame) as? [String: Any] else { return nil }
+            box = next
+        }
+        return box
+    }
+
     // background.js's answer to start.js's report: in a tab agents work in,
     // one the harness opened, the default dialog policy, and then
     // content.js goes into the frame (putContent).
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        if message.name == "benchOffset" {
+            Task { @MainActor in
+                do { replyHandler(try await offset(message) as Any? ?? NSNull(), nil) }
+                catch { replyHandler(nil, error.localizedDescription) }
+            }
+            return
+        }
         let url = (message.body as? [String: Any])?["url"] as? String ?? ""
         started.append((url, message.frameInfo))
         guard !untouched else {

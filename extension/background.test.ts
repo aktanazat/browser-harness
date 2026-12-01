@@ -583,6 +583,13 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     fetched,
     sockets,
     beat() { heartbeat?.(); },
+    async message(tab: Tab, frameId: number, packet: unknown) {
+      const sender = { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId };
+      for (const listener of onMessage.listeners) {
+        const result = listener(packet, sender);
+        if (result !== undefined) return await result;
+      }
+    },
     tickPort(tab: Tab, name: "ticks" | "deadline") {
       const received: number[] = [];
       const onDisconnect = hook();
@@ -1757,6 +1764,24 @@ test("an action whose ref went stale with a load goes again with that ref's fing
   b.navigate(tab, fresh);
   expect((await b.ask(tab, "click", ["2"])).value).toEqual({ ok: true, healed: { ref: "2", now: "7" } });
   expect(kept).toEqual([undefined, { url, last: 6, fingerprints: { 2: button("Save") } }]);
+});
+
+test.each([false, true])("a framed target can be placed only while its browser-reported document remains in the same place (changed: %s)", async (changed) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/top");
+  const child = b.frame(tab, 5, "https://embedded.invalid/form");
+  tab.doc.world.__safariHarnessFrameLayout = () => ({ path: [], children: [1] });
+  child.world.__safariHarnessFrameLayout = () => ({ path: [0], children: [] });
+  const placed = { x: 40, y: 80, width: 30, height: 24, innerWidth: 800, innerHeight: 600 };
+  tab.doc.does = (op) => {
+    if (op !== "frameBox") return null;
+    if (changed) child.world.__safariHarnessFrameLayout = () => ({ path: [1], children: [] });
+    return placed;
+  };
+  expect(await b.message(tab, 5, {
+    __safariHarnessOffset: 1, token: child.world.__safariHarnessFrame,
+    box: { x: 5, y: 6, width: 30, height: 24 },
+  })).toEqual(changed ? null : placed);
 });
 
 test.each(["query", "root"] as const)("a narrowed snapshot by %s keeps the earlier full ref available after a reload", async (by) => {

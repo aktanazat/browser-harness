@@ -884,29 +884,23 @@
   window.__safariHarnessFrameLink = frameLink;
   const childToken = new WeakMap();
   const greeted = new WeakSet(); // <iframe>s a snapshot found without a token and said hello to
-  const offsetWaiters = new Map(); // request id -> resolve
 
   function frameElementOf(source) {
     for (const f of deepQueryAll("iframe, frame")) if (f.contentWindow === source) return f;
     return null;
   }
 
-  // Where this frame's viewport sits in the top page's viewport, and the
-  // top viewport's size; each ancestor adds its <iframe>'s content box.
-  // box, a part of this frame's viewport, is scrolled into view in each
-  // ancestor on the way: an element of a frame below a dialog's fold stayed
-  // there when only the <iframe> was shown (SheerID's form, 10-19).
-  function frameOffset(box = null) {
-    if (window === window.top) return Promise.resolve({ x: 0, y: 0, innerWidth, innerHeight });
-    return new Promise((resolve) => {
-      const id = frameNonce();
-      offsetWaiters.set(id, resolve);
-      parent.postMessage({ __shOffset: id, box }, "*");
-      setTimeout(() => { if (offsetWaiters.delete(id)) resolve(null); }, 3000);
-    });
-  }
-
-  const isBox = (b) => !!b && typeof b === "object" && ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k]));
+  const frameSlots = new WeakMap();
+  let nextFrameSlot = 0;
+  window.__safariHarnessFrameLayout = () => {
+    const children = [];
+    for (let i = 0; i < window.length; i++) {
+      const child = window[i];
+      if (!frameSlots.has(child)) frameSlots.set(child, ++nextFrameSlot);
+      children.push(frameSlots.get(child));
+    }
+    return { path: framePath(), children };
+  };
 
   // Scrolls each box that holds el, nearest first, then the window, until
   // rect (in this viewport) shows, centered on an axis where it did not.
@@ -927,65 +921,66 @@
 
   addEventListener("message", (e) => {
     const d = e.data;
-    if (!d || typeof d !== "object" || window.__safariHarnessInjected !== claim) return;
+    if (!e.isTrusted || !d || typeof d !== "object" || window.__safariHarnessInjected !== claim) return;
     if (typeof d.__shFrame === "string" && /^[a-f0-9]{32}$/.test(d.__shFrame)) {
       const f = frameElementOf(e.source);
       if (f) childToken.set(f, d.__shFrame);
     } else if (d.__shHello === 1 && e.source === parent) {
       parent.postMessage({ __shFrame: frameLink }, "*");
-    } else if (typeof d.__shOffset === "string") {
-      const f = frameElementOf(e.source);
-      if (!f) return;
-      const cs = getComputedStyle(f);
-      const content = () => {
-        const r = f.getBoundingClientRect();
-        return { x: r.left + f.clientLeft + parseFloat(cs.paddingLeft), y: r.top + f.clientTop + parseFloat(cs.paddingTop) };
-      };
-      const box = isBox(d.box) ? d.box : null;
-      const here = (c) => box && { x: c.x + box.x, y: c.y + box.y, width: box.width, height: box.height };
-      if (box) reveal(f, here(content()));
-      else f.scrollIntoView({ block: "nearest", behavior: "instant" });
-      const c = content();
-      frameOffset(here(c)).then((o) => {
-        if (!o) return;
-        e.source.postMessage({
-          __shOffsetReply: d.__shOffset,
-          x: o.x + c.x,
-          y: o.y + c.y,
-          innerWidth: o.innerWidth,
-          innerHeight: o.innerHeight,
-        }, "*");
-      });
-    } else if (typeof d.__shOffsetReply === "string" && e.source === parent) {
-      const resolve = offsetWaiters.get(d.__shOffsetReply);
-      if (!resolve) return;
-      offsetWaiters.delete(d.__shOffsetReply);
-      resolve({ x: d.x, y: d.y, innerWidth: d.innerWidth, innerHeight: d.innerHeight });
     }
   }, { signal: life.signal });
   if (window !== window.top) parent.postMessage({ __shFrame: frameLink }, "*");
   for (const f of deepQueryAll("iframe, frame")) f.contentWindow?.postMessage({ __shHello: 1 }, "*");
 
-  // The element's box in the top page's viewport, in CSS pixels, scrolled
-  // into view in every frame it is in: where a real mouse click must land,
-  // and what a screenshot of it crops to.
+  function placeInFrame(frame, rect) {
+    const map = () => {
+      const point = framePoint(frame, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+      if (point.error) return null;
+      const bounds = frame.getBoundingClientRect();
+      const width = rect.width * bounds.width / frame.offsetWidth;
+      const height = rect.height * bounds.height / frame.offsetHeight;
+      return [width, height].every(Number.isFinite)
+        ? { x: point.x - width / 2, y: point.y - height / 2, width, height } : null;
+    };
+    const before = map();
+    if (!before) return null;
+    reveal(frame, before);
+    const after = map();
+    if (!after) return null;
+    const hit = deepPoint(after.x + after.width / 2, after.y + after.height / 2, frame.ownerDocument);
+    return hit && insideTarget(frame, hit) ? after : null;
+  }
+
+  function frameBox(index, slot, box) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= window.length || !Number.isSafeInteger(slot) || !isBox(box)) return null;
+    const child = window[index];
+    if (frameSlots.get(child) !== slot) return null;
+    const frame = frameElementOf(child);
+    const placed = frame && placeInFrame(frame, box);
+    return placed && child === window[index] && frame.contentWindow === child ? { ...placed, innerWidth, innerHeight } : null;
+  }
+
+  const isBox = (b) => !!b && ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k])) && b.width > 0 && b.height > 0;
+  const FRAME_POSITION = { error: "could not place this frame on the page; read the target again", failure: { code: "stale_view", effect: "none" } };
+
   async function locate(ref) {
     const el = resolve(ref);
     if (!el) return missing(ref);
     el.scrollIntoView({ block: "center", behavior: "instant" });
-    const r = el.getBoundingClientRect();
-    let x = r.x, y = r.y;
-    // an element of a frame read inline: add each <iframe>'s content box
-    for (let w = el.ownerDocument.defaultView; w && w !== window; w = w.parent) {
-      const f = w.frameElement;
-      if (!f) break;
-      const fr = f.getBoundingClientRect();
-      x += fr.left + f.clientLeft;
-      y += fr.top + f.clientTop;
+    const { x, y, width, height } = el.getBoundingClientRect();
+    let box = { x, y, width, height };
+    const disabled = clickBlocked(el)?.reason === "disabled";
+    for (let view = el.ownerDocument.defaultView; view && view !== window; view = view.parent) {
+      box = view.frameElement && placeInFrame(view.frameElement, box);
+      if (!box) return FRAME_POSITION;
     }
-    const o = await frameOffset({ x, y, width: r.width, height: r.height });
-    if (!o) return { error: "could not place this frame on the page" };
-    return { x: x + o.x, y: y + o.y, width: r.width, height: r.height, innerWidth: o.innerWidth, innerHeight: o.innerHeight, ...(clickBlocked(el)?.reason === "disabled" ? { disabled: true } : {}) };
+    let placed = { ...box, innerWidth, innerHeight };
+    if (window !== window.top) {
+      try { placed = await api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box }); }
+      catch { return FRAME_POSITION; }
+      if (!isBox(placed) || !Number.isFinite(placed.innerWidth) || !Number.isFinite(placed.innerHeight)) return FRAME_POSITION;
+    }
+    return disabled ? { ...placed, disabled: true } : placed;
   }
 
   // real_input's click on a tab not in front (daemon/input.ts) presses the
@@ -1061,7 +1056,7 @@
     return out;
   }
 
-  function waitTree() {
+  function framePath() {
     const parts = [];
     for (let view = window; view !== view.top; view = view.parent) {
       const parent = view.parent;
@@ -1070,6 +1065,12 @@
       if (index === parent.length) return null;
       parts.unshift(index);
     }
+    return parts;
+  }
+
+  function waitTree() {
+    const parts = framePath();
+    if (!parts) return null;
     const path = parts.join(".");
     const required = [];
     const bodies = [];
@@ -6492,6 +6493,7 @@
     refill,
     fillCard,
     locate,
+    frameBox,
     pressMark,
     pressDone,
     tabIntent: (since) => tabSaid >= since,

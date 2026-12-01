@@ -619,6 +619,45 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a native location refuses a framed control whose center is covered in the parent document",
+    page: "frame-dialog.html",
+    frames: 1,
+    steps: [
+      {
+        op: "eval",
+        args: ["(() => { const cover = document.createElement('div'); cover.style.cssText = 'position:fixed;inset:0;z-index:2147483647'; document.body.append(cover); return true; })()"],
+        answer: { value: { result: true } },
+      },
+      { op: "snapshot", frame: "frame-tall.html" },
+      { op: "locate", args: ["1"], frame: "frame-tall.html", answer: { error: expect.stringContaining("could not place this frame") } },
+    ],
+  },
+  {
+    name: "a native location uses the viewport of each readable inline frame",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        const add = (doc, style, content) => new Promise((resolve) => {
+          const frame = doc.createElement("iframe");
+          frame.style.cssText = "display:block;border:0;" + style;
+          frame.onload = () => resolve(frame.contentDocument);
+          frame.srcdoc = '<body style="margin:0">' + content;
+          doc.body.append(frame);
+        });
+        document.body.style.margin = "0";
+        const outer = await add(document, "margin:100px 0 0 150px;width:400px;height:300px", "");
+        const inner = await add(outer, "margin:50px 0 0 40px;width:220px;height:180px",
+          '<button style="position:absolute;left:20px;top:30px;width:100px;height:40px">Place</button>');
+        await window.__safariHarnessRun({ op: "snapshot", args: [{}] });
+        const ref = sh.refOf(inner.querySelector("button"));
+        const result = await window.__safariHarnessRun({ op: "locate", args: [ref] });
+        return result.value ? [result.value.x, result.value.y] : result.error;
+      })()`],
+      answer: { value: { result: [210, 180] } },
+    }],
+  },
+  {
     name: "a click on a ref presses the element the snapshot gave that ref",
     page: "click.html",
     steps: [

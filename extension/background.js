@@ -1044,6 +1044,44 @@ async function frameTokens(tabId, until, forLink = false) {
   return found;
 }
 
+async function offsetFrame(tabId, frameId, token, box) {
+  const boxFields = ["x", "y", "width", "height"];
+  const isBox = (r) => r && boxFields.every((k) => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
+  if (!isBox(box) || frameId === 0 || typeof token !== "string") return null;
+  const until = Date.now() + 3000;
+  const topology = () => beforeDeadline(until, "frame positions", () => api.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: () => ({ token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() }),
+  }));
+  const frames = await topology();
+  const child = frames.find((f) => f.frameId === frameId && f.result?.token === token);
+  if (!Array.isArray(child?.result.path) || !child.result.path.length) return null;
+  const lineage = [{ frame: child }];
+  const key = (path) => Array.isArray(path) ? path.join(".") : null;
+  let placed = box;
+  for (let path = child.result.path; path.length;) {
+    const index = path.at(-1);
+    path = path.slice(0, -1);
+    const parent = frames.find((f) => key(f.result?.path) === key(path));
+    if (!parent || typeof parent.result.token !== "string" || (!path.length && parent.frameId !== 0)) return null;
+    const slot = parent.result.children?.[index];
+    if (!Number.isSafeInteger(slot)) return null;
+    const reply = await toTab(tabId, "frameBox", [index, slot, placed], timeLeft(until), parent.frameId, null, false, until, parent.result.token);
+    if (!isBox(reply?.value)) return null;
+    placed = reply.value;
+    lineage.push({ frame: parent, index, slot });
+  }
+  const fresh = await topology();
+  return lineage.every(({ frame, index, slot }) => fresh.some((f) =>
+    f.frameId === frame.frameId && f.result?.token === frame.result.token && key(f.result.path) === key(frame.result.path) &&
+    (index === undefined || f.result.children?.[index] === slot))) ? placed : null;
+}
+
+api.runtime.onMessage.addListener((m, sender) => {
+  if (!sender.tab || m?.__safariHarnessOffset !== 1) return;
+  return offsetFrame(sender.tab.id, sender.frameId || 0, m.token, m.box).catch(() => null);
+});
+
 const MARK = / @@frame:([a-f0-9]{32})@@$/;
 
 // A frame that loaded before its parent's script listened may not have told
