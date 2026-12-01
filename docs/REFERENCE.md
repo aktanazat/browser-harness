@@ -2654,6 +2654,17 @@ without it.
 - MCP clients (Claude Code, Claude Desktop, Codex, Cursor) see it as a tool
   of the `browser` server; deny their own web search to make it the only one.
 
+## web_research
+
+- `web_research {question}` researches a question: Claude Haiku plans three
+  searches from other sides of it, they run with the question itself, the
+  top pages of each (15 in all, best first across the searches) are read at
+  once, and Haiku writes a cited brief of at most 450 words from them,
+  fenced like page text, followed by its sources by number. It costs about
+  $0.003 and takes 10 to 25 s; it uses the answers key
+  (`SEARCH_ANSWERS_ANTHROPIC_API_KEY`). omp's `web_search` takes
+  `research: true` for the same.
+
 ## web_fetch
 
 - `web_fetch {url, maxBytes?}` returns a page's readable text: one plain
@@ -2678,7 +2689,7 @@ to `http://127.0.0.1:37336/<provider>` and its API key to the contents of
 | SerpAPI | `/serpapi` | `GET /search.json?q=&num=`, `tbm=nws`, `isch` or `vid` |
 | Jina Reader | `/jina` | `GET /r/<url>` |
 | Firecrawl | `/firecrawl` | `POST /v1/scrape` |
-| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /read?url=` |
+| The harness's own | `/v1` | `GET /search?q=&count=&read=&answer=1&type=web\|news\|images\|videos\|library`, `GET /research?q=`, `GET /read?url=` |
 
 - The key goes the way each provider sends it: `Authorization: Bearer`,
   `X-Subscription-Token`, `x-api-key`, `api_key` in the query or body.
