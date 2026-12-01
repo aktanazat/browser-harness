@@ -235,7 +235,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              an availability watch when one opens; history
                                              prints its recent readings
   browser routine add <name> --at HH:MM|--every MIN --search "<query>"
-                      [--type web|news|images|videos|library|gmail|slack|github|x]
+                      [--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion|imessage]
                                              a search watch: no model; texts your phone
                                              the results no earlier run found
   browser routine add <name> --at HH:MM [--on YYYY-MM-DD] --script <file.js>

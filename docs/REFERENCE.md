@@ -2637,13 +2637,22 @@ without it.
   browser and no engine: omp's reads of public pages and `web_fetch`'s
   plain reads (never a read in the browser, which may be signed in), best
   match first, each with how long ago it was read.
-- `type: "gmail"`, `"slack"`, `"github"` or `"x"` searches the owner's
-  own accounts: Gmail (account 0), Slack (the workspace used last) and his
-  X bookmarks (X's own bookmark search) through the signed-in browser,
-  GitHub issues and pull requests through his `gh` login. An agent's `web_search` and the owner's own search watches
-  (`browser routine add --search`) take these; the search API for other
-  apps answers 400, none of their results goes into the library, and
-  `read: n` reads them in the browser only.
+- `type: "gmail"`, `"slack"`, `"github"`, `"x"`, `"drive"`, `"calendar"`,
+  `"notion"` or `"imessage"` searches the owner's own accounts: Gmail
+  (account 0), Slack (the workspace used last), Notion (every signed-in
+  account) and his X bookmarks (X's own bookmark search) through the
+  signed-in browser; GitHub issues and pull requests through his `gh`
+  login; Google Drive and Docs (full text, every word) and his primary
+  Google Calendar (a year back and ahead, the occurrence nearest now of
+  each recurring event) through his personal `gws` login; his texts from
+  Messages on this Mac, each linking to its conversation (`sms:`). A
+  service not signed in fails with what to do. Messages needs Full Disk
+  Access, which omp's `web_search` has and the daemon does not, so
+  `imessage` works from omp only, not from the daemon's `web_search` tool
+  or a search watch. An agent's `web_search` and the owner's own search
+  watches (`browser routine add --search`) take these; the search API for
+  other apps answers 400, none of their results goes into the library,
+  and `read: n` reads them in the browser only.
 - `answer: true` puts a short answer first, written by Claude Haiku
   (`claude-haiku-5-5`) from the top 5 pages' text, citing results by
   number, with its cost (about $0.002). It adds 2 to 4 s. The key is
@@ -3327,7 +3336,7 @@ browser routine history tv
 - Each run opens the page in a background tab, reads the value, and closes
   the tab. The first run only records the value. After that, a different
   value alerts `<name>: <old> -> <new> (<url>)`.
-- `--search "<query>"` (with `--type web|news|images|videos|library|gmail|slack|github|x`,
+- `--search "<query>"` (with `--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion|imessage`,
   default web) runs that search instead of reading a page. Its reading is
   the results' addresses; a result no reading in the series holds alerts
   `<name>: <n> new for "<query>": <title> (<site>); … and <m> more. <url>`,

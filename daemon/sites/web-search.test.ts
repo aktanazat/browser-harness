@@ -182,3 +182,58 @@ test("a github search hands gh each word after --, so a leading dash stays a wor
     process.env.PATH = path;
   }
 });
+
+// Drive and Calendar go through the owner's gws login. A stand-in gws on
+// PATH records its arguments and answers with what the test gives.
+async function withGws(answer: string, code: number, run: (args: () => string[]) => Promise<void>): Promise<void> {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "fake-gws-"));
+  writeFileSync(join(dir, "answer"), answer);
+  writeFileSync(join(dir, "gws"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat "${dir}/answer"\nexit ${code}\n`);
+  chmodSync(join(dir, "gws"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    await run(() => readFileSync(join(dir, "args"), "utf8").trim().split("\n"));
+  } finally {
+    process.env.PATH = path;
+  }
+}
+
+test("a drive search asks Drive for every word, a quote in a word staying inside its term", async () => {
+  await withGws('{"files":[{"id":"f1","name":"Budget","mimeType":"application/vnd.google-apps.spreadsheet","webViewLink":"https://docs.google.com/spreadsheets/d/f1/edit","owners":[{"displayName":"Aktan"}]}]}', 0, async (args) => {
+    const { kit } = safari();
+    const found = await webSearch(kit).search("o'neil budget", { type: "drive", limit: 5 });
+    expect(found.results).toEqual([{ title: "Budget", url: "https://docs.google.com/spreadsheets/d/f1/edit", snippet: "Google Sheets file owned by Aktan", site: "Google Sheets", by: "Aktan" }]);
+    expect(JSON.parse(args().at(-1) ?? "{}").q).toBe("fullText contains 'o\\'neil' and fullText contains 'budget' and trashed = false");
+  });
+});
+
+test("a drive search without a gws login fails saying how to sign in", async () => {
+  await withGws("", 2, async () => {
+    const { kit } = safari();
+    await expect(webSearch(kit).search("budget", { type: "drive" })).rejects.toThrow("not signed in to Google Drive through gws; run gws-personal auth login in a terminal, then try again");
+  });
+});
+
+test("a calendar search answers each recurring event once, at its occurrence nearest now, nearest first", async () => {
+  setSystemTime(new Date("2026-11-30T12:00:00Z"));
+  try {
+    const items = [
+      { id: "w1", recurringEventId: "w", summary: "Standup", start: { dateTime: "2026-11-23T17:00:00Z" } },
+      { id: "w2", recurringEventId: "w", summary: "Standup", start: { dateTime: "2026-11-30T17:00:00Z" } },
+      { id: "w3", recurringEventId: "w", summary: "Standup", start: { dateTime: "2026-12-07T17:00:00Z" } },
+      { id: "d", summary: "Dentist", htmlLink: "https://www.google.com/calendar/event?eid=d", start: { date: "2026-12-02" } },
+    ];
+    await withGws(JSON.stringify({ items }), 0, async () => {
+      const { kit } = safari();
+      const found = await webSearch(kit).search("standup dentist", { type: "calendar", limit: 5 });
+      expect(found.results.map((r) => r.title)).toEqual(["Standup", "Dentist"]);
+      expect(found.results[1]).toMatchObject({ url: "https://www.google.com/calendar/event?eid=d", site: "Google Calendar", age: "Dec 2, 2026" });
+    });
+  } finally {
+    setSystemTime();
+  }
+});

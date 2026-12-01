@@ -42,19 +42,68 @@ const REPEAT_MS = 10 * 60_000;
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
 export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[]; signedIn?: true };
-// The owner's own accounts: Gmail, Slack and his X bookmarks through his
-// signed-in browser (sites/google.ts, sites/slack.ts, sites/x.ts), GitHub
-// through his gh login. Their
-// results are his private mail, messages and code: an agent's tool and his
-// own search watches (watch.ts, alerts to his phone) may search them, the
-// search API for other apps (web-api.ts) may not, and none goes into the
-// page store.
-export type SignedIn = "gmail" | "slack" | "github" | "x";
-export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github", "x"];
+// The owner's own accounts: Gmail, Slack, Notion and his X bookmarks
+// through his signed-in browser (sites/google.ts, sites/slack.ts,
+// sites/notion.ts, sites/x.ts), GitHub through his gh login, Google Drive
+// and his Google Calendar through his gws login, and his texts from
+// Messages on this Mac (imessage.ts). Their results are his private mail,
+// messages, files and code: an agent's tool and his own search watches
+// (watch.ts, alerts to his phone) may search them, the search API for
+// other apps (web-api.ts) may not, and none goes into the page store.
+export type SignedIn = "gmail" | "slack" | "github" | "x" | "drive" | "calendar" | "notion" | "imessage";
+export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"];
 export type SearchType = "web" | Vertical | "library" | SignedIn;
 export const SEARCH_TYPES: readonly SearchType[] = ["web", "news", "images", "videos", "library", ...SIGNED_IN];
 
 const isSignedIn = (type: SearchType): type is SignedIn => (SIGNED_IN as readonly string[]).includes(type);
+
+type DriveFile = { id: string; name: string; mimeType: string; webViewLink?: string; modifiedTime?: string; owners?: { displayName?: string }[] };
+type CalendarTime = { dateTime?: string; date?: string };
+type CalendarEvent = { id: string; summary?: string; htmlLink?: string; description?: string; location?: string; start?: CalendarTime; recurringEventId?: string; organizer?: { displayName?: string; email?: string } };
+
+const DRIVE_KINDS: Record<string, string> = {
+  "application/vnd.google-apps.document": "Google Docs",
+  "application/vnd.google-apps.spreadsheet": "Google Sheets",
+  "application/vnd.google-apps.presentation": "Google Slides",
+  "application/vnd.google-apps.form": "Google Forms",
+  "application/vnd.google-apps.folder": "Drive folder",
+};
+const YEAR_MS = 365 * 86_400_000;
+// Calendar answers at most this many events a page.
+const CALENDAR_PAGE = 2500;
+
+// One read of his personal Google account through the gws wrapper in
+// ~/.local/bin, which picks the account's own credentials; exit 2 is gws's
+// credentials failure.
+async function gws(what: string, command: string[], params: Record<string, unknown>): Promise<unknown> {
+  const bin = Bun.which("gws", { PATH: process.env.PATH ?? "" }) ?? `${process.env.HOME ?? ""}/.local/bin/gws`;
+  const run = Bun.spawn([bin, "--account", "personal", ...command, "--params", JSON.stringify(params)], { stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  if (code === 2) throw new HarnessError("unavailable", `not signed in to ${what} through gws; run gws-personal auth login in a terminal, then try again`);
+  if (code !== 0) throw new HarnessError("unavailable", `${what} search through gws failed: ${err.replace(/^Using keyring backend.*\n?/m, "").trim() || `exit ${code}`}`);
+  return JSON.parse(out);
+}
+
+const eventAt = (t: CalendarTime | undefined) => Date.parse(t?.dateTime ?? t?.date ?? "");
+
+// Texts live in Messages' database, which macOS lets only a program with
+// Full Disk Access read: omp's web_search searches in omp's own process,
+// but the browser daemon (launchd) has no such access.
+async function texts(q: string, limit: number): Promise<SearchResult[]> {
+  const { search, chatLinks } = await import("../imessage.ts");
+  try {
+    const found = search({ text: q, days: 3650, limit });
+    const links = chatLinks(found.map((m) => m.chat));
+    return found.flatMap((m) => {
+      const url = links.get(m.chat);
+      const text = m.text.replace(/\s+/g, " ").trim();
+      return url ? [{ title: text.slice(0, 120) || "(message)", url, snippet: text, site: m.chatName, by: m.from, age: ago(Date.parse(m.at)) }] : [];
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("cannot read Messages")) throw new HarnessError("unavailable", "cannot search iMessage from here: the program running this search has no Full Disk Access, which macOS requires to read Messages; search from omp's web_search, or give this program Full Disk Access in System Settings > Privacy & Security, then try again");
+    throw e;
+  }
+}
 
 type GhItem = { title: string; url: string; body?: string; updatedAt?: string; repository?: { nameWithOwner?: string }; author?: { login?: string } };
 
@@ -65,6 +114,54 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     const found = await gmail(kit).search(0, q, { limit });
     return found.results.map((t) => ({ title: t.subject || "(no subject)", url: `https://mail.google.com/mail/u/0/#all/${t.threadId}`, snippet: t.snippet, site: "Gmail", by: t.from, ...(t.date ? { age: t.date } : {}) }));
   }
+  if (type === "drive") {
+    // Drive's full-text search needs every word: one term a word.
+    const terms = q.split(/\s+/).filter(Boolean).map((w) => `fullText contains '${w.replace(/[\\']/g, "\\$&")}'`);
+    const found = (await gws("Google Drive", ["drive", "files", "list"], { q: [...terms, "trashed = false"].join(" and "), pageSize: limit, fields: "files(id,name,mimeType,webViewLink,modifiedTime,owners(displayName))" })) as { files?: DriveFile[] };
+    return (found.files ?? []).map((f) => {
+      const kind = DRIVE_KINDS[f.mimeType] ?? "Google Drive";
+      const owner = f.owners?.[0]?.displayName;
+      const at = Date.parse(f.modifiedTime ?? "");
+      return { title: f.name || "(untitled)", url: f.webViewLink ?? `https://drive.google.com/open?id=${f.id}`, snippet: `${kind} file${owner ? ` owned by ${owner}` : ""}`, site: kind, ...(owner ? { by: owner } : {}), ...(Number.isFinite(at) ? { age: ago(at) } : {}) };
+    });
+  }
+  if (type === "calendar") {
+    // The year behind and the year ahead, one result a recurring event:
+    // the occurrence nearest now.
+    const now = Date.now();
+    const found = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", timeMin: new Date(now - YEAR_MS).toISOString(), timeMax: new Date(now + YEAR_MS).toISOString(), maxResults: CALENDAR_PAGE })) as { items?: CalendarEvent[] };
+    const nearest = new Map<string, CalendarEvent>();
+    for (const e of found.items ?? []) {
+      const key = e.recurringEventId ?? e.id;
+      const kept = nearest.get(key);
+      if (!kept || Math.abs(eventAt(e.start) - now) < Math.abs(eventAt(kept.start) - now)) nearest.set(key, e);
+    }
+    return [...nearest.values()]
+      .sort((a, b) => Math.abs(eventAt(a.start) - now) - Math.abs(eventAt(b.start) - now))
+      .slice(0, limit)
+      .map((e) => {
+        const at = eventAt(e.start);
+        const when = Number.isFinite(at) ? new Date(at).toLocaleString("en-US", e.start?.dateTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium", timeZone: "UTC" }) : "";
+        const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim().slice(0, 300)].filter(Boolean).join(" · ");
+        const by = e.organizer?.displayName ?? e.organizer?.email;
+        return { title: e.summary || "(no title)", url: e.htmlLink ?? "https://calendar.google.com/", snippet: about, site: "Google Calendar", ...(by ? { by } : {}), ...(when ? { age: when } : {}) };
+      });
+  }
+  if (type === "notion") {
+    const { notion } = await import("./notion.ts");
+    const site = notion(kit);
+    const results: SearchResult[] = [];
+    for (const account of await site.listAccounts()) {
+      if (results.length >= limit) break;
+      const found = await (await site.getClient(account.userId)).search(q, { limit: limit - results.length });
+      for (const p of found.results) {
+        const at = Date.parse(p.lastEditedTime);
+        results.push({ title: p.title || "(untitled)", url: p.url, snippet: p.snippet ?? p.path ?? "", site: p.space || "Notion", ...(Number.isFinite(at) ? { age: ago(at) } : {}) });
+      }
+    }
+    return results;
+  }
+  if (type === "imessage") return texts(q, limit);
   if (type === "slack") {
     const { slack } = await import("./slack.ts");
     const found = await (await slack(kit).getClient()).search(q, { count: limit });
