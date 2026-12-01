@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answer, apiKey, apiRoute, htmlText, read } from "./web-api.ts";
+import { answer, apiKey, apiRoute, htmlText, read, route } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -92,6 +92,15 @@ test("an answer without its key in the vault names the key to add", async () => 
   await withVault(RUN_WITHOUT_KEY, async () => {
     await expect(answer("what is WAL", SOURCES())).rejects.toThrow("answers need the key SEARCH_ANSWERS_ANTHROPIC_API_KEY in the vault: run mem-secret set SEARCH_ANSWERS_ANTHROPIC_API_KEY");
   });
+});
+
+// The owner's one way in: Haiku's word picks a brief or a quick answer, and
+// a router that cannot answer gives the quick one.
+test("a question goes to research only when Haiku says so, and to a quick answer when the router fails", async () => {
+  const says = (word: string) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: word }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  await withVault(says("research"), async () => expect(await route("rent or buy a car in SF")).toBe("research"));
+  await withVault(says("answer"), async () => expect(await route("when does costco close")).toBe("answer"));
+  await withVault(RUN_WITHOUT_KEY, async () => expect(await route("rent or buy a car in SF")).toBe("answer"));
 });
 
 test("an answer Anthropic refused with a page instead of JSON says the status it answered", async () => {
