@@ -1990,15 +1990,18 @@
   // the dialog's question answered.
   const DISMISS = /^\s*(?:(?:close|dismiss|cancel|hide|skip|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|this))?\s*[.!]?|[x×✕✖])\s*$/i;
   const CLOSE_ONLY = /^\s*(?:(?:close|dismiss|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|this))?\s*[.!]?|[x×✕✖])\s*$/i;
-  function closeControls(hit, target, auto = false) {
-    let box = null;
+  // The box a cover belongs to: the dialog, or the fixed or sticky bar,
+  // holding what the click hit, short of the target; null for none.
+  function coverBox(hit, target) {
     for (let node = hit; node && !insideTarget(node, target); node = node.assignedSlot ?? parentOf(node)) {
       const { position } = (node.ownerDocument.defaultView || window).getComputedStyle(node);
-      if (node.matches(DIALOG_BOXES) || position === "fixed" || position === "sticky") {
-        box = node;
-        break;
-      }
+      if (node.matches(DIALOG_BOXES) || position === "fixed" || position === "sticky") return node;
     }
+    return null;
+  }
+
+  function closeControls(hit, target, auto = false) {
+    let box = coverBox(hit, target);
     if (auto && !box) return [];
     box ??= hit;
     const names = auto ? CLOSE_ONLY : DISMISS;
@@ -2008,10 +2011,22 @@
   }
 
   // A cover named with its way out (closeControls).
+  // A cover with no close control and no name was "div" alone: in the
+  // sessions from 11-28 to 11-30 agents took a median of 3 more turns to
+  // learn what a cover was. Its box's words and position say what it is.
   function coveredBy(hit, target, again = "") {
     const ways = closeControls(hit, target).map((el) => `[${ensureRef(el)}] ${named(el)}`);
-    if (!ways.length) return `${named(hit)}; dismiss the cover before clicking${again}`;
+    if (!ways.length) return `${accessibleName(hit) ? named(hit) : unnamedCover(hit, target)}; dismiss the cover before clicking${again}`;
     return `${named(hit)}; its close control${ways.length > 1 ? "s are" : " is"} ${ways.join(", ")}`;
+  }
+
+  function unnamedCover(hit, target) {
+    const box = coverBox(hit, target);
+    const el = box ?? hit;
+    const words = (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
+    const kind = el.id ? `${el.localName}#${el.id}` : el.localName;
+    const at = !box ? "" : box.matches(DIALOG_BOXES) ? ", a dialog" : `, a ${(box.ownerDocument.defaultView || window).getComputedStyle(box).position} box`;
+    return `${kind}${at}${words ? ` reading "${words.length > 80 ? `${words.slice(0, 80)}…` : words}"` : ""}`;
   }
 
   function framePoint(frame, point) {

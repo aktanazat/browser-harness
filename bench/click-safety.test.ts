@@ -205,7 +205,7 @@ const coveredClicks: Row[] = [
   page: targets,
   steps: [
     ...setup,
-    { op: "click", args: [target], answer: { error: expect.stringContaining("covered by"), failure: unsent } },
+    { op: "click", args: [target], answer: { error: expect.stringContaining('covered by div#cover reading "Blocking notice"; dismiss the cover'), failure: unsent } },
     state("({ target: safety.covered, cover: safety.cover })", { target: 0, cover: 0 }),
   ],
 }));
