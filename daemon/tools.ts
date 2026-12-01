@@ -1917,7 +1917,8 @@ export async function press(opts: { tab?: number; ref?: number | string; key: st
 // "zz-list-options" three times, to read the list a miss answers with.
 export async function select(opts: { tab?: number; ref: number | string; option?: string; noWaitAfter?: boolean }) {
   const tab = await resolveTab(opts.tab);
-  const args = [opts.ref, opts.option === undefined ? null : str(opts.option, "option")];
+  if (opts.option === undefined) return relay(tab, "selectOptions", [opts.ref]);
+  const args = [opts.ref, str(opts.option, "option")];
   return relay(tab, "select", opts.noWaitAfter === true ? [...args, { noWaitAfter: true }] : args);
 }
 
@@ -4140,7 +4141,7 @@ export const TOOLS: Record<string, Tool> = {
     run: action((a) => refill(a.tab)),
   },
   select: {
-    desc: "Choose a dropdown option by label or value; without option, list the options.",
+    desc: "Choose a dropdown option by label or value. Without an option, list options without opening the dropdown.",
     params: { tab: TAB, ref: REF, option: { type: "string", description: "option label or value" }, snapshot: PAGE },
     unlisted: { noWaitAfter: { type: "boolean", description: "with option: answer once it was chosen, without watching what it changed; a snapshot may show the page before its effect" } },
     required: ["tab", "ref"],

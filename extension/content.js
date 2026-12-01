@@ -1968,7 +1968,7 @@
     return null;
   }
 
-  function clickBlocked(el) {
+  function clickBlocked(el, transparentSelect = false) {
     if (!el.isConnected) return { error: "that target left the page; re-run snapshot", reason: "detached" };
     const control = el.tagName === "LABEL" ? el.control : el;
     if (control?.matches(":disabled")) {
@@ -1987,7 +1987,7 @@
     for (let node = el; node; node = node.assignedSlot ?? parentOf(node)) {
       const style = (node.ownerDocument.defaultView || window).getComputedStyle(node);
       if (style.display === "none") return hiddenClick(el, "display: none", node);
-      if (Number(style.opacity) === 0) return hiddenClick(el, "opacity: 0", node);
+      if (Number(style.opacity) === 0 && !(transparentSelect && node === el && el.tagName === "SELECT")) return hiddenClick(el, "opacity: 0", node);
       if (style.contentVisibility === "hidden") return hiddenClick(el, "content-visibility: hidden", node);
     }
     return null;
@@ -2107,11 +2107,11 @@
 
   // Hit-test the visible part of each box, including wrapped links and
   // controls clipped by a scroll pane. Never send events through a cover.
-  function clickPoint(el, scroll = true) {
-    const blocked = clickBlocked(el);
+  function clickPoint(el, scroll = true, transparentSelect = false) {
+    const blocked = clickBlocked(el, transparentSelect);
     if (blocked && !blocked.unseen) return blocked;
     if (scroll) el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    const afterScroll = clickBlocked(el);
+    const afterScroll = clickBlocked(el, transparentSelect);
     if (afterScroll) return afterScroll;
     const view = el.ownerDocument.defaultView || window;
     const doc = el.ownerDocument, root = doc.documentElement;
@@ -2170,7 +2170,7 @@
         const on = hit && (insideTarget(el, hit) ? hit : ownControl(el, hit) ? (el.localName === "label" ? el : hit) : null);
         if (on) {
           // the box's own transparent input laid over it takes the click
-          const stopped = clickBlocked(standIn(on) === el ? el : on);
+          const stopped = clickBlocked(standIn(on) === el ? el : on, transparentSelect);
           if (!stopped) {
             const coveredFrame = frameCover(el.ownerDocument, x, y, scroll);
             if (coveredFrame) return coveredFrame;
@@ -2244,7 +2244,7 @@
     const el = kind === "select" ? fieldOf(target) : kind === "click" && target ? standIn(target) ?? target : target;
     if (!el) return missing(ref);
     if (kind === "click" && asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    const point = clickPoint(el);
+    const point = clickPoint(el, true, kind === "select");
     if (point.error) return refused(el, point);
     let { x, y } = point;
     for (let doc = el.ownerDocument; doc !== document;) {
@@ -2292,7 +2292,8 @@
       options.find((o) => o.label.trim().toLowerCase().includes(want));
   }
 
-  const noOption = (choice, options) => ({ error: `no option "${choice}"; options: ${options.slice(0, 40).map((o) => o.label).join(" | ")}` });
+  const optionFailure = (error, acted = false) => ({ error, failure: { code: "invalid_argument", effect: acted ? "possibly_effected" : "none" } });
+  const noOption = (choice, options, acted) => optionFailure(`no option "${choice}"; options: ${options.slice(0, 40).map((o) => o.label).join(" | ")}`, acted);
   // With no choice, select only lists the options, all of them: on 10-07 an
   // agent asked for "__list__" and "zz-list-options" to read them.
   const optionList = (options) => ({ options: options.map((o) => o.label) });
@@ -2314,75 +2315,88 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  // A combobox draws its list of options itself: EOIR's nationality box
-  // (React) draws it after a click, and select answered that it was no
-  // <select> (09-30). Its list is the one it names (aria-controls,
-  // aria-owns), read at each look, since React names it only once it is
-  // open. Else, a closed box is clicked open, and its list is a listbox that
-  // was not on show before; an open box's is the one it showed an earlier
-  // select, which a choice the list lacked left open. The option is
-  // clicked, as a person picks it, and the answer is its label. With no
-  // choice the list is left open, as a miss leaves it, and listed.
+  const LIST_ROLES = "[role=listbox], [role=menu], [role=tree], [role=grid]";
+  const LIST_ITEMS = "[role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=treeitem], [role=row]";
   const LIST_WAIT_MS = 3000;
   const comboLists = new WeakMap(); // box -> the list it showed for select
-  const comboOptions = (list) => list ? deepQueryAll("[role=option]", list).filter(shown).map((el) => {
+  const comboOptions = (list) => list ? deepQueryAll(LIST_ITEMS, list).filter((el) => shown(el) && !el.matches('[role=row]:not([aria-selected]):not([tabindex])')).map((el) => {
     const label = accessibleName(el);
     return { el, label, value: label };
   }) : [];
 
   async function comboOption(box, choice, opts) {
-    const lists = () => deepQueryAll("[role=listbox]").filter(shown);
-    const named = () => {
-      const ids = ["aria-controls", "aria-owns"].flatMap((a) => (box.getAttribute(a) ?? "").split(/\s+/));
-      return lists().find((l) => l.id && ids.includes(l.id));
+    const pop = box.getAttribute("aria-haspopup");
+    const selector = /^(menu|tree|grid)$/.test(pop) ? `[role=${pop}]` : LIST_ROLES;
+    const lists = () => deepQueryAll(selector).filter(shown);
+    const associated = (candidates) => {
+      const roots = ["aria-controls", "aria-owns"].flatMap((a) => (box.getAttribute(a) ?? "").trim().split(/\s+/))
+        .filter(Boolean).map((id) => box.getRootNode().getElementById(id)).filter(Boolean);
+      const named = candidates.filter((l) => roots.some((root) => insideTarget(root, l)));
+      return named.length === 1 ? named[0] : undefined;
     };
-    const filter = choice !== null && choice.trim();
-    const canFilter = () => filter && !box.value && box.type === "text" && box.matches("input.MuiAutocomplete-input[aria-autocomplete=list]") &&
-      !secretField(box) && !typingRefusal(box);
-    let list;
-    if (box.getAttribute("aria-expanded") === "true") {
+    const openList = (candidates) => {
+      const named = associated(candidates);
+      if (named) return named;
       const kept = comboLists.get(box);
-      list = named() ?? (kept && shown(kept) ? kept : undefined);
-    } else if (!canFilter()) {
-      const before = new Set(lists());
-      const listOf = () => named() ?? lists().find((l) => !before.has(l));
-      // A list can open on pointerdown or mousedown and cover the old point
-      // or move its trigger. Opening is complete then: send no later events
-      // through that list. The chosen option gets its own guarded click.
+      if (box.getAttribute("aria-expanded") === "true") return candidates.includes(kept) ? kept : candidates.length === 1 ? candidates[0] : undefined;
+    };
+    const filter = choice?.trim();
+    const canFilter = () => filter && !box.value && box.type === "text" &&
+      box.matches('input[role=combobox][aria-autocomplete=list], input[role=combobox][aria-autocomplete=both]') &&
+      !secretField(box) && !typingRefusal(box);
+    const initial = lists();
+    let list = openList(initial);
+    const unavailable = "no options are visible for that combobox; open the dropdown and list its options again";
+    if (choice === null) return list ? optionList(comboOptions(list)) : optionFailure(unavailable);
+    let acted = false;
+    if (!list && box.getAttribute("aria-expanded") !== "true") {
+      const before = new Set(initial);
+      const listOf = () => {
+        const current = lists();
+        const added = current.filter((l) => !before.has(l));
+        return associated(current) ?? (added.length === 1 ? added[0] : undefined);
+      };
       const opened = clickElement(box, listOf);
       if (opened.error) return opened;
+      acted = true;
       list = listOf();
-      if (!list && !canFilter()) await whenPage(() => (list = listOf()) !== undefined, LIST_WAIT_MS);
+      if (!list) await whenPage(() => (list = listOf()) !== undefined, canFilter() ? UNSEEN_MS : LIST_WAIT_MS);
     }
     if (list) comboLists.set(box, list);
     let options = comboOptions(list);
-    if (choice === null && list) return optionList(options);
-    let opt = choice === null ? undefined : optionNamed(options, choice);
+    let opt = optionNamed(options, choice);
     let filtered = false;
-    if (!opt && canFilter()) {
-      box.focus();
+    if (!opt && canFilter() && (!list || associated([list]) === list || box.getAttribute("aria-autocomplete") === "both")) {
       const point = clickPoint(box);
-      if (point.error) return refused(box, point);
-      if (!canFilter()) return { error: "that combobox changed before its options could be filtered; re-run snapshot" };
+      if (point.error) {
+        const denied = refused(box, point);
+        return acted ? { ...denied, failure: { ...denied.failure, effect: "possibly_effected" } } : denied;
+      }
+      box.focus();
+      acted = true;
+      if (!canFilter()) return { error: "that combobox changed before its options could be filtered; re-run snapshot", failure: { code: "stale_view", effect: "possibly_effected" } };
       filtered = true;
       setValue(box, filter, filter);
       const find = () => {
         if (typingRefusal(box) || box.value !== filter) return true;
-        options = comboOptions(named());
+        const available = lists();
+        list = openList(available) ?? (list && available.includes(list) ? list : undefined);
+        options = comboOptions(list);
         opt = optionNamed(options, choice);
         return !!opt;
       };
       if (!find()) await whenPage(find, LIST_WAIT_MS);
-      if (!opt) return { error: "the combobox was filtered, but no matching option was selected; check the field before retrying" };
+      if (!opt) return optionFailure("the combobox was filtered, but no matching option was selected; check the field before retrying", true);
     }
-    if (!list && !filtered) return { error: "found no list of options for that combobox: if it lists options as you type, type into it and select again; else click the option in a fresh snapshot" };
-    if (!opt) return noOption(choice, options);
+    if (!list) return optionFailure(unavailable, acted);
+    if (!opt) return noOption(choice, options, acted);
     const result = afterward(() => withOutcome(() => {
-      if (filtered && (typingRefusal(box) || box.value !== filter || !named()?.contains(opt.el)))
-        return { error: "the combobox changed after filtering; no option was clicked" };
+      if (filtered && (typingRefusal(box) || box.value !== filter || !insideTarget(list, opt.el)))
+        return { error: "the combobox changed after filtering; no option was clicked", failure: { code: "stale_view", effect: "possibly_effected" } };
       watchTarget(box);
       const selected = clickElement(opt.el);
-      if (selected.error) return { error: selected.error };
+      if (selected.error) return acted && selected.failure?.effect === "none"
+        ? { ...selected, failure: { ...selected.failure, effect: "possibly_effected" } } : selected;
       return { ok: true, value: opt.label };
     }), opts);
     if (!filtered) return result;
@@ -2404,11 +2418,11 @@
     if (!el) return missing(ref);
     if (el.matches(":disabled")) return { error: "that list is disabled, so the page would ignore a choice made in it", failure: UNSENT };
     if (choice !== null) {
-      const point = clickPoint(el);
+      const point = clickPoint(el, true, true);
       if (point.error) return refused(el, point);
     }
     if (el.tagName === "SELECT") return choice === null ? optionList(optionsOf(el)) : afterward(() => withOutcome(() => selectOption(el, choice)), opts);
-    if (getExplicitRole(el) === "combobox") return comboOption(el, choice, opts);
+    if (getExplicitRole(el) === "combobox" || el.matches('button[aria-haspopup=listbox]')) return comboOption(el, choice, opts);
     return { error: "not a <select> or combobox; click it, then click the option in a fresh snapshot", failure: UNSENT };
   }
 
@@ -6364,6 +6378,7 @@
     clickAt: (x, y) => withReceipt(() => withOutcome(() => clickAt(x, y))),
     hover,
     select: selectIn,
+    selectOptions: (ref) => selectIn(ref, null),
     upload,
     history: historyGo,
     fillLogin,

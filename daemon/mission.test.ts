@@ -92,6 +92,7 @@ function safari() {
         return { url: t.url, title: t.title, snapshot: "[1] button Continue", truncated: false, ...(identify ? { documentId: `fixture-document-${t.id}` } : {}) };
       }
       if (op === "extract") return { url: t.url, title: t.title, text: "Continue to the next page", truncated: false };
+      if (op === "selectOptions") return { options: ["Blue", "Green"] };
       // content.js refuses a covered target before it sends any event
       if (op === "click" && (args as unknown[])[0] === "covered") throw Object.assign(new Error("that target is covered by div \"Cookies\"; dismiss the cover or re-run snapshot before clicking"), { failure: { code: "stale_view", effect: "none" } });
       if (op === "click") { effects.push({ tab: Number(tab), ref: (args as unknown[])[0] }); return { ok: true }; }
@@ -1667,11 +1668,12 @@ test("inspect-only is checked again at nested batch boundaries and cannot be dis
   expect(s.effects.length).toBe(before);
 });
 
-test("inspect-only refuses dropdown listing because a custom combobox can dispatch input", async () => {
+test("inspect-only can read dropdown options but cannot select one", async () => {
   const a = agent();
   const tab = await open(a.pid, "https://inspect-dropdown.example/");
   await press(pageOf(tab), "inspect_on");
-  await expect(call(a.pid, "select", { tab, ref: "#choices" })).rejects.toMatchObject({ code: "blocked", effect: "none" });
+  expect(await call(a.pid, "select", { tab, ref: "#choices" })).toMatchObject({ options: ["Blue", "Green"] });
+  await expect(call(a.pid, "select", { tab, ref: "#choices", option: "Green" })).rejects.toMatchObject({ code: "blocked", effect: "none" });
 });
 
 test.each([true, false])("closed-tab recovery respects inspect-only=%s without losing ordinary recovery", async (restricted) => {

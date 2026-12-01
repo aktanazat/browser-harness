@@ -987,7 +987,7 @@ benchRows("content.js in WebKit", [
     page: "select.html",
     steps: [
       { op: "snapshot" }, // [1] Plan
-      { op: "select", args: ["1", "Team"], answer: { error: 'no option "Team"; options: Free | Pro' } },
+      { op: "select", args: ["1", "Team"], answer: { error: 'no option "Team"; options: Free | Pro', failure: { code: "invalid_argument", effect: "none" } } },
     ],
   },
   {
@@ -995,8 +995,17 @@ benchRows("content.js in WebKit", [
     page: "select.html",
     steps: [
       { op: "snapshot" }, // [1] Plan
-      { op: "select", args: ["1", null], answer: { value: { options: ["Free", "Pro"] } } },
+      { op: "selectOptions", args: ["1"], answer: { value: { options: ["Free", "Pro"] } } },
       { op: "extract", answer: { value: { text: expect.not.stringContaining("Page saw") } } },
+    ],
+  },
+  {
+    name: "select on a transparent native overlay still changes the native dropdown",
+    page: "select.html",
+    steps: [
+      { pageEval: `document.querySelector('select').style.opacity = '0'` },
+      { op: "select", args: ["select", "Pro"], answer: { value: { ok: true, value: "Pro" } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Page saw pro") } } },
     ],
   },
   {
@@ -1031,19 +1040,50 @@ benchRows("content.js in WebKit", [
     page: "combobox.html",
     steps: [
       { op: "snapshot" }, // [3] the nationality box
-      { op: "select", args: ["3", "Peru"], answer: { error: expect.stringContaining("BRAZIL (BR) | CANADA (CA) | KIRGHIZIA (KYRGYZSTAN) (KG)") } },
+      { op: "select", args: ["3", "Peru"], answer: { error: expect.stringContaining("BRAZIL (BR) | CANADA (CA) | KIRGHIZIA (KYRGYZSTAN) (KG)"), failure: { code: "invalid_argument", effect: "possibly_effected" } } },
       { op: "select", args: ["3", "canada"], answer: { value: { ok: true, value: "CANADA (CA)" } } },
       { op: "extract", answer: { value: { text: expect.stringContaining("Page saw CA") } } },
     ],
   },
   {
-    name: "select with no option on a combobox lists its options and picks none, and a second select picks from the list left open",
+    name: "select lists open options but does not open a closed combobox",
     page: "combobox.html",
     steps: [
-      { op: "snapshot" }, // [3] the nationality box
-      { op: "select", args: ["3", null], answer: { value: { options: ["BRAZIL (BR)", "CANADA (CA)", "KIRGHIZIA (KYRGYZSTAN) (KG)"] } } },
+      { op: "selectOptions", args: ['[aria-autocomplete]'], answer: { error: expect.stringContaining("no options are visible"), failure: { code: "invalid_argument", effect: "none" } } },
+      { pageEval: `document.querySelector('[aria-autocomplete]').getAttribute('aria-expanded')`, answer: { value: "false" } },
+      { op: "selectOptions", args: ["City"], answer: { value: { options: ["Lyon", "Paris"] } } },
       { op: "extract", answer: { value: { text: expect.not.stringContaining("Page saw") } } },
-      { op: "select", args: ["3", "canada"], answer: { value: { ok: true, value: "CANADA (CA)" } } },
+    ],
+  },
+  {
+    name: "a listbox button chooses only from the list inside its named container",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<button aria-haspopup="listbox" aria-controls="wrapper" aria-expanded="true">Choose</button><section id="wrapper"><div role="listbox"><div role="option" onclick="this.textContent=\\'Chosen\\'">Blue</div></div></section><div role="listbox"><div role="option">Blue</div></div>'` },
+      { op: "select", args: ["Choose", "Blue"], answer: { value: { ok: true, value: "Blue" } } },
+      { pageEval: `document.querySelector('#wrapper [role=option]').textContent`, answer: { value: "Chosen" } },
+    ],
+  },
+  {
+    name: "an ARIA autocomplete can filter by typing without framework-specific classes",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(() => {
+        document.body.innerHTML = '<input id="city" role="combobox" aria-label="City" aria-autocomplete="both" aria-controls="choices" aria-expanded="false"><div id="choices" role="listbox"></div>';
+        const city = document.getElementById('city');
+        city.addEventListener('input', () => {
+          if (city.value !== 'Ly') return;
+          city.setAttribute('aria-expanded', 'true');
+          document.getElementById('choices').innerHTML = '<p role="option">Lyon</p>';
+          document.querySelector('[role=option]').onclick = () => {
+            city.value = 'Lyon';
+            city.setAttribute('aria-expanded', 'false');
+          };
+        });
+        return true;
+      })()` },
+      { op: "select", args: ["City", "Ly"], answer: { value: { ok: true, value: "Lyon" } } },
+      { pageEval: "document.getElementById('city').value", answer: { value: "Lyon" } },
     ],
   },
   {

@@ -20,7 +20,7 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   type: always,
   real_input: (a) => a.do === "type",
   press: always,
-  select: always,
+  select: (a) => a.option !== undefined,
   hover: always,
   goto: always,
   history: always,
@@ -71,6 +71,7 @@ export function inspectionAllowed(tool: string, args: Record<string, unknown>): 
   if (Object.hasOwn(INSPECTION_READS, tool)) return true;
   switch (tool) {
     case "wait": return !args.front;
+    case "select": return !acts(tool, args);
     case "dialog":
     case "net":
     case "console": return args.do === undefined || args.do === "read";

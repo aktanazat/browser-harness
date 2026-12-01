@@ -2302,15 +2302,12 @@ be refilled.
 
 ## select
 
-- `select` picks a dropdown option by its label. Without an option it
-  picks none and answers `{options: [...]}`, every label; a wrong label
-  fails with the first 40. On a combobox the page draws itself (role
-  combobox) it clicks the box open, finds the list the box names
-  (aria-controls, aria-owns) or the listbox that appeared, matches labels
-  as on a `<select>`, and clicks the option; the answer's `value` is its
-  label. A list or a wrong label leaves that list open, and a second
-  `select` picks from it. On any other dropdown the page draws, click it,
-  then the option's ref in a fresh snapshot.
+- `select` chooses a dropdown option by label or value. Without an option it
+  lists a native dropdown's options or the options in a custom dropdown that
+  is already open. Listing never opens the menu or changes the selection.
+  With an option, it opens a custom dropdown if needed, then clicks the
+  matching choice. If the page has more than one possible list and the
+  dropdown does not name its own, read the page and click the option's ref.
 
 ## hover
 
