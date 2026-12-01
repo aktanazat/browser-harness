@@ -3,6 +3,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 ## First call
 - Use one `browser run` when you know the steps, including form fills: `browser run open URL --bg then type 'First name' Mina then type 'Last name' Chen then select Program Design then click Next then wait --text 'Review your details' --snapshot`. The steps use the opened tab. On a tab you already opened, start with `browser run --tab N`. Use labels or selectors, not guessed refs. Stop before approval, sign-in, or a step you need to inspect.
 - Read known addresses with one `browser map URL1 URL2` (1–20 pages). Narrow with `--query 'words'`. Add `--wait '{"selector":".results"}'` for late content. Never loop over `goto`, `map`, or `eval` in a shell.
+- Lists, grids and search results come as rows from `browser extract --tab N --as table` or `--fields title,price,url`; pictures as full-size addresses from `--as images`. `map` takes the same flags. Write an `eval` only when these miss.
 - Read a listing and its linked pages: `browser map URL --follow '{"match":"a.item"}'`. If the selector is known, do not read the listing separately.
 - If you need the page after an action, ask for it in that same call: `browser click REF --tab N --snapshot=Review`. Use `--snapshot` for the whole view or `--snapshot=words` to narrow it. `goto`, `type`, `press`, `select`, and `wait` take the same flag. Tool calls take `snapshot: true` or a query string. To read refs on a new tab, use `browser open URL --bg --snapshot`.
 - Use `repl` for loops and site APIs. Look for saved readers in site guides and notes before writing your own.
@@ -17,8 +18,8 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 ## Turns
 - Wait for a page condition, not time: `browser wait --tab N --text 'New heading' --snapshot`, `--selector`, or `--changed`. Use words only the result shows.
 - Run `map` or `repl` calls that may pass 25 s with `async: true`. Never poll or loop on `status`, `doctor`, or `guide`.
-- Read the whole answer. Narrow with `--query` or `--root` rather than piping the answer through a filter.
-- A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.
+- Read the whole answer. Narrow with `--query` or `--root` rather than piping the answer through a filter. A query is one phrase; `'a|b'` keeps lines with either.
+- A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses. Several actions go in one `browser run ... then ...`, which stops at the first that fails, not a shell chain of commands.
 - Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.
 
 ## Failures
