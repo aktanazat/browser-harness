@@ -249,7 +249,7 @@ test("a bridge that loses its reply leaves ownership provable and cannot race a 
 // 11-30: Google's session cookies left Harness Browser while Safari kept
 // them, and every import after skipped them as unchanged in Safari, so its
 // Google, Notion and Linear stayed signed out.
-test("a cookie the browser lost comes back from Safari once its store is checked again, and one a site replaced stays the site's", async () => {
+test("a cookie the browser lost comes back from Safari once its store is checked again, once per Safari value, and one a site replaced stays the site's", async () => {
   const home = mkdtempSync(join(tmpdir(), "bh-cookie-restore-"));
   const source = `
     import { createHash } from "node:crypto";
@@ -279,7 +279,11 @@ test("a cookie the browser lost comes back from Safari once its store is checked
     const unchecked = await receive();
     await recheckSafariCookies("fixture", store);
     const checked = await receive();
-    console.log(JSON.stringify({ first, unchecked, checked, jar: Object.fromEntries(jar) }));
+    jar.delete("session");
+    await recheckSafariCookies("fixture", store);
+    const signedOut = await receive();
+    const settled = await receive();
+    console.log(JSON.stringify({ first, unchecked, checked, signedOut, settled, jar: Object.fromEntries(jar) }));
   `;
   try {
     const child = Bun.spawn([process.execPath, "-e", source], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
@@ -287,7 +291,8 @@ test("a cookie the browser lost comes back from Safari once its store is checked
     expect(exit, err).toBe(0);
     expect(JSON.parse(out)).toEqual({
       first: { imported: 2 }, unchecked: { imported: 0, unchanged: true }, checked: { imported: 1 },
-      jar: { session: "safari session", rotated: "set by the site" },
+      signedOut: { imported: 0 }, settled: { imported: 0, unchanged: true },
+      jar: { rotated: "set by the site" },
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

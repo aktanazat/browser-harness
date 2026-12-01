@@ -78,7 +78,9 @@ export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   return out;
 }
 
-type Entry = { domain: string; name: string; path: string; source: string; stored?: string };
+// restored: the import set this Safari value again after the browser lost
+// it, which it does once.
+type Entry = { domain: string; name: string; path: string; source: string; stored?: string; restored?: true };
 type Intent = Entry & { signature: string };
 type Checkpoint = { stamp: string; entries: Record<string, Entry>; pending?: Intent[] };
 type ImportResult = { imported: number; unresolved?: number; unchanged?: true };
@@ -185,14 +187,16 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
       for (const { position, digest } of await destination.recover(checkpoint.pending)) {
         const intent = checkpoint.pending[position];
         if (!intent || !identityPattern.test(digest)) continue;
-        const { domain, name, path, source } = intent;
-        entries[keyOf(intent)] = { domain, name, path, source, stored: digest };
+        const { domain, name, path, source, restored } = intent;
+        entries[keyOf(intent)] = { domain, name, path, source, stored: digest, ...(restored ? { restored } : {}) };
       }
     }
-    // A cookie it stored that the browser no longer holds goes again, though
-    // Safari's is unchanged: on 11-30 Google's session left Harness Browser,
-    // and a checkpoint that skipped every unchanged cookie never put it back.
-    // One a site replaced there stays the site's (prepare).
+    // A cookie it stored that the browser no longer holds goes again, once
+    // per Safari value: on 11-30 Google's session left Harness Browser, and a
+    // checkpoint that skipped every unchanged cookie never put it back. Lost
+    // again, it was the site's doing (a sign-out, a cookie it clears on every
+    // visit), and the import lets it go. One a site replaced stays the
+    // site's (prepare).
     const stored = Object.entries(entries).filter(([, entry]) => entry.stored !== undefined);
     const kept = new Set((await destination.held(stored.map(([, entry]) => entry))).map((position) => stored[position]?.[0]));
     const active = new Map<string, SafariCookie>();
@@ -201,12 +205,20 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
     const set: Update[] = [];
     const keys: string[] = [];
     const digests: string[] = [];
+    const restoring: boolean[] = [];
     for (const [key, cookie] of active) {
       const source = digestOf(cookie);
-      if (entries[key]?.source === source && (entries[key].stored === undefined || kept.has(key))) continue;
+      const entry = entries[key];
+      if (entry?.source === source && (entry.stored === undefined || kept.has(key))) continue;
+      if (entry?.source === source && entry.restored) {
+        const { domain, name, path } = entry;
+        entries[key] = { domain, name, path, source };
+        continue;
+      }
       keys.push(key);
       digests.push(source);
-      const previous = entries[key]?.stored;
+      restoring.push(entry?.source === source);
+      const previous = entry?.stored;
       set.push(previous === undefined ? { cookie } : { cookie, previous });
     }
     const remove: Entry[] = [];
@@ -224,7 +236,7 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
         if (!item || !identityPattern.test(signature)) continue;
         const { domain, name, path } = item.cookie;
         item.signature = signature;
-        pending.push({ domain, name, path, source: digests[position]!, signature });
+        pending.push({ domain, name, path, source: digests[position]!, signature, ...(restoring[position] ? { restored: true as const } : {}) });
         pendingAt.push(position);
       }
     }
@@ -242,7 +254,8 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
           (digest !== undefined && (!item.signature || !identityPattern.test(digest)))) continue;
       settled.add(position);
       const { domain, name, path } = item.cookie;
-      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }) };
+      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }),
+        ...(digest !== undefined && restoring[position] ? { restored: true as const } : {}) };
       if (digest !== undefined) imported++;
       unresolved--;
     }

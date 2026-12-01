@@ -1036,7 +1036,9 @@ async function main() {
   // Safari cookies did not change stops at the watermark: the first import
   // after the bridge starts checks the whole store (safari-cookies.ts). A
   // store that cannot say who it is fails that import itself, with reason.
-  await Promise.all([host.call<{ namespace: string }>("webkit:cookieNamespace"), host.call<{ store: string }>("webkit:cookieStore")])
+  // host.call has no time limit, so startup does not wait on it; an import
+  // that takes the lock first costs one more full import.
+  void Promise.all([host.call<{ namespace: string }>("webkit:cookieNamespace"), host.call<{ store: string }>("webkit:cookieStore")])
     .then(([{ namespace }, { store }]) => recheckSafariCookies(namespace, store))
     .catch((e: unknown) => console.error(`[webkit] cookie store not rechecked: ${e instanceof Error ? e.message : String(e)}`));
 
