@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { searchPageRoute } from "./search-page.ts";
 import { apiKey } from "./web-api.ts";
@@ -93,6 +93,18 @@ test("his signed-in accounts are searched only with his session: never the API k
   // does not have is the search's own refusal, and gmail is not refused
   const signedIn = await send("/search/results?q=x&type=maps", { authorization: `Bearer ${session}` });
   expect(JSON.parse(signedIn.body).error).toContain("gmail, slack, github, x");
+});
+
+// What he asked from his phone shows on his page, newest first, only to
+// his session.
+test("his phone's history comes newest first, and only with his session", async () => {
+  const data = join(homedir(), ".local/share/browser-harness");
+  mkdirSync(data, { recursive: true });
+  const entry = (at: number, question: string) => JSON.stringify({ at, kind: "answer", question, query: question, type: "web", answer: "It is [1].", sources: [{ title: "A", url: "https://a.example/", site: "a.example" }], costUsd: 0.001, ms: 1 });
+  writeFileSync(join(data, "ask-history.jsonl"), `${entry(1, "first")}\n${entry(2, "second")}\n`);
+  expect((await send("/search/history", { authorization: `Bearer ${apiKeyOfOtherApps}` })).status).toBe(401);
+  const res = await send("/search/history", { authorization: `Bearer ${await signIn()}` });
+  expect((JSON.parse(res.body) as { entries: { question: string }[] }).entries.map((e) => e.question)).toEqual(["second", "first"]);
 });
 
 test("the library tab streams its results as a line of JSON, with no answer line when answers are off", async () => {

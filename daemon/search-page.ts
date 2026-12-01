@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { failureOf } from "./failures.ts";
 import { localRequest } from "./requests.ts";
 import type { SearchType } from "./sites/web-search.ts";
-import { AGENT_TYPES, answered, apiKey, search, searchType, type Searched } from "./web-api.ts";
+import { AGENT_TYPES, answered, apiKey, askHistory, search, searchType, type Searched } from "./web-api.ts";
 
 export const PAGE_KEY_FILE = join(homedir(), ".local/share/browser-harness/search-page-key");
 // From `browser my-search` to the page's first load.
@@ -107,6 +107,11 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
     if (!validSession(bearer(req), key)) return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
     return results(url.searchParams);
   }
+  // what he asked from his phone (web-api.ts ask), newest first
+  if (route === "GET /search/history") {
+    if (!validSession(bearer(req), key)) return json({ error: "this page's sign-in ended: open it again with browser my-search" }, 401);
+    return json({ entries: askHistory() });
+  }
   return json({ error: `no route ${route}` }, 404);
 }
 
@@ -180,6 +185,8 @@ form { margin: 0; }
 #answer .none { color: var(--muted); font-size: 14px; margin: 0; }
 .cite { display: inline-block; min-width: 18px; margin: 0 1px; padding: 0 5px; border-radius: 6px; background: var(--chip); color: var(--text2); font-size: 11.5px; line-height: 18px; text-align: center; text-decoration: none; vertical-align: 2px; }
 .cite:hover { background: var(--accent); color: var(--bg); }
+.asked { margin: 2px 0 6px; font-size: 18px; line-height: 1.35; }
+.said { margin: 0 0 6px; color: var(--text2); font-size: 14.5px; text-wrap: pretty; }
 .wait { height: 12px; margin: 6px 0 12px; border-radius: 6px; background: var(--chip); animation: pulse 1.2s ease-in-out infinite alternate; }
 .wait.short { width: 60%; }
 @keyframes pulse { from { opacity: 0.45; } to { opacity: 1; } }
@@ -268,7 +275,7 @@ function choose(id) {
   if (id === type) return;
   type = id;
   paintTabs();
-  if (input.value.trim()) go(true);
+  if (input.value.trim() || type === "history") go(true);
 }
 // the tab before or after this one, for tabs past the ninth too
 function step(by) {
@@ -459,16 +466,71 @@ function showAnswer(said) {
   answerEl.hidden = false;
 }
 
+// What he asked from his phone, filtered by the words in the box.
+async function showHistory(q, ctl, session) {
+  answerEl.hidden = true;
+  say("Loading…");
+  const res = await fetch("/search/history", { headers: { authorization: "Bearer " + session }, signal: ctl.signal, cache: "no-store" });
+  if (res.status === 401) {
+    localStorage.removeItem(STORE);
+    return signedOut();
+  }
+  if (!res.ok) return say("Your history did not load (HTTP " + res.status + ").", true);
+  const { entries } = await res.json();
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = entries.filter((e) => words.every((w) => (e.question + " " + e.answer).toLowerCase().includes(w)));
+  say(hits.length + (hits.length === 1 ? " question" : " questions") + (q ? " matching" : "") + " asked from your phone");
+  if (!hits.length) {
+    out.replaceChildren(el("p", "note", q ? "Nothing in your history matches." : "Nothing asked yet. What you ask Ask Search on your phone shows up here."));
+    return;
+  }
+  const list = el("ol", "hits");
+  for (const e of hits) {
+    const li = el("li", "hit");
+    const d = el("div");
+    const kind = e.kind === "research" ? "research brief" : e.kind === "page" ? "page summary" : "answer";
+    d.append(el("p", "meta", [new Date(e.at).toLocaleString(), kind, e.type !== "web" ? e.type : ""].filter(Boolean).join(" · ")), el("p", "asked", e.question));
+    shown = e.sources;
+    for (const line of e.answer.split("\n")) {
+      if (!line.trim()) continue;
+      const p = el("p", "said");
+      withCitations(line.trim(), p);
+      d.append(p);
+    }
+    const from = el("p", "meta");
+    e.sources.forEach((s, i) => {
+      const a = el("a", "cite", String(i + 1));
+      const href = safeUrl(s.url);
+      if (href) a.href = href;
+      a.rel = "noreferrer";
+      a.title = s.title;
+      from.append(a, " " + (s.site || "") + "  ");
+    });
+    d.append(from);
+    li.append(d);
+    list.append(li);
+  }
+  out.replaceChildren(list);
+}
+
 async function go(push) {
   const q = input.value.trim();
-  if (!q) return;
+  if (!q && type !== "history") return;
   const params = new URLSearchParams({ q, type });
   if (push && location.search !== "?" + params) history.pushState(null, "", "/search?" + params);
-  document.title = q + " – Search";
+  document.title = (q || "History") + " – Search";
   if (current) current.abort();
   const ctl = (current = new AbortController());
   const session = localStorage.getItem(STORE);
   if (!session) return signedOut();
+  if (type === "history") {
+    try {
+      return await showHistory(q, ctl, session);
+    } catch (e) {
+      if (e.name !== "AbortError") say("Your history did not load: " + e.message, true);
+      return;
+    }
+  }
   const ask = toggle.checked && !noAnswer.includes(type);
   params.set("answer", ask ? "1" : "0");
   say("Searching…");
@@ -527,7 +589,7 @@ function fromAddress() {
 }
 window.addEventListener("popstate", () => {
   fromAddress();
-  if (input.value.trim()) go(false);
+  if (input.value.trim() || type === "history") go(false);
 });
 
 const start = new URLSearchParams(location.search);
@@ -538,7 +600,7 @@ if (start.has("ticket")) {
 fromAddress();
 input.focus();
 if (!localStorage.getItem(STORE)) signedOut();
-else if (input.value.trim()) go(false);
+else if (input.value.trim() || type === "history") go(false);
 `;
 
 const hash = (s: string) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
@@ -553,7 +615,7 @@ const HEADERS = {
 };
 
 function page(session: string): Response {
-  const types = Object.keys(AGENT_TYPES).filter((id) => !NOT_ON_PAGE.includes(id)).map((id) => ({ id, label: LABELS[id] ?? id[0]!.toUpperCase() + id.slice(1) }));
+  const types = [...Object.keys(AGENT_TYPES).filter((id) => !NOT_ON_PAGE.includes(id)).map((id) => ({ id, label: LABELS[id] ?? id[0]!.toUpperCase() + id.slice(1) })), { id: "history", label: "History" }];
   const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Search</title><style>${STYLE}</style></head>`
     + `<body data-types="${html(JSON.stringify(types))}" data-noanswer="${html(JSON.stringify(NO_ANSWER))}" data-session="${html(session)}"><main>`
     + `<form id="form" role="search"><input id="q" type="search" name="q" aria-label="Search" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></form>`
