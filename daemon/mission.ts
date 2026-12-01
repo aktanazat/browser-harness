@@ -22,7 +22,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { basename } from "node:path";
 import { bridge, type Presentation } from "./bridge.ts";
 import { followTab } from "./continuity.ts";
-import { onRaised, WEBKIT } from "./front.ts";
+import { BROWSER_NAME, onRaised, WEBKIT } from "./front.ts";
 import { removeCapture, verifyEvidence } from "./evidence.ts";
 import { failedValue, failureOf, HarnessError } from "./failures.ts";
 import { affectsPage, inspectionAllowed } from "./lanes.ts";
@@ -1135,7 +1135,7 @@ async function tabReopen(req: Request): Promise<Response> {
     return json({ ok: true, tab: tab.id, ...(tab.shown === undefined ? {} : { shown: tab.shown, ...(tab.shown || !keptTabProof(tab.id) ? {} : { kept: true }) }) });
   } catch (error) {
     if (error instanceof HarnessError && error.code === "stale_view") return problem(409, error.message);
-    return expiresAt <= Date.now() ? problem(410, "This page's five-minute recovery period has ended.") : problem(503, "Safari could not reopen this page. Try again.");
+    return expiresAt <= Date.now() ? problem(410, "This page's five-minute recovery period has ended.") : problem(503, `${BROWSER_NAME} could not reopen this page. Try again.`);
   }
 }
 
@@ -1319,6 +1319,7 @@ h1 { margin: 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; letter-sp
 h2 { margin: 2.5rem 0 0.4rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
 p { margin: 0; }
 header p { margin-top: 0.3rem; color: var(--muted); text-wrap: pretty; }
+header .dashboard-links { display: flex; gap: 0.8rem; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; margin-top: 1.75rem; }
 .status { font-size: 1.1rem; font-weight: 650; }
 .go { color: var(--go); }
@@ -1381,6 +1382,7 @@ header p a, .tasks a, .windows h3 a, .foot a { display: inline-flex; min-height:
 const SCRIPT = String.raw`
 "use strict";
 {
+  const browserName = ${JSON.stringify(BROWSER_NAME)};
   const data = document.body.dataset;
   const overview = data.kind === "agents";
   const windowsLink = document.querySelector("[data-windows]");
@@ -1450,7 +1452,7 @@ const SCRIPT = String.raw`
   }
 
   function raised(a) {
-    return a.raised === 0 ? "" : "brought Safari to the front " + a.raised + (a.raised === 1 ? " time" : " times");
+    return a.raised === 0 ? "" : "brought " + browserName + " to the front " + a.raised + (a.raised === 1 ? " time" : " times");
   }
 
   function actionsOf(a) {
@@ -1558,7 +1560,7 @@ const SCRIPT = String.raw`
       });
       const out = await res.json().catch(() => ({}));
       row.reopened = res.ok && out.ok === true;
-      if (!row.reopened) say(out.error || "Safari could not reopen this page. Try again.");
+      if (!row.reopened) say(out.error || browserName + " could not reopen this page. Try again.");
       else if (out.shown === false) say(out.kept ? "Page reopened. Find it under Kept pages." : "Page reopened, but Harness Browser could not show it.");
     } catch {
       say("The harness is not answering.");
@@ -1661,14 +1663,14 @@ const SCRIPT = String.raw`
     setText(byId("who"), (a.inspectionOnly ? "Inspect only · " : "") + (a.owner === null ? who(a) + ": nothing can pause them." : who(a) + (over ? ", worked for " + span(a.active - a.since) : ", at work for " + span(s.now - a.since)) + (raised(a) ? ", " + raised(a) : "")));
     draw(byId("controls"), a.id + "|" + actionsOf(a).join(), () => buttons(a, { id: data.id, secret: a.controlSecret }, ""));
     setText(byId("picture-note"), a.controls ? "Pictures save locally and may briefly select the tab." : "");
-    draw(byId("tabs"), JSON.stringify(s.tabs), () => (!s.tabs ? [make("li", "empty", "Safari is not connected.")] : s.tabs.length ? s.tabs.map(tabRow) : [make("li", "empty", "None besides this page.")]));
+    draw(byId("tabs"), JSON.stringify(s.tabs), () => (!s.tabs ? [make("li", "empty", browserName + " is not connected.")] : s.tabs.length ? s.tabs.map(tabRow) : [make("li", "empty", "None besides this page.")]));
     draw(byId("calls"), JSON.stringify(a.calls), () => (a.calls.length ? a.calls.map(callRow) : [make("li", "empty", "No calls yet.")]));
   }
 
   // One row per agent, kept across polls with its parts changed in place,
   // so its links and buttons stay put while it works.
   const rows = new Map();
-  const none = make("li", "empty", "No agent has used Safari in the last hour.");
+  const none = make("li", "empty", "No agent activity in the last hour.");
 
   function agentRow(a, now) {
     const key = a.id || String(a.owner);
@@ -1741,7 +1743,7 @@ const SCRIPT = String.raw`
   function renderWindows(windows) {
     const list = byId("windows");
     if (windows === null) {
-      list.replaceChildren(make("li", "empty", "Safari's windows are unavailable. Try again."));
+      list.replaceChildren(make("li", "empty", "Windows are unavailable. Try again."));
       return;
     }
     const shown = new Set(windows.map((window) => window.id));
@@ -1936,8 +1938,9 @@ function agentsPage(): Response {
   const secret = secretOf(`agents:${randomUUID()}`);
   agentPages.set(secret, new Map([...agents].map(([owner, agent]) => [owner, agent.id])));
   if (agentPages.size > 32) agentPages.delete(agentPages.keys().next().value!);
-  return page("Agents in Safari", `data-kind="agents" data-secret="${secret}"`, [
-    `<header><h1>Agents in Safari</h1><p><a href="/memory">Memory</a> · <a href="/agents/history">History</a></p></header>`,
+  const title = `Agents in ${BROWSER_NAME}`;
+  return page(title, `data-kind="agents" data-secret="${secret}"`, [
+    `<header><h1>${title}</h1><p class="dashboard-links"><a href="/memory">Memory</a><a href="/agents/history">History</a></p></header>`,
     `<p id="note" class="note" aria-live="polite"></p>`,
     `<section aria-labelledby="windows-title"><h2 id="windows-title">Windows</h2><ul id="windows" class="agents windows"></ul></section>`,
     `<section aria-labelledby="recent-title"><h2 id="recent-title" tabindex="-1">Recently closed</h2><ul id="recent-tabs" class="rows recent"></ul></section>`,
@@ -1954,6 +1957,8 @@ function refused(req: Request, url: URL): Response {
   return new Response("forbidden", { status: 403 });
 }
 
+const historyTitle = `${BROWSER_NAME} history`;
+
 const ROUTES: Record<string, (req: Request, url: URL) => Response | Promise<Response>> = {
   "GET /space": (_req, url) => spacePage(url),
   "GET /space/state": (_req, url) => spaceState(url),
@@ -1961,8 +1966,8 @@ const ROUTES: Record<string, (req: Request, url: URL) => Response | Promise<Resp
   "GET /agents": () => agentsPage(),
   "GET /agents.json": async () => json(await overview()),
   "GET /agents/picture": (_req, url) => historyPicture(url),
-  "GET /agents/history": (_req, url) => page("Safari history", `data-kind="history" data-id="${html(url.searchParams.get("id") ?? "")}"`, [
-    `<header><h1>Safari history</h1><p><a href="/agents">Active tasks</a></p></header>`,
+  "GET /agents/history": (_req, url) => page(historyTitle, `data-kind="history" data-id="${html(url.searchParams.get("id") ?? "")}"`, [
+    `<header><h1>${historyTitle}</h1><p><a href="/agents">Active tasks</a></p></header>`,
     `<p id="note" class="note" aria-live="polite"></p>`,
     `<ul id="history" class="agents"></ul>`,
   ].join("")),

@@ -186,6 +186,23 @@ async function ask(url: string, init?: RequestInit, route: typeof missionRoute =
   return res;
 }
 
+test.each([["safari", "Safari"], ["webkit", "Harness Browser"]])("the dashboard and its history name the browser selected by %s", async (mode, name) => {
+  const script = `
+    import { missionRoute } from ${JSON.stringify(import.meta.resolve("./mission.ts"))};
+    for (const path of ["/agents", "/agents/history"]) {
+      const url = new URL(path, "http://127.0.0.1");
+      const response = await missionRoute(new Request(url), url);
+      const html = await response.text();
+      console.log(/^<!doctype.*?<title>(.*?)<\\/title>/.exec(html)?.[1]);
+      console.log(/<h1>(.*?)<\\/h1>/.exec(html)?.[1]);
+    }
+  `;
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, BROWSER_HARNESS_MODE: mode }, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect(code, err).toBe(0);
+  expect(out.trim().split("\n")).toEqual([`Agents in ${name}`, `Agents in ${name}`, `${name} history`, `${name} history`]);
+});
+
 // The page of the window a tab opened in, where the user watches and holds
 // that tab's agent.
 function pageOf(tab: number, marker = false): URL {

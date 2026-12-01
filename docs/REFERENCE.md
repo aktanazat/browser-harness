@@ -1969,11 +1969,12 @@ guarantee. A page that loads again during the capture (a reload, a
 navigation) ends its gate; `shot` waits for the new page to go quiet and
 captures once more. A second change or reload fails with code `privacy`.
 
-Safari may not paint a tab while its window is fully covered or minimized.
-`shot` never moves a window. If the protected page does not paint, it returns
-no image and reports `privacy`. In Safari, `activate` brings the window in
-front where the user can see it. If you do not want to bring the window
-forward, read the page with `snapshot` or `extract` instead.
+`shot` does not move or raise the window. It may select the target tab
+temporarily and restores the previous selection unless the user changed
+it during capture. If the page does not paint, `shot` returns no image and
+reports `privacy` as retryable. A fully covered or minimized Safari window
+may need `activate`, which brings it in front. If you do not want to raise
+Safari, use `snapshot` or `extract` to read the page.
 
 A page that changes between masking and capture (a playing video, an
 animation) is captured once more with its video, audio and animations
