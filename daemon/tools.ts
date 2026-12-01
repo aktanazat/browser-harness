@@ -1554,9 +1554,14 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   // content.js), and a second wait here doubled the time a blank page took
   // to answer.
   const identifyDocument = updates || (opts.root === undefined && opts.query === undefined && opts.interactive !== true);
-  const read = (root: string | undefined) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: opts.query, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
-  const { page, missed } = await narrowed("root", opts.root, read);
-  const shielded = shieldSnapshot(page);
+  const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
+  const { page, missed } = await narrowed("root", opts.root, (root) => read(root));
+  // A query that matches no line answers with the whole page (under its
+  // root): in the logs to 11-30, 98 snapshots kept no line, 40 of them for
+  // several words read as one phrase, and 44 were followed by a snapshot of
+  // the whole page, one more model turn each.
+  const unmatched = !updates && opts.query !== undefined && !missed && page.nodes === 0;
+  const shielded = shieldSnapshot(unmatched ? await read(opts.root, true) : page);
   // interactive keeps the lines with refs, a view of the page as a root or
   // a query is, so the next diff still runs from the whole page
   const snap = opts.interactive === true ? { ...shielded, snapshot: refLines(shielded.snapshot.split("\n")).join("\n") } : shielded;
@@ -1572,11 +1577,10 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   const changing = reader !== undefined && verbatimCall() && fromModel() && opts.full !== true && !updates && !opts.diff
     && Boolean(snap.documentId) && !missed && opts.root === undefined && opts.query === undefined && opts.interactive !== true && opts.everyAddress !== true;
   if (reader) lastReads.release(tab, reader, changing ? view : undefined);
-  // A query that matches no line answered "(0 nodes)" and nothing more: in
-  // the logs to 11-16 agents gave an action's snapshot the placeholder
-  // "words" 15 times (LOCK#1893, BERK#6) and took the empty answer for an
-  // empty page.
-  if (!updates && opts.query !== undefined && !missed && snap.nodes === 0) return { ...snap, note: `no line of the page holds "${opts.query}": a query keeps only the lines with its words; snapshot: true, or a snapshot with no query, reads the whole page` };
+  // An answer of "(0 nodes)" and nothing more was taken for an empty page:
+  // in the logs to 11-16 agents gave an action's snapshot the placeholder
+  // "words" 15 times (LOCK#1893, BERK#6).
+  if (unmatched) return { ...snap, ...("hint" in page ? { hint: page.hint } : {}), note: `no line of the page holds "${opts.query}" (a query keeps the lines holding that exact text; "a|b" keeps lines holding a or b), so this is the whole page` };
   if (!updates && (missed || opts.root !== undefined || opts.query !== undefined || opts.interactive === true)) return missed ? { ...snap, note: missed } : snap;
   const observed = snapshotHistory.observe(snap, tab, owner, view, opts.since);
   if (updates) {
