@@ -410,7 +410,11 @@ async function haiku(system: string, user: string, maxTokens: number): Promise<S
   };
 }
 
-const numbered = (sources: ReadHit[], chars: number) => sources.map((s, i) => `[${i + 1}] ${s.title} — ${s.url}\n${(s.text ?? s.snippet).slice(0, chars)}`).join("\n\n");
+// Each source by number: its date and author when known and its snippet,
+// which for his own accounts hold what matters (a calendar event's time,
+// a mail's sender), then the page text when it was read.
+const numbered = (sources: ReadHit[], chars: number) =>
+  sources.map((s, i) => [`[${i + 1}] ${s.title} — ${s.url}`, [s.age, s.by].filter(Boolean).join(" · "), s.snippet, s.text?.slice(0, chars)].filter(Boolean).join("\n")).join("\n\n");
 const placesIn = (sources: ReadHit[]) => sources.reduce((n, s) => n + (s.addressedToAI ?? 0), 0);
 
 export async function answer(query: string, sources: ReadHit[]): Promise<Answer> {
@@ -445,10 +449,16 @@ export function fencedAnswer(said: Answer): string {
 // The results with the top read pages' text, and the answer when asked: an
 // answer reads ANSWER_PAGES pages, of which only the top read keep text.
 // A failed answer leaves the results, with why in unanswered.
+// Results his gws login found (Gmail, Calendar, Drive) carry what an
+// answer needs in their snippets; their pages want a Google sign-in Harness
+// Browser does not keep, so an answer does not wait on reading them.
+const FROM_GWS = new Set(["gmail", "calendar", "drive"]);
+
 export async function answered(found: Searched, read: number, ask: boolean, max = 8000): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
-  const pages = Math.min(found.results.length, Math.max(read, ask ? ANSWER_PAGES : 0));
-  if (pages === 0) return { results: found.results };
-  const hits = await withText(found, pages, max, found.signedIn === true);
+  const answerReads = ask && !FROM_GWS.has(found.engine) ? ANSWER_PAGES : 0;
+  const pages = Math.min(found.results.length, Math.max(read, answerReads));
+  if (pages === 0 && !ask) return { results: found.results };
+  const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true) : found.results;
   const results = read > 0 ? hits.map((h, i) => (i < read ? h : found.results[i])) : found.results;
   if (!ask) return { results };
   try {
