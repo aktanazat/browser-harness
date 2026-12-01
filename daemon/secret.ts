@@ -1,7 +1,7 @@
 // Codes typed without the agent seeing them. A type whose text has {{code}}
 // waits up to 30 s for the code the site sent and types it there: one
 // texted to him (Messages) from the start, and one mailed to his Gmail
-// (sites/google.ts) once 10 s pass with none by text. secret: "sms" waits
+// once 10 s pass with none by text. secret: "sms" waits
 // for a text alone and "mail" for mail alone, from the start; sender takes
 // a code only from that number, address, or domain, and account picks the
 // Gmail account (0 by default). secret: "page" types the one code shown in
@@ -19,11 +19,11 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { FILL_TOOLS } from "./fill.ts";
+import { WEBKIT } from "./front.ts";
 import { nameIn } from "./guard.ts";
 import { CODE_POLL_MS, codeTexts, handleKey, type CodeText, type CodeTexts } from "./imessage.ts";
 import { rpc } from "./rpc.ts";
 import { codeSenders } from "./site-guides.ts";
-import type { GmailThreadSummary } from "./sites/google.ts";
 import { credentialSite } from "./vault.ts";
 
 const CODE = "{{code}}";
@@ -188,56 +188,120 @@ function fromTexts(texts: CodeText[], host: string | undefined, named: ((text: s
 
 type MailWatch = { looked(): boolean; failed(): string | undefined; stop(): Promise<void> };
 
+type MailPart = {
+  mimeType?: string; filename?: string; headers?: { name: string; value: string }[];
+  body?: { data?: string }; parts?: MailPart[];
+};
+const mailHeader = (part: MailPart | undefined, name: string) => part?.headers?.find((header) => header.name.toLowerCase() === name)?.value ?? "";
+
+function gmailBody(part: MailPart | undefined, htmlToText: (html: string) => string): string {
+  if (!part || part.filename || /^\s*attachment\b/i.test(mailHeader(part, "content-disposition"))) return "";
+  if (part.parts) {
+    if (part.mimeType === "multipart/alternative") {
+      return gmailBody(part.parts.find((p) => p.mimeType === "text/plain" && p.body?.data), htmlToText) ||
+        part.parts.map((p) => gmailBody(p, htmlToText)).find(Boolean) || "";
+    }
+    return part.parts.map((p) => gmailBody(p, htmlToText)).filter(Boolean).join("\n");
+  }
+  const data = part.body?.data;
+  if (!data || (part.mimeType !== "text/plain" && part.mimeType !== "text/html")) return "";
+  const text = Buffer.from(data, "base64url").toString("utf8");
+  return part.mimeType === "text/html" ? htmlToText(text) : text;
+}
+
+async function watchWorkspaceMail(from: string, since: number) {
+  const [{ gws }, { htmlToText }] = await Promise.all([import("./sites/web-search.ts"), import("./sites/google.ts")]);
+  const seen = new Set<string>();
+  const controller = new AbortController();
+  return {
+    async look() {
+      const request = (method: string, params: Record<string, unknown>) =>
+        gws("Gmail", ["gmail", "users", "messages", method], { userId: "me", ...params }, undefined, controller.signal)
+          .catch(() => { throw new Error("the personal Gmail account could not be read through the Google Workspace client"); });
+      const messages: { key: string; at: number; email: string; text: string }[] = [];
+      let pageToken: string | undefined;
+      do {
+        const list = await request("list", { q: `from:${from} after:${Math.floor(since / 1000)}`, pageToken }) as {
+          messages?: { id: string }[]; nextPageToken?: string;
+        };
+        for (const { id } of list.messages ?? []) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const message = await request("get", { id, format: "full", fields: "internalDate,payload" }) as { internalDate?: string; payload?: MailPart };
+          const at = Number(message.internalDate);
+          if (!Number.isFinite(at) || at <= since || at > Date.now()) continue;
+          const header = mailHeader(message.payload, "from");
+          const email = (/<([^<>]+)>\s*$/.exec(header)?.[1] ?? header).trim().toLowerCase();
+          if (!/^[^\s<>@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email)) continue;
+          messages.push({ key: `gws:mail:${id}`, at, email, text: `${mailHeader(message.payload, "subject")}\n${gmailBody(message.payload, htmlToText)}` });
+        }
+        pageToken = list.nextPageToken;
+      } while (pageToken);
+      return messages;
+    },
+    stop: () => controller.abort(),
+  };
+}
+
 // Looks in Gmail every 2 s for mail from the page's domain, or from sender
 // when given, that came after since, and adds the code of each to found;
 // mail that shows other than one code is skipped. Until the 11-11 review
 // mail that named the domain counted from any sender, a lookalike's too.
-// stop ends it, its Gmail tab closed. Gmail's kit loads only for a mailed
-// code: every CLI call and MCP server loads this file, and a static import
-// put sites/google.ts and sites/kit.ts in each (startup.test.ts).
+// Only a mailed code loads the connectors, and stop cancels the request or
+// closes the Gmail tab.
 async function watchMail(mailHost: string | undefined, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
-  const { gmail } = await import("./sites/google.ts");
-  const { SiteKit } = await import("./sites/kit.ts");
-  const kit = new SiteKit((tool, args) => rpc(tool, args));
-  const mail = gmail(kit);
   const box = typeof account === "number" || typeof account === "string" ? account : 0;
-  const query = `from:${sender ?? mailHost}`;
+  const from = sender ?? mailHost;
+  if (!from || byPhone(from)) return { looked: () => false, failed: () => undefined, stop: async () => {} };
+  const workspace = WEBKIT && (box === 0 || box === "0") ? await watchWorkspaceMail(from, since) : undefined;
+  const browser = workspace ? undefined : await Promise.all([import("./sites/google.ts"), import("./sites/kit.ts")]).then(([{ gmail }, { SiteKit }]) => {
+    const kit = new SiteKit((tool, args) => rpc(tool, args));
+    return { mail: gmail(kit), kit };
+  });
+  const query = `from:${from}`;
   let looks = 0;
   let stopped = false;
   let failed: string | undefined;
   let wake = () => {};
 
-  async function read(t: GmailThreadSummary): Promise<void> {
-    const key = `mail:${box}:${t.threadId}:${t.date}`;
-    const thread = await mail.getThread(box, t.id);
-    const m = thread.messages.at(-1);
-    if (!m) return;
-    const source = `mail from ${m.from.email}`;
+  function read({ key, at, email, text }: { key: string; at: number; email: string; text: string }): void {
+    const source = `mail from ${email}`;
     if (typed.has(key)) {
       skipped.add(`a code typed before (${source})`);
       return;
     }
-    const domain = mailDomain(m.from.email);
-    if (sender === undefined ? credentialSite(domain).domain !== mailHost : !fromSender(m.from.email, sender)) {
+    const domain = mailDomain(email);
+    if (sender === undefined ? credentialSite(domain).domain !== mailHost : !fromSender(email, sender)) {
       skipped.add(`${source}, not from ${sender ?? mailHost}`);
       return;
     }
-    const codes = codesIn(`${thread.subject}\n${m.body}`);
+    const codes = codesIn(text);
     if (codes.length !== 1) {
       skipped.add(`${source}, which shows ${codes.length} codes, not one`);
       return;
     }
-    found.push({ code: codes[0], at: Date.parse(t.date) || Date.now(), key, source });
+    found.push({ code: codes[0], at, key, source });
   }
 
   const run = (async () => {
     let after = since;
     while (!stopped) {
-      const got = await mail.waitForMail(box, query, { since: after, ms: 0 });
-      looks++;
-      if (got.status === "received") {
-        after = got.since;
-        for (const t of got.results) if (!stopped) await read(t);
+      if (workspace) {
+        const messages = await workspace.look();
+        looks++;
+        for (const message of messages) if (!stopped) read(message);
+      } else if (browser) {
+        const got = await browser.mail.waitForMail(box, query, { since: after, ms: 0 });
+        looks++;
+        if (got.status === "received") {
+          after = got.since;
+          for (const t of got.results) {
+            if (stopped) break;
+            const thread = await browser.mail.getThread(box, t.id);
+            const last = thread.messages.at(-1);
+            if (last && !stopped) read({ key: `mail:${box}:${t.threadId}:${t.date}`, at: Date.parse(t.date) || Date.now(), email: last.from.email, text: `${thread.subject}\n${last.body}` });
+          }
+        }
       }
       if (stopped) break;
       const nap = Promise.withResolvers<void>();
@@ -249,7 +313,7 @@ async function watchMail(mailHost: string | undefined, sender: string | undefine
       await nap.promise;
     }
   })().catch((e: unknown) => {
-    failed = e instanceof Error ? e.message : String(e);
+    if (!stopped) failed = e instanceof Error ? e.message : String(e);
   });
 
   return {
@@ -264,7 +328,11 @@ async function watchMail(mailHost: string | undefined, sender: string | undefine
     stop() {
       stopped = true;
       wake();
-      const closed = run.then(() => kit.close()).then(() => {});
+      if (workspace) {
+        workspace.stop();
+        return run;
+      }
+      const closed = run.then(() => browser?.kit.close()).then(() => {});
       return looks > 0 || failed !== undefined ? closed : Promise.resolve();
     },
   };

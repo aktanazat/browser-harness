@@ -1,4 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { invoke } from "./call.ts";
 import { CALLER_TOOLS } from "./caller.ts";
@@ -54,6 +57,59 @@ afterEach(() => {
   targetOrigin = APPROVED_ORIGIN;
 });
 const watchedPort = () => spyOn(daemonRpc, "rpc").mockImplementation((tool: string, args: Record<string, unknown> = {}, model = false) => watched(process.pid, tool, args, () => callTool(tool, args, model)));
+
+test("Harness Browser types a recent Gmail code through Workspace and never returns its digits", async () => {
+  const home = await mkdtemp(join(tmpdir(), "harness-mail-"));
+  const calls: string[] = [];
+  const daemon = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const { tool, args } = await req.json() as { tool: string; args: { texts?: string[] } };
+    calls.push(tool);
+    return Response.json({ ok: true, value: tool === "info" ? { url: "https://example.test/verify" } :
+      tool === "keep_secret" && args.texts?.[0] === CODE ? {} : null });
+  } });
+  try {
+    await writeFile(join(home, "gws"), `#!/usr/bin/env bun
+const [flag, account, service, users, resource, method, params, json] = Bun.argv.slice(2);
+const query = JSON.parse(json);
+if ([flag, account, service, users, resource, params, query.userId].join(" ") !== "--account personal gmail users messages --params me") process.exit(1);
+if (method === "list") {
+  if (!/^from:example[.]test after:[0-9]+$/.test(query.q)) process.exit(1);
+  console.log(JSON.stringify(query.pageToken ? { messages: [{ id: "correct" }] } :
+    { nextPageToken: "next", messages: [{ id: "old" }, { id: "other" }] }));
+} else {
+  const id = query.id;
+  const data = (html) => ({ data: Buffer.from(html).toString("base64url") });
+  const part = (html) => ({ mimeType: "text/html", body: data(html) });
+  console.log(JSON.stringify({
+    internalDate: String(Date.now() - (id === "old" ? 150000 : id === "other" ? 1 : 2000)),
+    payload: { mimeType: "multipart/mixed", headers: [
+      { name: "From", value: id === "other" ? "Example <sender@example.invalid>" : "Example <sender@example.test>" },
+      { name: "Subject", value: "Your verification code" },
+    ], parts: [
+      part("Enter this code: <strong>" + (id === "correct" ? "${CODE}" : "123456") + "</strong>."),
+      { mimeType: "text/plain", filename: "attachment.txt", body: data("Code: 999999") },
+    ] },
+  }));
+}
+`, { mode: 0o700 });
+    const proc = Bun.spawn([process.execPath, "-e", `
+      import { typeSecret } from "./daemon/secret.ts";
+      const result = await typeSecret({ tab: 7, text: "{{code}}", secret: "mail" }, false,
+        async (value) => { if (value !== "${CODE}") throw new Error("wrong code typed"); return { ok: true }; });
+      console.log(JSON.stringify(result));
+    `], {
+      cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe", timeout: 4000,
+      env: { HOME: home, PATH: `${home}:${process.env.PATH}`, BROWSER_HARNESS_MODE: "webkit", BROWSER_HARNESS_HTTP: `http://127.0.0.1:${daemon.port}` },
+    });
+    const [out, err, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect({ status, err }).toEqual({ status: 0, err: "" });
+    expect(JSON.parse(out)).toEqual({ ok: true, typed: "code, 6 chars", source: "mail from sender@example.test" });
+    expect(calls).toEqual(["info", "keep_secret"]);
+  } finally {
+    daemon.stop(true);
+    await rm(home, { recursive: true });
+  }
+});
 
 // An emailed code: the times, counts, years, and digits run into a word
 // (Gmail's "recentdata" after Delta's footer, 09-29) around it are not codes.
