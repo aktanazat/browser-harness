@@ -1800,8 +1800,7 @@ function pageCapture(kind, cmd) {
 // may still run a script tag of its own kind: one with the nonce its own
 // scripts carry, or one loaded from a blob: address. On 10-07 four page:
 // true evals were refused on Robinhood, whose policy takes both, and on
-// Slack, which takes blob:. Such a tag hands its value back through a
-// page global. A page that allows neither still refuses it.
+// Slack, which takes blob:. A page that allows neither still refuses it.
 async function pageEval(src, observeSource) {
   if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname) &&
       (src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src)))) {
@@ -1811,14 +1810,27 @@ async function pageEval(src, observeSource) {
     };
   }
   const observed = observeSource === true ? { evalSource: { url: location.href, title: document.title } } : {};
-  const code = `return (${src})`;
+  const code = `return (${src}\n)`;
   const refused = (e) => /unsafe-eval|Content Security Policy/i.test(String(e && e.message));
   async function asTag(e) {
-    const key = `__safariHarness${Math.random().toString(36).slice(2)}`;
-    const body = `window[${JSON.stringify(key)}] = (async () => { ${code} })();`;
+    const key = crypto.getRandomValues(new Uint32Array(4)).join("_");
+    const body = `document.currentScript[${JSON.stringify(key)}]((async () => { ${code} })());`;
+    let result;
+    const makeTag = () => {
+      const tag = document.createElement("script");
+      Object.defineProperty(tag, key, { configurable: true, value: (value) => {
+        result = Promise.resolve(value).then((value) => ({ value }), (error) => ({ error }));
+      } });
+      return tag;
+    };
+    const answer = async () => {
+      const settled = await result;
+      if ("error" in settled) throw settled.error;
+      return settled.value;
+    };
     let policy;
     const typed = (kind, s) => {
-      if (!globalThis.trustedTypes) return s;
+      if (typeof trustedTypes === "undefined") return s;
       try {
         policy ??= trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (x) => x, createScriptURL: (x) => x });
         return kind === "url" ? policy.createScriptURL(s) : policy.createScript(s);
@@ -1827,32 +1839,33 @@ async function pageEval(src, observeSource) {
       }
     };
     const nonce = [...document.querySelectorAll("script[nonce]")].map((s) => s.nonce).find(Boolean);
-    try {
-      if (nonce) {
-        const tag = document.createElement("script");
+    if (nonce) {
+      const tag = makeTag();
+      try {
         tag.nonce = nonce;
         tag.textContent = typed("script", body);
         document.documentElement.append(tag);
-        tag.remove();
-        if (key in window) return await window[key];
-      }
-      const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
-      try {
-        const { promise: loaded, resolve } = Promise.withResolvers();
-        const tag = document.createElement("script");
-        tag.onload = () => { tag.remove(); resolve(true); };
-        tag.onerror = () => { tag.remove(); resolve(false); };
-        tag.src = typed("url", url);
-        document.documentElement.append(tag);
-        const ran = await loaded;
-        if (ran && key in window) return await window[key];
       } finally {
-        URL.revokeObjectURL(url);
+        delete tag[key];
+        tag.remove();
       }
-      throw e;
-    } finally {
-      delete window[key];
+      if (result) return answer();
     }
+    const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
+    const tag = makeTag();
+    try {
+      const { promise: loaded, resolve } = Promise.withResolvers();
+      tag.onload = tag.onerror = () => resolve();
+      tag.src = typed("url", url);
+      document.documentElement.append(tag);
+      await loaded;
+    } finally {
+      delete tag[key];
+      tag.remove();
+      URL.revokeObjectURL(url);
+    }
+    if (result) return answer();
+    throw e;
   }
   try {
     let v, run;
@@ -1860,16 +1873,23 @@ async function pageEval(src, observeSource) {
     try {
       run = new Function(code);
     } catch (e) {
-      if (refused(e)) {
+      if (typeof trustedTypes !== "undefined" && /Trusted ?Type/i.test(String(e && e.message || e))) {
+        let script;
+        try {
+          const policy = trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (s) => s });
+          script = policy.createScript(code);
+        } catch (failure) {
+          return blocked(failure);
+        }
+        try { run = new Function(script); } catch (failure) { e = failure; }
+      }
+      if (!run) {
+        if (!refused(e)) {
+          if (e instanceof SyntaxError) return blocked(e);
+          throw e;
+        }
         try { v = await asTag(e); } catch (failure) {
           if (failure === e) return blocked(e);
-          throw failure;
-        }
-      } else {
-        if (!globalThis.trustedTypes || !/Trusted ?Type/i.test(String(e && e.message || e))) throw e;
-        const policy = trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (s) => s });
-        try { run = new Function(policy.createScript(code)); } catch (failure) {
-          if (refused(failure)) return blocked(failure);
           throw failure;
         }
       }

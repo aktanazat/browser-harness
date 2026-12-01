@@ -144,6 +144,7 @@ class Doc {
   // the order the 11-11 timings point to.
   late = false;
   does: (op: string, msg: Msg) => unknown = () => ({ url: this.url });
+  evaluator?: { Function: unknown; document?: unknown; trustedTypes?: unknown };
   constructor(readonly url: string, readonly live = true) {}
 }
 
@@ -415,7 +416,9 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
             if (doc.held) return never();
           }
           doc.world.length = frameId === 0 ? (tab.frames?.size ?? 0) : 0;
-          const result = doc.unreadable ? undefined : await new Function("window", "location", "innerWidth", "innerHeight", `return (${func})`)(doc.world, new URL(doc.url), doc.world.innerWidth, doc.world.innerHeight)(...args);
+          const result = doc.unreadable ? undefined : await new Function("window", "location", "innerWidth", "innerHeight", "Function", "document", "trustedTypes", `return (${func})`)(
+            doc.world, new URL(doc.url), doc.world.innerWidth, doc.world.innerHeight, doc.evaluator?.Function ?? Function, doc.evaluator?.document, doc.evaluator?.trustedTypes,
+          )(...args);
           // Safari may fail a script whose document went away while it ran.
           if (frameOf(frameId) !== doc) throw new Error("the frame's document went away");
           results.push({ frameId, result: result ?? null });
@@ -1671,6 +1674,55 @@ test("a page-world eval answers its value, and past its limit blames the code on
   expect(ran?.error).not.toMatch(/did not answer/);
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
   expect(stuck?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
+});
+
+test("a policy that refuses TrustedScript reports evaluation did not run", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/policy");
+  tab.doc.evaluator = {
+    Function: function () { throw new TypeError("Trusted Types requires TrustedScript"); },
+    trustedTypes: { createPolicy() { throw new TypeError("this page refuses this Trusted Types policy"); } },
+  };
+  expect(await b.request("evalPage", [tab.id, "42", 0, 30_000])).toMatchObject({
+    error: "this page refuses this Trusted Types policy",
+    failure: { code: "eval_compile_refused", effect: "none" },
+  });
+});
+
+test.each([false, true])("an allowed script tag returns a pending value without adding a window property (Trusted Types: %s)", async (requireTrusted) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/script");
+  const { promise, resolve } = Promise.withResolvers<number>();
+  const entered = Promise.withResolvers<void>();
+  tab.doc.world.pendingAnswer = promise;
+  const before = Object.keys(tab.doc.world);
+  type FakeTag = { textContent: string; remove(): void };
+  const document = {
+    currentScript: null as FakeTag | null,
+    querySelectorAll: () => [{ nonce: "fixture-nonce" }],
+    createElement: () => ({ textContent: "", remove() {} }),
+    documentElement: {
+      append(tag: FakeTag) {
+        document.currentScript = tag;
+        try { new Function("window", "document", tag.textContent)(tab.doc.world, document); }
+        finally { document.currentScript = null; }
+        entered.resolve();
+      },
+    },
+  };
+  tab.doc.evaluator = {
+    document,
+    Function: function (source: string | object) {
+      if (requireTrusted && typeof source === "string") throw new TypeError("Trusted Types requires TrustedScript");
+      throw new EvalError("unsafe-eval refused by Content Security Policy");
+    },
+    trustedTypes: requireTrusted ? { createPolicy: () => ({ createScript: (source: string) => ({ toString: () => source }) }) } : undefined,
+  };
+  const pending = b.request("evalPage", [tab.id, "window.pendingAnswer // a trailing comment", 0, 30_000]);
+  await Promise.race([entered.promise, pending.then((answer) => { throw new Error(`evaluation ended early: ${answer.error}`); })]);
+  expect(Object.keys(tab.doc.world).filter((key) => !before.includes(key) && key !== "length")).toEqual([]);
+  resolve(42);
+  expect((await pending).value).toEqual({ ok: true, result: 42 });
 });
 
 test("page-world evaluation enforces the current document's draft-approval rule", async () => {
