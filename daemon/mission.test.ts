@@ -865,6 +865,28 @@ test.each([
   expect(sent).toBe(tool === "eval" ? 3 : 2);
 });
 
+// From 11-28 to 11-30, map --what eval over a site's search pages: one
+// page's eval failed after it was sent, and every later page of that map
+// on the site was refused as its repeat. Each page of one map is asked for
+// once; another map, or a repl, sending the same eval is still refused.
+test("one map's eval on each page of a site goes on after a page's uncertain failure; the next map's is refused", async () => {
+  const a = agent();
+  const tabs = [await open(a.pid, "https://shop.example/search?q=a"), await open(a.pid, "https://shop.example/search?q=b"), await open(a.pid, "https://shop.example/search?q=c")];
+  const expression = "[...document.querySelectorAll('.item')].map(e => e.textContent)";
+  let sent = 0;
+  const read = (tab: number, fail = false) => observedCall(a.pid, "eval", { tab, expression }, async () => { sent++; if (fail) throw new HarnessError("timeout", "reply lost after dispatch"); return { result: ["item"] }; });
+  const map = (pages: (() => Promise<unknown>)[]) => observedCall(a.pid, "map", { urls: [], what: "eval", expression }, async () => {
+    const out = [];
+    for (const page of pages) out.push(await page().then(() => "read", (e: HarnessError) => e.code));
+    return out;
+  });
+  expect(await map([() => read(tabs[0], true), () => read(tabs[1]), () => read(tabs[2])])).toEqual(["timeout", "read", "read"]);
+  expect(sent).toBe(3);
+  expect(await map([() => read(tabs[1])])).toEqual(["effect_unknown"]);
+  await expect(read(tabs[2])).rejects.toMatchObject({ code: "effect_unknown" });
+  expect(sent).toBe(3);
+});
+
 // download by url (or of the file a tab shows) fetches; a local save error
 // after it leaves nothing on the page to repeat (MineSessionE-4).
 test("a url download that failed saving can be asked again with another out", async () => {
