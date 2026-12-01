@@ -537,7 +537,8 @@ async function ranPast(tabId, ms, src = "") {
   if (/\bfetch\s*\(/.test(code)) why = " A fetch you awaited never answered: bound it with AbortSignal.timeout(ms), as in fetch(url, {signal: AbortSignal.timeout(5000)}).";
   else if (/\.play\s*\(|animat|\.finished\b|requestAnimationFrame/.test(code) && await api.tabs.get(tabId).then((t) => !t.active, () => false)) why = " This tab is behind another in its window, where a video's play() and an animation never settle: activate it first, or don't await them.";
   else if (/\bawait\b|\.then\s*\(|\bPromise\b/.test(code)) why = " A promise you awaited never settled: race it against a timeout, as AbortSignal.timeout(ms) bounds a fetch.";
-  return new Error(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`);
+  const error = new Error(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`);
+  return Object.assign(error, { failure: { code: "timeout", effect: "possibly_effected" } });
 }
 
 // ---------- files ----------

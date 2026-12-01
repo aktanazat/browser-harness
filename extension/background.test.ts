@@ -1469,6 +1469,7 @@ test("an eval past its limit that awaited a fetch is told to bound the fetch, no
   b.ask(busy, "eval", ["const r = await fetch('/api/items'); return r.json()"]).then((a) => { ran = a; });
   await b.clock.advance(31_000);
   expect(ran?.error).toMatch(/ran past 30 s.*A fetch you awaited never answered: bound it with AbortSignal\.timeout/);
+  expect(ran?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
   expect(ran?.error).not.toMatch(/video/);
 });
 

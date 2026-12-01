@@ -2016,17 +2016,21 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
       ? new HarnessError("eval_compile_refused", refused, { next: "use snapshot or extract, or eval without page if only the page's own world refused it" }) : e;
   });
   const answer = opts.page ? inPage(PAGE_EVAL_BLOCKED) : bridge.tab(tab, "eval", [code, ...sourceArgs], limit, Number(frame)).catch((e: unknown) => {
-    if (e instanceof HarnessError && e.code === "eval_compile_refused" && e.effect === "none") return inPage(EVAL_BLOCKED);
-    throw e;
+    if (!(e instanceof HarnessError) || e.code !== "eval_compile_refused" || e.effect !== "none") throw e;
+    if (/\bsh\s*(?:\??\.|\[)/.test(code)) throw new HarnessError("eval_compile_refused", "this page's security policy blocked eval before it ran; the page's world does not have sh", { next: "use snapshot or extract" });
+    return inPage(EVAL_BLOCKED);
   });
   // eval's own world gets no animation frame while its tab is hidden: the
   // ticks that keep a harness tab's page running drive only the page's
   // callbacks (dialogs.js). On 10-04 an eval that awaited one ran its full
   // 30 s (01a104d2), and one did on 09-27 (01a0e20a).
   return answer.catch(async (e: unknown) => {
-    const past = e instanceof Error && e.message.startsWith("your code ran past");
-    if (past && !opts.page && code.includes("requestAnimationFrame")) throw new Error(`${e.message}. eval's requestAnimationFrame never fires while the tab is hidden; use setTimeout`);
-    if (past && limit < EVAL_MAX_MS) throw new Error(`${e.message}. Code that needs longer can have timeoutMs, up to ${EVAL_MAX_MS} (CLI --timeout SECS, up to ${EVAL_MAX_MS / 1000})`);
+    if (e instanceof Error && e.message.startsWith("your code ran past")) {
+      const hint = !opts.page && code.includes("requestAnimationFrame")
+        ? ". eval's requestAnimationFrame never fires while the tab is hidden; use setTimeout"
+        : limit < EVAL_MAX_MS ? `. Code that needs longer can have timeoutMs, up to ${EVAL_MAX_MS} (CLI --timeout SECS, up to ${EVAL_MAX_MS / 1000})` : "";
+      throw new HarnessError("timeout", e.message + hint, { effect: "possibly_effected" });
+    }
     // One refused request failed a whole eval of a page's script bundles
     // on 11-17, and its retry was refused as a repeat of an action.
     const why = await unanswered(e);
