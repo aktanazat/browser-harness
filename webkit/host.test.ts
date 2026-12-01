@@ -310,7 +310,14 @@ test("frame discovery drops detached frames but keeps a live sibling", async () 
     const gone = (await children()).find((child) => child.context !== kept.context)!.context;
     await evaluate(context, `document.getElementById(${JSON.stringify(name)}).remove()`);
     if (name === "first") await host.call("webkit:refreshFrames", { context });
-    expect(await evaluate(kept.context, "document.title")).toBe("kept");
+    const [live, closed, fresh] = await Promise.allSettled([
+      evaluate(kept.context, "document.title"),
+      evaluate(gone, "document.title"),
+      host.call("webkit:refreshFrames", { context }),
+    ]);
+    expect(live).toEqual({ status: "fulfilled", value: "kept" });
+    expect(closed).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: `no such frame: ${gone}` }) });
+    expect(fresh.status).toBe("fulfilled");
     expect((await children()).map((child) => child.context)).toEqual([kept.context]);
     expect(events).toContainEqual({ method: "browsingContext.contextDestroyed", params: { context: gone, parent: context } });
   }

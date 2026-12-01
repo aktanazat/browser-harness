@@ -26,6 +26,8 @@ struct NavigationReply {
   let sameDocument: Bool
 }
 
+typealias LiveFrame = (info: WKFrameInfo, id: UInt64)
+
 final class Tab {
   let id: String
   let web: WKWebView
@@ -40,6 +42,7 @@ final class Tab {
     return url?.scheme == "about" ? localFile ?? url : url
   }
   var frameGeneration = 0
+  var frameLookups: [Int: [([LiveFrame]) -> Void]] = [:]
   var inputQueue: [(id: Int, params: JSON)] = []
   var activeInput: Int?
   // While shown for a handoff: the app the user had in front.
@@ -190,16 +193,25 @@ final class Host: NSObject {
     discardFrames(frames.filter { $0.value.tab == tab.id }.keys)
   }
 
-  func liveFrames(_ tab: Tab, done: @escaping ([(info: WKFrameInfo, id: UInt64)]) -> Void) {
-    let candidates = frames.filter { $0.value.tab == tab.id }.keys
+  func liveFrames(_ tab: Tab, done: @escaping ([LiveFrame]) -> Void) {
     let generation = tab.frameGeneration
+    if tab.frameLookups[generation] != nil {
+      tab.frameLookups[generation]?.append(done)
+      return
+    }
+    tab.frameLookups[generation] = [done]
+    let candidates = frames.filter { $0.value.tab == tab.id }.keys
     Private.frames(tab.web) { list, complete in
-      guard self.tabs[tab.id] === tab, tab.frameGeneration == generation else { return done([]) }
+      let callbacks = tab.frameLookups.removeValue(forKey: generation) ?? []
+      guard self.tabs[tab.id] === tab, tab.frameGeneration == generation else {
+        for callback in callbacks { callback([]) }
+        return
+      }
       if complete {
         let live = Set(list.map { "f\($0.id)" })
         self.discardFrames(candidates.filter { !live.contains($0) })
       }
-      done(list)
+      for callback in callbacks { callback(list) }
     }
   }
 
