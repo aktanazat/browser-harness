@@ -47,6 +47,7 @@ import { sweepDrafts } from "./drafts.ts";
 import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
 import { searchPageRoute } from "./search-page.ts";
 import { forgetCookieStore } from "./safari-cookies.ts";
+import { startPageCacheMaintenance } from "./page-store.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
@@ -483,6 +484,7 @@ const rpcServer = Bun.serve({
   },
 });
 startBrowserMemory();
+const stopPageCacheMaintenance = MODE === "webkit" ? startPageCacheMaintenance() : undefined;
 
 console.log(`[browser-harness] extension ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 
@@ -499,6 +501,7 @@ async function stop(reason: string, drainMs: number) {
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
   await stopBrowserMemory();
+  await stopPageCacheMaintenance?.();
   await (await savedCleanup)();
   server.stop();
   // A drained call is done before its answer is written: exit once the rpc

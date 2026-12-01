@@ -1,5 +1,6 @@
 import { afterAll, expect, setSystemTime, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PageStore } from "./page-store.ts";
@@ -69,3 +70,70 @@ test("expired cached pages and searches are not returned between maintenance wri
     setSystemTime();
   }
 });
+
+test("daemon maintenance converts a legacy WAL cache in a separate process and preserves its searches", async () => {
+  const home = mkdtempSync(join(tmpdir(), "page-store-maintenance-"));
+  const directory = join(home, ".local/share/browser-harness/page-store");
+  const path = join(directory, "pages.sqlite");
+  try {
+    const pages = new PageStore(directory);
+    const address = "https://example.com/observatory";
+    pages.put({ url: address, title: "Observatory", text: "The observatory has a new telescope.", source: "reader" });
+    pages.saveSearch("observatory", "bing", [{ title: "Observatory", url: address, snippet: "A new telescope." }]);
+    pages.put({ url: "https://example.com/expired", title: "Old", text: "Disused observatory.", source: "reader" });
+    pages.close();
+    const legacy = new Database(path);
+    try {
+      legacy.exec("PRAGMA journal_mode=DELETE; PRAGMA auto_vacuum=NONE; VACUUM; PRAGMA journal_mode=WAL;");
+      legacy.query("UPDATE pages SET readAt=0 WHERE url=?").run("https://example.com/expired");
+      expect(legacy.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 0 });
+    } finally { legacy.close(); }
+
+    const worker = Bun.spawn([process.execPath, "-e",
+      `import { startPageCacheMaintenance } from ${JSON.stringify(join(import.meta.dir, "page-store.ts"))}; startPageCacheMaintenance();`], {
+      env: { ...process.env, HOME: home }, stdout: "ignore", stderr: "pipe",
+    });
+    const [status, diagnostics] = await Promise.all([worker.exited, new Response(worker.stderr).text()]);
+    expect(diagnostics).toBe("");
+    expect(status).toBe(0);
+    const migrated = new Database(path, { readonly: true });
+    try {
+      expect(migrated.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 2 });
+      expect(migrated.query("SELECT url FROM pages").all()).toEqual([{ url: address }]);
+    } finally { migrated.close(); }
+    const reopened = new PageStore(directory);
+    try {
+      expect(reopened.find("new telescope")).toMatchObject([{ url: address, title: "Observatory" }]);
+      expect(reopened.searched("observatory", 86_400_000)?.results.map(({ url }) => url)).toEqual([address]);
+    } finally { reopened.close(); }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("maintenance reports a WAL checkpoint held by a reader and can finish once the reader ends", async () => {
+  const home = mkdtempSync(join(tmpdir(), "page-store-reader-"));
+  const directory = join(home, ".local/share/browser-harness/page-store");
+  const path = join(directory, "pages.sqlite");
+  const pages = new PageStore(directory);
+  const reader = new Database(path);
+  try {
+    pages.put({ url: "https://example.com/before", title: "Before", text: "Saved before the reader.", source: "reader" });
+    reader.exec("BEGIN;");
+    expect(reader.query("SELECT count(*) AS total FROM pages").get()).toEqual({ total: 1 });
+    pages.put({ url: "https://example.com/during", title: "During", text: "Saved during the read.", source: "reader" });
+    const worker = () => Bun.spawn([process.execPath, join(import.meta.dir, "page-store.ts")], {
+      env: { ...process.env, HOME: home }, stdout: "ignore", stderr: "inherit",
+    }).exited;
+    expect(await worker()).toBe(75);
+    expect(statSync(`${path}-wal`).size).toBeGreaterThan(0);
+    reader.exec("COMMIT;");
+    expect(await worker()).toBe(0);
+    expect(statSync(`${path}-wal`).size).toBe(0);
+    expect(reader.query("SELECT count(*) AS total FROM pages").get()).toEqual({ total: 2 });
+  } finally {
+    reader.close();
+    pages.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, { timeout: 8_000 });

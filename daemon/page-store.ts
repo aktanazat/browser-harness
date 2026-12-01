@@ -12,6 +12,11 @@ import { join } from "node:path";
 import { publicHostname } from "./browser-memory-public.ts";
 import type { Tool } from "./tools.ts";
 
+const DIRECTORY = join(homedir(), ".local/share/browser-harness/page-store");
+const DATABASE = "pages.sqlite";
+const MAINTENANCE_BUSY = 75;
+let retryMaintenance: (() => void) | undefined;
+
 // A page's text kept, at most; past it the page is cut.
 const TEXT_MAX = 200_000;
 // Pages kept, newest read first; older ones are dropped on the next put.
@@ -96,33 +101,43 @@ function addressOnSite(raw: string, host: string, path: string): number {
     (!path || url.pathname === path || url.pathname.startsWith(`${path}/`)));
 }
 
+function pruneCache(db: Database, now: number): void {
+  db.transaction(() => {
+    db.query("DELETE FROM pages WHERE readAt < ?").run(now - KEEP_MS);
+    db.query("DELETE FROM searches WHERE at < ?").run(now - KEEP_MS);
+    db.query("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY readAt DESC, id DESC LIMIT -1 OFFSET ?)").run(PAGES_MAX);
+    db.query("DELETE FROM searches WHERE query IN (SELECT query FROM searches ORDER BY at DESC LIMIT -1 OFFSET ?)").run(SEARCHES_MAX);
+  }).immediate();
+}
+
 export class PageStore {
   private readonly db: Database;
   private writesUntilMaintenance = 0;
 
-  constructor(directory = join(homedir(), ".local/share/browser-harness/page-store")) {
+  constructor(private readonly directory = DIRECTORY) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const folder = lstatSync(directory);
     if (!folder.isDirectory() || folder.isSymbolicLink()) throw new Error("the page store needs a private regular directory");
     chmodSync(directory, 0o700);
-    const path = join(directory, "pages.sqlite");
-    if (!existsSync(path)) closeSync(openSync(path, "wx", 0o600));
-    this.db = new Database(path, { create: true, strict: true });
-    this.db.exec("PRAGMA busy_timeout=3000; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=8388608; PRAGMA synchronous=NORMAL;");
+    const path = join(directory, DATABASE);
+    if (!existsSync(path)) {
+      try { closeSync(openSync(path, "wx", 0o600)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    this.db = new Database(path, { readwrite: true, strict: true });
+    this.db.exec("PRAGMA busy_timeout=0; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=8388608; PRAGMA synchronous=NORMAL;");
     this.db.exec(SCHEMA);
     this.db.function("address_on_site", { deterministic: true }, addressOnSite);
   }
 
   private maintain(now: number): void {
-    if (this.writesUntilMaintenance-- > 0) return;
-    this.db.transaction(() => {
-      this.db.query("DELETE FROM pages WHERE readAt < ?").run(now - KEEP_MS);
-      this.db.query("DELETE FROM searches WHERE at < ?").run(now - KEEP_MS);
-      this.db.query("DELETE FROM pages WHERE id IN (SELECT id FROM pages ORDER BY readAt DESC, id DESC LIMIT -1 OFFSET ?)").run(PAGES_MAX);
-      this.db.query("DELETE FROM searches WHERE query IN (SELECT query FROM searches ORDER BY at DESC LIMIT -1 OFFSET ?)").run(SEARCHES_MAX);
-    })();
-    this.db.exec("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(PASSIVE);");
-    this.writesUntilMaintenance = MAINTENANCE_WRITES - 1;
+    if (this.writesUntilMaintenance-- <= 0) {
+      pruneCache(this.db, now);
+      this.writesUntilMaintenance = MAINTENANCE_WRITES - 1;
+    }
+    if (this.directory === DIRECTORY) retryMaintenance?.();
   }
 
   put(page: { url: string; title: string; text: string; source: string; readAt?: number }): boolean {
@@ -172,6 +187,58 @@ export class PageStore {
   close(): void {
     this.db.close();
   }
+}
+
+function compactCache(): void {
+  const path = join(DIRECTORY, DATABASE);
+  const folder = lstatSync(DIRECTORY, { throwIfNoEntry: false });
+  if (!folder?.isDirectory() || folder.isSymbolicLink()) return;
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file?.isFile() || file.isSymbolicLink() || file.nlink !== 1) return;
+  const db = new Database(path, { readwrite: true, strict: true });
+  try {
+    db.exec("PRAGMA busy_timeout=3000;");
+    pruneCache(db, Date.now());
+    const mode = db.query<{ auto_vacuum: number }, []>("PRAGMA auto_vacuum").get()?.auto_vacuum;
+    db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
+    if (mode === 0) db.exec("VACUUM;");
+    else db.exec("PRAGMA incremental_vacuum;");
+    const checkpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    if (checkpoint?.busy) process.exitCode = MAINTENANCE_BUSY;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "SQLITE_BUSY") process.exitCode = MAINTENANCE_BUSY;
+    else throw error;
+  } finally {
+    db.close();
+  }
+}
+
+if (import.meta.main) compactCache();
+
+export function startPageCacheMaintenance(): () => Promise<void> {
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  const compact = () => {
+    if (child || !existsSync(join(DIRECTORY, DATABASE))) return;
+    retryMaintenance = undefined;
+    const current = child = Bun.spawn([process.execPath, import.meta.path], { stdout: "ignore", stderr: "ignore" });
+    void current.exited.then((status) => {
+      if (child !== current) return;
+      child = undefined;
+      if (status === MAINTENANCE_BUSY) retryMaintenance = compact;
+      else if (status !== 0) console.warn("[browser-harness] could not compact the public page cache");
+    });
+  };
+  const timer = setInterval(compact, 7 * 24 * 60 * 60 * 1000).unref();
+  compact();
+  return async () => {
+    clearInterval(timer);
+    retryMaintenance = undefined;
+    const current = child;
+    if (!current) return;
+    child = undefined;
+    current.kill("SIGTERM");
+    await current.exited;
+  };
 }
 
 let store: PageStore | undefined;
