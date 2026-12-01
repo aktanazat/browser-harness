@@ -38,8 +38,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
                 if (!params.script) throw new Error("file call needs its registered script");
                 return { type: "success", result: { type: "string", value: "true" } };
               }
-              if (method === "webkit:cookieNamespace") return { namespace: "fixture" };
-              if (method === "webkit:cookieStore") return { store: "${"a".repeat(64)}" };
+              if (method === "webkit:cookieStore") return { namespace: "fixture", store: "${"a".repeat(64)}" };
               if (method === "storage.getCookies") return { cookies: [
                 { name: "scope", domain: ".EXAMPLE.TEST", path: "/private", value: {type: "string", value: "fixture"}, sameSite: "none" },
               ] };

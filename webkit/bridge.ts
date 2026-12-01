@@ -275,6 +275,15 @@ class Browser {
     await this.syncWindows();
   }
 
+  #cookieStore: Promise<{ namespace: string; store: string }> | undefined;
+
+  cookieStore(): Promise<{ namespace: string; store: string }> {
+    return this.#cookieStore ??= this.host.call<{ namespace: string; store: string }>("webkit:cookieStore").catch((error: unknown) => {
+      this.#cookieStore = undefined;
+      throw error;
+    });
+  }
+
   #newWindow(): number {
     const id = this.#nextWin++;
     this.#saveIds();
@@ -952,9 +961,9 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
       },
       onPresentationEnded: ev.presentationEnded,
       async importCookies(list: SafariCookie[], stamp: string) {
-        const { namespace } = await b.host.call<{ namespace: string }>("webkit:cookieNamespace");
+        const { namespace, store } = await b.cookieStore();
         return receiveSafariCookies(namespace, stamp, list, {
-          identity: () => b.host.call<{ store: string }>("webkit:cookieStore").then((reply) => reply.store),
+          identity: async () => store,
           held: (stored) => b.host.call<{ positions: number[] }>("webkit:heldCookies", { stored }).then((reply) => reply.positions),
           prepare: (set) => b.host.call<{ rows: { position: number; signature: string }[] }>("webkit:prepareCookies", { set }).then((reply) => reply.rows),
           recover: (pending) => b.host.call<{ rows: { position: number; digest: string }[] }>("webkit:recoverCookies", { pending }).then((reply) => reply.rows),
@@ -1054,8 +1063,8 @@ async function main() {
   // store that cannot say who it is fails that import itself, with reason.
   // host.call has no time limit, so startup does not wait on it; an import
   // that takes the lock first costs one more full import.
-  void Promise.all([host.call<{ namespace: string }>("webkit:cookieNamespace"), host.call<{ store: string }>("webkit:cookieStore")])
-    .then(([{ namespace }, { store }]) => recheckSafariCookies(namespace, store))
+  void b.cookieStore()
+    .then(({ namespace, store }) => recheckSafariCookies(namespace, store))
     .catch((e: unknown) => console.error(`[webkit] cookie store not rechecked: ${e instanceof Error ? e.message : String(e)}`));
 
   const [dialogs, start] = await Promise.all(["dialogs.js", "start.js"].map((f) => Bun.file(join(EXT, f)).text()));

@@ -47,10 +47,11 @@ async function page(html: string): Promise<string> {
 }
 
 test("concurrent cookie importers receive the same cookie store identity", async () => {
-  const [first, second, third] = await Promise.all(Array.from({ length: 3 }, () => host.call<{ store: string }>("webkit:cookieStore")));
+  const [first, second, third] = await Promise.all(Array.from({ length: 3 }, () => host.call<{ namespace: string; store: string }>("webkit:cookieStore")));
+  expect(first.namespace).toBe("at.aktan.browser-harness.webkit");
   expect(first.store).toMatch(/^[a-f0-9]{64}$/);
-  expect(second.store).toBe(first.store);
-  expect(third.store).toBe(first.store);
+  expect(second).toEqual(first);
+  expect(third).toEqual(first);
   await host.call("storage.deleteCookies", {});
   expect(await host.call("webkit:cookieStore")).toEqual(first);
 });

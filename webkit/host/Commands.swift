@@ -40,9 +40,6 @@ extension Host {
       case "storage.setCookie":
         guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
         setCookies(id, [c])
-      case "webkit:cookieNamespace":
-        guard let bundle = Bundle.main.bundleIdentifier else { throw CommandError("no persistent browser identity") }
-        Wire.success(id, ["namespace": bundle])
       case "webkit:cookieStore": cookieStoreIdentity(id)
       case "webkit:heldCookies":
         guard let stored = p["stored"] as? [JSON] else { throw CommandError("invalid Safari cookie check") }
@@ -271,9 +268,10 @@ extension Host {
   }
 
   private func cookieStoreIdentity(_ id: Int) {
+    guard let namespace = Bundle.main.bundleIdentifier else { return Wire.failure(id, "no persistent browser identity") }
     Task { @MainActor in
       if cookieIdentity == nil { cookieIdentity = Task { @MainActor in await loadCookieStoreIdentity() } }
-      if let value = await cookieIdentity?.value { return Wire.success(id, ["store": value]) }
+      if let value = await cookieIdentity?.value { return Wire.success(id, ["namespace": namespace, "store": value]) }
       cookieIdentity = nil
       Wire.failure(id, "unable to identify and persist the browser cookie store")
     }
