@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Invoke } from "../call.ts";
-import { bingSearch, COLLECT } from "./bing-search.ts";
+import { bingSearch, COLLECT, NEWS_COLLECT } from "./bing-search.ts";
 import { SiteKit } from "./kit.ts";
 
 // Bing as Safari shows it: a site: query gets unrelated pages, any other
@@ -34,24 +34,33 @@ test("a site: search asks Bing for the host as words and keeps only that site's 
   expect(asked).toEqual(['openrouter.ai "429" rate']);
 });
 
-// The results page as the read sees it: one result and the pager already
-// there. waits counts the read's pauses (sh.wait); nows is what
-// performance.now answers in turn, the page's age in ms.
-async function readPage(code: string, page: { search: string; nows: number[] }) {
-  let waits = 0;
-  const result = { querySelector: () => ({ href: "https://example.com/a", innerText: "Example result" }), innerText: "Example result\nhttps://example.com/a\nA snippet long enough to be kept as one." };
-  const document = { body: { innerText: "" }, querySelector: (s: string) => (s.includes("b_pag") ? {} : null), querySelectorAll: () => [result] };
-  const location = { href: `https://www.bing.com/search?q=x${page.search}`, search: `?q=x${page.search}` };
-  const performance = { now: () => page.nows.shift() ?? 10_000 };
-  const sh = { wait: async () => { waits++; } };
-  const out = await new Function("sh", "document", "location", "performance", `return ${code}`)(sh, document, location, performance);
-  return { waits, results: out.results };
+async function readPage(code: string, batch: (ms: number) => number, pager = false) {
+  let elapsed = 0;
+  const result = (part: string) => ({
+    querySelector: () => ({ href: `https://example.com/${part}`, innerText: "Example result" }),
+    innerText: `Example result\nhttps://example.com/${part}\nA snippet long enough to be kept as one.`,
+    dataset: { url: `https://example.com/${part}`, title: "Example result" },
+    querySelectorAll: () => [],
+  });
+  const rows = [result("a"), result("b")];
+  const document = { querySelector: (s: string) => (pager && s.includes("b_pag") ? {} : null), querySelectorAll: () => rows.slice(0, batch(elapsed)) };
+  const location = { href: "https://www.bing.com/search?q=x" };
+  const clock = { now: () => elapsed };
+  const sh = { wait: async (ms: number) => { elapsed += ms; } };
+  const out = await new Function("sh", "document", "location", "Date", `return ${code}`)(sh, document, location, clock);
+  return { elapsed, results: out.results as { url: string }[] };
 }
 
 const EXAMPLE = [{ title: "Example result", url: "https://example.com/a", snippet: "A snippet long enough to be kept as one." }];
 
 test("a fresh results page with its pager is read at the first look, with no wait for a reload", async () => {
-  expect(await readPage(COLLECT, { search: "", nows: [0] })).toEqual({ waits: 1, results: EXAMPLE });
+  expect(await readPage(COLLECT, () => 1, true)).toEqual({ elapsed: 150, results: EXAMPLE });
+});
+
+test.each([["web", COLLECT], ["news", NEWS_COLLECT]])("Bing %s collection keeps staggered results and finishes when their list is quiet", async (_kind, collector) => {
+  const { elapsed, results } = await readPage(collector, (ms) => ms < 150 ? 0 : ms < 450 ? 1 : 2);
+  expect(results.map(({ url }) => url)).toEqual(["https://example.com/a", "https://example.com/b"]);
+  expect(elapsed).toBeLessThanOrEqual(900);
 });
 
 // News, image and video searches load that kind's own page in Bing's tab.
