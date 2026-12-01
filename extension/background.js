@@ -2056,7 +2056,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
         await settle();
         shot = await privateGrab(tabId, windowId, mark, secrets).catch((again) => {
           throw String(again.message).startsWith("screenshot privacy: the page changed during capture")
-            ? screenshotPrivacyError("the page kept changing during capture, even with its video and animations paused (a carousel or a live feed): capture it with shots {urls}, which loads it in a tab of its own, or read it as text")
+            ? screenshotPrivacyError("the page kept changing during capture, even with its video and animations paused; wait for it to settle, or read it as text")
             : again;
         });
       }

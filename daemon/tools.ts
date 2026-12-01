@@ -2935,17 +2935,23 @@ const UNPAINTED = "screenshot privacy: the protected page did not paint";
 // is taken once more. The same words also come when the protection's
 // 15 s timer ended first, so a second failure says the page changed or
 // reloaded, not which.
-const RELOADED: Record<string, true> = { "screenshot privacy: the protected page is no longer available": true, "screenshot privacy: a page document changed during capture": true };
+const RELOADED = new Set([
+  "screenshot privacy: the protected page is no longer available",
+  "screenshot privacy: a page document changed during capture",
+  "screenshot privacy: the page has no document body yet: wait for it to load, then capture again",
+  "screenshot privacy: another capture is still protecting this page",
+  "screenshot privacy: the protected tab changed during capture",
+]);
 const RELOAD_MS = 10000;
 export async function captureTab(tab: number, opts: ShotOpts = {}): Promise<Capture> {
   try {
     return await captureShown(tab, opts);
   } catch (error) {
-    if (!(error instanceof Error) || !Object.hasOwn(RELOADED, error.message)) throw error;
+    if (!(error instanceof Error) || !RELOADED.has(error.message)) throw error;
     await wait({ tab, quiet: true, ms: RELOAD_MS });
     return await captureShown(tab, opts).catch((again: unknown) => {
-      if (!(again instanceof Error) || !Object.hasOwn(RELOADED, again.message)) throw again;
-      throw new HarnessError("privacy", "screenshot privacy: the page changed or reloaded under the capture twice, so it was not captured", { effect: "none", next: "wait for the text you expect on the page, then shot again" });
+      if (!(again instanceof Error) || !RELOADED.has(again.message)) throw again;
+      throw new HarnessError("privacy", "screenshot privacy: the page changed or reloaded under the capture twice, so it was not captured", { effect: "none", retryable: true, next: "wait for the text you expect on the page, then shot again" });
     });
   }
 }
@@ -2957,7 +2963,8 @@ async function captureShown(tab: number, opts: ShotOpts): Promise<Capture> {
     if (error instanceof Error && error.message.startsWith("screenshot privacy:")) {
       throw new HarnessError("privacy", String(unsecret(tab, error.message)), {
         effect: "none",
-        next: error.message === UNPAINTED ? "activate brings its window in front, where it paints (the user sees it), then shot again; or read the page as text" : "read the page as text, or wait until the protected content can be checked safely",
+        retryable: RELOADED.has(error.message) || error.message === UNPAINTED || error.message.startsWith("screenshot privacy: the page kept changing"),
+        next: error.message === UNPAINTED && !WEBKIT ? "activate brings its window in front, where it paints (the user sees it), then shot again; or read the page as text" : "read the page as text, or wait until the protected content can be checked safely",
       });
     }
     throw error;

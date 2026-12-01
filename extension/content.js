@@ -2756,17 +2756,36 @@
 
   let privateCapture = null;
   const capturePrivacyError = (message) => new Error(`screenshot privacy: ${message}`);
+  const CAPTURE_FIELDS = "input,textarea,select,iframe,frame,object,embed";
+
+  function mayExposeField(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE) return false;
+    if (node.matches(CAPTURE_FIELDS) || node.localName.includes("-") || node.shadowRoot) return true;
+    for (const el of node.querySelectorAll("*")) {
+      if (el.matches(CAPTURE_FIELDS) || el.localName.includes("-") || el.shadowRoot) return true;
+    }
+    return false;
+  }
+
+  function captureChanged(records, layer, strict) {
+    return records.some((record) => strict || record.target === layer ||
+      (record.target.nodeType === Node.ELEMENT_NODE && record.target.matches(CAPTURE_FIELDS)) ||
+      (record.type === "childList" && [...record.addedNodes, ...record.removedNodes].some((node) => node === layer || mayExposeField(node))));
+  }
+
+  function renewCapture(session) {
+    clearTimeout(session.timer);
+    session.timer = setTimeout(() => restorePrivateCapture(session.mark), 15000);
+  }
+
+  const captureSignature = ({ regions, source, page, needsStability }) => JSON.stringify({ regions, source, page, needsStability });
 
   function privatePage(secrets, phase, layer = null) {
     const masking = phase !== "start";
     const viewport = { width: innerWidth, height: innerHeight, devicePixelRatio };
     if (!document.body) throw capturePrivacyError("the page has no document body yet: wait for it to load, then capture again");
-    if (!viewport.width || !viewport.height) throw capturePrivacyError("the tab has no viewport (its window is minimized or off screen): show it with activate, or capture with shots {urls}");
-    // The visual viewport leaves out classic scroll bars, so at 100% it matches
-    // the layout viewport less them: the root's client box, the body's in
-    // quirks mode. innerWidth and innerHeight include the bars.
-    const layout = document.compatMode === "BackCompat" ? document.body : document.documentElement;
-    if (window.visualViewport && (Math.abs(visualViewport.width - layout.clientWidth) > 1 || Math.abs(visualViewport.height - layout.clientHeight) > 1 || visualViewport.offsetLeft || visualViewport.offsetTop)) throw capturePrivacyError("reset page magnification before capturing");
+    if (!viewport.width || !viewport.height) throw capturePrivacyError("the tab has no viewport (its window is minimized or off screen)");
+    if (window.visualViewport && (visualViewport.scale !== 1 || visualViewport.offsetLeft || visualViewport.offsetTop)) throw capturePrivacyError("reset page magnification before capturing");
     const roots = [];
     const fields = [];
     const regions = new Map();
@@ -2795,10 +2814,12 @@
       const style = el.ownerDocument.defaultView.getComputedStyle(el);
       return style.display !== "none" && style.visibility === "visible" && Number(style.opacity) !== 0;
     };
+    let hasFields = false;
     const inspect = (root, context) => {
       if (masking) roots.push({ root, context });
       for (const el of root.querySelectorAll("*")) {
         if (el === layer || layer?.contains(el)) continue;
+        if (masking && !hasFields && el.matches(CAPTURE_FIELDS)) hasFields = true;
         if (!masking && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
@@ -2907,6 +2928,7 @@
     return {
       regions: [...regions.values()].sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height),
       roots, scrolls,
+      needsStability: hasFields || known.length !== 0,
       source: { url: sourceText(location.href), title: sourceText(document.title), viewport },
       page: { x: scrollX, y: scrollY, height: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, innerHeight) },
     };
@@ -2992,24 +3014,27 @@
       // An embedded frame drawn at no size shows nothing to protect.
       if (window !== window.top && (!innerWidth || !innerHeight)) {
         privateCapture = { mark, scrolls: [], observers: [], layer: null, timer: null };
+        renewCapture(privateCapture);
         return { ok: true };
       }
       const state = privatePage(secrets, phase);
       privateCapture = { mark, scrolls: state.scrolls, observers: [], layer: null, timer: null };
-      privateCapture.timer = setTimeout(() => restorePrivateCapture(mark), 15000);
+      renewCapture(privateCapture);
       return { ok: true, source: state.source, page: state.page };
     }
     const session = privateCapture;
     if (!session || session.mark !== mark) throw capturePrivacyError("the protected page is no longer available");
     if (phase === "clear") {
       clearPrivateMask(session);
-      session.timer = setTimeout(() => restorePrivateCapture(mark), 15000);
+      renewCapture(session);
       return { ok: true };
     }
     if (phase === "check") {
       const state = privatePage(secrets, phase, session.layer);
-      const signature = JSON.stringify({ regions: state.regions, source: state.source, page: state.page });
-      if (!session.layer?.isConnected || session.dirty || session.observers.some((o) => o.takeRecords().length) || signature !== session.signature) throw capturePrivacyError("the page changed during capture; read it again");
+      const signature = captureSignature(state);
+      if (!session.layer?.isConnected || session.dirty || session.observers.some((o) => captureChanged(o.takeRecords(), session.layer, session.strict)) || signature !== session.signature)
+        throw capturePrivacyError("the page changed during capture; read it again");
+      renewCapture(session);
       return { ok: true };
     }
     if (phase !== "prepare") throw capturePrivacyError("unknown protection request");
@@ -3027,13 +3052,16 @@
     }
     document.documentElement.append(layer);
     session.dirty = false;
-    session.signature = JSON.stringify({ regions: state.regions, source: state.source, page: state.page });
+    session.strict = state.needsStability || state.regions.length > 0;
+    session.signature = captureSignature(state);
     for (const { root } of state.roots) {
-      const observer = new MutationObserver(() => { session.dirty = true; });
+      const observer = new MutationObserver((records) => {
+        if (captureChanged(records, layer, session.strict)) session.dirty = true;
+      });
       observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
       session.observers.push(observer);
     }
-    session.timer = setTimeout(() => restorePrivateCapture(mark), 15000);
+    renewCapture(session);
     if (privateCapture !== session || !layer.isConnected) throw capturePrivacyError("protection was removed before capture");
     return { ok: true, regions: state.regions, source: state.source, page: state.page, masked: state.regions.length };
   }
