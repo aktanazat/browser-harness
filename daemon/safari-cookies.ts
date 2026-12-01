@@ -78,14 +78,19 @@ export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   return out;
 }
 
-type Entry = { domain: string; name: string; path: string; source: string; stored?: string };
+// restored: the import set this Safari value again after the browser lost
+// it, which it does once.
+type Entry = { domain: string; name: string; path: string; source: string; stored?: string; restored?: true };
 type Intent = Entry & { signature: string };
 type Checkpoint = { stamp: string; entries: Record<string, Entry>; pending?: Intent[] };
 type ImportResult = { imported: number; unresolved?: number; unchanged?: true };
 type Receipt = { set: { position: number; digest?: string }[]; removed: number[] };
 type Update = { cookie: SafariCookie; previous?: string; signature?: string };
+// held: of the cookies it acknowledged storing, the positions it still
+// holds unchanged.
 type Destination = {
   identity: () => Promise<string>;
+  held: (stored: Entry[]) => Promise<number[]>;
   prepare: (set: Update[]) => Promise<{ position: number; signature: string }[]>;
   recover: (pending: Intent[]) => Promise<{ position: number; digest: string }[]>;
   apply: (set: Update[], remove: Entry[]) => Promise<Receipt>;
@@ -151,11 +156,25 @@ export async function syncSafariCookies(base?: string): Promise<ImportResult> {
     ...("unchanged" in result && result.unchanged === true ? { unchanged: true } : {}) };
 }
 
+const lockOf = (namespace: string) => join(STATE, `${createHash("sha256").update(namespace).digest("hex")}.lock`);
+
+// A store's checkpoint without its watermark: the next import looks at the
+// store again even though Safari's cookies did not change. The bridge asks
+// for it as it starts (webkit/bridge.ts).
+export async function recheckSafariCookies(namespace: string, store: string): Promise<void> {
+  if (!identityPattern.test(store)) throw new Error("Harness Browser did not identify its cookie store");
+  // A store never imported into has no watermark to drop.
+  if (!existsSync(storeFile(store))) return;
+  await withAsyncFileLock(lockOf(namespace), async () => {
+    const raw = statusFile(storeFile(store));
+    if (raw !== undefined && !raw.startsWith("\n")) replacePrivateText(storeFile(store), raw.slice(raw.indexOf("\n")));
+  });
+}
+
 export async function receiveSafariCookies(namespace: string, stamp: string, cookies: SafariCookie[], destination: Destination): Promise<ImportResult & { store: string }> {
   if (!stampPattern.test(stamp)) throw new Error("Safari's cookie snapshot did not identify its source");
   mkdirSync(STATE, { recursive: true, mode: 0o700 });
-  const lock = join(STATE, `${createHash("sha256").update(namespace).digest("hex")}.lock`);
-  return withAsyncFileLock(lock, async () => {
+  return withAsyncFileLock(lockOf(namespace), async () => {
     const store = await destination.identity();
     if (!identityPattern.test(store)) throw new Error("Harness Browser did not identify its cookie store");
     const path = storeFile(store);
@@ -168,22 +187,38 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
       for (const { position, digest } of await destination.recover(checkpoint.pending)) {
         const intent = checkpoint.pending[position];
         if (!intent || !identityPattern.test(digest)) continue;
-        const { domain, name, path, source } = intent;
-        entries[keyOf(intent)] = { domain, name, path, source, stored: digest };
+        const { domain, name, path, source, restored } = intent;
+        entries[keyOf(intent)] = { domain, name, path, source, stored: digest, ...(restored ? { restored } : {}) };
       }
     }
+    // A cookie it stored that the browser no longer holds goes again, once
+    // per Safari value: on 11-30 Google's session left Harness Browser, and a
+    // checkpoint that skipped every unchanged cookie never put it back. Lost
+    // again, it was the site's doing (a sign-out, a cookie it clears on every
+    // visit), and the import lets it go. One a site replaced stays the
+    // site's (prepare).
+    const stored = Object.entries(entries).filter(([, entry]) => entry.stored !== undefined);
+    const kept = new Set((await destination.held(stored.map(([, entry]) => entry))).map((position) => stored[position]?.[0]));
     const active = new Map<string, SafariCookie>();
     const now = Date.now() / 1000;
     for (const cookie of cookies) if (cookie.expirationDate === undefined || cookie.expirationDate > now) active.set(keyOf(cookie), cookie);
     const set: Update[] = [];
     const keys: string[] = [];
     const digests: string[] = [];
+    const restoring: boolean[] = [];
     for (const [key, cookie] of active) {
       const source = digestOf(cookie);
-      if (entries[key]?.source === source) continue;
+      const entry = entries[key];
+      if (entry?.source === source && (entry.stored === undefined || kept.has(key))) continue;
+      if (entry?.source === source && entry.restored) {
+        const { domain, name, path } = entry;
+        entries[key] = { domain, name, path, source };
+        continue;
+      }
       keys.push(key);
       digests.push(source);
-      const previous = entries[key]?.stored;
+      restoring.push(entry?.source === source);
+      const previous = entry?.stored;
       set.push(previous === undefined ? { cookie } : { cookie, previous });
     }
     const remove: Entry[] = [];
@@ -194,26 +229,33 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
       else { removedKeys.push(key); remove.push(entry); }
     }
     const pending: Intent[] = [];
+    const pendingAt: number[] = [];
     if (set.length) {
       for (const { position, signature } of await destination.prepare(set)) {
         const item = set[position];
         if (!item || !identityPattern.test(signature)) continue;
         const { domain, name, path } = item.cookie;
         item.signature = signature;
-        pending.push({ domain, name, path, source: digests[position]!, signature });
+        pending.push({ domain, name, path, source: digests[position]!, signature, ...(restoring[position] ? { restored: true as const } : {}) });
+        pendingAt.push(position);
       }
     }
     if (pending.length || remove.length) replacePrivateText(path, `\n${JSON.stringify({ stamp, entries, pending } satisfies Checkpoint)}`);
     const receipt = set.length || remove.length ? await destination.apply(set, remove) : { set: [], removed: [] };
     let imported = 0;
     let unresolved = set.length + remove.length;
+    // A restored cookie's source is what the checkpoint held already, so a
+    // row counts once by its position.
+    const settled = new Set<number>();
     for (const { position, digest } of receipt.set) {
       const key = keys[position];
       const item = set[position];
-      if (key === undefined || item === undefined || entries[key]?.source === digests[position] ||
+      if (key === undefined || item === undefined || settled.has(position) ||
           (digest !== undefined && (!item.signature || !identityPattern.test(digest)))) continue;
+      settled.add(position);
       const { domain, name, path } = item.cookie;
-      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }) };
+      entries[key] = { domain, name, path, source: digests[position]!, ...(digest === undefined ? {} : { stored: digest }),
+        ...(digest !== undefined && restoring[position] ? { restored: true as const } : {}) };
       if (digest !== undefined) imported++;
       unresolved--;
     }
@@ -223,7 +265,7 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
       delete entries[key];
       unresolved--;
     }
-    const incomplete = pending.filter((item) => entries[keyOf(item)]?.source !== item.source);
+    const incomplete = pending.filter((_, i) => !settled.has(pendingAt[i]!));
     replacePrivateText(path, `${unresolved === 0 ? stamp : ""}\n${JSON.stringify({ stamp, entries, ...(incomplete.length ? { pending: incomplete } : {}) } satisfies Checkpoint)}`);
     return { store, imported, ...(unresolved ? { unresolved } : {}) };
   });

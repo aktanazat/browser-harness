@@ -31,6 +31,8 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
               if (method === "browser.getClientWindows") return { clientWindows: [] };
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
               if (method === "script.callFunction") return { type: "success", result: { value: "true" } };
+              if (method === "webkit:cookieNamespace") return { namespace: "fixture" };
+              if (method === "webkit:cookieStore") return { store: "${"a".repeat(64)}" };
               return {};
             }
           }

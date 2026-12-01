@@ -92,6 +92,7 @@ test("the receiving browser resumes partial imports, removes only old imported c
       let attempts = 0;
       const destination = {
         identity: async () => hash(name),
+        held: async (stored) => stored.flatMap(({ name: key, stored: digest }, position) => jar.has(key) && hash(jar.get(key)) === digest ? [position] : []),
         async prepare(set) {
           return set.flatMap(({ cookie, previous }, position) => !jar.has(cookie.name) || hash(jar.get(cookie.name)) === previous
             ? [{ position, signature: hash(cookie.value) }] : []);
@@ -160,7 +161,7 @@ test("unchanged callers read only the watermark in the selected store's checkpoi
     const stamp = [version.dev,version.ino,version.size,version.mtimeNs,version.ctimeNs].join(":");
     const store = "a".repeat(64);
     const entries = Array.from({ length: 2500 }, (_, i) => ({ name: "cookie-" + i, value: "fixture", domain: ".example.test", path: "/", secure: true, httpOnly: true }));
-    const destination = { identity: async () => store, prepare: async (set) => set.map((_, position) => ({ position, signature: store })),
+    const destination = { identity: async () => store, held: async (stored) => stored.map((_, position) => position), prepare: async (set) => set.map((_, position) => ({ position, signature: store })),
       recover: async () => [], apply: async (set) => ({ set: set.map((_, position) => ({ position, digest: "b".repeat(64) })), removed: [] }) };
     await receiveSafariCookies("fixture", stamp, entries, destination);
     cookieStoreAt(19001, store);
@@ -197,6 +198,7 @@ test("a bridge that loses its reply leaves ownership provable and cannot race a 
     const old = process.argv[1] === "old";
     const destination = {
       identity: async () => "a".repeat(64),
+      held: async () => [],
       prepare: async (set) => set.map((_, position) => ({ position, signature: hash })),
       recover: async (pending) => pending.flatMap(({ name, signature }, position) => read()[name] === signature ? [{ position, digest: hash }] : []),
       async apply(set, remove) {
@@ -242,4 +244,55 @@ test("a bridge that loses its reply leaves ownership provable and cannot race a 
     if (old.exitCode === null) { old.kill(); await old.exited; }
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// 11-30: Google's session cookies left Harness Browser while Safari kept
+// them, and every import after skipped them as unchanged in Safari, so its
+// Google, Notion and Linear stayed signed out.
+test("a cookie the browser lost comes back from Safari once its store is checked again, once per Safari value, and one a site replaced stays the site's", async () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-cookie-restore-"));
+  const source = `
+    import { createHash } from "node:crypto";
+    import { receiveSafariCookies, recheckSafariCookies } from ${JSON.stringify(import.meta.resolve("./safari-cookies.ts"))};
+    const hash = (s) => createHash("sha256").update(s).digest("hex");
+    const store = hash("store");
+    const cookie = (name) => ({ name, value: "safari " + name, domain: ".example.test", path: "/", secure: true, httpOnly: true });
+    const jar = new Map();
+    const destination = {
+      identity: async () => store,
+      held: async (stored) => stored.flatMap(({ name, stored: digest }, position) => jar.has(name) && hash(jar.get(name)) === digest ? [position] : []),
+      prepare: async (set) => set.flatMap(({ cookie, previous }, position) => !jar.has(cookie.name) || hash(jar.get(cookie.name)) === previous ? [{ position, signature: hash(cookie.value) }] : []),
+      recover: async () => [],
+      async apply(set) {
+        return { removed: [], set: set.map(({ cookie, signature }, position) => {
+          if (!signature) return { position };
+          jar.set(cookie.name, cookie.value);
+          return { position, digest: hash(cookie.value) };
+        }) };
+      },
+    };
+    const rows = [cookie("session"), cookie("rotated")];
+    const receive = () => receiveSafariCookies("fixture", "1:2:3:4:4", rows, destination).then(({ store, ...result }) => result);
+    const first = await receive();
+    jar.delete("session");
+    jar.set("rotated", "set by the site");
+    const unchecked = await receive();
+    await recheckSafariCookies("fixture", store);
+    const checked = await receive();
+    jar.delete("session");
+    await recheckSafariCookies("fixture", store);
+    const signedOut = await receive();
+    const settled = await receive();
+    console.log(JSON.stringify({ first, unchecked, checked, signedOut, settled, jar: Object.fromEntries(jar) }));
+  `;
+  try {
+    const child = Bun.spawn([process.execPath, "-e", source], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+    const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(exit, err).toBe(0);
+    expect(JSON.parse(out)).toEqual({
+      first: { imported: 2 }, unchecked: { imported: 0, unchanged: true }, checked: { imported: 1 },
+      signedOut: { imported: 0 }, settled: { imported: 0, unchanged: true },
+      jar: { rotated: "set by the site" },
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

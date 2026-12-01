@@ -37,6 +37,9 @@ extension Host {
         guard let bundle = Bundle.main.bundleIdentifier else { throw CommandError("no persistent browser identity") }
         Wire.success(id, ["namespace": bundle])
       case "webkit:cookieStore": cookieStoreIdentity(id)
+      case "webkit:heldCookies":
+        guard let stored = p["stored"] as? [JSON] else { throw CommandError("invalid Safari cookie check") }
+        heldCookies(id, stored: stored)
       case "webkit:prepareCookies":
         guard let set = p["set"] as? [JSON] else { throw CommandError("invalid Safari cookie plan") }
         prepareCookies(id, set: set)
@@ -310,6 +313,20 @@ extension Host {
         return ["position": index, "signature": cookieIntent(cookie)]
       }
       Wire.success(id, ["rows": rows])
+    }
+  }
+
+  // Of the cookies the import stored, by their acknowledged digests, the
+  // positions the store still holds unchanged.
+  private func heldCookies(_ id: Int, stored: [JSON]) {
+    Task { @MainActor in
+      let now = await cookieIndex()
+      let positions: [Int] = stored.enumerated().compactMap { index, row in
+        guard let key = CookieKey(row), let digest = row["stored"] as? String,
+              now[key]?.contains(where: { fingerprint($0) == digest }) == true else { return nil }
+        return index
+      }
+      Wire.success(id, ["positions": positions])
     }
   }
 
