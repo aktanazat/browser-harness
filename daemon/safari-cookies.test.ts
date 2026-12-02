@@ -82,6 +82,74 @@ test("a skipped import never reports success or makes the next Safari snapshot u
   }
 });
 
+test("overlapping caller processes transfer an unacknowledged Safari snapshot only once", async () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-cookie-callers-"));
+  const file = join(home, "Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies");
+  const state = join(home, ".local/share/browser-harness/webkit/cookie-sync");
+  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(file, FIXTURE);
+  const firstRequest = Promise.withResolvers<void>();
+  const finishRequest = Promise.withResolvers<void>();
+  const secondRead = Promise.withResolvers<void>();
+  const store = "c".repeat(64);
+  let requests = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const { tool, args } = await req.json() as { tool: string; args: { stamp: string; cookies: unknown[] } };
+    if (tool !== "cookies_import") return new Response("wrong request", { status: 400 });
+    if (++requests === 1) {
+      firstRequest.resolve();
+      await finishRequest.promise;
+    }
+    writeFileSync(join(state, `${store}.json`), `${args.stamp}\n${JSON.stringify({ stamp: args.stamp, entries: {} })}`);
+    writeFileSync(join(state, `port-${server.port}`), store);
+    return Response.json({ ok: true, value: { imported: args.cookies.length } });
+  } });
+  const start = (watch = false) => Bun.spawn([process.execPath, "-e", `
+    import * as fs from "node:fs";
+    import { mock } from "bun:test";
+    import { syncSafariCookies } from ${JSON.stringify(import.meta.resolve("./safari-cookies.ts"))};
+    const read = fs.readFileSync;
+    const marker = ${JSON.stringify(join(state, `port-${server.port}`))};
+    if (${watch}) mock.module("node:fs", () => ({ ...fs, readFileSync(path, ...args) {
+      try { return read(path, ...args); }
+      catch (error) {
+        if (path === marker && error.code === "ENOENT") process.send("not yet acknowledged");
+        throw error;
+      }
+    } }));
+    console.log(JSON.stringify(await syncSafariCookies()));
+    process.disconnect?.();
+  `], {
+    env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: server.url.origin },
+    stdout: "pipe", stderr: "pipe",
+    ...(watch ? { ipc: (message: unknown) => { if (message === "not yet acknowledged") secondRead.resolve(); } } : {}),
+  });
+  const read = async (who: ReturnType<typeof start>) => {
+    const [out, err, exit] = await Promise.all([new Response(who.stdout).text(), new Response(who.stderr).text(), who.exited]);
+    expect(exit, err).toBe(0);
+    return JSON.parse(out);
+  };
+  const first = start();
+  let second: ReturnType<typeof start> | undefined;
+  try {
+    await Promise.race([firstRequest.promise, first.exited.then(() => { throw new Error("first caller did not reach the fixture daemon"); })]);
+    second = start(true);
+    await Promise.race([secondRead.promise, second.exited.then(() => { throw new Error("second caller did not check the checkpoint"); })]);
+    finishRequest.resolve();
+    const results = await Promise.all([read(first), read(second)]);
+    expect(requests).toBe(1);
+    expect(results).toEqual([{ imported: parseBinaryCookies(FIXTURE).length }, { imported: 0, unchanged: true }]);
+  } finally {
+    finishRequest.resolve();
+    if (first.exitCode === null && first.signalCode === null) first.kill();
+    if (second?.exitCode === null && second.signalCode === null) second.kill();
+    await Promise.all([first.exited, second?.exited]);
+    await server.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a corrupt cookie source is refused rather than treated as an empty jar", () => {
   const short = FIXTURE.subarray(0, FIXTURE.length - 150);
   expect(() => parseBinaryCookies(short)).toThrow(/incomplete/);

@@ -149,26 +149,37 @@ export async function syncSafariCookies(base?: string): Promise<ImportResult> {
   base ??= daemonHttp();
   const target = new URL(base);
   if (target.protocol !== "http:" || !target.port || !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)) throw new Error("Safari cookies can only synchronize to the local browser daemon");
-  let stamp: string;
-  let snapshot: Buffer;
-  for (let attempt = 0; ; attempt++) {
-    stamp = stampOf(statSync(SAFARI_COOKIES, { bigint: true }));
-    const store = statusFile(portFile(target.port));
-    if (store && identityPattern.test(store) && watermark(storeFile(store), stamp)) return { imported: 0, unchanged: true };
-    const fd = openSync(SAFARI_COOKIES, "r");
-    try {
-      if (stampOf(fstatSync(fd, { bigint: true })) === stamp) {
-        snapshot = readFileSync(fd);
-        if (stampOf(statSync(SAFARI_COOKIES, { bigint: true })) === stamp) break;
-      }
-    } finally { closeSync(fd); }
-    if (attempt > 0) throw new Error("Safari's cookies changed during the read");
-  }
-  const cookies = parseBinaryCookies(snapshot);
-  const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }));
-  if (!result || typeof result !== "object" || !("imported" in result) || typeof result.imported !== "number") throw new Error("Harness Browser did not acknowledge the cookie import");
-  return { imported: result.imported, ...("unresolved" in result && typeof result.unresolved === "number" ? { unresolved: result.unresolved } : {}),
-    ...("unchanged" in result && result.unchanged === true ? { unchanged: true } : {}) };
+  const port = portFile(target.port);
+  const unchanged = (stamp: string): boolean => {
+    const identity = statusFile(port);
+    return !!identity && identityPattern.test(identity) && watermark(storeFile(identity), stamp);
+  };
+  const sourceStamp = () => stampOf(statSync(SAFARI_COOKIES, { bigint: true }));
+  if (unchanged(sourceStamp())) return { imported: 0, unchanged: true };
+  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  // This lock covers source reads and transport, not applying the import:
+  // the receiver still serializes changes to the shared browser store.
+  return withAsyncFileLock(`${port}.source.lock`, async () => {
+    let stamp: string;
+    let snapshot: Buffer;
+    for (let attempt = 0; ; attempt++) {
+      stamp = sourceStamp();
+      if (unchanged(stamp)) return { imported: 0, unchanged: true };
+      const fd = openSync(SAFARI_COOKIES, "r");
+      try {
+        if (stampOf(fstatSync(fd, { bigint: true })) === stamp) {
+          snapshot = readFileSync(fd);
+          if (sourceStamp() === stamp) break;
+        }
+      } finally { closeSync(fd); }
+      if (attempt > 0) throw new Error("Safari's cookies changed during the read");
+    }
+    const cookies = parseBinaryCookies(snapshot);
+    const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }));
+    if (!result || typeof result !== "object" || !("imported" in result) || typeof result.imported !== "number") throw new Error("Harness Browser did not acknowledge the cookie import");
+    return { imported: result.imported, ...("unresolved" in result && typeof result.unresolved === "number" ? { unresolved: result.unresolved } : {}),
+      ...("unchanged" in result && result.unchanged === true ? { unchanged: true } : {}) };
+  });
 }
 
 const lockOf = (namespace: string) => join(STATE, `${createHash("sha256").update(namespace).digest("hex")}.lock`);
@@ -217,7 +228,7 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
     // visit), and the import lets it go. One a site replaced stays the
     // site's (prepare).
     const stored = Object.entries(entries).filter(([, entry]) => entry.stored !== undefined);
-    const kept = new Set((await destination.held(stored.map(([, entry]) => entry))).map((position) => stored[position]?.[0]));
+    const kept = new Set(stored.length ? (await destination.held(stored.map(([, entry]) => entry))).map((position) => stored[position]?.[0]) : []);
     const active = new Map<string, SafariCookie>();
     const now = Date.now() / 1000;
     for (const cookie of cookies) if (cookie.expirationDate === undefined || cookie.expirationDate > now) active.set(keyOf(cookie), cookie);
