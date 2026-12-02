@@ -53,8 +53,12 @@ test("the content script reports focus and counts only trusted F20 keyups withou
   type World = { top: World; __safariHarnessInjected: unknown; __safariHarnessRun: (message: { id: string; op: string; args: unknown[] }) => Promise<unknown> };
   const window = {} as World;
   window.top = window;
+  let nextTimer = 0;
+  const timers = new Map<number, { run: () => void; ms: number }>();
   const globals = {
-    window, document, location: new URL("https://fixture.invalid/"), AbortController, Event, setTimeout, crypto,
+    window, document, location: new URL("https://fixture.invalid/"), AbortController, Event, crypto,
+    setTimeout: (run: () => void, ms: number) => (timers.set(++nextTimer, { run, ms }), nextTimer),
+    clearTimeout: (id: number) => timers.delete(id),
     addEventListener: (type: string, listener: (event: unknown) => void, options?: AddEventListenerOptions) => {
       page.addEventListener(type, (event) => listener(type === "keyup" ? (event as CustomEvent).detail : event), options);
     },
@@ -79,6 +83,28 @@ test("the content script reports focus and counts only trusted F20 keyups withou
   runInNewContext(source, globals);
   keyup("F20", true);
   expect(await read()).toMatchObject({ value: { marks: 2, focus: true } });
+  focused = false;
+  const pending = call("inputState", { focus: true, after: 2, ms: 500 });
+  expect([...timers.values()].map((timer) => timer.ms)).toEqual([500]);
+  keyup("F20", false);
+  keyup("F20", true);
+  expect(timers.size).toBe(1);
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  expect(await pending).toMatchObject({ value: { marks: 3, focus: true } });
+  expect(timers.size).toBe(0);
+
+  const noInput = call("inputState", { focus: false, after: 3, ms: 500 });
+  const [[id, callback]] = timers;
+  timers.delete(id);
+  callback.run();
+  expect(await noInput).toMatchObject({ value: { marks: 3, focus: true } });
+
+  const retired = call("inputState", { focus: false, after: 3, ms: 500 });
+  window.__safariHarnessInjected = null;
+  runInNewContext(source, globals);
+  expect(await retired).toMatchObject({ failure: { code: "unavailable", effect: "none" } });
+  expect(timers.size).toBe(0);
 });
 
 test("the current document refuses a protected Slack control without dispatching input", async () => {

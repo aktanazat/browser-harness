@@ -6755,9 +6755,19 @@
   }
 
   let inputMarks = handed?.inputMarks;
-  const watchInputMarks = () => addEventListener("keyup", (event) => {
-    if (event.isTrusted && event.code === "F20") inputMarks++;
-  }, { capture: true, signal: life.signal });
+  let inputWaiters;
+  const wakeInput = () => {
+    for (const check of inputWaiters ?? []) check();
+  };
+  const watchInputMarks = () => {
+    const options = { capture: true, signal: life.signal };
+    addEventListener("keyup", (event) => {
+      if (!event.isTrusted || event.code !== "F20") return;
+      inputMarks++;
+      wakeInput();
+    }, options);
+    addEventListener("focus", wakeInput, options);
+  };
   if (inputMarks !== undefined) watchInputMarks();
   function inputState({ focus, after, ms, binding }) {
     if (binding?.document !== undefined && binding.document !== frameToken) return { error: "the native input document changed; read the page again", failure: UNSENT };
@@ -6773,15 +6783,24 @@
       if (slackControl(el, "texty_send_button") || (at === true && slackControl(el, "texty_input"))) return slackRefused();
       return { marks: inputMarks, focus: focused, document: frameToken };
     };
-    const end = Date.now() + ms;
-    const { promise, resolve } = Promise.withResolvers();
-    const check = () => {
-      const focused = document.hasFocus();
-      if (inputMarks > after && (!focus || focused) || Date.now() >= end) resolve(answer(focused));
-      else setTimeout(check, 10);
-    };
-    check();
-    return promise;
+    const focused = document.hasFocus();
+    if (!ms || inputMarks > after && (!focus || focused)) return answer(focused);
+    return new Promise((resolve) => {
+      const done = (value) => {
+        inputWaiters.delete(check);
+        clearTimeout(timer);
+        life.signal.removeEventListener("abort", retired);
+        resolve(value);
+      };
+      const retired = () => done({ error: "the input document stopped listening", failure: { code: "unavailable", effect: "none" } });
+      const check = () => {
+        const now = document.hasFocus();
+        if (inputMarks > after && (!focus || now)) done(answer(now));
+      };
+      const timer = setTimeout(() => done(answer(document.hasFocus())), ms);
+      (inputWaiters ??= new Set()).add(check);
+      life.signal.addEventListener("abort", retired, { once: true });
+    });
   }
 
   // Safari hands every reply to its native side as JSON, and a NaN or
