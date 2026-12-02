@@ -310,11 +310,6 @@ const GESTURES = new Set(["click", "clickAt", "press"]);
 // in content.js): a load or tab it surely began, or a move the page's script
 // may make. Anything else returns at once.
 const START_MS = { load: 3000, tab: 3000, script: 400 };
-// The page called window.open, and no tab came of it in START_MS.tab:
-// Safari blocks a popup a script asks for outside a real click. Harness
-// Browser runs this file too (webkit/bridge.ts), so the text names neither:
-// on 11-29 it named Safari to an agent driving another browser.
-const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: the browser blocks a popup a scripted click opens; click the same ref with real_input";
 // How long a page gets to show its script is there. A page that answers
 // nothing (a dialog open on it, or one stuck loading) fails the request
 // then, not at the request's own limit; a heavy page starting up answers
@@ -781,7 +776,7 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
       const t = await api.tabs.get(tabId);
       value.navigated = { url: t.url, title: t.title };
     }
-    if (expect === "tab" && opened === null && !navigated) value.next = POPUP_BLOCKED;
+    if (expect === "tab" && opened === null && !navigated) value.next = "No new tab was confirmed. Check the current page before repeating the action.";
     if (opened !== null) {
       if (front) await api.tabs.update(front.id, { active: true });
       if (await ownsTab(tabId)) await ownTab(opened);

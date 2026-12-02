@@ -4873,7 +4873,7 @@ function renderResult(value: unknown, max: number, budget?: { hasMap: boolean })
       return `${head} (${v.nodes} nodes${note}${changed})\n${update}${check}${warn}${notes}${v.snapshot === "(no change)" ? v.snapshot : fence(v.snapshot)}${receiptLine(value)}`;
     }
     if (typeof v.text === "string") {
-      if (typeof v.title === "string") return `${head}\n${warn}\n${fence(v.text)}${cutLine(v.text, v)}${v.incomplete ? `\n…incomplete: ${v.incomplete.reason}; ${v.incomplete.hint}` : ""}${v.harvested ? `\n…${v.harvested}` : ""}${v.dialogs?.length ? `\n…the page raised ${v.dialogs.map(raisedLine).join("; ")}` : ""}${receiptLine(value)}`;
+      if (typeof v.title === "string") return `${head}\n${warn}\n${fence(v.text)}${cutLine(v.text, v)}${v.incomplete ? `\n…incomplete: ${v.incomplete.reason}; ${v.incomplete.hint}` : ""}${v.harvested ? `\n…${v.harvested}` : ""}${v.dialogs?.length ? `\nPage-reported dialogs: ${v.dialogs.map(raisedLine).join("; ")}` : ""}${receiptLine(value)}`;
       // fetch and pdf read: their other fields, then the text as it is
       const { text, ...rest } = v;
       const { total } = value as { total?: unknown };

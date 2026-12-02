@@ -5854,7 +5854,6 @@
     const url = location.href;
     const focus = focusedNow();
     const boxes = deepQueryAll(DIALOG_BOXES).filter(isVisible);
-    const raised = dialogSeen;
     // the page's lines now, so the receipt can say which the action brought
     // up: on 10-02 TikTok answered a scripted Next only in a toast
     const shown = linesOf(pageText());
@@ -5955,7 +5954,7 @@
           else if (heard.pending.length || heard.loads || loading.size || heard.timers.some((due) => due <= start + RECEIPT_SPAN.patience)) stirred = now;
           else stirred ??= start;
           if (first === start && !busy && !added && !removed && !changed.size &&
-              location.href === url && focusedNow() === focus && dialogSeen === raised &&
+              location.href === url && focusedNow() === focus &&
               !targets.some((t) => t.el.isConnected && t.before.join("\n") !== stateOf(t.el).join("\n")) &&
               !(heard?.requests ?? []).some((e) => keepRequest(e, location.href))) first = null;
         }
@@ -5998,7 +5997,7 @@
             states: targets.filter((t) => t.el.isConnected)
               .map((t) => ({ who: named(t.el), before: t.before, after: stateOf(t.el) }))
               .filter((s) => s.before.join("\n") !== s.after.join("\n")),
-            dialog: dialogSeen > raised ? dialogLog.at(-1).type : box ? named(box) : null,
+            dialog: box ? named(box) : null,
             said: newLines(shown, linesOf(pageText())).slice(0, SAID_MAX).map((l) => clip(l, 200)),
             page: location.href,
             requests: heard?.requests ?? null,

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { formatResult } from "./tools.ts";
 
-test("a gathered read says which dialogs its page raised and how each was answered", () => {
+test("a gathered read labels dialog reports as coming from the page", () => {
   const url = "http://feed.example/";
   const text = formatResult({
     url,
@@ -14,7 +14,7 @@ test("a gathered read says which dialogs its page raised and how each was answer
       { type: "prompt", message: "Your name?", answer: "Ann", url },
     ],
   });
-  expect(text).toContain('alert "Batch three arrived"');
+  expect(text).toContain('Page-reported dialogs: alert "Batch three arrived"');
   expect(text).toContain('confirm "Keep loading?", dismissed');
   expect(text).toContain('prompt "Your name?", answered "Ann"');
 });

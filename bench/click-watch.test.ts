@@ -167,7 +167,20 @@ benchRows("a click's watch", [
       { op: "click", args: ["Fill past dialog history"] },
       { op: "click", args: ["Ask again"], answer: { value: {
         dialogs: [expect.objectContaining({ type: "confirm", message: "This action only", answer: false })],
-        receipt: { dialog: "confirm" },
+        receipt: { dialog: null },
+      } } },
+      { pageEval: `(() => {
+        const visible = document.body.appendChild(document.createElement("button"));
+        visible.textContent = "Show a dialog in the document";
+        visible.onclick = () => {
+          const dialog = document.body.appendChild(document.createElement("dialog"));
+          dialog.setAttribute("aria-label", "Shipping details");
+          dialog.showModal();
+        };
+        return true;
+      })()`, answer: { value: true } },
+      { op: "click", args: ["Show a dialog in the document"], answer: { value: {
+        receipt: { dialog: 'dialog "Shipping details"' },
       } } },
     ],
   },

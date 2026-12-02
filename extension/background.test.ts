@@ -2120,7 +2120,7 @@ test("an announced popup with a different first address cannot claim a tab from 
   };
   const click = b.ask(opener, "click", ["1"]);
   await b.clock.advance(5000);
-  expect(await click).toEqual({ value: { ok: true, next: expect.stringContaining("real_input") } });
+  expect(await click).toEqual({ value: { ok: true, next: expect.stringContaining("before repeating") } });
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
 });
 
@@ -2194,7 +2194,7 @@ test.each([
   await b.clock.advance(5000);
   expect(await answer).toEqual({ value: native
     ? { ok: true, newTab: { id: created!.id, url, title: "" } }
-    : { ok: true, next: expect.stringContaining("real_input") } });
+    : { ok: true, next: expect.stringContaining("before repeating") } });
   const { value } = await b.request("tabs.list", []);
   expect(value).toContainEqual(expect.objectContaining({ id: created!.id, windowId: 2 }));
 });
@@ -2248,21 +2248,19 @@ test("a redirect is not inferred if another tab in the agent window is unowned",
   };
   const click = b.ask(opener, "click", ["1"]);
   await b.clock.advance(5000);
-  expect((await click).value).toEqual({ ok: true, next: expect.stringContaining("real_input") });
+  expect((await click).value).toEqual({ ok: true, next: expect.stringContaining("before repeating") });
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
   const { value } = await b.request("tabs.list", []);
   expect(value).toContainEqual(expect.objectContaining({ id: unrelated.id, windowId: window }));
 });
 
-// On 10-23 a click on a link that opens a window answered ok after 3 s
-// with nothing opened; real_input on the same ref opened it.
-test("a click whose page asks for a tab that never comes says to click it with real_input", async () => {
-  const b = await start();
+test.each([false, true])("an unconfirmed popup does not suggest repeating the click (Harness Browser: %s)", async (webkit) => {
+  const b = await start(undefined, undefined, undefined, webkit);
   const tab = b.open("https://example.com/");
   tab.doc.does = (op) => (op === "click" ? { ok: true, expect: "tab" } : {});
   const answer = b.ask(tab, "click", ["1"]);
   await b.clock.advance(5000);
-  expect(await answer).toEqual({ value: { ok: true, next: expect.stringContaining("real_input") } });
+  expect(await answer).toEqual({ value: { ok: true, next: "No new tab was confirmed. Check the current page before repeating the action." } });
 });
 
 test("a click the page refused before any event reaches the daemon with its failure", async () => {
