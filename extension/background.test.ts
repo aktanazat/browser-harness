@@ -352,8 +352,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       // A tab goes to the end of another window, in front of none.
       move: async (id: number, { windowId }: { windowId: number }) => {
         const tab = tabOf(id);
+        const oldWindow = tab.window ?? 1;
         if (actives.get(tab.window ?? 1) === id) actives.delete(tab.window ?? 1);
         tab.window = windowId;
+        if (windowId !== oldWindow) browser.tabs.onAttached.fire(id, { newWindowId: windowId });
         return row(tab);
       },
       remove: async (id: number) => {
@@ -668,6 +670,9 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     // a URL or load-complete update without a new visit.
     update(tab: Tab, info: { status?: string; url?: string }) {
       onUpdated.fire(tab.id, info, row(tab));
+    },
+    move(tab: Tab, windowId: number) {
+      return browser.tabs.move(tab.id, { windowId });
     },
     // The page changes, and Safari puts start.js in it, which reports in,
     // before the tab's new load is seen; in a tab agents work in,
@@ -2132,16 +2137,65 @@ test("a redirected target-blank link can be paired in the opener's owned window"
   expect((await click).value).toMatchObject({ newTab: { url: "https://example.net/redirected" } });
 });
 
-test("an exact address can pair a popup in a different existing window", async () => {
+test.each([
+  ["hint before creation", false, true],
+  ["hint after creation", false, false],
+  ["browser reports the opener", true, true],
+] as const)("an exact address in another existing window needs the browser's opener: %s", async (_case, native, announceFirst) => {
   const b = await start();
-  const opener = b.open("https://example.com/");
+  const source = await b.agentWindow();
+  const opener = b.open("https://example.test/", true, source);
   await b.own(opener);
-  b.open("https://example.net/", true, 2);
-  b.announce(opener, "https://example.com/popup");
-  const popup = b.create(undefined, false, 2, "https://example.com/popup");
+  b.open("https://other.example.test/", true, 2);
+  const url = "https://example.test/popup";
+  let created: Tab | undefined;
+  opener.doc.does = () => {
+    if (announceFirst) b.announce(opener, url);
+    created = b.create(native ? opener : undefined, false, 2, url);
+    if (!announceFirst) b.announce(opener, url);
+    return { ok: true, expect: "tab" };
+  };
+  const answer = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect(await answer).toEqual({ value: native
+    ? { ok: true, newTab: { id: created!.id, url, title: "" } }
+    : { ok: true, next: expect.stringContaining("real_input") } });
+  const { value } = await b.request("tabs.list", []);
+  expect(value).toContainEqual(expect.objectContaining({ id: created!.id, windowId: 2 }));
+});
+
+test("moving a tab before its first address leaves it outside popup ownership", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.test/", true, window);
+  await b.own(opener);
+  b.open("https://other.example.test/", true, 2);
+  const url = "https://example.test/popup";
+  const tab = b.create(undefined, true, window);
+  await b.move(tab, 2);
+  b.announce(opener, url);
+  b.navigate(tab, new Doc(url));
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  const { value } = await b.request("tabs.list", []);
+  expect(value).toContainEqual(expect.objectContaining({ id: tab.id, windowId: 2 }));
+});
+
+test("a popup that was born in a new window can still be identified when its address arrives late", async () => {
+  const b = await start();
+  const opener = b.open("https://example.test/", true, await b.agentWindow());
+  await b.own(opener);
+  const destination = "https://example.test/popup";
+  b.announce(opener, destination);
+  const popup = b.popupWindow("");
+  b.popupWindow("https://unrelated.example.test/first");
+  await b.clock.advance(2500);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  b.popupWindow("https://unrelated.example.test/second");
+  b.navigate(popup, new Doc(destination));
   await b.clock.advance(5000);
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([
-    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" },
+    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: destination },
   ]);
 });
 

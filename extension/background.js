@@ -3550,8 +3550,8 @@ if (api.tabs.onReplaced) {
 }
 
 // ---------- tabs a page opens ----------
-// Safari can omit the opener. Prefer the first reported address; use
-// timing alone only in a window without unrelated tabs.
+// Safari can omit the opener, so use the browser's window placement to
+// limit which tabs a page hint can pair.
 const POPUP_MS = 1000;
 const ADDRESS_MS = 15_000;
 const acting = new Map(); // tabId -> act's claim, while an action on it runs
@@ -3560,7 +3560,7 @@ const unclaimed = new Map();
 const freshWindows = new Map();
 api.windows.onCreated?.addListener(({ id }) => {
   const at = Date.now();
-  for (const [key, opened] of freshWindows) if (at - opened >= 2 * POPUP_MS) freshWindows.delete(key);
+  for (const [key, opened] of freshWindows) if (at - opened >= ADDRESS_MS + POPUP_MS) freshWindows.delete(key);
   freshWindows.set(id, at);
 });
 api.windows.onRemoved.addListener((id) => freshWindows.delete(id));
@@ -3603,7 +3603,9 @@ function intents(at = Date.now()) {
 
 const closeInTime = (a, b) => Math.abs(a.at - b.at) < POPUP_MS;
 const candidates = (intent, opener) => [...unclaimed.values()].filter((entry) => entry.eligible && entry.tab.id !== opener && closeInTime(entry, intent));
-const matchesAddress = (entry, intent) => entry.url && entry.url === intent.url;
+const openedWindowWith = (entry) => Math.abs(entry.at - freshWindows.get(entry.windowId)) < POPUP_MS;
+const matchesAddress = (entry, intent) => entry.url && entry.url === intent.url &&
+  (entry.windowId === intent.windowId || openedWindowWith(entry));
 
 function matchAddress(entry) {
   if (!entry.eligible || !entry.url || Date.now() - entry.at >= ADDRESS_MS) return false;
@@ -3622,7 +3624,6 @@ function claimPopup(entry, opener) {
   return true;
 }
 
-const openedWindowWith = (entry) => Math.abs(entry.at - freshWindows.get(entry.windowId)) < POPUP_MS;
 const canPairIn = (entry, intent) => entry.windowId === intent.windowId
   ? windowLists.agentWindows.includes(entry.windowId)
   : openedWindowWith(entry);
@@ -3754,11 +3755,13 @@ api.tabs.onUpdated.addListener((id, info, tab) => {
   if (!entry.eligible || !entry.url || matchAddress(entry)) return;
   if (Date.now() - entry.at >= POPUP_MS) timeStray(entry, Date.now());
 });
-api.tabs.onRemoved.addListener((id) => {
+function forgetPopup(id) {
   clearTimeout(unclaimed.get(id)?.timer);
   unclaimed.delete(id);
   announced.delete(id);
-});
+}
+api.tabs.onRemoved.addListener(forgetPopup);
+api.tabs.onAttached.addListener(forgetPopup);
 
 // ---------- keeping owned tabs running ----------
 // Safari draws nothing in a hidden tab and soon nearly stops its timers, so
