@@ -521,22 +521,55 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
 
 // ---------- sign-in codes ----------
 
-// A code needs a sign-in word; among several numbers (a date, an amount),
-// the one nearest that word is the code. Order numbers, times, and prices
-// without such a word are not codes.
 const CODE_HINT = /\b(code|verif\w*|passcode|otp|pin|log ?in|sign[- ]?in|2fa|one[- ]time|authenticat\w*)\b/gi;
-const CODE = /(?<![\d$.,#:])(\d{3}[- ]\d{3}|\d{4,8})(?![\d%:])/g;
+const CODE = /(?<![\p{L}\p{N}$€£¥.,#:/])(?<!\d-)(\d{3}[- ]\d{3}|\d{4,8})(?![\p{L}\p{N}%:/]|[.,-]\d)/gu;
+const CLAUSE_END = /[.!?;\n。！？؛]/u;
+const NEXT_LINE = /^[ \t]*:[ \t]*\r?\n[ \t]*$/;
+const STANDALONE = /^[ \t]*(\d{3}[- ]\d{3}|\d{6})[ \t]*$/gm;
+const PRESENTED = /【(\d{6})】|「(\d{6})」|«[ \t]*(\d{6})[ \t]*»/gu;
+const GOOGLE = /(?<![\p{L}\p{N}])G-(\d{6})(?![\p{L}\p{N}%:/]|[.,-]\d)/gu;
+type SmsFormat = "presented" | "google";
+
+const digitsOf = (value: string) => value.replace(/[- ]/g, "");
+const onlyCode = (codes: Set<string>): string | null => codes.size === 1 ? codes.values().next().value ?? null : null;
+
+function smsCode(text: string, format?: SmsFormat): string | null {
+  const body = text.normalize("NFKC");
+  const numbers = [...body.matchAll(CODE)];
+  if (format) {
+    const presented = new Set<string>();
+    for (const match of body.matchAll(STANDALONE)) presented.add(digitsOf(match[1]));
+    for (const match of body.matchAll(PRESENTED)) presented.add(match[1] ?? match[2] ?? match[3]);
+    if (format === "google") for (const match of body.matchAll(GOOGLE)) presented.add(match[1]);
+    if (presented.size) {
+      const code = onlyCode(presented);
+      return code && !numbers.some((m) => digitsOf(m[1]) !== code) ? code : null;
+    }
+  }
+  const hints = [...body.matchAll(CODE_HINT)];
+  const after = new Set<string>();
+  const before = new Set<string>();
+  for (const match of numbers) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const code = digitsOf(match[1]);
+    const dateYear = code.length === 4 && /(?:^|\s)\p{L}{3,}\.?\s+\d{1,2}\s+$/u.test(body.slice(0, start));
+    for (const hint of hints) {
+      const hintEnd = hint.index + hint[0].length;
+      if (hintEnd <= start) {
+        const between = body.slice(hintEnd, start);
+        if (!CLAUSE_END.test(between) || NEXT_LINE.test(between)) after.add(code);
+      } else if (!dateYear && end <= hint.index && !CLAUSE_END.test(body.slice(end, hint.index))) before.add(code);
+    }
+  }
+  if (!after.size) return onlyCode(before);
+  const code = onlyCode(after);
+  for (const other of before) if (other !== code) return null;
+  return code;
+}
 
 export function findCode(text: string): string | null {
-  const hints = [...text.matchAll(CODE_HINT)].map((m) => [m.index, m.index + m[0].length]);
-  if (!hints.length) return null;
-  let best: { code: string; gap: number } | null = null;
-  for (const m of text.matchAll(CODE)) {
-    const [s, e] = [m.index, m.index + m[0].length];
-    const gap = Math.min(...hints.map(([hs, he]) => (e <= hs ? hs - e : s >= he ? s - he : 0)));
-    if (!best || gap < best.gap) best = { code: m[1].replace(/[- ]/g, ""), gap };
-  }
-  return best?.code ?? null;
+  return smsCode(text);
 }
 
 // The code of a text: the one its last line binds to a site in the WebOTP
@@ -544,10 +577,10 @@ export function findCode(text: string): string | null {
 // it is for is known, or else the one findCode finds.
 const BOUND = /^@([a-z\d.-]+\.[a-z]{2,}) #([a-z\d]{4,10})(?:\s|$)/i;
 
-function codeOf(text: string): { code: string; bound?: string } | null {
+function codeOf(text: string, format?: SmsFormat): { code: string; bound?: string } | null {
   const bound = BOUND.exec(text.split("\n").findLast((line) => line.trim())?.trim() ?? "");
   if (bound) return { code: bound[2], bound: bound[1].toLowerCase() };
-  const code = findCode(text);
+  const code = smsCode(text, format);
   return code ? { code } : null;
 }
 
@@ -560,7 +593,7 @@ export type CodeTexts = { read(): CodeText[]; last(): number; close(): void };
 // on (ms since 1970; the minute before by default, as the code often lands
 // before the call). Each read gives those new since the last, oldest first;
 // last is the newest row of all, for a later wait to start after.
-export function codeTexts(opts: { after?: number; since?: number } = {}): CodeTexts {
+export function codeTexts(opts: { after?: number; since?: number; format?: (handle: string) => SmsFormat | undefined } = {}): CodeTexts {
   const db = openChatDb();
   try {
     const names = nameIndex(loadContacts());
@@ -573,7 +606,7 @@ export function codeTexts(opts: { after?: number; since?: number } = {}): CodeTe
       read: () => incoming.all(cursor, floor).flatMap((r) => {
         cursor = Math.max(cursor, r.rowid);
         const message = toMessage(r, names);
-        const found = codeOf(message.text);
+        const found = codeOf(message.text, opts.format?.(r.handle ?? ""));
         return found ? [{ rowid: r.rowid, at: Date.parse(message.at), handle: r.handle ?? "", from: message.from, text: message.text, ...found }] : [];
       }),
       last: () => Math.max(cursor, db.query<{ n: number }, []>("SELECT IFNULL(MAX(ROWID), 0) n FROM message").get()?.n ?? 0),

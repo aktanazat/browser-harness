@@ -14,7 +14,7 @@ test("finds the code in common sign-in texts", () => {
   expect(findCode("Chase: your one-time code is 123-456. We will never call to ask for it.")).toBe("123456");
 });
 
-test("picks the number next to the sign-in word, not a date or amount", () => {
+test("keeps a code separate from an earlier amount or date", () => {
   expect(findCode("On Sep 25 2026 your verification code is 4829")).toBe("4829");
   expect(findCode("Payment of 2500 pending. Your login code: 771204")).toBe("771204");
 });
@@ -26,6 +26,12 @@ test("ignores numbers in texts that are not sign-in codes", () => {
   expect(findCode("Lunch at 1230?")).toBeNull();
   expect(findCode("Use code SAVE20 to get $15 off")).toBeNull();
   expect(findCode("A login attempt at 10:45 was blocked")).toBeNull();
+});
+
+test("refuses two candidates in code prose, regardless of which is closer", () => {
+  expect(findCode("Your verification code is 123456 or 234567.")).toBeNull();
+  expect(findCode("123456 or 234567 is your verification code.")).toBeNull();
+  expect(findCode("Your code is 123456. Again, your code is 123456.")).toBe("123456");
 });
 
 test("separate address books keep duplicate names and resolve their own phone numbers and email addresses", () => {
