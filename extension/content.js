@@ -742,19 +742,27 @@
   }
 
   // Every element of a tag, shadow roots included, in page order.
-  function tagged(tag) {
+  function* tagged(tag) {
     census.roots ??= [document, ...shadowRoots()];
-    return census.roots.flatMap((r) => [...r.querySelectorAll(CSS.escape(tag))]);
+    const selector = CSS.escape(tag);
+    for (const root of census.roots) yield* root.querySelectorAll(selector);
   }
 
   function tagCensus(tag) {
     let known = census.tags.get(tag);
     if (!known) {
-      known = { keys: new Map(), counts: new Map() };
+      known = new Map();
+      const identities = new Map();
       for (const el of tagged(tag)) {
-        const key = lookalikeKey(candidateOf(el));
-        known.keys.set(el, key);
-        known.counts.set(key, (known.counts.get(key) ?? 0) + 1);
+        const candidate = candidateOf(el);
+        const key = lookalikeKey(candidate);
+        let identity = identities.get(key);
+        if (!identity) {
+          identity = { role: candidate.role, name: candidate.name, count: 0 };
+          identities.set(key, identity);
+        }
+        identity.count++;
+        known.set(el, identity);
       }
       census.tags.set(tag, known);
     }
@@ -763,10 +771,11 @@
 
   function fingerprintOf(el) {
     return withCensus(() => {
-      const { role, name, tag, near } = candidateOf(el);
-      const { keys, counts } = tagCensus(tag);
+      const tag = el.localName;
+      const identity = tagCensus(tag).get(el);
+      const { role, name } = identity ?? candidateOf(el);
       // Existing readers and saved recordings still accept these two legacy fields.
-      return { role, name, tag, near, path: "", index: 0, count: counts.get(keys.get(el)) ?? 1, record: recordOf(el) };
+      return { role, name, tag, near: nearText(el), path: "", index: 0, count: identity?.count ?? 1, record: recordOf(el) };
     });
   }
 
@@ -805,7 +814,7 @@
     const fp = fingerprints.get(ref) ?? carried?.[ref];
     if (!fp) return null;
     return withCensus(() => {
-      const els = tagged(fp.tag);
+      const els = [...tagged(fp.tag)];
       const candidates = els.map((el) => candidateOf(el));
       const m = matchFingerprint(fp, candidates);
       let el = "index" in m ? els[m.index] : null;

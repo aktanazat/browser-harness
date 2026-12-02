@@ -99,6 +99,29 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "snapshot fingerprints reuse names and still count a hidden lookalike",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: [`(() => {
+        document.body.innerHTML = '<button aria-label="Archive"></button><button aria-label="Save"></button><button aria-label="Save" hidden></button>';
+        const controls = [...document.querySelectorAll("button")];
+        window.controlNameReads = [0, 0, 0];
+        const attr = Element.prototype.getAttribute;
+        Element.prototype.getAttribute = function (name) {
+          if (name === "aria-label") {
+            const at = controls.indexOf(this);
+            if (at !== -1) window.controlNameReads[at]++;
+          }
+          return attr.call(this, name);
+        };
+        return true;
+      })()`], answer: { value: { ok: true, result: true } } },
+      { op: "snapshot", answer: { value: { snapshot: '[1] button "Archive"\n[2] button "Save"',
+        fingerprints: { "1": { count: 1 }, "2": { count: 2 } } } } },
+      { op: "eval", args: ["window.controlNameReads"], answer: { value: { result: [2, 2, 1] } } },
+    ],
+  },
+  {
     name: "the page receipt leaves out native sends that did not start",
     page: "type.html",
     steps: [
