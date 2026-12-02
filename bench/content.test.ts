@@ -2055,6 +2055,26 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "the generic fetch tool leaves Slack API calls to its approved client and still reads files",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: [`(() => {
+        window.slackFixtureRequests = [];
+        window.fetch = (url) => {
+          window.slackFixtureRequests.push(url.hostname);
+          return Promise.resolve(new Response("fixture file"));
+        };
+        return true;
+      })()`], answer: { value: { result: true } } },
+      { op: "fetch", args: ["https://app.slack.com/api/fixtures.info", { method: "GET" }],
+        answer: { error: expect.stringContaining("draft approval"), failure: { code: "blocked", effect: "none" } } },
+      { op: "fetch", args: ["https://files.slack.com/fixture-file", { method: "POST" }],
+        answer: { error: expect.stringContaining("draft approval"), failure: { code: "blocked", effect: "none" } } },
+      { op: "fetch", args: ["https://files.slack.com/fixture-file"], answer: { value: { status: 200, text: "fixture file" } } },
+      { op: "eval", args: ["window.slackFixtureRequests"], answer: { value: { result: ["files.slack.com"] } } },
+    ],
+  },
+  {
     name: "a response body longer than the log's start comes back whole",
     page: "net-body.html",
     steps: [

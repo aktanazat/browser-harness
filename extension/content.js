@@ -2711,9 +2711,16 @@
   const TOLD = /^(?:content-length|retry-after|(?:x-)?rate-?limit)/i;
   async function pageFetch(url, opts = {}) {
     const target = new URL(url, location.href);
+    const method = opts.method || "GET";
+    if (slackHost.test(target.hostname)) {
+      let path;
+      try { path = decodeURIComponent(target.pathname); }
+      catch { return slackRefused(); }
+      if (!/^(?:GET|HEAD)$/i.test(method) || /^\/api(?:\/|$)/i.test(path)) return slackRefused();
+    }
     const limit = opts.maxBytes || 50000;
     const res = await fetch(target, {
-      method: opts.method || "GET",
+      method,
       headers: opts.headers || undefined,
       body: opts.body ?? undefined,
       credentials: "include",
