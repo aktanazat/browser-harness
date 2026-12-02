@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { readdir, rmdir } from "node:fs/promises";
+import { open, readdir, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { removeCapture } from "./evidence.ts";
@@ -159,10 +159,17 @@ export class MissionHistory {
   private expired = new Set<string>();
   private scanned = false;
   private cleaning: Promise<void> | undefined;
+  private pending: string | undefined;
+  private writing: Promise<void> | undefined;
+  private exitWrites = 0;
+  private temporary: string | undefined;
   private readonly root: string;
 
   constructor(private readonly isKnownTool: (name: string) => boolean, private readonly path?: string, private readonly now: () => number = Date.now) {
-    if (path) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    if (path) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      chmodSync(dirname(path), 0o700);
+    }
     this.root = path ? join(realpathSync(dirname(path)), `${basename(path)}.pictures`) : join(realpathSync(tmpdir()), `safari-mission-${randomUUID()}`);
     if (!path) return;
     try {
@@ -172,7 +179,7 @@ export class MissionHistory {
       const rows = object(saved);
       if (rows?.version !== 1 || !Array.isArray(rows.missions)) throw new Error("Mission history format is invalid.");
       this.records = rows.missions.slice(-MISSIONS).map((v) => record(v, this.root, this.isKnownTool, true)).filter((v): v is MissionRecord => v !== undefined);
-      this.persist(this.trim());
+      this.pending = this.trim();
     } catch (e) {
       if (!e || typeof e !== "object" || !("code" in e) || e.code !== "ENOENT") throw e;
     }
@@ -183,7 +190,7 @@ export class MissionHistory {
     return join(this.root, mission, `${id}.png`);
   }
 
-  save(...values: unknown[]): void {
+  save(...values: unknown[]): Promise<void> {
     const entries = values.map((value) => record(value, this.root, this.isKnownTool)).filter((entry) => entry !== undefined);
     if (entries.length !== values.length) throw new Error("Mission history record is invalid.");
     const before = this.receipts();
@@ -193,7 +200,8 @@ export class MissionHistory {
     const data = this.trim();
     const kept = this.receipts();
     for (const receipt of before) if (!kept.has(receipt)) this.expired.add(receipt);
-    this.persist(data);
+    if (this.path) this.pending = data;
+    return this.flush();
   }
 
   list(id?: string): MissionRecord[] {
@@ -219,7 +227,11 @@ export class MissionHistory {
   }
 
   private pruneAged(): void {
-    if (this.records.length && this.records[0].active < this.now() - AGE_MS) this.persist(this.trim());
+    if (this.records.length && this.records[0].active < this.now() - AGE_MS) {
+      const data = this.trim();
+      if (this.path) this.pending = data;
+      void this.cleanup().catch(() => console.error("[browser-harness] expired mission history could not be removed"));
+    }
   }
 
   cleanup(): Promise<void> {
@@ -227,11 +239,25 @@ export class MissionHistory {
     return this.cleaning;
   }
 
+  flush(): Promise<void> {
+    if (this.writing) return this.writing;
+    if (!this.path || this.pending === undefined) return Promise.resolve();
+    this.writing = this.persist(this.path, this.pending).then(() => {
+      this.writing = undefined;
+      return this.flush();
+    }, (error: unknown) => {
+      this.writing = undefined;
+      throw error;
+    });
+    return this.writing;
+  }
+
   private receipts(): Set<string> {
     return new Set(this.records.flatMap((r) => r.calls.flatMap((c) => c.picture && "receipt" in c.picture ? [c.picture.receipt] : [])));
   }
 
   private async clean(): Promise<void> {
+    await this.flush();
     if (!this.scanned) {
       const kept = this.receipts();
       let directories;
@@ -257,6 +283,7 @@ export class MissionHistory {
       this.scanned = true;
     }
     for (const receipt of this.expired) {
+      if (this.pending !== undefined) await this.flush();
       if (this.receipts().has(receipt)) { this.expired.delete(receipt); continue; }
       await removeCapture(receipt);
       this.expired.delete(receipt);
@@ -294,19 +321,42 @@ export class MissionHistory {
     return this.path ? HISTORY_HEAD + encoded.reverse().join(",") + HISTORY_TAIL : "";
   }
 
-  private persist(data: string): void {
-    if (!this.path) return;
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    chmodSync(dirname(this.path), 0o700);
+  private async persist(path: string, data: string): Promise<void> {
+    const exitWrites = this.exitWrites;
+    const temporary = this.temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      const fd = await open(temporary, "wx", 0o600);
+      try { await fd.writeFile(data); await fd.sync(); }
+      finally { await fd.close(); }
+      if (this.exitWrites === exitWrites) {
+        renameSync(temporary, path);
+        if (this.pending === data) this.pending = undefined;
+      }
+    } finally {
+      try { await unlink(temporary); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      finally { if (this.temporary === temporary) this.temporary = undefined; }
+    }
+  }
+
+  flushOnExit(): void {
+    if (!this.path || this.pending === undefined) return;
+    const data = this.pending;
     const pending = `${this.path}.${randomUUID()}.tmp`;
     try {
       const fd = openSync(pending, "wx", 0o600);
       try { writeFileSync(fd, data); fsyncSync(fd); }
       finally { closeSync(fd); }
       renameSync(pending, this.path);
+      this.exitWrites++;
+      this.pending = undefined;
     } finally {
       try { unlinkSync(pending); } catch (e) {
         if (!e || typeof e !== "object" || !("code" in e) || e.code !== "ENOENT") throw e;
+      }
+      if (this.temporary) {
+        try { unlinkSync(this.temporary); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       }
     }
   }

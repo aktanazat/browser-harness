@@ -137,7 +137,7 @@ export function openMissionHistory(path: string): void {
     historyError = undefined;
     for (const record of history.list()) for (const id of record.spaces) spaceAgents.set(id, record.id);
     void history.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
-    process.once("exit", flushHistory);
+    process.once("exit", flushHistoryOnExit);
   } catch {
     historyError = "History could not be opened.";
     console.error("[browser-harness] mission history could not be opened");
@@ -162,14 +162,31 @@ function flushHistory(): void {
   if (unsaved.size) remember();
 }
 
-function remember(agent?: Agent): void {
+function historySaveFailed(): false {
+  historyError = "History could not be saved.";
+  console.error("[browser-harness] mission history could not be saved");
+  return false;
+}
+
+export async function flushMissionHistory(): Promise<void> {
+  flushHistory();
+  await history.flush().catch(historySaveFailed);
+}
+
+function flushHistoryOnExit(): void {
+  flushHistory();
+  try { history.flushOnExit(); }
+  catch { historySaveFailed(); }
+}
+
+function remember(agent?: Agent): Promise<boolean> {
   if (agent) unsaved.add(agent);
   clearTimeout(flushing);
   flushing = undefined;
   const saving = [...unsaved];
   unsaved.clear();
   try {
-    history.save(...saving.map((a) => ({
+    const saved = history.save(...saving.map((a) => ({
       id: a.id, owner: a.owner ?? null, process: a.process ?? null,
       since: a.first, active: a.last, raised: a.raised, status: statusOf(a),
       ...(a.ended === undefined ? {} : { ended: a.ended }),
@@ -186,11 +203,15 @@ function remember(agent?: Agent): void {
       const retained = history.pictures(a.id);
       for (const call of a.calls) if (call.picture) call.picture = retained.get(call.picture.id) ?? { id: call.picture.id, missing: "picture expired" };
     }
-    historyError = undefined;
-    void history.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
+    const store = history;
+    return saved.then(() => {
+      historyError = undefined;
+      void store.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
+      return true;
+    }, historySaveFailed);
   } catch {
-    historyError = "History could not be saved.";
-    console.error("[browser-harness] mission history could not be saved");
+    historySaveFailed();
+    return Promise.resolve(false);
   }
 }
 
@@ -444,7 +465,7 @@ export async function finishNativeAction(tab: number, permit: string, uncertain:
   if (!view.stale && !view.all && !view.retries.size && !view.native.size) agent.views.delete(tab);
   if (!picture) delete call.picture;
   if (uncertain) {
-    remember(agent);
+    await remember(agent);
     void failureContextAfter(agent, call, tab, Date.now());
   } else {
     rememberSoon(agent);
@@ -452,7 +473,7 @@ export async function finishNativeAction(tab: number, permit: string, uncertain:
   if (picture) {
     await pictureAfter(agent, call, tab, uncertain);
     if (call.picture && "missing" in call.picture) {
-      if (uncertain) remember(agent);
+      if (uncertain) await remember(agent);
       else rememberSoon(agent);
     }
   }
@@ -493,7 +514,7 @@ async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = f
       return;
     }
     call.picture = { id, capture: summary, receipt, bytes: verified.image.byteLength };
-    remember(agent);
+    await remember(agent);
   } catch (e) {
     call.picture = { id, missing: failureOf(e, { effectful: false }).code === "privacy" ? "privacy guard refused capture" : "capture unavailable" };
     if (receipt) await removeCapture(receipt).catch(() => { historyError = "An unused picture could not be removed."; });
@@ -1209,7 +1230,7 @@ async function control(owner: number | undefined, action: unknown, from: string,
           }
           return problem(409, "An agent tab could not be shown.");
         }
-        remember(agent);
+        void remember(agent);
         note("user drives", { owner, from, tab });
         return Response.json({ ok: true, status: statusOf(agent), tab });
       } finally {
@@ -1240,8 +1261,8 @@ async function control(owner: number | undefined, action: unknown, from: string,
       note("agent stopped", { owner, from });
       break;
   }
-  remember(agent);
-  if (action === "inspect_on" && historyError) return problem(503, "Inspect-only is active, but its setting could not be saved.");
+  const saved = await remember(agent);
+  if (action === "inspect_on" && !saved) return problem(503, "Inspect-only is active, but its setting could not be saved.");
   return Response.json({ ok: true, status: statusOf(agent) });
 }
 

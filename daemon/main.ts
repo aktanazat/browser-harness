@@ -38,7 +38,7 @@ import { leasePath } from "./lease.ts";
 import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
-import { openMissionHistory } from "./mission.ts";
+import { flushMissionHistory, openMissionHistory } from "./mission.ts";
 import { localRequest, phoneRequest, SELF_TEST_HEADER } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
 import { startSavedCleanup } from "./save.ts";
@@ -508,6 +508,7 @@ async function stop(reason: string, drainMs: number) {
   // connections have closed (a call the drain's timeout cut is cut here).
   await rpcServer.stop(inFlight > 0);
   await flushCalls();
+  await flushMissionHistory();
   process.exit(0);
 }
 

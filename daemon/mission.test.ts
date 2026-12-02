@@ -1050,19 +1050,22 @@ test("ordinary native completions batch history writes while uncertain outcomes 
   const empty = JSON.stringify({ version: 1, missions: [] });
   writeFileSync(path, empty);
   const listener = spyOn(front, "onRaised").mockImplementation(() => {});
+  let active: typeof Mission | undefined;
+  let restarted: typeof Mission | undefined;
   try {
-    const active = await import(`./mission.ts?native-history-active-${randomUUID()}`) as typeof Mission;
+    const running = active = await import(`./mission.ts?native-history-active-${randomUUID()}`) as typeof Mission;
     active.openMissionHistory(path);
-    const admit = () => active.watched(a.pid, "action_admit", { tab }, () => runAs(a.pid, () => active.admitNativeAction({ tab })));
+    const admit = () => running.watched(a.pid, "action_admit", { tab }, () => runAs(a.pid, () => running.admitNativeAction({ tab })));
     jest.useFakeTimers();
     const first = await admit();
-    await runAs(a.pid, () => active.finishNativeAction(tab, first.permit, false, false));
+    await runAs(a.pid, () => running.finishNativeAction(tab, first.permit, false, false));
     expect(readFileSync(path, "utf8")).toBe(empty);
     jest.advanceTimersByTime(500);
+    await running.flushMissionHistory();
     expect(JSON.parse(readFileSync(path, "utf8")).missions[0].calls).toContainEqual(expect.objectContaining({ tool: "real_input", outcome: "done" }));
     const second = await admit();
-    await runAs(a.pid, () => active.finishNativeAction(tab, second.permit, true, false));
-    const restarted = await import(`./mission.ts?native-history-restart-${randomUUID()}`) as typeof Mission;
+    await runAs(a.pid, () => running.finishNativeAction(tab, second.permit, true, false));
+    restarted = await import(`./mission.ts?native-history-restart-${randomUUID()}`) as typeof Mission;
     restarted.openMissionHistory(path);
     const result = await ask(`${pageOf(tab).origin}/agents/history.json`, undefined, restarted.missionRoute);
     const saved = (await result.json()).missions[0];
@@ -1079,6 +1082,8 @@ test("ordinary native completions batch history writes while uncertain outcomes 
     const ended = Promise.withResolvers<void>();
     watchOwner(a.pid, ended.resolve);
     await ended.promise;
+    await active?.flushMissionHistory();
+    await restarted?.flushMissionHistory();
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -1993,6 +1998,7 @@ test("a live owner keeps its window controls after the first call following a mi
     const ended = Promise.withResolvers<void>();
     watchOwner(a.pid, ended.resolve);
     await ended.promise;
+    await restarted.flushMissionHistory();
     rmSync(directory, { recursive: true, force: true });
   }
 });
