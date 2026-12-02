@@ -26,12 +26,29 @@ enum Private {
     unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector)
   }
 
-  // A window no screen shows still counts as shown, so its page keeps
-  // drawing and its timers keep running.
-  static func keepDrawing(_ web: WKWebView) {
+  // Keeps an unshown window drawing so timers and rAF run; can toggle occlusion back on for hibernation.
+  static func setOcclusionDetection(_ web: WKWebView, _ enabled: Bool) {
     let selector = require(web, "_setWindowOcclusionDetectionEnabled:")
     typealias Call = @convention(c) (AnyObject, Selector, Bool) -> Void
-    unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, false)
+    unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, enabled)
+  }
+
+  static func keepDrawing(_ web: WKWebView) {
+    setOcclusionDetection(web, false)
+  }
+
+  static func setMuted(_ web: WKWebView, _ muted: Bool) {
+    let selector = NSSelectorFromString("_setPageMuted:")
+    guard web.responds(to: selector) else { return }
+    typealias Call = @convention(c) (AnyObject, Selector, UInt) -> Void
+    unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, muted ? 1 : 0)
+  }
+
+  static func isMuted(_ web: WKWebView) -> Bool {
+    let selector = NSSelectorFromString("_mediaMutedState")
+    guard web.responds(to: selector) else { return false }
+    typealias Call = @convention(c) (AnyObject, Selector) -> UInt
+    return unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector) != 0
   }
 
   // Pages run as in a window in front; and none opens a window of its own

@@ -21,6 +21,20 @@ struct NavigationReply {
 
 typealias LiveFrame = (info: WKFrameInfo, id: UInt64)
 
+struct ArmedDownload {
+  let id: String
+  let directory: URL
+  let deadline: Date
+  var active: ObjectIdentifier?
+  weak var download: WKDownload?
+}
+
+enum DownloadEntry {
+  case user(tab: String, destination: (temporary: URL, folder: URL, name: String)?)
+  case armed(tab: String, downloadId: String, directory: URL, originalUrl: String,
+             file: (destination: URL, name: String, mimeType: String, url: String)?)
+}
+
 final class Tab {
   let id: String
   let web: WKWebView
@@ -39,12 +53,20 @@ final class Tab {
   var frameLookups: [Int: [([LiveFrame]) -> Void]] = [:]
   var frameRefreshPending = false
   var nextFrameCallbacks: [([LiveFrame]) -> Void] = []
+  var frameInfoCache: [String: WKFrameInfo] = [:]
   var processTerminations: [Date] = []
   var inputQueue: [(id: Int, params: JSON)] = []
   var activeInput: Int?
   // While shown for a handoff: the app the user had in front.
   var shownOver: NSRunningApplication??
   var presentation: String?
+  var dialogArmed = false
+  var dialogAccept = false
+  var dialogText: String?
+  var dialogLog: [JSON] = []
+  var lastActive = Date()
+  var hibernated = false
+  var armedDownload: ArmedDownload?
 
   init(id: String, web: WKWebView, window: TabWindow, clientWindow: String, opener: String?) {
     self.id = id
@@ -81,6 +103,11 @@ final class Host: NSObject {
   static let hostWorld = WKContentWorld.world(name: "webkit-host")
 
   let configuration: WKWebViewConfiguration
+  let fastReadConfiguration: WKWebViewConfiguration
+  var fastReadReady = false
+  var fastReadWaiters: [() -> Void] = []
+  var fastReadRuleList: WKContentRuleList?
+  var ephemeralRuleDir: URL?
   var tabs: [String: Tab] = [:]
   var order: [String] = []
   var byView: [ObjectIdentifier: String] = [:]
@@ -92,25 +119,49 @@ final class Host: NSObject {
   var preloads: [Preload] = []
   var registeredScripts: [String: String] = [:]
   var channels: Set<String> = []
+  var replyChannels: Set<String> = []
+  var replyHandlers: [Int: (tab: String, handler: (Any?, String?) -> Void)] = [:]
+  var nextReplyId = 1
   var keyResults: [String: KeyWait] = [:]
   var cookieIdentity: Task<String?, Never>?
-  private var downloads: [ObjectIdentifier: (tab: String, destination: (temporary: URL, folder: URL, name: String)?)] = [:]
+  var idleHibernateSeconds: TimeInterval = 300
+  var hibernationTimer: Timer?
+  var downloads: [ObjectIdentifier: DownloadEntry] = [:]
   private var nextTab = 1
   private var nextWindow = 1
   private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
 
+  private var controllers: [WKUserContentController] {
+    [configuration.userContentController, fastReadConfiguration.userContentController]
+  }
+
   init(ephemeral: Bool) {
+    let name = Host.safariName()
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = ephemeral ? .nonPersistent() : .default()
-    configuration.applicationNameForUserAgent = Host.safariName()
+    configuration.applicationNameForUserAgent = name
+    configuration.mediaTypesRequiringUserActionForPlayback = .all
     Private.offScreen(configuration.preferences)
     self.configuration = configuration
+
+    let fast = WKWebViewConfiguration()
+    fast.websiteDataStore = configuration.websiteDataStore
+    fast.applicationNameForUserAgent = name
+    fast.mediaTypesRequiringUserActionForPlayback = .all
+    Private.offScreen(fast.preferences)
+    self.fastReadConfiguration = fast
+
     super.init()
     Private.probe(WKWebView(frame: .zero, configuration: configuration))
-    let controller = configuration.userContentController
-    controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostFrame")
-    controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostKey")
+    for controller in controllers {
+      controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostFrame")
+      controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostKey")
+    }
     installScripts()
+    compileFastReadRules(ephemeral: ephemeral)
+    hibernationTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+      self?.sweepIdleTabs()
+    }
     NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
       let key = NSApp.keyWindow
       let allowedKey = (key as? TabWindow)?.shown == true || (key?.sheetParent as? TabWindow)?.shown == true
@@ -122,6 +173,59 @@ final class Host: NSObject {
     }
   }
 
+  deinit {
+    cleanup()
+  }
+
+  func cleanup() {
+    hibernationTimer?.invalidate()
+    hibernationTimer = nil
+    if let dir = ephemeralRuleDir {
+      try? FileManager.default.removeItem(at: dir)
+      ephemeralRuleDir = nil
+    }
+  }
+
+  private func compileFastReadRules(ephemeral: Bool) {
+    let finish: (WKContentRuleList?) -> Void = { [weak self] list in
+      guard let self else { return }
+      if let list {
+        self.fastReadRuleList = list
+        self.fastReadConfiguration.userContentController.add(list)
+      }
+      self.fastReadReady = true
+      let waiters = self.fastReadWaiters
+      self.fastReadWaiters.removeAll()
+      for w in waiters { w() }
+    }
+    let store: WKContentRuleListStore?
+    if ephemeral {
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bh-rules-\(UUID().uuidString)", isDirectory: true)
+      do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        ephemeralRuleDir = dir
+        store = WKContentRuleListStore(url: dir)
+      } catch {
+        store = nil
+      }
+    } else {
+      store = WKContentRuleListStore.default()
+    }
+    guard let store else {
+      finish(nil)
+      return
+    }
+    let rules = """
+      [
+        {"trigger":{"url-filter":".*","resource-type":["image","font","media"]},"action":{"type":"block"}},
+        {"trigger":{"url-filter":".*","if-domain":["*google-analytics.com","*googletagmanager.com","*doubleclick.net","*connect.facebook.net","*hotjar.com","*cdn.segment.com","*api.mixpanel.com","*fullstory.com","*clarity.ms","*adsrvr.org","*adnxs.com","*criteo.com"]},"action":{"type":"block"}}
+      ]
+      """
+    store.compileContentRuleList(forIdentifier: "fast-read", encodedContentRuleList: rules) { list, _ in
+      DispatchQueue.main.async { finish(list) }
+    }
+  }
+
   // Safari's name and version, which pages read in the user agent as
   // Safari's own, so sites serve this browser what they serve Safari.
   static func safariName() -> String {
@@ -130,11 +234,8 @@ final class Host: NSObject {
     return "Version/\(version) Safari/605.1.15"
   }
 
-  // The frame and key reports this app's own world makes in every frame,
-  // then the bridge's preloads, in the order they were added.
+  // Installs host frame/key scripts and bridge preloads into both WebView configurations.
   func installScripts() {
-    let controller = configuration.userContentController
-    controller.removeAllUserScripts()
     let hostScript = """
       (() => {
         const h = window.webkit.messageHandlers;
@@ -164,9 +265,12 @@ final class Host: NSObject {
         }, true);
       })();
       """
-    controller.addUserScript(WKUserScript(source: hostScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Host.hostWorld))
-    for p in preloads {
-      controller.addUserScript(WKUserScript(source: p.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: p.world))
+    for controller in controllers {
+      controller.removeAllUserScripts()
+      controller.addUserScript(WKUserScript(source: hostScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Host.hostWorld))
+      for p in preloads {
+        controller.addUserScript(WKUserScript(source: p.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: p.world))
+      }
     }
   }
 
@@ -175,14 +279,35 @@ final class Host: NSObject {
     return .world(name: sandbox)
   }
 
-  // A channel argument becomes a function that sends its message to the
-  // bridge as a script.message event.
+  // Registers a one-way message handler across all controllers and returns its JS handler name.
   func channelHandler(_ channel: String, _ world: WKContentWorld, worldKey: String) -> String {
     let name = "bidi_\(channel)"
     if channels.insert("\(worldKey)/\(name)").inserted {
-      configuration.userContentController.add(self, contentWorld: world, name: name)
+      for controller in controllers {
+        controller.add(self, contentWorld: world, name: name)
+      }
     }
     return name
+  }
+
+  // Registers a promise-returning WKScriptMessageHandlerWithReply handler across all controllers.
+  func replyChannelHandler(_ channel: String, _ world: WKContentWorld, worldKey: String) -> String {
+    let name = "bidi_rpc_\(channel)"
+    if replyChannels.insert("\(worldKey)/\(name)").inserted {
+      for controller in controllers {
+        controller.addScriptMessageHandler(self, contentWorld: world, name: name)
+      }
+    }
+    return name
+  }
+
+  func answerMessageReply(replyId: Int, ok: Bool, value: String?, error: String?) {
+    guard let pending = replyHandlers.removeValue(forKey: replyId) else { return }
+    if ok {
+      pending.handler(value ?? "null", nil)
+    } else {
+      pending.handler(nil, error ?? "extension error")
+    }
   }
 
   func tab(_ context: String) throws -> Tab {
@@ -196,6 +321,7 @@ final class Host: NSObject {
     guard let id = Private.frameID(info) else { return nil }
     let context = "f\(id)"
     if frames[context] == nil { adoptFrame(info, id: id, in: tab) }
+    tab.frameInfoCache[context] = info
     return context
   }
 
@@ -204,11 +330,11 @@ final class Host: NSObject {
     let parentContext = parent.flatMap { frames[$0] != nil ? $0 : nil } ?? tab.id
     let url = info.request.url?.absoluteString ?? "about:blank"
     frames["f\(id)"] = (tab.id, parentContext, url)
+    tab.frameInfoCache["f\(id)"] = info
     Wire.event("browsingContext.contextCreated", ["context": "f\(id)", "parent": parentContext, "url": url, "children": NSNull()])
   }
 
-  // The subframes of tab, children before their parents, so each goes
-  // before the frame holding it.
+  // Drops all cached/tracked subframes for a tab, leaf-first.
   func dropFrames(of tab: Tab) {
     tab.frameGeneration += 1
     tab.frameRefreshPending = false
@@ -216,6 +342,7 @@ final class Host: NSObject {
     tab.frameLookups.removeAll()
     let queued = tab.nextFrameCallbacks
     tab.nextFrameCallbacks.removeAll()
+    tab.frameInfoCache.removeAll()
     for callbacks in pending.values {
       for callback in callbacks { callback([]) }
     }
@@ -241,9 +368,15 @@ final class Host: NSObject {
         for callback in callbacks { callback([]) }
         return
       }
+      for (info, id) in list {
+        tab.frameInfoCache["f\(id)"] = info
+      }
       if complete {
         let live = Set(list.map { "f\($0.id)" })
         self.discardFrames(candidates.filter { !live.contains($0) })
+        for key in Array(tab.frameInfoCache.keys) where !live.contains(key) {
+          tab.frameInfoCache.removeValue(forKey: key)
+        }
       }
       for callback in callbacks { callback(list) }
       if tab.frameRefreshPending || !tab.nextFrameCallbacks.isEmpty {
@@ -260,6 +393,7 @@ final class Host: NSObject {
   private func discardFrames(_ contexts: some Sequence<String>) {
     for context in contexts.sorted(by: { depth($0) > depth($1) }) {
       guard let frame = frames.removeValue(forKey: context) else { continue }
+      tabs[frame.tab]?.frameInfoCache.removeValue(forKey: context)
       Wire.event("browsingContext.contextDestroyed", ["context": context, "parent": frame.parent])
     }
   }
@@ -283,6 +417,7 @@ final class Host: NSObject {
     window.acceptsMouseMovedEvents = true
     let web = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: given ?? configuration)
     Private.keepDrawing(web)
+    Private.setMuted(web, true)
     web.navigationDelegate = self
     web.uiDelegate = self
     window.contentView = web
@@ -311,6 +446,63 @@ final class Host: NSObject {
     return tab
   }
 
+  func createFastReadTab(clientWindow: String, opener: String?, done: @escaping (Tab) -> Void) {
+    let spawn = { [weak self] in
+      guard let self else { return }
+      done(self.makeTab(clientWindow: clientWindow, opener: opener, configuration: self.fastReadRuleList != nil ? self.fastReadConfiguration : nil))
+    }
+    if fastReadReady { spawn() } else { fastReadWaiters.append(spawn) }
+  }
+
+  func touch(_ tab: Tab) {
+    tab.lastActive = Date()
+    if tab.hibernated {
+      tab.hibernated = false
+      Private.setOcclusionDetection(tab.web, false)
+      tab.web.setAllMediaPlaybackSuspended(false)
+    }
+  }
+
+  func hibernate(_ tab: Tab) -> Bool {
+    guard tab.shownOver == nil, tab.navigation == nil, tab.navigationReply == nil,
+          tab.activeInput == nil, tab.armedDownload == nil else {
+      return false
+    }
+    if !tab.hibernated {
+      tab.hibernated = true
+      tab.web.setAllMediaPlaybackSuspended(true)
+      Private.setOcclusionDetection(tab.web, true)
+    }
+    return true
+  }
+
+  func sweepIdleTabs() {
+    guard idleHibernateSeconds > 0 else { return }
+    let now = Date()
+    for tab in tabs.values where !tab.hibernated && now.timeIntervalSince(tab.lastActive) >= idleHibernateSeconds {
+      _ = hibernate(tab)
+    }
+  }
+
+  func activeArmedDownload(for tab: Tab) -> ArmedDownload? {
+    guard let armed = tab.armedDownload else { return nil }
+    if armed.active == nil && Date() > armed.deadline {
+      cancelArmedDownload(for: tab, downloadId: armed.id)
+      return nil
+    }
+    return armed
+  }
+
+  func cancelArmedDownload(for tab: Tab, downloadId: String? = nil) {
+    guard let armed = tab.armedDownload, downloadId == nil || armed.id == downloadId else { return }
+    tab.armedDownload = nil
+    if let activeId = armed.active {
+      downloads.removeValue(forKey: activeId)
+    }
+    armed.download?.cancel { _ in }
+    try? FileManager.default.removeItem(at: armed.directory)
+  }
+
   func newWindow() -> String {
     let name = "window-\(nextWindow)"
     nextWindow += 1
@@ -319,6 +511,11 @@ final class Host: NSObject {
 
   func close(_ tab: Tab) {
     cancelNavigation(tab, "the tab closed")
+    cancelArmedDownload(for: tab)
+    for (rid, entry) in replyHandlers where entry.tab == tab.id {
+      replyHandlers.removeValue(forKey: rid)
+      entry.handler(nil, "the tab closed")
+    }
     dropFrames(of: tab)
     tabs[tab.id] = nil
     order.removeAll { $0 == tab.id }
@@ -369,6 +566,8 @@ final class Host: NSObject {
 
   // Puts tab on the user's main display, in front, for him to act on.
   func show(_ tab: Tab, presentation: String, takeOver: Bool) {
+    touch(tab)
+    Private.setMuted(tab.web, false)
     if let previous = tab.presentation {
       guard takeOver else { return }
       tab.presentation = presentation
@@ -409,6 +608,7 @@ final class Host: NSObject {
     tab.presentation = nil
     tab.window.sharingType = .none
     tab.window.shown = false
+    if !closing { Private.setMuted(tab.web, true) }
     if !closing, tab.window.isMiniaturized { tab.window.deminiaturize(nil) }
     tab.window.orderOut(nil)
     if !closing {
@@ -438,7 +638,14 @@ extension Host: NSWindowDelegate {
   }
 }
 
-extension Host: WKScriptMessageHandler {
+extension Host: WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+  private func encodeMessageBody(_ body: Any) -> String? {
+    if let s = body as? String { return s }
+    guard JSONSerialization.isValidJSONObject([body]),
+          let data = try? JSONSerialization.data(withJSONObject: body, options: [.fragmentsAllowed]) else { return nil }
+    return String(decoding: data, as: UTF8.self)
+  }
+
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let web = message.webView, let id = byView[ObjectIdentifier(web)], let tab = tabs[id] else { return }
     switch message.name {
@@ -455,6 +662,7 @@ extension Host: WKScriptMessageHandler {
       guard !message.frameInfo.isMainFrame, let frameID = Private.frameID(message.frameInfo) else { return }
       let context = "f\(frameID)"
       if frames[context] == nil { adoptFrame(message.frameInfo, id: frameID, in: tab) }
+      tab.frameInfoCache[context] = message.frameInfo
       if let url = message.body as? String, frames[context]?.url != url {
         frames[context]?.url = url
         Wire.event("browsingContext.navigationCommitted", ["context": context, "url": url])
@@ -466,16 +674,29 @@ extension Host: WKScriptMessageHandler {
       keyResults[tab.id] = nil
       waiting.run(report["prevented"] as? Bool ?? false)
     default:
-      guard message.name.hasPrefix("bidi_"), let context = context(of: message.frameInfo, in: tab) else { return }
-      let text: String
-      if let s = message.body as? String { text = s } else {
-        guard JSONSerialization.isValidJSONObject([message.body]),
-              let data = try? JSONSerialization.data(withJSONObject: message.body, options: [.fragmentsAllowed]) else { return }
-        text = String(decoding: data, as: UTF8.self)
-      }
+      guard message.name.hasPrefix("bidi_"), let context = context(of: message.frameInfo, in: tab),
+            let text = encodeMessageBody(message.body) else { return }
+      if !message.frameInfo.isMainFrame { tab.frameInfoCache[context] = message.frameInfo }
       Wire.event("script.message", ["channel": String(message.name.dropFirst(5)), "data": ["type": "string", "value": text],
                                     "source": ["context": context]])
     }
+  }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                             replyHandler: @escaping (Any?, String?) -> Void) {
+    guard message.name.hasPrefix("bidi_rpc_"), let web = message.webView,
+          let id = byView[ObjectIdentifier(web)], let tab = tabs[id],
+          let context = context(of: message.frameInfo, in: tab),
+          let text = encodeMessageBody(message.body) else {
+      replyHandler(nil, "unknown reply handler")
+      return
+    }
+    if !message.frameInfo.isMainFrame { tab.frameInfoCache[context] = message.frameInfo }
+    let replyId = nextReplyId
+    nextReplyId += 1
+    replyHandlers[replyId] = (tab.id, replyHandler)
+    Wire.event("script.message", ["channel": String(message.name.dropFirst(9)), "replyId": replyId,
+                                  "data": ["type": "string", "value": text], "source": ["context": context]])
   }
 }
 
@@ -622,7 +843,8 @@ extension Host: WKNavigationDelegate {
     if action.targetFrame?.isMainFrame == true && scheme != "about" { tab.localFile = nil }
     if action.shouldPerformDownload {
       tab.downloadInterrupted = true
-      return decisionHandler(shown ? .download : .cancel)
+      let canDownload = shown || activeArmedDownload(for: tab) != nil
+      return decisionHandler(canDownload ? .download : .cancel)
     }
     decisionHandler(.allow)
   }
@@ -666,10 +888,13 @@ extension Host: WKNavigationDelegate {
   }
 
   func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    if response.canShowMIMEType { return decisionHandler(.allow) }
+    let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+    let isAttachment = disposition.range(of: #"^\s*attachment(?:\s*;|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+    if response.canShowMIMEType && !isAttachment { return decisionHandler(.allow) }
     guard let tab = navigatingTab(web) else { return decisionHandler(.cancel) }
     tab.downloadInterrupted = true
-    decisionHandler(tab.shownOver != nil ? .download : .cancel)
+    let canDownload = tab.shownOver != nil || activeArmedDownload(for: tab) != nil
+    decisionHandler(canDownload ? .download : .cancel)
   }
 
   func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -681,9 +906,23 @@ extension Host: WKNavigationDelegate {
   }
 
   private func acceptDownload(_ download: WKDownload, from web: WKWebView) {
-    guard let tab = navigatingTab(web), tab.shownOver != nil else { return download.cancel { _ in } }
-    downloads[ObjectIdentifier(download)] = (tab.id, nil)
-    download.delegate = self
+    guard let tab = navigatingTab(web) else { return download.cancel { _ in } }
+    let id = ObjectIdentifier(download)
+    if tab.shownOver != nil {
+      downloads[id] = .user(tab: tab.id, destination: nil)
+      download.delegate = self
+      return
+    }
+    if var armed = activeArmedDownload(for: tab), armed.active == nil {
+      armed.active = id
+      armed.download = download
+      tab.armedDownload = armed
+      downloads[id] = .armed(tab: tab.id, downloadId: armed.id, directory: armed.directory,
+                             originalUrl: download.originalRequest?.url?.absoluteString ?? "", file: nil)
+      download.delegate = self
+      return
+    }
+    download.cancel { _ in }
   }
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
@@ -699,55 +938,117 @@ extension Host: WKNavigationDelegate {
 }
 
 extension Host: WKDownloadDelegate {
+  private static func sanitizeFilename(_ raw: String) -> String {
+    let base = (raw as NSString).lastPathComponent
+    let clean = base.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != "/" && $0 != "\\" }
+    var name = String(String.UnicodeScalarView(clean)).trimmingCharacters(in: .whitespacesAndNewlines)
+    while name.hasPrefix(".") { name.removeFirst() }
+    return name.isEmpty ? "download" : name
+  }
+
+  private static let maxArmedDownloadBytes: Int64 = 100 * 1024 * 1024
+
   // WebKit needs a nonexistent destination. Reserve a private directory first.
   func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                 completionHandler: @escaping (URL?) -> Void) {
     let id = ObjectIdentifier(download)
-    guard let source = downloads[id], tabs[source.tab]?.shownOver != nil,
-          let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
-          !suggestedFilename.isEmpty, !suggestedFilename.hasPrefix("."),
-          !suggestedFilename.contains("/"), !suggestedFilename.contains("\\"),
-          !suggestedFilename.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-      downloads[id] = nil
-      return completionHandler(nil)
-    }
-    let temporary = folder.appendingPathComponent(".harness-download-\(UUID().uuidString)", isDirectory: true)
-    do {
-      try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-      downloads[id]?.destination = (temporary, folder, suggestedFilename)
-      completionHandler(temporary.appendingPathComponent("download"))
-    } catch {
-      downloads[id] = nil
-      completionHandler(nil)
+    guard let entry = downloads[id] else { return completionHandler(nil) }
+    switch entry {
+    case .user(let tabId, _):
+      guard tabs[tabId]?.shownOver != nil,
+            let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+            !suggestedFilename.isEmpty, !suggestedFilename.hasPrefix("."),
+            !suggestedFilename.contains("/"), !suggestedFilename.contains("\\"),
+            !suggestedFilename.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+        downloads[id] = nil
+        return completionHandler(nil)
+      }
+      let temporary = folder.appendingPathComponent(".harness-download-\(UUID().uuidString)", isDirectory: true)
+      do {
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        downloads[id] = .user(tab: tabId, destination: (temporary, folder, suggestedFilename))
+        completionHandler(temporary.appendingPathComponent("download"))
+      } catch {
+        downloads[id] = nil
+        completionHandler(nil)
+      }
+    case .armed(let tabId, let downloadId, let directory, let originalUrl, _):
+      if response.expectedContentLength > Self.maxArmedDownloadBytes {
+        downloads[id] = nil
+        if tabs[tabId]?.armedDownload?.id == downloadId { tabs[tabId]?.armedDownload = nil }
+        try? FileManager.default.removeItem(at: directory)
+        Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": "file exceeds 100 MB limit"])
+        return completionHandler(nil)
+      }
+      let safeName = Self.sanitizeFilename(suggestedFilename)
+      let destination = directory.appendingPathComponent(safeName)
+      let url = response.url?.absoluteString ?? originalUrl
+      let mime = response.mimeType ?? ""
+      downloads[id] = .armed(tab: tabId, downloadId: downloadId, directory: directory, originalUrl: originalUrl,
+                             file: (destination, safeName, mime, url))
+      completionHandler(destination)
     }
   }
 
   func downloadDidFinish(_ download: WKDownload) {
-    guard let destination = downloads.removeValue(forKey: ObjectIdentifier(download))?.destination else { return }
-    let file = destination.temporary.appendingPathComponent("download")
-    defer { try? FileManager.default.removeItem(at: destination.temporary) }
-    let original = destination.name as NSString
-    var name = destination.name
-    var next = 2
-    while true {
-      do {
-        try FileManager.default.moveItem(at: file, to: destination.folder.appendingPathComponent(name))
-        return
-      } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
-        let stem = "\(original.deletingPathExtension)-\(next)"
-        name = original.pathExtension.isEmpty ? stem : "\(stem).\(original.pathExtension)"
-        next += 1
-      } catch {
-        Wire.event("webkit.downloadFailed", ["reason": "could not finish saving the download"])
+    guard let entry = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+    switch entry {
+    case .user(_, let destination):
+      guard let destination else { return }
+      let file = destination.temporary.appendingPathComponent("download")
+      defer { try? FileManager.default.removeItem(at: destination.temporary) }
+      let original = destination.name as NSString
+      var name = destination.name
+      var next = 2
+      while true {
+        do {
+          try FileManager.default.moveItem(at: file, to: destination.folder.appendingPathComponent(name))
+          return
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
+          let stem = "\(original.deletingPathExtension)-\(next)"
+          name = original.pathExtension.isEmpty ? stem : "\(stem).\(original.pathExtension)"
+          next += 1
+        } catch {
+          Wire.event("webkit.downloadFailed", ["reason": "could not finish saving the download"])
+          return
+        }
+      }
+    case .armed(let tabId, let downloadId, let directory, _, let file):
+      if tabs[tabId]?.armedDownload?.id == downloadId { tabs[tabId]?.armedDownload = nil }
+      guard let file else {
+        try? FileManager.default.removeItem(at: directory)
+        Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": "download produced no destination"])
         return
       }
+      let size = ((try? FileManager.default.attributesOfItem(atPath: file.destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
+      if size > Self.maxArmedDownloadBytes {
+        try? FileManager.default.removeItem(at: directory)
+        Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": "file exceeds 100 MB limit"])
+        return
+      }
+      Wire.event("webkit.downloadFinished", [
+        "context": tabId,
+        "downloadId": downloadId,
+        "path": file.destination.path,
+        "name": file.name,
+        "size": size,
+        "mimeType": file.mimeType,
+        "url": file.url,
+      ])
     }
   }
 
   func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-    guard let destination = downloads.removeValue(forKey: ObjectIdentifier(download))?.destination else { return }
-    try? FileManager.default.removeItem(at: destination.temporary)
-    Wire.event("webkit.downloadFailed", ["reason": "WebKit could not finish the download"])
+    guard let entry = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+    switch entry {
+    case .user(_, let destination):
+      if let destination { try? FileManager.default.removeItem(at: destination.temporary) }
+      Wire.event("webkit.downloadFailed", ["reason": "WebKit could not finish the download"])
+    case .armed(let tabId, let downloadId, let directory, _, _):
+      if tabs[tabId]?.armedDownload?.id == downloadId { tabs[tabId]?.armedDownload = nil }
+      try? FileManager.default.removeItem(at: directory)
+      Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": error.localizedDescription])
+    }
   }
 }
 
@@ -764,21 +1065,110 @@ extension Host: WKUIDelegate {
     close(tab)
   }
 
-  // The extension answers a page's dialogs in the page (dialogs.js); one
-  // that reaches here has no one to answer it.
+  private func recordDialog(_ tab: Tab, type: String, message: String, answer: Any, frame: WKFrameInfo? = nil) {
+    let frameUrl = frame.flatMap { ($0 as NSObject).responds(to: NSSelectorFromString("request")) ? $0.request.url?.absoluteString : nil }
+    let entry: JSON = [
+      "type": type,
+      "message": String(message.prefix(500)),
+      "answer": answer,
+      "url": frameUrl ?? tab.address?.absoluteString ?? "",
+    ]
+    tab.dialogLog.append(entry)
+    if tab.dialogLog.count > 50 { tab.dialogLog.removeFirst(tab.dialogLog.count - 50) }
+    Wire.event("webkit.dialogSeen", ["context": tab.id, "dialog": entry])
+  }
+
   func webView(_ web: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping () -> Void) {
+    guard let tab = navigatingTab(web) else { return completionHandler() }
+    if tab.shownOver != nil && tab.window.attachedSheet == nil {
+      let alert = NSAlert()
+      alert.messageText = message
+      alert.addButton(withTitle: "OK")
+      alert.beginSheetModal(for: tab.window) { _ in completionHandler() }
+      return
+    }
+    recordDialog(tab, type: "alert", message: message, answer: NSNull(), frame: frame)
     completionHandler()
   }
 
   func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping (Bool) -> Void) {
-    completionHandler(false)
+    guard let tab = navigatingTab(web) else { return completionHandler(false) }
+    if tab.shownOver != nil && tab.window.attachedSheet == nil {
+      let alert = NSAlert()
+      alert.messageText = message
+      alert.addButton(withTitle: "OK")
+      alert.addButton(withTitle: "Cancel")
+      alert.beginSheetModal(for: tab.window) { response in completionHandler(response == .alertFirstButtonReturn) }
+      return
+    }
+    let ans = tab.dialogAccept
+    recordDialog(tab, type: "confirm", message: message, answer: ans, frame: frame)
+    completionHandler(ans)
   }
 
   func webView(_ web: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-    completionHandler(nil)
+    guard let tab = navigatingTab(web) else { return completionHandler(nil) }
+    if tab.shownOver != nil && tab.window.attachedSheet == nil {
+      let alert = NSAlert()
+      alert.messageText = prompt
+      alert.addButton(withTitle: "OK")
+      alert.addButton(withTitle: "Cancel")
+      let field = NSTextField(string: defaultText ?? "")
+      field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+      alert.accessoryView = field
+      alert.window.initialFirstResponder = field
+      alert.beginSheetModal(for: tab.window) { response in
+        completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+      }
+      return
+    }
+    let ans: String? = tab.dialogAccept ? (tab.dialogText ?? defaultText ?? "") : nil
+    recordDialog(tab, type: "prompt", message: prompt, answer: ans ?? NSNull(), frame: frame)
+    completionHandler(ans)
+  }
+
+  @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
+  func webView(_ web: WKWebView, runBeforeUnloadConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping (Bool) -> Void) {
+    guard let tab = navigatingTab(web) else { return completionHandler(true) }
+    if tab.shownOver != nil && tab.window.attachedSheet == nil {
+      let alert = NSAlert()
+      alert.messageText = message.isEmpty ? "Leave Page?" : message
+      alert.addButton(withTitle: "Leave")
+      alert.addButton(withTitle: "Stay")
+      alert.beginSheetModal(for: tab.window) { response in completionHandler(response == .alertFirstButtonReturn) }
+      return
+    }
+    completionHandler(true)
+  }
+
+  @objc(_webView:printFrame:)
+  func webView(_ web: WKWebView, printFrame frame: AnyObject) {
+    if let tab = navigatingTab(web) { recordDialog(tab, type: "print", message: "", answer: NSNull()) }
+  }
+
+  @objc(_webView:printFrame:pdfFirstPageSize:completionHandler:)
+  func webView(_ web: WKWebView, printFrame frame: AnyObject, pdfFirstPageSize: CGSize, completionHandler: @escaping () -> Void) {
+    if let tab = navigatingTab(web) { recordDialog(tab, type: "print", message: "", answer: NSNull()) }
+    completionHandler()
+  }
+
+  @objc(_webView:getWindowFrameWithCompletionHandler:)
+  func webView(_ web: WKWebView, getWindowFrameWithCompletionHandler completionHandler: @escaping (CGRect) -> Void) {
+    if let tab = navigatingTab(web), tab.shownOver != nil {
+      return completionHandler(tab.window.frame)
+    }
+    let s = web.bounds.size
+    let w = s.width > 0 ? s.width : Host.defaultSize.width
+    let h = s.height > 0 ? s.height : Host.defaultSize.height
+    let chrome: CGFloat = 80
+    let scr = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let x = scr.minX + 60
+    let y = max(scr.minY, scr.maxY - h - chrome)
+    completionHandler(CGRect(x: x, y: y, width: w, height: h + chrome))
   }
 
   func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,

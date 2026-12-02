@@ -73,9 +73,8 @@ enum Wire {
     write(["type": "event", "method": method, "params": params])
   }
 
-  // Reads lines on a thread of its own and hands each command to the main
-  // thread; stdin closing (the bridge ended) ends the app.
-  static func listen(_ handle: @escaping (Int, String, JSON) -> Void) {
+  // Reads JSON lines on a background thread and dispatches to main; stdin EOF invokes onClose and exits.
+  static func listen(onClose: (() -> Void)? = nil, _ handle: @escaping (Int, String, JSON) -> Void) {
     Thread.detachNewThread {
       while autoreleasepool(invoking: {
         guard let line = readLine(strippingNewline: true) else { return false }
@@ -91,6 +90,7 @@ enum Wire {
       }) {
       }
       DispatchQueue.main.async {
+        onClose?()
         Wire.flush()
         exit(0)
       }

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, OffscreenCanvas } from "./raster.ts";
@@ -549,6 +549,276 @@ test("javascript: URLs fail cleanly when wait is set and downloadable responses 
   try {
     await expect(host.call("browsingContext.navigate", { context, url: "javascript:1", wait: "commit" })).rejects.toThrow("javascript: URLs do not navigate");
     expect(await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/dl`, wait: "commit" })).toEqual({ interrupted: true });
+  } finally {
+    await host.call("browsingContext.close", { context });
+    await fixture.stop(true);
+  }
+});
+
+test("offscreen tabs present realistic window bounds and native globals without monkey-patching", async () => {
+  const context = await page("<title>Fingerprint</title>");
+  try {
+    const info = JSON.parse(String(await evaluate(context, `JSON.stringify({
+      outerWidth: window.outerWidth,
+      outerHeight: window.outerHeight,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      screenX: window.screenX,
+      screenY: window.screenY,
+      webdriver: navigator.webdriver,
+      alertFn: Function.prototype.toString.call(window.alert),
+      fetchFn: Function.prototype.toString.call(window.fetch),
+    })`)));
+    expect(info.outerWidth).toBe(info.innerWidth);
+    expect(info.outerHeight).toBeGreaterThan(info.innerHeight);
+    expect(info.screenX).toBeGreaterThanOrEqual(0);
+    expect(info.screenY).toBeGreaterThanOrEqual(0);
+    expect(info.webdriver).toBe(false);
+    expect(info.alertFn).toContain("[native code]");
+    expect(info.fetchFn).toContain("[native code]");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("native WKUIDelegate handles alert, confirm, prompt, print, and beforeunload without blocking offscreen tabs", async () => {
+  const context = await page("<title>Dialogs</title>");
+  try {
+    const firstSeen = next((e) => e.method === "webkit.dialogSeen" && e.params.context === context && (e.params.dialog as { type?: string })?.type === "prompt");
+    await evaluate(context, "window.r0 = [alert('native-alert'), confirm('native-confirm'), prompt('native-prompt', 'def')]");
+    await firstSeen;
+    expect(JSON.parse(String(await evaluate(context, "JSON.stringify(window.r0)")))).toEqual([null, false, null]);
+
+    expect(await host.call("webkit:dialogs", { context, policy: { accept: true, text: "accepted-val" } })).toMatchObject({ answer: "accept" });
+    await evaluate(context, "window.r1 = [confirm('native-confirm-2'), prompt('native-prompt-2', 'def')]");
+    await evaluate(context, "window.print()");
+    expect(JSON.parse(String(await evaluate(context, "JSON.stringify(window.r1)")))).toEqual([true, "accepted-val"]);
+
+    const logged = await host.call<{ dialogs: { type: string; message: string; answer: unknown }[]; answer: string }>("webkit:dialogs", { context });
+    expect(logged.answer).toBe("accept");
+    expect(logged.dialogs.map((d) => [d.type, d.answer])).toEqual([
+      ["alert", null],
+      ["confirm", false],
+      ["prompt", null],
+      ["confirm", true],
+      ["prompt", "accepted-val"],
+      ["print", null],
+    ]);
+
+    await evaluate(context, "(window.onbeforeunload = () => 'Stay here?', 1)");
+    const dest = "data:text/html,%3Ctitle%3ELeft%3C%2Ftitle%3E";
+    expect(await host.call("browsingContext.navigate", { context, url: dest, wait: "commit" })).toMatchObject({ url: dest });
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("replyChannel and webkit:messageReply support native async request-response from isolated worlds", async () => {
+  await host.call("script.addPreloadScript", {
+    functionDeclaration: "(rpc) => { window.__rpcSend = rpc; }",
+    arguments: [{ type: "replyChannel", value: { channel: "rpc-test" } }],
+    sandbox: "rpc-world",
+  });
+  const context = await page("<title>RPC</title>");
+  try {
+    const startIdx = events.length;
+    const pendingCall = host.call<Remote>("script.callFunction", {
+      functionDeclaration: `() => Promise.allSettled([
+        window.__rpcSend("ping"),
+        window.__rpcSend("fail"),
+      ]).then((res) => JSON.stringify(res.map((r) => r.status === "fulfilled" ? "ok:" + r.value : "err:" + r.reason)))`,
+      target: { context, sandbox: "rpc-world" },
+      awaitPromise: true,
+    });
+    const waitEvent = async (payload: string) => {
+      const { promise, resolve } = Promise.withResolvers<number>();
+      const check = () => {
+        for (let i = startIdx; i < events.length; i++) {
+          const ev = events[i];
+          if (ev.method === "script.message" && ev.params.channel === "rpc-test" &&
+              (ev.params.data as { value?: string })?.value === payload && typeof ev.params.replyId === "number") {
+            return ev.params.replyId;
+          }
+        }
+        return undefined;
+      };
+      const hit = check();
+      if (hit !== undefined) return hit;
+      const off = host.on(() => {
+        const rid = check();
+        if (rid !== undefined) { off(); resolve(rid); }
+      });
+      return promise;
+    };
+    const [rid1, rid2] = await Promise.all([waitEvent("ping"), waitEvent("fail")]);
+    await host.call("webkit:messageReply", { replyId: rid1, ok: true, value: "pong" });
+    await host.call("webkit:messageReply", { replyId: rid2, ok: false, error: "denied" });
+    const res = await pendingCall;
+    expect(JSON.parse(String(res.result?.value))).toEqual(["ok:pong", "err:Error: denied"]);
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("WKFrameInfo cache serves repeated subframe calls and cleanly falls back on detached frames", async () => {
+  const context = await page(`<title>Parent</title><iframe id="child" srcdoc="<title>ChildFrame</title>"></iframe>`);
+  try {
+    await evaluate(context, "new Promise((r) => { const f = document.getElementById('child'); if (f.contentDocument?.readyState === 'complete') r(true); else f.onload = () => r(true); })");
+    await host.call("webkit:refreshFrames", { context });
+    const tree = await host.call<{ contexts: { children: { context: string }[] }[] }>("browsingContext.getTree", { root: context });
+    const childCtx = tree.contexts[0].children[0].context;
+    expect(await evaluate(childCtx, "document.title")).toBe("ChildFrame");
+    expect(await evaluate(childCtx, "document.title")).toBe("ChildFrame");
+    const gone = next((e) => e.method === "browsingContext.contextDestroyed" && e.params.context === childCtx);
+    await evaluate(context, "document.getElementById('child').remove()");
+    await gone;
+    await expect(evaluate(childCtx, "document.title")).rejects.toThrow(`no such frame: ${childCtx}`);
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("offscreen tabs start muted, allow muting toggle, hibernate and auto-wake on activity", async () => {
+  const context = await page("<title>Sleepy</title>");
+  try {
+    expect(await host.call("webkit:stats")).toMatchObject({ contentBlockingReady: true });
+    expect((await host.call<{ muted: number }>("webkit:stats")).muted).toBeGreaterThanOrEqual(1);
+    expect(await host.call("webkit:setMuted", { context, muted: false })).toEqual({ muted: false });
+    expect(await host.call("webkit:setMuted", { context, muted: true })).toEqual({ muted: true });
+    expect(await host.call("webkit:hibernate", { context, hibernated: true })).toEqual({ hibernated: true });
+    expect((await host.call<{ hibernated: number }>("webkit:stats")).hibernated).toBeGreaterThanOrEqual(1);
+    expect(await evaluate(context, "document.title")).toBe("Sleepy");
+    expect(await host.call("webkit:hibernate", { context, hibernated: false })).toEqual({ hibernated: false });
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("armed WKDownload captures binary and attachment downloads to isolated directory while unarmed still cancels", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/report.bin") {
+        return new Response("hello-download", {
+          headers: { "Content-Type": "application/octet-stream", "Content-Disposition": 'attachment; filename="report.bin"' },
+        });
+      }
+      if (path === "/daily.csv") {
+        return new Response("a,b\n1,2", {
+          headers: { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": 'attachment; filename="daily.csv"' },
+        });
+      }
+      return new Response("<title>Host</title>", { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const context = await page("<title>Downloads</title>");
+  const cleanups: string[] = [];
+  try {
+    const dl1 = await host.call<{ downloadId: string }>("webkit:armDownload", { context });
+    const done1 = next((e) => e.method === "webkit.downloadFinished" && e.params.downloadId === dl1.downloadId);
+    expect(await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/report.bin`, wait: "commit" })).toEqual({ interrupted: true });
+    const ev1 = await done1;
+    const p1 = String(ev1.params.path);
+    cleanups.push(dirname(p1));
+    expect(ev1.params).toMatchObject({ name: "report.bin", size: 14 });
+    expect(readFileSync(p1, "utf8")).toBe("hello-download");
+
+    const dl2 = await host.call<{ downloadId: string }>("webkit:armDownload", { context });
+    const done2 = next((e) => e.method === "webkit.downloadFinished" && e.params.downloadId === dl2.downloadId);
+    await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/daily.csv`, wait: "commit" });
+    const ev2 = await done2;
+    const p2 = String(ev2.params.path);
+    cleanups.push(dirname(p2));
+    expect(readFileSync(p2, "utf8")).toBe("a,b\n1,2");
+
+    const dl3 = await host.call<{ downloadId: string }>("webkit:armDownload", { context });
+    await host.call("webkit:cancelDownload", { context, downloadId: dl3.downloadId });
+    expect(await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/report.bin`, wait: "commit" })).toEqual({ interrupted: true });
+    expect(events.some((e) => e.method === "webkit.downloadFinished" && e.params.downloadId === dl3.downloadId)).toBe(false);
+  } finally {
+    for (const d of cleanups) if (existsSync(d)) rmSync(d, { recursive: true, force: true });
+    await host.call("browsingContext.close", { context });
+    await fixture.stop(true);
+  }
+});
+
+test("captureScreenshot applies native CoreGraphics privacy masking and top-down cropping without Y-flip", async () => {
+  const context = await page("<body style='margin:0;background:rgb(10,100,220)'>");
+  try {
+    const vp = JSON.parse(String(await evaluate(context, "JSON.stringify({ width: window.innerWidth, height: window.innerHeight })"))) as { width: number; height: number };
+    const masked = await host.call<{ data: string; width: number; height: number }>("browsingContext.captureScreenshot", {
+      context,
+      viewport: vp,
+      masks: [{ x: 0, y: 0, width: vp.width / 2, height: vp.height / 2 }],
+    });
+    const bytes = Buffer.from(masked.data, "base64");
+    const img = await createImageBitmap(new Blob([bytes]));
+    const px = (x: number, y: number) => {
+      const at = (Math.floor(y) * img.width + Math.floor(x)) * 4;
+      return Array.from(img.data.subarray(at, at + 4));
+    };
+    expect(px(img.width * 0.25, img.height * 0.25)).toEqual([0, 0, 0, 255]);
+    expect(px(img.width * 0.75, img.height * 0.75)).toEqual([10, 100, 220, 255]);
+
+    const cropped = await host.call<{ data: string; width: number; height: number }>("browsingContext.captureScreenshot", {
+      context,
+      viewport: vp,
+      masks: [{ x: 0, y: 0, width: vp.width / 2, height: vp.height / 2 }],
+      crop: { x: vp.width / 2, y: vp.height / 2, width: vp.width / 2, height: vp.height / 2 },
+    });
+    const cropImg = await createImageBitmap(new Blob([Buffer.from(cropped.data, "base64")]));
+    expect(cropImg.width).toBeLessThanOrEqual(Math.ceil(img.width / 2) + 1);
+    const center = (Math.floor(cropImg.height / 2) * cropImg.width + Math.floor(cropImg.width / 2)) * 4;
+    expect(Array.from(cropImg.data.subarray(center, center + 4))).toEqual([10, 100, 220, 255]);
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("webkit:pdf renders live DOM to valid PDF bytes", async () => {
+  const context = await page("<h1>Live PDF</h1><p id='dyn'></p><script>dyn.textContent = 'Injected'</script>");
+  try {
+    const full = await host.call<{ data: string; bytes: number }>("webkit:pdf", { context });
+    expect(full.bytes).toBeGreaterThan(400);
+    expect(Buffer.from(full.data, "base64").subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    const clipped = await host.call<{ data: string; bytes: number }>("webkit:pdf", { context, rect: { x: 0, y: 0, width: 400, height: 300 } });
+    expect(clipped.bytes).toBeGreaterThan(400);
+    expect(Buffer.from(clipped.data, "base64").subarray(0, 5).toString("ascii")).toBe("%PDF-");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("fastRead tabs block image subresources via WKContentRuleList while keeping scripts functional", async () => {
+  let htmlHits = 0;
+  let imgHits = 0;
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/pic.png") {
+        imgHits++;
+        return new Response("fake-png", { headers: { "Content-Type": "image/png" } });
+      }
+      htmlHits++;
+      return new Response("<title>FastRead</title><img src='/pic.png'><script>window.ran = 42</script>", {
+        headers: { "Content-Type": "text/html" },
+      });
+    },
+  });
+  const { context } = await host.call<{ context: string }>("browsingContext.create", { type: "window", background: true, fastRead: true });
+  try {
+    const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context);
+    await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/page`, wait: "commit" });
+    await loaded;
+    await Bun.sleep(100);
+    expect(await evaluate(context, "window.ran")).toBe(42);
+    expect(htmlHits).toBe(1);
+    expect(imgHits).toBe(0);
   } finally {
     await host.call("browsingContext.close", { context });
     await fixture.stop(true);

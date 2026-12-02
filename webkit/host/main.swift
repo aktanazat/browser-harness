@@ -33,6 +33,6 @@ UserDefaults.standard.register(defaults: [
   "WebAutomaticLinkDetectionEnabled": false,
 ])
 let host = Host(ephemeral: CommandLine.arguments.dropFirst().contains("--ephemeral"))
-Wire.listen { id, method, params in host.handle(id, method, params) }
+Wire.listen(onClose: { host.cleanup() }) { id, method, params in host.handle(id, method, params) }
 Wire.event("webkit:ready", ["userAgentApplication": Host.safariName()])
 app.run()

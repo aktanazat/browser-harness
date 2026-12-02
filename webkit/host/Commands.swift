@@ -12,18 +12,26 @@ extension Host {
     do {
       switch method {
       case "browsingContext.getTree": Wire.success(id, ["contexts": tree(root: p["root"] as? String, deep: (p["maxDepth"] as? Int) != 0)])
-      case "browsingContext.create": Wire.success(id, ["context": try create(p).id])
+      case "browsingContext.create":
+        create(p) { result in
+          switch result {
+          case .success(let t): Wire.success(id, ["context": t.id])
+          case .failure(let e): Wire.failure(id, e.message)
+          }
+        }
       case "browsingContext.close":
         close(try tab(string(p, "context")))
         Wire.success(id)
       case "browsingContext.navigate":
-        let tab = try tab(string(p, "context"))
+        let t = try tab(string(p, "context"))
+        touch(t)
         guard let url = URL(string: try string(p, "url")) else { throw CommandError("invalid url") }
-        navigate(id, tab: tab, url: url, wait: p["wait"] as? String == "commit")
+        navigate(id, tab: t, url: url, wait: p["wait"] as? String == "commit")
       case "browsingContext.activate":
-        let tab = try tab(string(p, "context"))
-        active[tab.clientWindow] = tab.id
-        lastWindow = tab.clientWindow
+        let t = try tab(string(p, "context"))
+        touch(t)
+        active[t.clientWindow] = t.id
+        lastWindow = t.clientWindow
         Wire.success(id)
       case "browsingContext.captureScreenshot": try screenshot(id, p)
       case "webkit:registerScript":
@@ -35,7 +43,75 @@ extension Host {
       case "script.callFunction": try call(id, declaration: declaration(p), p)
       case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression"))\n)", p)
       case "webkit:refreshFrames":
-        liveFrames(try tab(string(p, "context"))) { _ in Wire.success(id) }
+        let t = try tab(string(p, "context"))
+        touch(t)
+        liveFrames(t) { _ in Wire.success(id) }
+      case "webkit:messageReply":
+        guard let replyId = p["replyId"] as? Int else { throw CommandError("replyId must be an integer") }
+        answerMessageReply(replyId: replyId, ok: p["ok"] as? Bool ?? true,
+                           value: p["value"] as? String, error: p["error"] as? String)
+        Wire.success(id)
+      case "webkit:dialogs":
+        let t = try tab(string(p, "context"))
+        touch(t)
+        if let policy = p["policy"] as? JSON {
+          t.dialogArmed = true
+          t.dialogAccept = policy["accept"] as? Bool ?? false
+          t.dialogText = policy["text"] as? String
+        } else if let armed = p["armed"] as? Bool {
+          t.dialogArmed = armed
+        }
+        Wire.success(id, ["dialogs": Array(t.dialogLog.suffix(20)), "answer": t.dialogAccept ? "accept" : "dismiss"])
+      case "webkit:armDownload":
+        let t = try tab(string(p, "context"))
+        touch(t)
+        cancelArmedDownload(for: t)
+        let downloadId = UUID().uuidString
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bh-dl-\(downloadId)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let timeoutMs = min(300_000, max(1_000, p["timeoutMs"] as? Double ?? 60_000))
+        t.armedDownload = ArmedDownload(id: downloadId, directory: dir, deadline: Date().addingTimeInterval(timeoutMs / 1000.0), active: nil, download: nil)
+        Wire.success(id, ["downloadId": downloadId])
+      case "webkit:cancelDownload":
+        let t = try tab(string(p, "context"))
+        cancelArmedDownload(for: t, downloadId: p["downloadId"] as? String)
+        Wire.success(id)
+      case "webkit:pdf":
+        let t = try tab(string(p, "context"))
+        touch(t)
+        let config = WKPDFConfiguration()
+        if let rect = p["rect"] as? JSON,
+           let x = rect["x"] as? Double, let y = rect["y"] as? Double,
+           let w = rect["width"] as? Double, let h = rect["height"] as? Double,
+           x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 {
+          config.rect = CGRect(x: x, y: y, width: w, height: h)
+        }
+        t.web.createPDF(configuration: config) { result in
+          switch result {
+          case .success(let data): Wire.success(id, ["data": data.base64EncodedString(), "bytes": data.count])
+          case .failure(let error): Wire.failure(id, "unable to generate PDF: \(error.localizedDescription)")
+          }
+        }
+      case "webkit:setMuted":
+        let t = try tab(string(p, "context"))
+        touch(t)
+        Private.setMuted(t.web, p["muted"] as? Bool ?? true)
+        Wire.success(id, ["muted": Private.isMuted(t.web)])
+      case "webkit:hibernate":
+        let t = try tab(string(p, "context"))
+        if p["hibernated"] as? Bool == true { _ = hibernate(t) } else { touch(t) }
+        Wire.success(id, ["hibernated": t.hibernated])
+      case "webkit:setIdleHibernation":
+        idleHibernateSeconds = max(0, p["seconds"] as? Double ?? 300)
+        Wire.success(id, ["seconds": idleHibernateSeconds])
+      case "webkit:stats":
+        Wire.success(id, [
+          "tabs": tabs.count,
+          "frames": frames.count,
+          "hibernated": tabs.values.filter(\.hibernated).count,
+          "muted": tabs.values.filter { Private.isMuted($0.web) }.count,
+          "contentBlockingReady": fastReadReady && fastReadRuleList != nil,
+        ])
       case "storage.getCookies": cookies(id)
       case "storage.setCookie":
         guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
@@ -64,6 +140,7 @@ extension Host {
         }])
       case "webkit:moveTab":
         let tab = try tab(string(p, "context"))
+        touch(tab)
         let from = tab.clientWindow
         let to = p["clientWindow"] as? String ?? newWindow()
         if p["clientWindow"] is String && active[to] == nil { throw CommandError("no such client window: \(to)") }
@@ -79,15 +156,20 @@ extension Host {
         Wire.success(id, resize(name, width: p["width"] as? Double, height: p["height"] as? Double))
       case "webkit:webarea":
         let tab = try tab(string(p, "context"))
+        touch(tab)
         let size = tab.web.bounds.size
         Wire.success(id, ["x": 0, "y": 0, "width": size.width, "height": size.height])
       case "webkit:show":
         let tab = try tab(string(p, "context"))
+        touch(tab)
         let presentation = try string(p, "presentation")
         if p["show"] as? Bool == true { show(tab, presentation: presentation, takeOver: p["takeOver"] as? Bool == true) }
         else if p["show"] as? Bool == false, tab.presentation == presentation { hide(tab) }
         Wire.success(id, ["shown": tab.presentation == presentation])
-      case "webkit:input": input(id, try tab(string(p, "context")), p)
+      case "webkit:input":
+        let tab = try tab(string(p, "context"))
+        touch(tab)
+        input(id, tab, p)
       default: throw CommandError("unknown command \(method)")
       }
     } catch let e as CommandError {
@@ -118,45 +200,109 @@ extension Host {
     }
   }
 
-  private func create(_ p: JSON) throws -> Tab {
+  private func create(_ p: JSON, done: @escaping (Result<Tab, CommandError>) -> Void) {
     let window: String
-    if p["type"] as? String == "window" {
-      window = newWindow()
-    } else if let name = p["clientWindow"] as? String {
-      guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
-      window = name
-    } else if let ref = p["referenceContext"] as? String {
-      window = try tab(ref).clientWindow
+    do {
+      if p["type"] as? String == "window" {
+        window = newWindow()
+      } else if let name = p["clientWindow"] as? String {
+        guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
+        window = name
+      } else if let ref = p["referenceContext"] as? String {
+        window = try tab(ref).clientWindow
+      } else {
+        window = lastWindow ?? newWindow()
+      }
+    } catch let e as CommandError {
+      return done(.failure(e))
+    } catch {
+      return done(.failure(CommandError(String(describing: error))))
+    }
+    let finish: (Tab) -> Void = { t in
+      if p["background"] as? Bool != true {
+        self.active[window] = t.id
+        self.lastWindow = window
+      }
+      done(.success(t))
+    }
+    if p["fastRead"] as? Bool == true {
+      createFastReadTab(clientWindow: window, opener: nil, done: finish)
     } else {
-      window = lastWindow ?? newWindow()
+      finish(makeTab(clientWindow: window, opener: nil))
     }
-    let tab = makeTab(clientWindow: window, opener: nil)
-    if p["background"] as? Bool != true {
-      active[window] = tab.id
-      lastWindow = window
-    }
-    return tab
   }
 
   private static let screenshotEncoding = DispatchQueue(label: "browser-harness.screenshot", qos: .userInitiated, autoreleaseFrequency: .workItem)
 
+  private func rectValues(_ rect: JSON?) -> (x: Double, y: Double, w: Double, h: Double)? {
+    guard let rect,
+          let x = rect["x"] as? Double, let y = rect["y"] as? Double,
+          let w = rect["width"] as? Double, let h = rect["height"] as? Double,
+          x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+    return (x, y, w, h)
+  }
+
   private func screenshot(_ id: Int, _ p: JSON) throws {
     let tab = try tab(string(p, "context"))
+    touch(tab)
     let jpeg = ((p["format"] as? JSON)?["type"] as? String) == "image/jpeg"
+    let rawMasks = (p["masks"] as? [JSON])?.compactMap(rectValues) ?? []
+    let viewport = (p["viewport"] as? JSON).flatMap { v -> (w: Double, h: Double)? in
+      guard let vw = v["width"] as? Double, let vh = v["height"] as? Double,
+            vw.isFinite, vh.isFinite, vw > 0, vh > 0 else { return nil }
+      return (vw, vh)
+    }
+    let crop = rectValues(p["crop"] as? JSON)
     tab.web.takeSnapshot(with: nil) { image, error in
       guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
         return Wire.failure(id, "unable to capture screen: \(error?.localizedDescription ?? "no image")")
       }
       Self.screenshotEncoding.async {
         autoreleasepool {
+          var finalImage = cg
+          if !rawMasks.isEmpty, let viewport {
+            let w = cg.width, h = cg.height
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+              return Wire.failure(id, "unable to create masking context")
+            }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+            let sx = Double(w) / viewport.w, sy = Double(h) / viewport.h
+            for m in rawMasks {
+              let x0 = max(0, Int(floor(m.x * sx)))
+              let y0 = max(0, Int(floor(m.y * sy)))
+              let x1 = min(w, Int(ceil((m.x + m.w) * sx)))
+              let y1 = min(h, Int(ceil((m.y + m.h) * sy)))
+              if x1 > x0 && y1 > y0 {
+                ctx.fill(CGRect(x: x0, y: h - y1, width: x1 - x0, height: y1 - y0))
+              }
+            }
+            guard let masked = ctx.makeImage() else { return Wire.failure(id, "unable to finalize masked image") }
+            finalImage = masked
+          }
+          if let crop, let viewport {
+            let w = finalImage.width, h = finalImage.height
+            let sx = Double(w) / viewport.w, sy = Double(h) / viewport.h
+            let x0 = max(0, Int(floor(crop.x * sx)))
+            let y0 = max(0, Int(floor(crop.y * sy)))
+            let x1 = min(w, Int(ceil((crop.x + crop.w) * sx)))
+            let y1 = min(h, Int(ceil((crop.y + crop.h) * sy)))
+            guard x1 > x0 && y1 > y0,
+                  let cropped = finalImage.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) else {
+              return Wire.failure(id, "the screenshot target is outside the captured viewport")
+            }
+            finalImage = cropped
+          }
           let data = NSMutableData()
           let format = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
           guard let output = CGImageDestinationCreateWithData(data, format, 1, nil) else {
             return Wire.failure(id, "unable to encode the screenshot")
           }
-          CGImageDestinationAddImage(output, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
+          CGImageDestinationAddImage(output, finalImage, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
           guard CGImageDestinationFinalize(output) else { return Wire.failure(id, "unable to encode the screenshot") }
-          Wire.success(id, ["data": data.base64EncodedString()])
+          Wire.success(id, ["data": data.base64EncodedString(), "width": finalImage.width, "height": finalImage.height])
         }
       }
     }
@@ -170,6 +316,9 @@ extension Host {
       case "channel":
         guard let channel = (a["value"] as? JSON)?["channel"] as? String else { throw CommandError("a channel argument needs a channel") }
         return ["type": "channel", "handler": channelHandler(channel, world, worldKey: worldKey)]
+      case "replyChannel":
+        guard let channel = (a["value"] as? JSON)?["channel"] as? String else { throw CommandError("a channel argument needs a channel") }
+        return ["type": "channel", "handler": replyChannelHandler(channel, world, worldKey: worldKey)]
       case "string", "number", "boolean": return ["type": "value", "value": a["value"] ?? NSNull()]
       case "null", "undefined": return ["type": "value", "value": NSNull()]
       default: throw CommandError("unsupported argument type \(a["type"] ?? "none")")
@@ -198,13 +347,26 @@ extension Host {
     return id
   }
 
+  private func answerCall(_ id: Int, _ value: Any?, _ error: Error?) {
+    if let error { return Wire.failure(id, Host.scriptError(error)) }
+    guard let r = value as? [Any], let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
+    if kind == "exception" {
+      return Wire.success(id, ["type": "exception", "exceptionDetails": ["text": r.count > 1 ? "\(r[1])" : "exception"]])
+    }
+    var result: JSON = ["type": kind]
+    if r.count > 1 { result["value"] = r[1] }
+    Wire.success(id, ["type": "success", "result": result])
+  }
+
   private func call(_ id: Int, declaration: String, _ p: JSON) throws {
     guard let target = p["target"] as? JSON, let context = target["context"] as? String else { throw CommandError("a call needs target.context") }
     let tab = try tab(context)
+    touch(tab)
     let sandbox = target["sandbox"] as? String
     let world = world(sandbox)
     let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
     let wait = p["awaitPromise"] as? Bool ?? true
+    let gesture = p["userActivation"] as? Bool == true
     let args = spec.enumerated().map { i, a -> String in
       if let handler = a["handler"] as? String { return "(m) => window.webkit.messageHandlers[\(quoted(handler))].postMessage(m)" }
       return "__values[\(i)]"
@@ -222,24 +384,32 @@ extension Host {
         return ["exception", msg];
       }
       """
-    let run = { (frame: WKFrameInfo?) in
-      Private.evaluate(tab.web, body, arguments: ["__values": values], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
-        if let error { return Wire.failure(id, Host.scriptError(error)) }
-        guard let r = value as? [Any], let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
-        if kind == "exception" {
-          return Wire.success(id, ["type": "exception", "exceptionDetails": ["text": r.count > 1 ? "\(r[1])" : "exception"]])
+    let run = { (frame: WKFrameInfo?, fromCache: Bool) in
+      Private.evaluate(tab.web, body, arguments: ["__values": values], gesture: gesture, frame: frame, world: world) { value, error in
+        if error != nil, fromCache {
+          tab.frameInfoCache.removeValue(forKey: context)
+          self.liveFrames(tab) { list in
+            guard let fresh = list.first(where: { "f\($0.id)" == context })?.info else {
+              return Wire.failure(id, "no such frame: \(context)")
+            }
+            Private.evaluate(tab.web, body, arguments: ["__values": values], gesture: gesture, frame: fresh, world: world) { v2, e2 in
+              self.answerCall(id, v2, e2)
+            }
+          }
+          return
         }
-        var result: JSON = ["type": kind]
-        if r.count > 1 { result["value"] = r[1] }
-        Wire.success(id, ["type": "success", "result": result])
+        self.answerCall(id, value, error)
       }
     }
-    guard context != tab.id else { return run(nil) }
+    guard context != tab.id else { return run(nil, false) }
+    if frames[context] != nil, let cached = tab.frameInfoCache[context] {
+      return run(cached, true)
+    }
     liveFrames(tab) { list in
       guard let frame = list.first(where: { "f\($0.id)" == context })?.info else {
         return Wire.failure(id, "no such frame: \(context)")
       }
-      run(frame)
+      run(frame, false)
     }
   }
 
