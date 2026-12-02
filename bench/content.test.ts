@@ -2006,6 +2006,17 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "download", args: ["Policy"], answer: { error: expect.stringContaining("opens a web page, not a file") } }],
   },
   {
+    name: "page-generated downloads do not fetch a destination on another origin",
+    page: "js-download.html",
+    steps: [
+      { pageEval: `(() => { document.body.insertAdjacentHTML("beforeend", '<button id="remote">External export</button>');
+        document.getElementById("remote").addEventListener("click", () => window.open("https://downloads.example.test/export.pdf")); return true; })()` },
+      { op: "eval", args: [`(() => { window.downloadFetches = 0; window.fetch = () => { window.downloadFetches++; throw new Error("unexpected network request"); }; return true; })()`] },
+      { op: "download", args: ["External export"], answer: { error: expect.stringContaining("choose its direct download link") } },
+      { op: "eval", args: ["window.downloadFetches"], answer: { value: { result: 0 } } },
+    ],
+  },
+  {
     name: "a response body longer than the log's start comes back whole",
     page: "net-body.html",
     steps: [

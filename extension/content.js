@@ -2699,8 +2699,8 @@
   }
 
   // The file at url, fetched with the page's cookies: { name, type, size, data (base64) }.
-  async function fetchFile(url, name) {
-    const res = await fetch(url, { credentials: "include" });
+  async function fetchFile(url, name, originOnly = false) {
+    const res = await fetch(url, originOnly ? { credentials: "same-origin", redirect: "error" } : { credentials: "include" });
     if (!res.ok) return { error: `download failed: HTTP ${res.status}` };
     const blob = await res.blob();
     if (blob.size > DOWNLOAD_MAX) return { error: `file is ${blob.size} bytes; the limit is ${DOWNLOAD_MAX}` };
@@ -2712,11 +2712,14 @@
   // and handed here; the page's own save is cancelled so Safari does not
   // save a second copy. The daemon owns the time limit (downloadStop).
   let pendingDownload = null;
-  let caughtDownload = null;
   document.addEventListener("__sh_download_seen", (e) => {
-    if (typeof e.detail !== "string") return;
-    try { caughtDownload = JSON.parse(e.detail); } catch { return; }
-    pendingDownload?.(caughtDownload);
+    if (pendingDownload === null || typeof e.detail !== "string") return;
+    try {
+      const candidate = JSON.parse(e.detail);
+      if (typeof candidate?.url === "string") {
+        pendingDownload({ url: candidate.url, name: typeof candidate.name === "string" ? candidate.name : "" });
+      }
+    } catch {}
   }, { signal: life.signal });
   // Safari gives a tab a page opens no opener, so the page says one is coming.
   let tabSaid = 0;
@@ -2766,14 +2769,24 @@
     if (link && !link.href.startsWith("javascript:") && !samePage(link.href)) {
       return notPage(await fetchFile(link.href, link.getAttribute("download") || ""), link.hasAttribute("download"));
     }
-    caughtDownload = null;
-    catchDownloads(true);
+    if (pendingDownload !== null) return { error: "another download is already being watched", failure: { code: "unavailable", effect: "none" } };
+    const observed = new Promise((resolve) => { pendingDownload = resolve; });
     try {
+      catchDownloads(true);
       const clicked = withOutcome(() => click(ref));
       if (clicked && clicked.error) return clicked;
-      const caught = caughtDownload ?? await new Promise((resolve) => { pendingDownload = resolve; });
+      const caught = await observed;
       if (!caught) return { error: "the click started no download the page could see; it may be a server download: check ~/Downloads", clicked };
-      return notPage(await fetchFile(caught.url, caught.name), !!caught.name);
+      const url = URL.parse(caught.url);
+      if (!url || url.username || url.password || !(
+        url.protocol === "data:" || url.protocol === "blob:" ||
+        (url.protocol === "https:" || url.protocol === "http:") && url.origin === location.origin
+      )) return { error: "the page reported a download at another origin; choose its direct download link" };
+      try {
+        return notPage(await fetchFile(url.href, caught.name, true), !!caught.name);
+      } catch {
+        return { error: "the page's file could not be fetched directly; choose its direct download link" };
+      }
     } finally {
       pendingDownload = null;
       catchDownloads(false);
