@@ -1975,6 +1975,33 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "an extension takeover removes an abandoned native press target from the page",
+    page: "type.html",
+    steps: [
+      { pageEval: "(document.body.innerHTML = '<button class=\"app-button\">Continue</button>', true)" },
+      { op: "pressMark", args: ["button"], answer: { value: { mark: expect.any(String) } } },
+      { takeover: true },
+      { pageEval: "document.querySelector('button').className", answer: { value: "app-button" } },
+    ],
+  },
+  {
+    name: "a confirmed native send removes the temporary selector without removing the page's class",
+    page: "type.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<form><input aria-label="Message"><button type="button" class="app-send">Send</button></form>', true)` },
+      { op: "eval", args: [`(async () => {
+        const call = (op, args) => window.__safariHarnessRun({ op, args });
+        const { value: { mark } } = await call("typeMark", ["input", "fixture", false]);
+        document.querySelector("input").value = "fixture";
+        const { value: { send } } = await call("sendButton", ["input", mark]);
+        document.querySelector(send).addEventListener("click", () => { document.querySelector("input").value = ""; }, { once: true });
+        document.querySelector(send).click();
+        return (await call("typeField", ["input", mark, "fixture", true])).value;
+      })()`], answer: { value: { result: { sent: true } } } },
+      { pageEval: "document.querySelector('button').className", answer: { value: "app-send" } },
+    ],
+  },
+  {
     name: "a secret typed before a takeover stays hidden after it, in its field and where the page repeats it",
     page: "type.html",
     steps: [

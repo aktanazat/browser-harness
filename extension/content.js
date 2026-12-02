@@ -1029,7 +1029,13 @@
   // { picker: true }.
   const PICKER_INPUTS = new Set(["date", "datetime-local", "month", "week", "time", "color", "file"]);
   const picker = (el) => el?.localName === "select" || (el?.localName === "input" && PICKER_INPUTS.has(el.type));
-  const presses = new Map(); // mark -> { el, heard (a promise), listen, since }
+  const presses = new Map();
+  function releasePress(mark, { el, heard, listen }) {
+    presses.delete(mark);
+    el.classList.remove(mark);
+    el.removeEventListener("click", listen, true);
+    heard.resolve(null);
+  }
   function pressMark(ref) {
     const el = resolve(ref);
     if (!el) return missing(ref);
@@ -1045,7 +1051,7 @@
     const listen = (e) => { if (e.isTrusted && e.composedPath().includes(el)) heard.resolve(performance.now()); };
     el.classList.add(mark);
     el.addEventListener("click", listen, true);
-    presses.set(mark, { el, heard: heard.promise, listen, since: Date.now() });
+    presses.set(mark, { el, heard, listen, since: Date.now(), waiting: false });
     return { mark, width: outerWidth, height: outerHeight };
   }
 
@@ -1060,12 +1066,11 @@
   // another frame's, which relayOp then asks.
   async function pressDone(ref, mark, ms) {
     const p = presses.get(mark);
-    if (!p) return { error: missing(ref).error };
-    presses.delete(mark);
-    const clicked = await Promise.race([p.heard, sleep(ms).then(() => null)]);
+    if (!p || p.waiting) return { error: missing(ref).error };
+    p.waiting = true;
+    const clicked = await Promise.race([p.heard.promise, sleep(ms).then(() => null)]);
     const targetCurrent = clicked === null && p.el.isConnected && p.el.classList.contains(mark) && resolve(ref) === p.el;
-    p.el.classList.remove(mark);
-    p.el.removeEventListener("click", p.listen, true);
+    releasePress(mark, p);
     if (clicked !== null) {
       const left = clicked + RECEIPT_SPAN.min - performance.now();
       if (left > 0) await sleep(left);
@@ -3418,6 +3423,15 @@
   // mark -> { el, before, boxes }: a code row's boxes are typed each under
   // its own mark while the row's is still to be checked
   const realFields = new Map();
+  const unmarkField = (mark, { el, boxes }) => {
+    el.classList.remove(mark);
+    boxes.forEach((box, i) => box.classList.remove(`${mark}_${i}`));
+  };
+  function releaseField(mark, field) {
+    realFields.delete(mark);
+    unmarkField(mark, field);
+    field.sendEl?.classList.remove(`${mark}_send`);
+  }
   const nativeInputAt = new WeakMap();
   document.addEventListener("input", (e) => {
     if (realFields.size && e.isTrusted) nativeInputAt.set(e.composedPath()[0], Date.now());
@@ -3444,7 +3458,10 @@
     el.classList.add(mark);
     boxes.forEach((b, i) => b.classList.add(`${mark}_${i}`));
     realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now() });
-    for (const old of realFields.keys()) if (realFields.size > 16) realFields.delete(old);
+    if (realFields.size > 16) {
+      const [old, field] = realFields.entries().next().value;
+      releaseField(old, field);
+    }
     return { mark, width: outerWidth, height: outerHeight, boxes: boxes.length, multiline: el.localName !== "input",
       plain: !el.isContentEditable, focused: wasFocused && document.hasFocus() && focusedNow() === el };
   }
@@ -3463,12 +3480,12 @@
       const focused = focusedNow();
       return { focused: document.hasFocus() && el.isConnected && (el.contains(focused) || boxes.includes(focused)) };
     }
-    el.classList.remove(mark);
-    boxes.forEach((b, i) => b.classList.remove(`${mark}_${i}`));
+    if (sent) releaseField(mark, field);
+    else unmarkField(mark, field);
     const flat = (t) => t.replace(/\s+/g, " ").trim();
     if (sent) {
       const holding = () => el.isConnected && flat(textIn(el)).includes(flat(text));
-      await whenPage(() => !holding(), 1000);
+      if (holding()) await whenPage(() => !holding(), 1000);
       return { sent: !holding() };
     }
     const want = before + text;
@@ -3500,6 +3517,8 @@
   function sendButton(ref, mark) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
+    field.sendEl?.classList.remove(`${mark}_send`);
+    field.sendEl = null;
     const up = (n) => n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
     const named = (b) => [accessibleName(b), b.title, b.id, b.getAttribute("data-testid"), b.getAttribute("class")].filter(Boolean).join(" ");
     let box = up(field.el);
@@ -3507,6 +3526,7 @@
       const buttons = [...box.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')].filter((b) => b !== field.el && shown(b));
       const send = buttons.find((b) => SEND.test(named(b))) ?? (box.localName === "form" ? buttons.find((b) => b.type === "submit") : undefined);
       if (send) {
+        field.sendEl = send;
         send.classList.add(`${mark}_send`);
         return { send: `.${mark}_send`, name: accessibleName(send).slice(0, 60) };
       }
@@ -6795,6 +6815,10 @@
     life.abort();
     for (const wait of pendingWaits.values()) wait.done(false);
     pendingDownload?.(null);
+    for (const [mark, press] of presses) releasePress(mark, press);
+    for (const [mark, field] of realFields) releaseField(mark, field);
+    lastLook.clear();
+    typedLines.length = 0;
     return { refSeq, refMap, refOf, fingerprints, secretFields, secretTexts, inputMarks };
   };
   api.runtime.onMessage.addListener((msg) => {

@@ -350,13 +350,16 @@ test.each(QUIET_ENDS)("a quiet wait ends 500 ms %s", (_name, changes, end) => {
 });
 
 test("an accessibility click reports after 300 ms from the click rather than the later receipt call", async () => {
+  const helpers = CONTENT.slice(CONTENT.indexOf("  function releasePress("), CONTENT.indexOf("  function pressMark("));
   const start = CONTENT.indexOf("  async function pressDone(");
   const end = CONTENT.indexOf("  // Safari runs no extension script", start);
-  const pressDone = new Function("presses", "sleep", "performance", "hear", "RECEIPT_SPAN", "tabSaid", `${CONTENT.slice(start, end)}\nreturn pressDone;`);
+  const pressDone = new Function("presses", "sleep", "performance", "hear", "RECEIPT_SPAN", "tabSaid", `${helpers}\n${CONTENT.slice(start, end)}\nreturn pressDone;`);
   let now = 240;
+  const heard = Promise.withResolvers<number | null>();
+  heard.resolve(0);
   const presses = new Map([["mark", {
     el: { classList: { remove() {} }, removeEventListener() {} },
-    heard: Promise.resolve(0), since: 0,
+    heard, since: 0,
   }]]);
   const run = pressDone(presses, (ms: number) => {
     if (ms === 500) return new Promise(() => {});
@@ -379,10 +382,10 @@ test("a trusted accessibility click inside the marked control counts, but an unr
     localName: "button", scrollIntoView() {}, classList: { add() {} },
     addEventListener(_name: string, listen: (event: Event) => void) { click = listen; },
   };
-  const marks = new Map<string, { heard: Promise<number> }>();
+  const marks = new Map<string, { heard: { promise: Promise<number> } }>();
   const allows = () => false;
   const { mark } = pressMark(() => node, allows, allows, allows, () => undefined, marks, 1100, 800)("#button");
-  const heard = marks.get(mark)?.heard;
+  const heard = marks.get(mark)?.heard.promise;
   if (!heard) throw new Error("the control did not get a receipt listener");
   click({ isTrusted: true, composedPath: () => [{}] });
   click({ isTrusted: false, composedPath: () => [{}, node] });
@@ -394,10 +397,11 @@ test("a trusted accessibility click inside the marked control counts, but an unr
 test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
   "a native typing receipt with work pending=$busy settles at $settledAt ms",
   async ({ busy, settledAt }) => {
+    const helpers = CONTENT.slice(CONTENT.indexOf("  const unmarkField ="), CONTENT.indexOf("  const nativeInputAt ="));
     const start = CONTENT.indexOf("  async function typeField(");
     const end = CONTENT.indexOf("  // The Send button", start);
     const typeField = new Function("realFields", "nativeInputAt", "whenPage", "keeps", "focusedNow", "RECEIPT_SPAN", "Date", "hear", "document",
-      `${CONTENT.slice(start, end)}\nreturn typeField;`);
+      `${helpers}\n${CONTENT.slice(start, end)}\nreturn typeField;`);
     let now = 240;
     const el = { isConnected: true, value: "words", classList: { remove() {} } };
     const run = typeField(
