@@ -550,3 +550,22 @@ test("a local page's path goes as its file:// address to open, goto --url, map a
   await safari(["map", page]);
   expect(calls.map((c) => c.args.url ?? c.args.urls)).toEqual([address, address, [address]]);
 });
+
+test("boolean flags merge cleanly, shot accepts tab + path positionals, and non-flag values starting with -q or -- survive", async () => {
+  calls.length = 0;
+  expect((await safari(["open", "https://example.test/", "--background"])).code).toBe(0);
+  expect((await safari(["eval", "document.title", "--tab", "7", "--page=false"])).code).toBe(0);
+  const outPng = join(home, "shot.png");
+  expect((await safariOut(["shot", "123", outPng])).code).toBe(0);
+  expect((await safariOut(["type", "1", "--tab", "7", "--text", "-q"])).out).toContain("done");
+  expect((await safari(["eval", "--expression", "--literal-value", "--tab", "7"])).code).toBe(0);
+  expect(calls).toMatchObject([
+    { tool: "open", args: { url: "https://example.test/", background: true } },
+    { tool: "eval", args: { tab: 7, expression: "document.title", page: false } },
+    { tool: "shot", args: { tab: 123, out: join(realpathSync(home), "shot.png") } },
+    { tool: "type", args: { tab: 7, ref: "1", text: "-q", append: false } },
+    { tool: "eval", args: { tab: 7, expression: "--literal-value" } },
+  ]);
+  expect(await safari(["shots", "https://example.test/", "--widths", "1440,abc"])).toMatchObject({ code: 2, err: expect.stringContaining("finite number") });
+  expect(await safari(["imessage", "chats", "--limit", "Infinity"])).toMatchObject({ code: 2, err: expect.stringContaining("finite number") });
+});

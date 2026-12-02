@@ -262,7 +262,7 @@ function accessibilityCheck(got: Outcome<void>): Check {
     return { name, status: "ok", detail: "real clicks and keys (real_input) may use the mouse and keyboard" };
   }
   if (got.error.includes("Accessibility permission")) {
-    return { name, status: "fail", detail: "the app running safari may not use the mouse and keyboard", fix: `System Settings > Privacy & Security > Accessibility: ${TERMINAL}` };
+    return { name, status: "fail", detail: `${WEBKIT ? "this app may not send input to Harness Browser" : "the app running Safari may not use the mouse and keyboard"}`, fix: `System Settings > Privacy & Security > Accessibility: ${TERMINAL}` };
   }
   return { name, status: "fail", detail: got.error, fix: "rebuild the helpers: bun run helpers, in ~/.local/share/browser-harness/current" };
 }
@@ -282,7 +282,7 @@ function vaultCheck(got: Outcome<PasswordsStatus> | undefined): Check {
 function swapCheck(got: Outcome<number | undefined>): Check {
   if ("error" in got) return { name: "swap", status: "skip", detail: `host-headroom failed: ${got.error}` };
   if (got.value === undefined) return { name: "swap", status: "skip", detail: "host-headroom is not on this Mac" };
-  if (got.value >= HIGH_SWAP_MB) return { name: "swap", status: "warn", detail: `${(got.value / 1024).toFixed(1)} GB of swap in use: Safari and its pages run slower`, fix: "quit apps you are not using" };
+  if (got.value >= HIGH_SWAP_MB) return { name: "swap", status: "warn", detail: `${(got.value / 1024).toFixed(1)} GB of swap in use: ${BROWSER_NAME} and its pages run slower`, fix: "quit apps you are not using" };
   return { name: "swap", status: "ok", detail: `${Math.round(got.value)} MB of swap in use` };
 }
 

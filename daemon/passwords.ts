@@ -189,14 +189,14 @@ export class Passwords {
   async setUpCode(url: string, png: Buffer, replace = false, username?: string): Promise<{ kept: true; site: string; issuer: string; account: string }> {
     const site = httpsHost(url);
     const uri = (await qrCodes(png)).find((m) => m.toLowerCase().startsWith("otpauth://totp/"));
-    if (!uri) throw new Error("no authenticator QR code in view on this page; open the site's authenticator-app step and scroll the code into view, then call again");
+    if (!uri) throw new HarnessError("invalid_argument", "no authenticator QR code in view on this page; open the site's authenticator-app step and scroll the code into view, then call again", { effect: "none" });
     const parsed = new URL(uri);
     const label = decodeURIComponent(parsed.pathname.slice(1));
     const separator = label.indexOf(":");
     const labelIssuer = separator === -1 ? "" : label.slice(0, separator);
     const account = (separator === -1 ? label : label.slice(separator + 1)).trim();
-    if (account && username !== undefined && account !== username) throw new Error("the QR names a different account than the requested username; no key was kept");
-    if (!account && username === undefined) throw new Error("the QR has no account label; confirm the login by passing username");
+    if (account && username !== undefined && account !== username) throw new HarnessError("invalid_argument", "the QR names a different account than the requested username; no key was kept", { effect: "none" });
+    if (!account && username === undefined) throw new HarnessError("invalid_argument", "the QR has no account label; confirm the login by passing username", { effect: "none" });
     const selected = username ?? account;
     await this.vault.setAuthenticator(site, selected, uri, replace);
     return { kept: true, site, issuer: parsed.searchParams.get("issuer") ?? labelIssuer, account: selected };
@@ -208,7 +208,7 @@ export class Passwords {
       throw new HarnessError("unavailable", `the vault cannot keep a new password (${e.message}), so none was made or typed`, { effect: "none", retryable: false, next: "fix what the login vault line of browser doctor names, then call change again" });
     });
     const form = (await probe(tab, "change")).find((f) => (f.fresh ?? 0) > 0);
-    if (!form) throw new Error("no new-password field on this page; if its one unmarked password field takes the new password, set autocomplete=\"new-password\" on it with eval, then call change again");
+    if (!form) throw new HarnessError("invalid_argument", "no new-password field on this page; if its one unmarked password field takes the new password, set autocomplete=\"new-password\" on it with eval, then call change again", { effect: "none" });
     const own = httpsHost(form.origin);
     const target = fillTarget(form);
     const { login, site, current: old } = await this.changedLogin(own, username, entry);
@@ -219,7 +219,7 @@ export class Passwords {
       if (saved !== destination && (!destination.endsWith(`.${saved}`) || credentialSite(saved).domain !== credentialSite(destination).domain)) {
         throw new HarnessError("blocked", "the form asks for the current password, which is filled only on the site it is saved for", { effect: "none", retryable: false });
       }
-      if (old === undefined) throw new Error(`the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`);
+      if (old === undefined) throw new HarnessError("invalid_argument", `the form asks for the current password, and no login ${login} is kept for ${site}; type it in first`, { effect: "none" });
       current = old;
     }
     const hosts = old === undefined ? [site] : [...new Set([site, ...(await this.vault.copies(login, old))])];

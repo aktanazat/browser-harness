@@ -161,7 +161,7 @@ dependencies() {
     mv "$staged" "$cache"
   fi
   if [ -d "$tree/node_modules" ] && [ ! -L "$tree/node_modules" ]; then rm -rf -- "$tree/node_modules"; fi
-  ln -s "$cache/node_modules" "$tree/node_modules"
+  ln -sfn "$cache/node_modules" "$tree/node_modules"
 }
 # trash PATH: moves it to the Trash under a name of its own
 trash() { mv "$1" "$HOME/.Trash/browser-harness-$(basename "$1")-$(date +%s)"; }
@@ -780,12 +780,15 @@ fi
 for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
   [ -f "$plist" ] || continue
   label="$(basename "$plist" .plist)"
-  [ "$(job "$label")" = "$CURRENT/cli/browser.ts" ] && continue
+  launched="$(plutil -extract EnvironmentVariables.BROWSER_HARNESS_LAUNCHD raw "$plist" 2>/dev/null || true)"
+  [ "$(job "$label")" = "$CURRENT/cli/browser.ts" ] && [ "$launched" = "$label" ] && continue
   locks="$DATA/routines/.locks"
   mkdir -p "$locks"
   status=0
   lockf -k -t 0 "$locks/${label##*.}.run" /bin/bash -e -c '
     plutil -replace ProgramArguments.1 -string "$1/cli/browser.ts" "$2"
+    plutil -extract EnvironmentVariables xml1 "$2" >/dev/null 2>&1 || plutil -insert EnvironmentVariables -xml "<dict/>" "$2"
+    plutil -replace EnvironmentVariables.BROWSER_HARNESS_LAUNCHD -string "$3" "$2"
     launchctl bootout "gui/$(id -u)/$3" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$2"
   ' routine-upgrade "$CURRENT" "$plist" "$label" || status=$?
@@ -942,7 +945,8 @@ for zip in "$DATA"/apps/*.zip; do
   grep -qxs "$app_source" "$RELEASES"/*/.extension || rm -f -- "$zip"
 done
 processes="$(ps -axww -o command=)" || exit 0
-files="$(lsof -nP -Fn 2>/dev/null)" || exit 0
+files="$(lsof -nP -d cwd,txt -Fn 2>/dev/null || true)"
+grep -q '^n/' <<<"$files" || exit 0
 for r in "$RELEASES"/*; do
   [ -d "$r/node_modules" ] && [ ! -L "$r/node_modules" ] && [ -f "$r/bun.lock" ] || continue
   id="${r##*/}"
@@ -958,7 +962,7 @@ for cache in "$DATA"/deps/*; do
   done
   [ -n "$used" ] || rm -rf -- "$cache"
 done
-for stale in "$DATA/ladybird" "$DATA/retired-rollbacks-2026-11-30" "$DATA"/*-48336.*; do
+for stale in "$DATA/ladybird" "$DATA/retired-rollbacks-2026-11-30" "$DATA"/*-48336.* "$LOGS/daemon-ladybird.log" "$LOGS"/*-48336.*; do
   [ -e "$stale" ] || continue
   if grep -qF "$stale" <<<"$processes" || grep -qxF "n$stale" <<<"$files" || grep -qF "n$stale/" <<<"$files"; then continue; fi
   if [[ "$stale" = *-48336.* ]] && lsof -nP -iTCP:48336 -sTCP:LISTEN >/dev/null 2>&1; then continue; fi

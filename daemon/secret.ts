@@ -198,8 +198,9 @@ function gmailBody(part: MailPart | undefined, htmlToText: (html: string) => str
   if (!part || part.filename || /^\s*attachment\b/i.test(mailHeader(part, "content-disposition"))) return "";
   if (part.parts) {
     if (part.mimeType === "multipart/alternative") {
-      return gmailBody(part.parts.find((p) => p.mimeType === "text/plain" && p.body?.data), htmlToText) ||
-        part.parts.map((p) => gmailBody(p, htmlToText)).find(Boolean) || "";
+      const plain = gmailBody(part.parts.find((p) => p.mimeType === "text/plain" && p.body?.data), htmlToText);
+      if (plain.trim()) return plain;
+      return part.parts.map((p) => gmailBody(p, htmlToText)).find((t) => t.trim()) || "";
     }
     return part.parts.map((p) => gmailBody(p, htmlToText)).filter(Boolean).join("\n");
   }
@@ -217,26 +218,34 @@ async function watchWorkspaceMail(from: string, since: number) {
     async look() {
       const request = (method: string, params: Record<string, unknown>) =>
         gws("Gmail", ["gmail", "users", "messages", method], { userId: "me", ...params }, undefined, controller.signal)
-          .catch(() => { throw new Error("the personal Gmail account could not be read through the Google Workspace client"); });
+          .catch((e: unknown) => {
+            const detail = e instanceof Error ? e.message : String(e);
+            throw new Error(`the personal Gmail account could not be read through the Google Workspace client: ${detail}`);
+          });
       const messages: { key: string; at: number; email: string; text: string }[] = [];
+      const senderQuery = /[\s"]/.test(from) ? JSON.stringify(from) : from;
       let pageToken: string | undefined;
-      do {
-        const list = await request("list", { q: `from:${from} after:${Math.floor(since / 1000)}`, pageToken }) as {
+      for (let page = 0; page < 3; page++) {
+        const list = await request("list", { q: `from:${senderQuery} after:${Math.floor(since / 1000) - 60}`, maxResults: 20, ...(pageToken ? { pageToken } : {}) }) as {
           messages?: { id: string }[]; nextPageToken?: string;
         };
         for (const { id } of list.messages ?? []) {
           if (seen.has(id)) continue;
-          seen.add(id);
           const message = await request("get", { id, format: "full", fields: "internalDate,payload" }) as { internalDate?: string; payload?: MailPart };
           const at = Number(message.internalDate);
-          if (!Number.isFinite(at) || at <= since || at > Date.now()) continue;
+          if (!Number.isFinite(at) || at <= since || at > Date.now() + 60_000) {
+            seen.add(id);
+            continue;
+          }
+          seen.add(id);
           const header = mailHeader(message.payload, "from");
           const email = (/<([^<>]+)>\s*$/.exec(header)?.[1] ?? header).trim().toLowerCase();
           if (!/^[^\s<>@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email)) continue;
           messages.push({ key: `gws:mail:${id}`, at, email, text: `${mailHeader(message.payload, "subject")}\n${gmailBody(message.payload, htmlToText)}` });
         }
+        if (!list.nextPageToken) break;
         pageToken = list.nextPageToken;
-      } while (pageToken);
+      }
       return messages;
     },
     stop: () => controller.abort(),

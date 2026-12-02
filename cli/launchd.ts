@@ -431,6 +431,14 @@ export async function routineRemove(name: string | undefined): Promise<string> {
     const had = await unload(ROUTINE_PREFIX + n);
     if (meta?.watch) await rm(stateFile(n), { force: true });
     for (const ext of ["md", "js"]) await rm(join(ROUTINES, `${n}.${ext}`), { force: true });
+    const logDir = join(LOGS, "routines");
+    const runLogRe = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{8}\.log$/;
+    const entries = await readdir(logDir).catch(() => [] as string[]);
+    await Promise.all([
+      rm(join(logDir, `${n}.launchd.log`), { force: true }),
+      rm(join(logDir, `${n}.last`), { force: true }),
+      ...entries.filter(f => f.startsWith(`${n}-`) && runLogRe.test(f.slice(n.length + 1))).map(f => rm(join(logDir, f), { force: true })),
+    ]);
     return had || meta ? `routine ${n} removed` : `routine ${n} had no schedule; files cleared`;
   });
 }
@@ -451,9 +459,9 @@ async function pruneRoutineLogs(n: string): Promise<void> {
     const tail = Buffer.allocUnsafe(LAUNCHD_LOG_BYTES);
     const { bytesRead } = await file.read(tail, 0, tail.length, size - tail.length);
     const last = tail.subarray(0, bytesRead);
-    const start = last.indexOf(10) + 1;
-    const kept = last.subarray(start);
-    await file.writeFile(kept);
+    const nl = last.indexOf(10);
+    const kept = nl >= 0 && nl + 1 < last.length ? last.subarray(nl + 1) : last;
+    await file.write(kept, 0, kept.length, 0);
     await file.truncate(kept.length);
   } finally { await file.close(); }
 }

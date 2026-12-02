@@ -21,7 +21,7 @@ import { HarnessError, NativeInputRequired, readFailure } from "./failures.ts";
 import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
-import { DAEMONS, MODE, WEBKIT } from "./front.ts";
+import { BROWSER_NAME, DAEMONS, MODE, WEBKIT } from "./front.ts";
 import { SELF_TEST_HEADER } from "./requests.ts";
 
 // The daemon of the browser this process drives (front.ts MODE), unless the
@@ -276,7 +276,7 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   signal?.throwIfAborted();
   if (typeof res === "string") {
     const left = deployingFor();
-    if (left !== undefined) throw new HarnessError("unavailable", `safari is restarting for a deploy; try again in ${left} s`, { effect: "none", retryable: true, next: `wait ${left} s, then make the call again` });
+    if (left !== undefined) throw new HarnessError("unavailable", `${BROWSER_NAME} is restarting for a deploy; try again in ${left} s`, { effect: "none", retryable: true, next: `wait ${left} s, then make the call again` });
   }
   if (res === "refused") throw new HarnessError("unavailable", `browser daemon not reachable at ${base}; check it with: browser status (install it with: browser daemon install)`, { effect: "none", retryable: true, next: "check browser status and start the daemon if needed" });
   if (res === "restarting") throw new HarnessError("unavailable", options.retry === false ? `the browser daemon at ${base} is restarting` : `the browser daemon at ${base} is restarting and did not answer again within ${BACK_MS.restarting / 1000} s; check it with: browser status`, { effect: "none", retryable: true, next: "wait for the daemon to finish restarting" });

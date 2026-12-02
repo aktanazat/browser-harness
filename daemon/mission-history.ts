@@ -234,8 +234,19 @@ export class MissionHistory {
     }
   }
 
+  private cleanAgain = false;
+
   cleanup(): Promise<void> {
-    this.cleaning ??= this.clean().finally(() => { this.cleaning = undefined; });
+    if (this.cleaning) {
+      this.cleanAgain = true;
+      return this.cleaning;
+    }
+    this.cleaning = (async () => {
+      do {
+        this.cleanAgain = false;
+        await this.clean();
+      } while (this.cleanAgain);
+    })().finally(() => { this.cleaning = undefined; });
     return this.cleaning;
   }
 

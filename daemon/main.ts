@@ -110,7 +110,7 @@ loadTabs(join(homedir(), ".local/share/browser-harness", `tabs-${HTTP_PORT}.json
 loadSpaces(join(homedir(), ".local/share/browser-harness", `spaces-${HTTP_PORT}.json`), tracksOwner);
 openMissionHistory(join(homedir(), ".local/share/browser-harness", `history-${HTTP_PORT}.json`));
 // Safari history excludes page loads made by old agent tabs.
-if (MODE === "safari") openLoads(loadsFile(HTTP_PORT));
+openLoads(loadsFile(HTTP_PORT));
 const savedCleanup = startSavedCleanup();
 sweepPlaybookLearning();
 // Form drafts past their day, which a stopped daemon's timer never deleted;
@@ -286,7 +286,7 @@ const rpcServer = Bun.serve({
     }
     const search = await searchPageRoute(req, url, undefined, (work) => {
       inFlight++;
-      void work.then(() => { if (--inFlight === 0) for (const wake of idle) wake(); });
+      void work.finally(() => { if (--inFlight === 0) for (const wake of idle) wake(); }).catch(() => {});
     });
     if (search) return search;
     if (!phoneRequest(req, url) && !allowed(req, url, "local")) return refuse(req, url);

@@ -17,8 +17,10 @@ export type Load = { from: number; to: number; urls: string[] };
 // Agents loaded at least 1,877 pages on 09-28 (example.com and the daemon's
 // pages alone), so the file keeps several days of loads, in 2 MB or so.
 const MAX = 10_000;
+const TRIM_EVERY = 500;
 
 let file: string | undefined;
+let size = 0;
 let appended = 0;
 
 // The file the daemon on port keeps them in, beside its tabs (main.ts).
@@ -51,7 +53,8 @@ function rewrite(path: string, next?: string) {
   const part = `${path}.${process.pid}.new`;
   writeFileSync(part, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600 });
   renameSync(part, path);
-  appended = lines.length;
+  size = lines.length;
+  appended = 0;
 }
 
 // Keeps the loads an earlier daemon noted in path, and notes new ones there.
@@ -73,9 +76,10 @@ export function noteLoad(load: { from: number; to: number; urls: (string | undef
   // not stop the bridge.
   try {
     const line = JSON.stringify({ from: load.from, to: load.to, urls });
-    if (appended >= MAX) rewrite(file, line);
+    if (size >= MAX && appended + 1 >= TRIM_EVERY) rewrite(file, line);
     else {
       appendFileSync(file, `${line}\n`, { mode: 0o600 });
+      size++;
       appended++;
     }
   } catch (err) {

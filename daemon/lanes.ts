@@ -7,6 +7,7 @@
 // its own, so its steps take theirs one at a time.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { HarnessError } from "./failures.ts";
 import { currentOwner, processName } from "./owner.ts";
 
 // Longer than an action takes, shorter than a page load: a caller behind a
@@ -276,5 +277,5 @@ async function busy(tab: number, holder: Holder): Promise<Error> {
   const name = holder.owner === undefined ? undefined : await processName(holder.owner);
   const who = holder.owner === undefined ? "an unknown caller" : name ? `${name} pid ${holder.owner}` : `pid ${holder.owner}`;
   const held = Math.round((Date.now() - holder.since) / 1000);
-  return new Error(`tab ${tab} is busy with ${holder.tool} from ${who} for ${held} s; wait or use your own tab`);
+  return new HarnessError("timeout", `tab ${tab} is busy with ${holder.tool} from ${who} for ${held} s; wait or use your own tab`, { effect: "none", retryable: true });
 }

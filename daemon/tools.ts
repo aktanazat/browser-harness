@@ -256,7 +256,7 @@ function webAddress(url: unknown): string {
   const s = str(url, "url");
   const protocol = URL.parse(s)?.protocol;
   if (protocol === "http:" || protocol === "https:" || protocol === "file:" || s === "about:blank") return s;
-  throw new Error(`${s.slice(0, 80) || "an empty url"} is not a web address; give a whole one, like https://example.com`);
+  throw new HarnessError("invalid_argument", `${s.slice(0, 80) || "an empty url"} is not a web address; give a whole one, like https://example.com`, { effect: "none" });
 }
 
 // An address without its #part, the part a page moves to within itself.
@@ -884,6 +884,19 @@ export async function prepareTurnEnd(owner: number, task?: string | null, signal
   return { owner, ...(typeof task === "string" ? { task } : {}), epoch, tabs };
 }
 
+function withCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
+
 export function endTurn(owner: number, prepared?: TurnPreparation, task?: string | null, signal?: AbortSignal): Promise<TurnReceipt> {
   signal?.throwIfAborted();
   const keys = turnKeys(owner, task);
@@ -893,8 +906,8 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
   if (task === undefined) {
     for (const [key, ending] of endingTurns) if (typeof key === "string" && key.startsWith(`[${owner},`)) overlap.add(ending);
   }
-  for (const ending of overlap) if (ending.task === task) return ending.receipt;
-  if (overlap.size) return Promise.allSettled([...overlap].map(ending => ending.receipt)).then(() => endTurn(owner, prepared, task, signal));
+  for (const ending of overlap) if (ending.task === task) return withCallerSignal(ending.receipt, signal);
+  if (overlap.size) return withCallerSignal(Promise.allSettled([...overlap].map(ending => ending.receipt)), signal).then(() => endTurn(owner, prepared, task, signal));
   const owned: number[] = [];
   for (const [tab, t] of harnessTabs) if (inTurn(t, owner, task)) owned.push(tab);
   const epoch = keys.map(key => activeCalls.get(key)?.epoch ?? "none").join(" ");
@@ -906,7 +919,6 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
   // then read a freshly reopened safe URL rather than joining this sweep.
   const ending = Promise.resolve().then(async () => {
     await drainTask(owner, task);
-    signal?.throwIfAborted();
     if (task === undefined) conditionalCaptures.forgetCaller(owner);
     const before = turnTabs(owner, task);
     for (const t of harnessTabs.values()) {
@@ -930,7 +942,7 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
   });
   const endingTurn = { task, receipt: ending };
   for (const key of keys) endingTurns.set(key, endingTurn);
-  return ending;
+  return withCallerSignal(ending, signal);
 }
 
 // An absent runtime task is unknown, not proof that its durable tabs can
@@ -2006,7 +2018,7 @@ const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own wo
 const EVAL_MS = 30000;
 const EVAL_MAX_MS = 300000;
 
-export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; timeoutMs?: number; source?: string | true; observeSource?: boolean }) {
+export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; read?: boolean; timeoutMs?: number; source?: string | true; observeSource?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const limit = opts.timeoutMs === undefined ? EVAL_MS : num(opts.timeoutMs, "timeoutMs");
   if (limit < 1 || limit > EVAL_MAX_MS) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${EVAL_MAX_MS} (5 minutes); split longer work across calls`);
@@ -2042,7 +2054,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
       const hint = !opts.page && code.includes("requestAnimationFrame")
         ? ". eval's requestAnimationFrame never fires while the tab is hidden; use setTimeout"
         : limit < EVAL_MAX_MS ? `. Code that needs longer can have timeoutMs, up to ${EVAL_MAX_MS} (CLI --timeout SECS, up to ${EVAL_MAX_MS / 1000})` : "";
-      throw new HarnessError("timeout", e.message + hint, { effect: "possibly_effected" });
+      throw new HarnessError("timeout", e.message + hint, { effect: opts.read ? "none" : "possibly_effected" });
     }
     // One refused request failed a whole eval of a page's script bundles
     // on 11-17, and its retry was refused as a repeat of an action.
@@ -2628,7 +2640,7 @@ async function handoffWait(tab: number, why: string | undefined, o: { ms: number
   if (h && (h.done || h.error !== undefined) && h.id !== o.id) h = undefined;
   const joined = h !== undefined;
   if (!h) {
-    if (why === undefined) throw new Error(o.id === undefined ? "why must say what the user is to do" : `handoff ${o.id} on this tab is over: start a new one with why`);
+    if (why === undefined) throw new HarnessError("invalid_argument", o.id === undefined ? "why must say what the user is to do" : `handoff ${o.id} on this tab is over: start a new one with why`, { effect: "none" });
     h = { id: ++handoffCount, why, start: Date.now(), begun: Promise.withResolvers(), over: Promise.withResolvers(), now: {}, done: false, waiting: 0, calledAt: Date.now(), idleMs: o.background ? BACKGROUND_IDLE_MS : HANDOFF_IDLE_MS };
     const mine = harnessTabs.get(tab);
     if (mine) mine.handoff = true;
@@ -2684,7 +2696,7 @@ function keptNetBody(tab: number, entry: NetEntry): ReturnType<FeedDeps["body"]>
 }
 
 export async function netBody(opts: { tab?: number; body: unknown; do?: unknown }) {
-  if (opts.do !== undefined && opts.do !== "read") throw new Error("body goes with do: read");
+  if (opts.do !== undefined && opts.do !== "read") throw new HarnessError("invalid_argument", "body goes with do: read", { effect: "none" });
   const tab = await resolveTab(opts.tab);
   const entries = await FEED_DEPS.entries(tab);
   const { entry } = selectNetEntry(entries, opts.body);
@@ -2931,7 +2943,10 @@ async function shotOnce(tab: number, opts: ShotOpts): Promise<Capture> {
     tileHeight: opts.tileHeight,
     secrets: [...(tabSecrets.get(tab) ?? [])],
   }], 60000) as Capture;
-  if (capture.source === undefined) throw new HarnessError("privacy", "protected screenshot metadata is missing; reload the safari harness extension", { effect: "none", next: "reload the safari harness extension before capturing again" });
+  if (capture.source === undefined) {
+    const ext = WEBKIT ? "Harness Browser bridge" : "safari harness extension";
+    throw new HarnessError("privacy", `protected screenshot metadata is missing; reload the ${ext}`, { effect: "none", next: `reload the ${ext} before capturing again` });
+  }
   const page = redacted(unsecret(tab, { url: capture.source.url, title: capture.source.title })) as Pick<Capture["source"], "url" | "title">;
   return { ...capture, source: { ...capture.source, ...page } };
 }
@@ -3296,6 +3311,8 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
       const why = await unanswered(e, link);
       throw new Error(`${why instanceof Error ? why.message : String(why)}; the link goes to ${redactUrl(link)}, and fetching it again failed too: ${again instanceof Error ? again.message : String(again)}`);
     }
+  } finally {
+    clearTimeout(stop);
   }
 }
 
@@ -3334,9 +3351,9 @@ async function fetchedOnSite(url: string, refused: unknown, skip?: number): Prom
 // at a time. A file that fails is reported in its place: on 10-22 an agent
 // fetched ten product images through ten map calls in nine minutes.
 async function downloadAll(opts: { tab?: number; urls: unknown; ref?: string; url?: string; out?: string }) {
-  if (opts.ref !== undefined || opts.url !== undefined) throw new Error("give urls alone, or one url or ref");
+  if (opts.ref !== undefined || opts.url !== undefined) throw new HarnessError("invalid_argument", "give urls alone, or one url or ref", { effect: "none" });
   const urls = [opts.urls].flat().map((u) => str(u, "urls"));
-  if (urls.length === 0) throw new Error("urls is empty: give the files' addresses");
+  if (urls.length === 0) throw new HarnessError("invalid_argument", "urls is empty: give the files' addresses", { effect: "none" });
   const folder = absoluteOut(opts.out) ?? DOWNLOADS;
   const width = Math.max(2, String(urls.length).length);
   const files: unknown[] = [];
@@ -4211,7 +4228,7 @@ export const TOOLS: Record<string, Tool> = {
       if (a.reader !== undefined) return judgedEval(await runReader(a.tab as number | undefined, str(a.reader, "reader"), timeoutMs, source, observeSource));
       const expression = a.file === undefined ? str(a.expression, "expression") : await codeFrom(a.file);
       await slackSend(await resolveTab(a.tab), { tool: "eval", code: expression }, a);
-      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, timeoutMs, source, observeSource }).then(judgedEval);
+      return evaluate({ tab: a.tab as number | undefined, expression, page: !!a.page, read: a.read === true, timeoutMs, source, observeSource }).then(judgedEval);
     }),
   },
   fetch: {
@@ -4361,12 +4378,12 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab"],
     run: async (a) => {
       if (a.pages !== undefined || a.continue !== undefined) {
-        if (a.do !== undefined && a.do !== "read") throw new Error("pages goes with do: read");
+        if (a.do !== undefined && a.do !== "read") throw new HarnessError("invalid_argument", "pages goes with do: read", { effect: "none" });
         return feedPages(await resolveTab(a.tab), a, FEED_DEPS);
       }
       if (a.body !== undefined) return netBody({ tab: a.tab as number | undefined, body: a.body, do: a.do });
       if (a.url === undefined && a.urls === undefined) return capture({ start: netStart, read: netRead, stop: netStop }, a);
-      if (a.do !== undefined && a.do !== "read") throw new Error("url and urls go with do: read");
+      if (a.do !== undefined && a.do !== "read") throw new HarnessError("invalid_argument", "url and urls go with do: read", { effect: "none" });
       return netRead({ tab: a.tab as number | undefined, url: a.url === undefined ? undefined : str(a.url, "url"), urls: a.urls === true || a.urls === "true" });
     },
   },
@@ -5005,7 +5022,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
     mapAdmission(signal);
     const ending = endingTurns.get(owner) ?? endingTurns.get(key);
     if (ending) {
-      await ending.receipt;
+      await ending.receipt.catch(() => {});
       ended = Date.now() - arrived;
       continue;
     }
@@ -5275,7 +5292,7 @@ const TIDY: Record<string, true> = { close: true, keep: true };
 // (mcp-tools.ts, browser repl): on 09-29 an agent put repl in a run twice and
 // was offered replay.
 export async function runSteps(steps: unknown, call: (tool: string, args: Record<string, unknown>) => Promise<unknown> = callTool, check: (tool: string, args: Record<string, unknown>) => Checked = (t, a) => checkStep(TOOLS, t, a), tab?: unknown): Promise<Steps> {
-  if (!Array.isArray(steps) || steps.length === 0) throw new Error('run needs steps: [{"tool": "open", "args": {"url": "…"}}, …]');
+  if (!Array.isArray(steps) || steps.length === 0) throw new HarnessError("invalid_argument", 'run needs steps: [{"tool": "open", "args": {"url": "…"}}, …]', { effect: "none" });
   // Catch a bad later step before an earlier one submits a form (09-30).
   const planned: Checked[] = [];
   for (const [i, raw] of steps.entries()) {
@@ -5283,8 +5300,8 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
     try {
       const step = stepOf(raw);
       tool = step.tool;
-      if (tool.toLowerCase() === "repl") throw new Error("repl is its own call, not a run step: call repl {code} (in a shell, browser repl) apart from the run");
-      if (tool.toLowerCase() === "run") throw new Error("a run cannot contain another run: put those steps directly in the outer run");
+      if (tool.toLowerCase() === "repl") throw new HarnessError("invalid_argument", "repl is its own call, not a run step: call repl {code} (in a shell, browser repl) apart from the run", { effect: "none" });
+      if (tool.toLowerCase() === "run") throw new HarnessError("invalid_argument", "a run cannot contain another run: put those steps directly in the outer run", { effect: "none" });
       planned.push(check(tool, step.args));
     } catch (e) {
       return { steps: [{ step: i + 1, tool, error: e instanceof Error ? e.message : String(e), failure: failureOf(e, { effectful: false }) }], notRun: steps.length - 1 };
@@ -5306,8 +5323,8 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
       const live = (t: unknown) => t !== undefined && !closed.has(String(t));
       const tab = args.tab ?? opened.findLast(live) ?? (live(named) ? named : undefined);
       const shut = args.tab === undefined ? undefined : closed.get(String(args.tab));
-      if (args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new Error(`step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`);
-      if (shut !== undefined) throw new Error(`tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`);
+      if (args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new HarnessError("invalid_argument", `step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`, { effect: "none" });
+      if (shut !== undefined) throw new HarnessError("invalid_argument", `tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`, { effect: "none" });
       const next = planned[i + 1];
       const acting = acts(tool, args);
       if (tab !== undefined && acting && next?.tool === "wait" && (next.args.text !== undefined || next.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {

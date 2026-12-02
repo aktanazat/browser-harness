@@ -49,7 +49,7 @@ const REPL_TOOL: Tool = {
     // The repl's modules (node:vm, the site kits) load on its first call:
     // most sessions never make one, and this server lives as long as its session.
     const [{ ReplSession }, { REPL_DIR, runInSession }] = await Promise.all([import("./repl.ts"), import("./repl-host.ts")]);
-    if ((a.code === undefined) === (a.file === undefined)) throw new Error("repl takes code, or file: the code's absolute path (one of them)");
+    if ((a.code === undefined) === (a.file === undefined)) throw new HarnessError("invalid_argument", "repl takes code, or file: the code's absolute path (one of them)", { effect: "none" });
     const code = a.file === undefined ? String(a.code) : await codeFrom(a.file);
     const own = a.session === undefined;
     const r: ReplResult & { hint?: string } = own

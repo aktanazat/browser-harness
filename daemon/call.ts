@@ -59,14 +59,15 @@ export async function invoke(tool: string, args: Record<string, unknown>, model 
 }
 
 const REFUSAL_VIEW: Readonly<Record<string, true>> = {
-  click: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true,
+  click: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true, goto: true, real_input: true,
 };
 
 export async function pageAfterRefusal(error: unknown, tool: string, args: Record<string, unknown>): Promise<unknown> {
   const name = nameIn(DAEMON_NAMES, tool);
-  if (!(error instanceof HarnessError) || args.tab === undefined || name === undefined || !Object.hasOwn(REFUSAL_VIEW, name)) return;
+  const tab = args.tab ?? args.tabId;
+  if (!(error instanceof HarnessError) || tab === undefined || name === undefined || !Object.hasOwn(REFUSAL_VIEW, name)) return;
   if (!((error.code === "stale_view" && error.effect === "none") || error.repeatHeld === true)) return;
-  return invoke("snapshot", { tab: args.tab, full: true }, true).catch(() => undefined);
+  return invoke("snapshot", { tab, full: true }, true).catch(() => undefined);
 }
 
 async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill): Promise<unknown> {

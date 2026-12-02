@@ -184,7 +184,7 @@ async function post(tab: number, args: string[], keys: boolean, timeout?: number
   const target: InputTarget | undefined = point ?? (args[0] === "key" && slackEnter(args[1]) ||
     args[0] === "type" && /[\r\n]/.test(stdin ?? "") ? true : document ? false : undefined);
   const before = await pageState(tab, { focus: keys, after: -1, ms: keys ? 1000 : 0, ...(target === undefined ? {} : { binding: { target, document } }) });
-  if (keys && !before.focus) throw new Error("the page does not have keyboard focus, so no keys were sent; click a field with real_input first");
+  if (keys && !before.focus) throw new HarnessError("stale_view", "the page does not have keyboard focus, so no keys were sent; click a field with real_input first", { effect: "none" });
   const check = target === undefined || document !== undefined ? undefined : async () => {
     if (!before.document) throw new HarnessError("stale_view", "the browser did not identify the native input document; read the page again", { effect: "none" });
     const live = await pageState(tab, { focus: keys, after: -1, ms: 0, binding: { target, document: before.document } });
@@ -232,22 +232,22 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   if (waited && !WEBKIT && (await frontApp()) !== BROWSER) throw new HarnessError("unavailable", `another app came in front while ${what} was enabling, so it was not clicked`, { effect: "none", next: "nothing was sent; try again in a moment" });
   const { x, y, width, height, innerWidth, innerHeight } = box;
   if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" || typeof innerWidth !== "number" || typeof innerHeight !== "number") {
-    throw new Error(`locate returned no box for ${what}: ${JSON.stringify(box)}`);
+    throw new HarnessError("stale_view", `locate returned no box for ${what}: ${JSON.stringify(box)}`, { effect: "none" });
   }
   const cx = x + width / 2;
   const cy = y + height / 2;
   if ((!point && (width <= 0 || height <= 0)) || cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) {
-    throw new Error(`${what} is not visible in the page's ${innerWidth}x${innerHeight} viewport, so the mouse cannot reach it`);
+    throw new HarnessError("stale_view", `${what} is not visible in the page's ${innerWidth}x${innerHeight} viewport, so the mouse cannot reach it`, { effect: "none" });
   }
   const area = (await native(tab, ["webarea"]).catch((e: unknown) => {
     if (e instanceof Error && e.message.includes("no web page is showing")) {
-      throw new Error(`Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`);
+      throw new HarnessError("unavailable", `Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`, { effect: "none" });
     }
     throw e;
   })) as Rect;
   const scale = area.width / innerWidth;
   if (Math.abs(area.height / scale - innerHeight) > 2) {
-    throw new Error(`Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, the user must answer it (handoff)`);
+    throw new HarnessError("unavailable", `Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, the user must answer it (handoff)`, { effect: "none" });
   }
   const at = { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) };
   const since = Date.now();
@@ -591,7 +591,7 @@ function inputTool(): Tool {
       if (point && (a.do !== "click" || a.ref !== undefined)) throw invalidInput("x and y need click without ref");
       if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw invalidInput("a point needs x and y, both finite numbers");
       if (a.do === "click" && !point && a.ref === undefined) throw invalidInput("click needs ref, or x and y");
-      if (WEBKIT && !inDaemon.getStore()) return rpc("real_input", a);
+      if (WEBKIT && !inDaemon.getStore()) return rpc("real_input", a, true);
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
       const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;

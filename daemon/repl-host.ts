@@ -290,7 +290,11 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
       const shut = await session.close(asked).catch(() => ({ closed: 0 }));
       await tidy(id);
       const current = await lstat(sock).catch(() => null);
-      if (current?.dev === bound.dev && current.ino === bound.ino) void server.stop().then(() => process.exit(0));
+      if (current?.dev === bound.dev && current.ino === bound.ino) {
+        void server.stop().then(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
       return shut;
     })();
     return ended;

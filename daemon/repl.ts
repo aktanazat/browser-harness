@@ -946,9 +946,11 @@ export class ReplSession {
       }, timeoutMs);
       running = runs.run(run, async () => {
         try {
+          const startedAt = Date.now();
           await this.#refresh();
           if (run.abandoned !== undefined) throw timedOut;
-          return await vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: timeoutMs, filename: "repl" }) as unknown;
+          const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
+          return await vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: remainingMs, filename: "repl" }) as unknown;
         } finally {
           await Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
           while (run.pending.size > 0) await Promise.allSettled([...run.pending]);
@@ -1166,12 +1168,14 @@ export class ReplSession {
   // The action reports its own popup, or the daemon reports it from the opener.
   async waitForPopup(page: Page, ms: number): Promise<Page> {
     if (page.popupWaiter) throw new Error("this page already has a popup wait");
+    const sourceTab = page.id;
     const since = Date.now();
     const waitId = crypto.randomUUID();
     const reported = waitFor<Page>(ms, "browser-reported popup", (w) => { page.popupWaiter = w; });
     const armed = page.popupWaiter!;
+    let settled = false;
     let cancelled: Promise<unknown> | undefined;
-    const cancel = () => cancelled ??= this.#send("popup_cancel", { tab: page.id, waitId, until: since + ms }).catch(() => {});
+    const cancel = () => settled ? undefined : (cancelled ??= this.#send("popup_cancel", { tab: sourceTab, waitId, until: since + ms }).catch(() => {}));
     const stop = () => {
       if (page.popupWaiter === armed) page.popupWaiter = null;
       armed.reject(new HarnessError("aborted", "the popup wait ended with its REPL run", { effect: "none" }));
@@ -1179,14 +1183,16 @@ export class ReplSession {
     };
     const run = runs.getStore();
     run?.cleanup.add(stop);
-    void this.call("popup_wait", { tab: page.id, since, ms, waitId }).then((reply) => {
+    void this.call("popup_wait", { tab: sourceTab, since, ms, waitId }).then((reply) => {
       const [popup] = reply as { tab: number; url: string }[];
       if (!popup || page.popupWaiter !== armed) return;
+      settled = true;
       page.popupWaiter = null;
       armed.resolve(this.adopt({ id: popup.tab, url: popup.url }));
     }, (error: unknown) => {
       if (page.popupWaiter !== armed) return;
       if (error instanceof Error && error.message.startsWith("unknown tool popup_wait;")) return;
+      settled = true;
       page.popupWaiter = null;
       armed.reject(error instanceof Error ? error : new Error(String(error)));
     });

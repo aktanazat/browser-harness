@@ -36,7 +36,7 @@ export async function isAway(): Promise<boolean> {
   return s.locked === true || s.asleep === true || s.console !== true || (typeof s.idle === "number" && s.idle >= IDLE_S);
 }
 
-type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; confirmed?: true; launchd?: true; error?: string };
+type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; confirmed?: true; confirmable?: true; launchd?: true; error?: string };
 const reservation = (entry: Sent) => entry.id ?? `${entry.at} ${entry.pid}`;
 const ERROR_MAX = 200;
 
@@ -131,7 +131,7 @@ export function alertHealth(): AlertHealth {
   const launchdAt = lines.findLast(entry => entry.confirmed && entry.launchd)?.at;
   return { on: true, lastAt: tried.at, ...(launchdAt === undefined ? {} : { launchdAt }),
     ...(failed ? { lastFailed: failed.error ?? "no reason was kept", ...(failed.uncertain ? { lastUnconfirmed: true as const } : {}) }
-      : confirmed ? {} : { lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true as const }) };
+      : confirmed || tried.confirmable !== true ? {} : { lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true as const }) };
 }
 
 export function alertFailure(error: unknown): { sent: false | null; why: string } {
@@ -156,10 +156,13 @@ export async function alert(line: string, picture?: string): Promise<void> {
       throw new Error(`the harness has used all ${LIMIT} alert places in the last hour, the most it may; the next alert can go in ${next} min`);
     }
     const launcher = process.env.BROWSER_HARNESS_LAUNCHD ?? process.env.XPC_SERVICE_NAME;
-    const entry: Sent = { id: randomUUID(), at: now, pid: process.pid, ...(launcher?.startsWith("at.aktan.browser-harness.") ? { launchd: true as const } : {}) };
+    const entry: Sent = { id: randomUUID(), at: now, pid: process.pid, confirmable: true, ...(launcher?.startsWith("at.aktan.browser-harness.") ? { launchd: true as const } : {}) };
     if (lines.length - recent.length >= 100) {
-      recent.push(entry);
-      replacePrivateText(log, recent.map((line) => `${JSON.stringify(line)}\n`).join(""));
+      const latestLaunchd = lines.findLast((entry) => entry.confirmed && entry.launchd);
+      const compacted = latestLaunchd && !recent.some((entry) => entry.confirmed && entry.launchd)
+        ? [latestLaunchd, ...recent, entry]
+        : [...recent, entry];
+      replacePrivateText(log, compacted.map((line) => `${JSON.stringify(line)}\n`).join(""));
     } else {
       appendFileSync(log, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     }

@@ -11,17 +11,19 @@ function file(): string {
   return join(dir, "loads.jsonl");
 }
 
-test("load recording never retains more than ten thousand recent loads, including after an append", () => {
+test("load recording trims on open and amortizes rewrites across TRIM_EVERY appends past ten thousand", () => {
   const path = file();
   const now = Date.now();
   writeFileSync(path, Array.from({ length: 10001 }, (_, i) => JSON.stringify({ from: now + i, to: now + i, urls: [`https://site${i}.example/`] })).join("\n") + "\n");
   openLoads(path);
   expect(readLoads(path, 0)).toHaveLength(10000);
-  noteLoad({ from: now + 10001, to: now + 10001, urls: ["https://new.example/"] });
+  noteLoad({ from: now + 10001, to: now + 10001, urls: ["https://new0.example/"] });
+  expect(readLoads(path, 0)).toHaveLength(10001);
+  for (let i = 1; i < 500; i++) noteLoad({ from: now + 10001 + i, to: now + 10001 + i, urls: [`https://new${i}.example/`] });
   const kept = readLoads(path, 0);
   expect(kept).toHaveLength(10000);
-  expect(kept[0]?.urls).toEqual(["https://site2.example/"]);
-  expect(kept.at(-1)?.urls).toEqual(["https://new.example/"]);
+  expect(kept[0]?.urls).toEqual(["https://site501.example/"]);
+  expect(kept.at(-1)?.urls).toEqual(["https://new499.example/"]);
 });
 
 test("rewriting load history preserves older attribution and leaves another writer's staging path alone", () => {

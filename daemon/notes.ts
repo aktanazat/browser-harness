@@ -66,7 +66,7 @@ export function siteHost(site: string): string {
   const s = site.trim().toLowerCase();
   const url = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//.test(s) ? s : `https://${s}`);
   const host = (url?.hostname ?? "").replace(/^www\./, "");
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host)) throw new Error(`not a site: ${site}; give a host like cvs.com, or an address`);
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host)) throw new HarnessError("invalid_argument", `not a site: ${site}; give a host like cvs.com, or an address`, { effect: "none" });
   return host;
 }
 

@@ -85,8 +85,17 @@ test("only a confirmed launchd delivery establishes unattended alert readiness",
     process.env.BROWSER_HARNESS_LAUNCHD = "at.aktan.browser-harness.daemon.webkit";
     await phone.alert("launchd fixture");
     expect(phone.alertHealth()).toEqual({ on: true, lastAt: now, launchdAt: now });
-    appendFileSync(join(dir, "alerts.jsonl"), JSON.stringify({ id: "interrupted-fixture", at: now + 1, pid: 1234 }) + "\n");
-    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 1, launchdAt: now, lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true });
+    appendFileSync(join(dir, "alerts.jsonl"), JSON.stringify({ id: "interrupted-legacy", at: now + 1, pid: 1234 }) + "\n");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 1, launchdAt: now });
+    appendFileSync(join(dir, "alerts.jsonl"), JSON.stringify({ id: "interrupted-fixture", at: now + 2, pid: 1234, confirmable: true }) + "\n");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 2, launchdAt: now, lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true });
+    // Compaction after >100 old lines preserves launchdAt even when launchd confirmation aged past 1h.
+    const oldLines = Array.from({ length: 105 }, (_, i) => JSON.stringify({ id: `old-${i}`, at: now - 2 * 3_600_000, pid: 99, failed: true, error: "old" })).join("\n") + "\n";
+    appendFileSync(join(dir, "alerts.jsonl"), oldLines);
+    setSystemTime(now + 2 * 3_600_000);
+    delete process.env.BROWSER_HARNESS_LAUNCHD;
+    await phone.alert("after compaction");
+    expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 2 * 3_600_000, launchdAt: now });
   } finally {
     if (previous === undefined) delete process.env.XPC_SERVICE_NAME;
     else process.env.XPC_SERVICE_NAME = previous;
