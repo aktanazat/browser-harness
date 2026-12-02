@@ -19,7 +19,7 @@
   // through them), so a newer copy could not take them back. A newer
   // content.js therefore works with an older copy: its events only grow.
   if (window[KEY]) return;
-  const state = (window[KEY] = { armed: false, accept: false, text: null, catching: false });
+  const state = { armed: false, accept: false, text: null, catching: false };
   const native = {
     alert: window.alert, confirm: window.confirm, prompt: window.prompt, print: window.print, open: window.open, click: HTMLAnchorElement.prototype.click,
     caf: window.cancelAnimationFrame, clearTimeout: window.clearTimeout,
@@ -255,7 +255,7 @@
   // ends it. An entry is added once its status is known, then gets the
   // start of a text or JSON body, read from a copy of the response, so the
   // page gets its own untouched. A failure in here never reaches the page.
-  const net = (state.net = { on: true, log: [] });
+  const net = { on: true, log: [] };
   const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
   let nextRequest = 0;
   const LOG_MAX = 100;
@@ -450,9 +450,8 @@
     if (on) swap(plain, ours);
     else swap(ours, plain);
   };
-  state.setNet = setNet;
   document.addEventListener("__sh_net_off", () => setNet(false));
-  Object.defineProperty(state, "readNetBody", { value: (ask) => {
+  const readNetBody = (ask) => {
     let entry;
     if (typeof ask.request === "string") {
       entry = net.log.find((row) => row.request === ask.request);
@@ -467,7 +466,7 @@
     return k
       ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
       : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" };
-  } });
+  };
   swap(plain, ours);
 
   // ---------- action receipts ----------
@@ -481,7 +480,7 @@
   // and the errors thrown in the recent ms before. The answer goes back
   // within the ask.
   const ERRORS_MAX = 20;
-  const errors = (state.errors = []); // { t, message }; console read shows them too (pageCapture in background.js)
+  const errors = []; // { t, message }; console read shows them too (pageCapture in background.js)
   const thrown = (message) => {
     errors.push({ t: Date.now(), message: cut(message, 200) });
     if (errors.length > ERRORS_MAX) errors.shift();
@@ -545,4 +544,18 @@
       } : {}),
     });
   });
+  const copies = (entries) => {
+    const out = [];
+    for (let i = 0; i < entries.length; i++) out[i] = { ...entries[i] };
+    return out;
+  };
+  Object.defineProperty(window, KEY, { value: Object.freeze({
+    net: Object.freeze({
+      get on() { return net.on; },
+      get log() { return copies(net.log); },
+    }),
+    get errors() { return copies(errors); },
+    setNet,
+    readNetBody,
+  }) });
 })();

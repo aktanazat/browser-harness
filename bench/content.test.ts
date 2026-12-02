@@ -2202,7 +2202,16 @@ benchRows("content.js in WebKit", [
         const ambiguous = (await read(JSON.parse(document.body.dataset.legacyKey))).error;
         return { pieces, ambiguous };
       })()`], answer: { value: { result: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous") } } } },
-      { pageEval: "(window[Symbol.for('browser-harness.page')].net.log.length = 0, true)" },
+      { pageEval: `(() => {
+        const state = window[Symbol.for("browser-harness.page")];
+        const diagnostic = state.net.log;
+        const original = diagnostic[0].request;
+        diagnostic[0].request = "local-copy";
+        diagnostic.length = 0;
+        return { controls: ["armed", "accept", "text", "catching"].filter((key) => Object.hasOwn(state, key)),
+          kept: state.net.log[0]?.request === original };
+      })()`, answer: { value: { controls: [], kept: true } } },
+      { pageEval: "(window[Symbol.for('browser-harness.page')].setNet(false), true)" },
       { op: "eval", args: [`__benchSend(JSON.stringify({ op: "netBody", args: [JSON.parse(document.body.dataset.requestKeys)[0]] })).then((answer) => JSON.parse(answer).error)`],
         answer: { value: { result: expect.stringContaining("no longer kept") } } },
     ],
