@@ -1,10 +1,4 @@
-// Per-tab lanes: one acting call at a time on a tab. Two callers driving
-// one tab at once undo each other: on 01a0e20a two script runs collided on
-// a tab, costing 54 s and a 26 s rerun. An acting call takes its tab's lane
-// for as long as it runs; another acting call on that tab waits its turn,
-// up to 10 s, then fails naming the holder. Reads never wait, and neither
-// do wait and handoff, which only watch the page. A run takes no lane of
-// its own, so its steps take theirs one at a time.
+// Per-tab lanes: one acting call at a time on a tab.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { HarnessError } from "./failures.ts";
@@ -26,10 +20,7 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   goto: always,
   history: always,
   upload: (a) => a.find === undefined,
-  // read: a site kit's request that only reads (Slack's history goes out
-  // as a POST from its page) and so can run twice: it takes no lane, and
-  // losing its answer holds no retry (mission.ts checkAction). On 11-04 a
-  // lost answer to one blocked every Slack read after it (MineSessionD-7).
+  // read: a site kit's request that only reads (Slack's history goes out as a POST from its page) and so can run twice.
   eval: (a) => a.read !== true,
   fetch: (a) => {
     if (a.read === true) return false;
@@ -48,10 +39,7 @@ export const acts = (tool: string, args: Record<string, unknown>) => Object.hasO
 const EXTRA_EFFECTS: Record<string, true> = { close: true, window: true, activate: true, type_mark: true };
 
 export function affectsPage(tool: string, args: Record<string, unknown>): boolean {
-  // A download clicks only by ref alone; by url, or of the file its tab
-  // shows, it fetches (download in tools.ts). On 11-05 a url's save into a
-  // folder failed EISDIR, and its retry with a file path was refused as a
-  // repeat of an action that may have happened (MineSessionE-4).
+  // A download clicks only by ref alone; by url, or of the file its tab shows, it fetches (download in tools.ts).
   if (tool === "download") return args.ref !== undefined && args.url === undefined && args.urls === undefined;
   return acts(tool, args) || Object.hasOwn(EXTRA_EFFECTS, tool) || tool === "cookies" && (args.do === "set" || args.do === "clear");
 }
@@ -99,9 +87,7 @@ let arrivals = 0;
 // again when one arrives while they run.
 const ORDERED_READS: Record<string, true> = { snapshot: true, extract: true, eval: true, element: true, info: true };
 
-// What a call waited on for its turn: a lane here, its agent's last turn
-// ending (tools.ts callTool), the daemon restarting (rpc.ts). order names
-// a call of the same agent that took the tab first, however short the wait.
+// What a call waited on for its turn: a lane here, its agent's last turn ending (tools.ts callTool), the daemon restarting.
 type Queue = { ms: number; on: string[]; order?: string };
 const queues = new AsyncLocalStorage<Queue>();
 
@@ -112,11 +98,7 @@ export async function queuing(arrived: number, run: () => Promise<unknown>, befo
   return withQueued(await queues.run(queue, run), queue.ms, queue.on.join(", "), arrived, queue.order);
 }
 
-// A call that waited a second or more for its turn says how long, on what,
-// and when it arrived, in a note every answer's text shows: on 10-22 three
-// calls sent together each took 64 s, one a wait whose answer said 48 ms,
-// and nothing told where the time went. An answer that is not an object
-// (a list, a text) keeps its shape.
+// A call that waited a second or more for its turn says how long, on what, and when it arrived, in a note every answer's text.
 export function withQueued(result: unknown, ms: number, on: string, arrived: number, order?: string): unknown {
   if (!result || typeof result !== "object" || Array.isArray(result)) return result;
   const notes = [
@@ -129,14 +111,9 @@ export function withQueued(result: unknown, ms: number, on: string, arrived: num
   return { ...result, note: had === undefined ? text : `${String(had)}; ${text}` };
 }
 
-// Runs a call, in its tab's lane when it acts, after the acting calls
-// already queued on that tab. A tab that does not resolve gets no lane:
-// the tool reports its own error.
+// Runs a call, in its tab's lane when it acts, after the acting calls already queued on that tab.
 export async function inLane<T>(tool: string, args: Record<string, unknown>, resolve: (tab: unknown) => Promise<number>, run: () => Promise<T>): Promise<T> {
-  // extract's expand and scroll, and the repl's harvest, click and scroll
-  // the page as they read it, and net's pages may scroll it to watch it ask
-  // for its next page: they take its lane, as acting calls do, yet stay
-  // reads for everything affectsPage decides.
+  // extract's expand and scroll, and the repl's harvest, click and scroll the page as they read it, and net's pages may scroll it.
   if (!acts(tool, args) && !gathersPage(tool, args)) return run();
   const tab = await resolve(args.tab).catch(() => undefined);
   if (tab === undefined) return run();
@@ -175,16 +152,7 @@ export async function inLane<T>(tool: string, args: Record<string, unknown>, res
   }
 }
 
-// A read waits for the acting calls its own agent already sent on the tab,
-// and one that arrives while the read waits or runs makes it run again once
-// that action ends, so the answer shows the page after both. run is the
-// read alone: what a call does once around it (its popups, its mission
-// record) stays with its first run. A snapshot against an earlier one
-// (diff, updates, since) is not run again, since its first run moved that
-// baseline; its answer names the action instead. Other agents' reads never
-// wait, nor does a read of the front tab, which would cost a listing of
-// Safari's tabs to name. An action still out after ORDER_WAIT_MS (a click
-// that waits for a page) is named in the answer instead.
+// A read waits for the acting calls its own agent already sent on the tab, and one that arrives while the read waits or runs.
 const ORDER_WAIT_MS = 10_000;
 
 async function ended(list: Action[]): Promise<boolean> {

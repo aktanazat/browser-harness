@@ -1,32 +1,10 @@
-import { createHash } from "node:crypto";
+import { cspHash, escHtml, WARM_STONE_ROOT_CSS } from "./page-chrome.ts";
 
-const STYLE = String.raw`
-:root {
-  color-scheme: light dark;
-  --bg: oklch(98.5% 0.004 90);
-  --text: oklch(23% 0.01 90);
-  --muted: oklch(45% 0.012 90);
-  --line: oklch(89% 0.008 90);
-  --hover: oklch(95% 0.006 90);
-  --focus: oklch(45% 0.11 240);
-  --on: oklch(45% 0.1 150);
-  --error: oklch(50% 0.17 27);
-}
+const STYLE = String.raw`${WARM_STONE_ROOT_CSS}
+:root { --focus: oklch(45% 0.11 240); --on: oklch(45% 0.1 150); --error: oklch(50% 0.17 27); }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: oklch(19% 0.006 90);
-    --text: oklch(94% 0.006 90);
-    --muted: oklch(73% 0.01 90);
-    --line: oklch(31% 0.008 90);
-    --hover: oklch(25% 0.008 90);
-    --focus: oklch(79% 0.09 240);
-    --on: oklch(79% 0.11 150);
-    --error: oklch(73% 0.15 27);
-  }
+  :root { --focus: oklch(79% 0.09 240); --on: oklch(79% 0.11 150); --error: oklch(73% 0.15 27); }
 }
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
 main { max-width: 58rem; padding: 2rem clamp(1rem, 4vw, 2.5rem) 4rem; }
 h1, h2, h3 { overflow-wrap: anywhere; text-wrap: balance; }
 h1 { margin: 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
@@ -722,11 +700,9 @@ const SCRIPT = String.raw`
 }
 `;
 
-const hash = (text: string) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`;
-
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
-  "content-security-policy": `default-src 'none'; script-src ${hash(SCRIPT)}; style-src ${hash(STYLE)}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+  "content-security-policy": `default-src 'none'; script-src ${cspHash(SCRIPT)}; style-src ${cspHash(STYLE)}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "same-origin",
@@ -743,7 +719,7 @@ export function browserMemoryPage(token: string): Response {
 <title>browser memory</title>
 <style>${STYLE}</style>
 </head>
-<body data-token="${token.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`)}">
+<body data-token="${escHtml(token)}">
 <main>
 <nav aria-label="safari harness"><a href="/agents">agents in safari</a></nav>
 <header><h1>browser memory</h1></header>

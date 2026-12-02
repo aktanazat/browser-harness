@@ -1,23 +1,8 @@
-// Safari Harness page-world script: runs in the page's own world at
-// document_start in every frame, so it is in place before the page's
-// scripts. It logs the page's fetch and XHR requests from the start, for
-// the net tool. The rest does nothing until content.js arms it (see
-// "dialogs" in content.js): a dialog in a user's tab still shows as usual.
-//
-// Armed, it answers alert, confirm, prompt, and print without showing them
-// (a dialog blocks the page and every harness request with it), and keeps
-// beforeunload from holding a navigation. While catching downloads, it
-// takes a blob or data link the page clicks, or a window it opens, instead
-// of letting Safari save it. In a tab the harness owns, it keeps the page
-// running while the tab is hidden. All of it reports to content.js, and
-// hears from it, through DOM events.
+// Safari Harness page-world script: runs in the page's own world at document_start in every frame, so it is in place before the.
 
 (() => {
   const KEY = Symbol.for("browser-harness.page");
-  // A page keeps the first copy for its life, through extension reloads:
-  // the page holds on to the wrappers below (a saved fetch, timers set
-  // through them), so a newer copy could not take them back. A newer
-  // content.js therefore works with an older copy: its events only grow.
+  // A page keeps the first copy for its life, through extension reloads.
   if (window[KEY]) return;
   const state = { armed: false, accept: false, text: null, catching: false };
   const native = {
@@ -43,14 +28,7 @@
     seen("prompt", message, answer);
     return answer;
   };
-  // A page may print as it loads, before the extension has said whose tab
-  // this is: Gmail's print view likely does, and on 10-14 requests to a
-  // harness tab on it failed for 43.7 s (AkylUsage). Until it says (a
-  // policy from content.js, or __sh_dialog_known once the extension
-  // answered start.js's or content.js's report), a print waits: in a tab
-  // the harness owns it is then answered as an armed one is, in the user's
-  // it shows. With no word in PRINT_WAIT_MS (no extension to answer), it
-  // shows.
+  // A page may print as it loads, before the extension has said whose tab this is.
   const PRINT_WAIT_MS = 3000;
   let known = false;
   let heldPrint = null;
@@ -97,10 +75,7 @@
   const saves = (a) => a instanceof HTMLAnchorElement && (a.hasAttribute("download") || /^(blob|data):/.test(a.href));
   const caught = (url, name) => tell("__sh_download_seen", { url, name: name || "" });
   const popup = (url) => document.dispatchEvent(new CustomEvent("__sh_popup", { detail: url }));
-  // A link the page clicks from script, to open a tab, says so as
-  // window.open does: Proton's link confirmation clicks an anchor it never
-  // put in the page, whose click no listener hears, so click reported no
-  // newTab and the tab it opened was nobody's (01a10ea8, 10-05).
+  // A link the page clicks from script, to open a tab, says so as window.open does.
   const opensTab = (a) => {
     const target = a.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
     return target !== "" && !["_self", "_top", "_parent"].includes(target.toLowerCase()) && /^https?:$/.test(a.protocol);
@@ -141,18 +116,7 @@
   document.addEventListener("__sh_download_catch", (e) => { state.catching = e.detail === "1"; });
 
   // ---------- keeping a harness tab running ----------
-  // Safari draws nothing in a hidden tab, so frame callbacks never run, and
-  // within about 20 s it slows the tab's timers to under one a second. A web
-  // app in a background harness tab then stalls: web components never
-  // render, and its redirects and polls wait until the tab comes to the
-  // front. In a tab the harness owns, the extension sends a tick every 50 ms
-  // while it works there (see "keeping owned tabs running" in
-  // background.js); while the tab is hidden, each tick runs the frame
-  // callbacks and timers that are due, each in its own task, as a visible
-  // tab would. The page also reads as visible, so it does not pause itself.
-  // Ownership is known only after the page's first scripts ran, so every
-  // tab tracks its callbacks from the start; in a user's tab nothing else
-  // changes.
+  // Safari draws nothing in a hidden tab, so frame callbacks never run, and within about 20 s it slows the tab's timers to under.
   let owned = false;
   let announcing = false;
   const frames = new Map(); // native frame id -> callback not yet run
@@ -203,9 +167,7 @@
   }
   addEventListener("visibilitychange", (e) => { if (owned && !announcing) e.stopImmediatePropagation(); }, true);
 
-  // Each callback runs in a task of its own, so the page's promises settle
-  // between them as they would; a message channel is not slowed in a
-  // hidden tab.
+  // Each callback runs in a task of its own, so the page's promises settle between them as they would.
   const queue = [];
   const runner = new MessageChannel();
   runner.port1.onmessage = () => queue.shift()?.();
@@ -249,27 +211,14 @@
   });
 
   // ---------- network log ----------
-  // A page may keep its own copy of fetch from its first script (CVS's
-  // insurance form did), so the log starts with the page: the net tool
-  // (pageCapture in background.js) reads it, start clears it, and stop
-  // ends it. An entry is added once its status is known, then gets the
-  // start of a text or JSON body, read from a copy of the response, so the
-  // page gets its own untouched. A failure in here never reaches the page.
+  // A page may keep its own copy of fetch from its first script (CVS's insurance form did), so the log starts with the page.
   const net = { on: true, log: [] };
   const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
   let nextRequest = 0;
   const LOG_MAX = 100;
   const URL_MAX = 500;
   const BODY_MAX = 300;
-  // The whole text of the text or JSON bodies of the requests the log
-  // lists, up to KEPT_TEXT_MAX characters each, for net's body: to read one
-  // server action's answer whole, an agent patched the page's fetch through
-  // eval (USCIS, 09-30). 90,000 characters and the request's fields fit in
-  // the 100,000 an MCP answer holds (callTool in mcp-tools.ts). They hold
-  // KEPT_BUDGET characters in all, the oldest let go first. Before, only
-  // the latest 10 were kept: on 10-07 Robinhood's pages answered three
-  // agents' asks for an accounts request the log still listed with "not
-  // kept", its page having polled a hundred times since.
+  // The whole text of the text or JSON bodies of the requests the log lists, up to KEPT_TEXT_MAX characters each, for net's body.
   const KEPT_TEXT_MAX = 90_000;
   const KEPT_BUDGET = 2_000_000;
   const kept = []; // { entry, text, truncated, arriving, cancel? }
@@ -295,11 +244,7 @@
     try { href = new URL(href, document.baseURI).href; } catch {}
     return cut(href, URL_MAX);
   };
-  // The requests that failed, kept apart from the log for an action's
-  // receipt (earlier, below): a page that polls pushes a failure out of the
-  // log's 100 within a minute, as Robinhood's did (10-07). One the page
-  // cancelled itself (an AbortController's abort, an XHR's abort()) did
-  // not fail.
+  // The requests that failed, kept apart from the log for an action's receipt (earlier, below)
   const FAILURES_MAX = 20;
   const failures = [];
   const record = (entry, start, cancelled = false) => {
@@ -377,9 +322,7 @@
     });
   });
 
-  // An XHR's entry is written when it ends, or when the page opens the same
-  // request again first (from its own load handler, while the answer is
-  // still there to read).
+  // An XHR's entry is written when it ends, or when the page opens the same request again first.
   const xhrs = new WeakMap(); // request -> { entry, start, url } from open
   const listening = new WeakSet();
   const aborted = new WeakSet(); // entries of requests the page aborted
@@ -431,10 +374,7 @@
     }
   });
 
-  // A tab no agent works in keeps the page's own fetch and XMLHttpRequest:
-  // start.js or content.js says so once the page reports in, and a copy the
-  // page took meanwhile logs nothing. net start (pageCapture) puts the log
-  // back.
+  // A tab no agent works in keeps the page's own fetch and XMLHttpRequest.
   const swap = (from, to) => {
     if (window.fetch === from.fetch) window.fetch = to.fetch;
     if (XHR.open === from.open) XHR.open = to.open;
@@ -470,15 +410,7 @@
   swap(plain, ours);
 
   // ---------- action receipts ----------
-  // content.js asks, as it ends an action's watch (withReceipt there), what
-  // the page did since the action began: the requests it made, from the
-  // log (none while the log is off), those still out, the errors it did
-  // not catch, which are kept whether the log is on or not, when the
-  // timers it set that are still set run next, and how many images given
-  // an address and WebSocket messages sent are still without their load,
-  // error, or answer. Asked with recent, it adds the requests that failed
-  // and the errors thrown in the recent ms before. The answer goes back
-  // within the ask.
+  // content.js asks, as it ends an action's watch (withReceipt there), what the page did since the action began.
   const ERRORS_MAX = 20;
   const appendRecord = Function.call.bind(Array.prototype.push);
   const removeFirstRecord = Function.call.bind(Array.prototype.shift);

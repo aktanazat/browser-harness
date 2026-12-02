@@ -1,22 +1,4 @@
-// A deploy puts a new release under running MCP servers, and each server
-// lives as long as its agent's session. Running on the code it started with,
-// it listed tools the harness had dropped (on 01a0d71e, 30.5 h old), and on
-// 2026-09-29 two sessions started before a deploy could not send a text or
-// read a login: they refused with a restart message no agent can act on,
-// since an agent cannot restart its own MCP server. So before a call, the
-// server compares the code its calls run with the daemon's (/health reports
-// the hash and folder of the release the daemon started with). Once they
-// differ, it loads that release's mcp-tools.ts into this process and runs
-// every call with it, and tells the client once to list the tools again
-// (mcp.ts). The process stays: its terminal's permissions are what the
-// Messages, history, and input tools need.
-//
-// A release's tools load at the first call that runs on them. Every agent
-// session runs a server, subagents of a few seconds included (8 of 14 on
-// 10-21), and loaded at start the tools took 6 of each server's 16 MB for
-// its whole session. Until that call a process of its own lists this
-// release's tools. Modules never unload: a session that calls before and
-// after a deploy holds both releases' tools (2.6 MB more, 10-21).
+// A deploy puts a new release under running MCP servers, and each server lives as long as its agent's session.
 
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -30,9 +12,7 @@ export type McpTools = Pick<typeof Own, "listTools" | "callTool" | "closeSession
 // current link, never a release under it.
 const ROOT = realpathSync(join(import.meta.dir, ".."));
 
-// The code calls run on: this release's (tools undefined) until the daemon
-// runs another. Its hash is taken at the first check, which a session may
-// never make.
+// The code calls run on: this release's (tools undefined) until the daemon runs another.
 let current: { code: string | undefined; tools: McpTools | undefined } = { code: undefined, tools: undefined };
 // Every release this process loaded: each one's REPL session closes at exit.
 const loaded: McpTools[] = [];
@@ -103,9 +83,7 @@ export async function closeAll(): Promise<void> {
   await Promise.all(loaded.map((t) => t.closeSession()));
 }
 
-// The daemon's release is known only at run time, so its module is loaded
-// by path. One from before mcp-tools.ts (a rollback past it) has none: calls
-// keep the code they run on.
+// The daemon's release is known only at run time, so its module is loaded by path.
 async function load(root: string): Promise<McpTools | undefined> {
   try {
     const tools = await import(join(root, "daemon", "mcp-tools.ts")) as Partial<McpTools>;

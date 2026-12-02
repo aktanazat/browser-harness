@@ -1,14 +1,6 @@
 import { markLines } from "./injection.ts";
 
-// extract's fields: rows as objects with the keys the agent named, each
-// from the column that fits it best. A source is a table or card list as
-// extract reads it ({headers, rows}, with the hints cardFields gives), or
-// plain objects (a JSON feed's rows). A field's column is the one asked
-// for, else the one whose name says it (a header, a JSON key, a CSS key),
-// else the one whose hint says it (itemprop, data-testid, aria-label,
-// title, a "Label:" before it), else the one whose values look like it
-// (currency for a price). Two that fit: the named one, else the one filled
-// in more rows; the other is the runner-up.
+// extract's fields: rows as objects with the keys the agent named, each from the column that fits it best.
 
 export type RowsSource = { headers: string[]; rows: string[][]; hints?: string[]; kind?: string; caption?: string } | Record<string, unknown>[];
 
@@ -51,9 +43,7 @@ const RATING = /\b\d(?:\.\d)?\s*(?:\/\s*5|out of 5|stars?)\b|[★⭐]/i;
 const URL_LIKE = /^https?:\/\/\S+$/;
 const COUNT = /^\(?[\d,.]+[kKmM]?\)?(?:\s+[a-z]+)?$/;
 
-// What a field's values look like: strict picks a column by its values
-// alone; loose rules out a named column that cannot be it (a "Price:"
-// label beside the price).
+// What a field's values look like: strict picks a column by its values alone.
 type Look = { strict: RegExp; loose: (v: string) => boolean };
 const LOOKS: [string[], Look][] = [
   [["price", "cost", "amount"], { strict: CURRENCY, loose: (v) => CURRENCY.test(v) || NUMBER.test(v) }],
@@ -187,10 +177,7 @@ function pickIn(source: RowsSource, names: string[], asked: Record<string, strin
   return { found, count, columns };
 }
 
-// The rows of the source that fits the fields best (the most of them
-// found, then the most rows), each an object with exactly the fields'
-// keys, a field not found reading "". Page strings are marked as
-// injection.ts marks extract's text.
+// The rows of the source that fits the fields best (the most of them found, then the most rows), each an object with exactly the.
 export function pickFields(sources: RowsSource[], fields: unknown): Fielded {
   const { names, columns: asked } = askedOf(fields);
   let places = 0;

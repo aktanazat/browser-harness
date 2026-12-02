@@ -2,16 +2,9 @@ import AppKit
 import UniformTypeIdentifiers
 import WebKit
 
-// The agents' own browser: Safari's engine with no window anyone sees. Each
-// tab is a WKWebView in a borderless window of its own, placed where no
-// display reaches, so nothing it does can show on the user's screens or take
-// his front; WebKit is told the window is shown and in front, so pages draw,
-// run their timers and get keyboard focus as in Safari's front window. Only
-// a handoff (show) puts a tab on his screen, for him to act on.
+// The agents' own browser: Safari's engine with no window anyone sees.
 
-// A tab's window answers as the key window, so its page has focus. It may
-// take the key only while shown for a handoff: AppKit swallows a click on a
-// window that may become key and is not, so one off screen never may.
+// A tab's window answers as the key window, so its page has focus.
 final class TabWindow: NSWindow {
   var shown = false
   override var canBecomeKey: Bool { shown }
@@ -374,9 +367,7 @@ final class Host: NSObject {
 
   // MARK: handoff
 
-  // Puts tab on the user's main display, in front, for him to act on. With
-  // another tab shown already, this app is in front: the app to give back
-  // is the one that tab will give back.
+  // Puts tab on the user's main display, in front, for him to act on.
   func show(_ tab: Tab, presentation: String, takeOver: Bool) {
     if let previous = tab.presentation {
       guard takeOver else { return }

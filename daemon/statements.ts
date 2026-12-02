@@ -1,9 +1,4 @@
-// eval runs an expression: the extension compiles new Function("return ("
-// + source + ")") in the page. A script of statements, or one that awaits
-// at its top level, goes instead as an async function that returns the
-// value of its last statement when that statement is an expression, as a
-// console shows it. Bun parses with the same engine as Safari, so the
-// choices below are made by parsing, which runs none of the code.
+// eval runs an expression: the extension compiles new Function("return (" + source + ")") in the page.
 
 function parses(code: string): boolean {
   try {
@@ -41,9 +36,7 @@ function returningLast(source: string): string | null {
     const start = k < 0 ? 0 : starts[k];
     const head = source.slice(0, start);
     if (!parses(asyncBody(head))) continue;
-    // A brace the next token may carry on ends a statement only when nothing
-    // can follow it the way it follows an expression: after a loop's or an
-    // if's block, "(" starts a statement; after a function's, it calls it.
+    // A brace the next token may carry on ends a statement only when nothing can follow it the way it follows an expression.
     if (joins.has(start) && parses(asyncBody(`${head}.x`))) continue;
     const tail = source.slice(start, last);
     if (DECLARATION.test(tail)) return null;
@@ -75,9 +68,7 @@ function returningTry(statement: string, open: number): string {
   return `${tried}${rest.slice(0, catchOpen + 1)}${returningBlock(rest.slice(catchOpen + 1, catchClose))}${rest.slice(catchClose + 1)}`;
 }
 
-// Where the block that opens at open closes: the first brace after which
-// the code, completed by complete, parses. A brace inside a string, a
-// template, or an inner block leaves it unbalanced, so it does not.
+// Where the block that opens at open closes: the first brace after which the code, completed by complete, parses.
 function blockEnd(code: string, open: number, complete: (upTo: string) => string): number {
   for (let at = code.indexOf("}", open); at >= 0; at = code.indexOf("}", at + 1)) {
     if (parses(asyncBody(complete(code.slice(0, at + 1))))) return at;
@@ -103,11 +94,7 @@ function continues(source: string, i: number, division: boolean): boolean {
 // No statement begins with these: each carries on the block before it.
 const BLOCK_GOES_ON = /^(?:catch|finally|else)(?![\w$])/;
 
-// Where each top-level statement of source may begin: after a semicolon,
-// or after a line break or a block's closing brace that ends one; and where
-// the last token ends. joins are the starts after a closing brace whose next
-// token carries on an expression, and so a statement only after a block.
-// Strings, templates, comments, and regular expressions are stepped over.
+// Where each top-level statement of source may begin.
 function statementStarts(source: string): { starts: number[]; joins: Set<number>; last: number } {
   const starts: number[] = [];
   const joins = new Set<number>();

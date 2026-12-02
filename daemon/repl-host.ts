@@ -1,15 +1,4 @@
-// Named REPL sessions. Each runs in a process of its own, started by the
-// first call that names it, so its bindings last from one call to the
-// next, whichever terminal or agent makes it. `browser repl` without a
-// name runs in the calling agent's own session, agent-<pid> (owner.ts
-// finds the agent), which also ends when that agent exits. Each call
-// names the process that made it (callFor in rpc.ts), so the tabs its
-// code opens are the agent's above that process: they open in that
-// agent's window and close as its turn ends, or once unused (IDLE_MS).
-// It answers on a unix socket only its user can open, and ends after half
-// an hour unused, closing the tabs it still has but one kept for the
-// user. It is started from the caller, so it has the caller's permissions
-// (Full Disk Access for imessage), which the daemon under launchd lacks.
+// Named REPL sessions.
 //
 //   bun daemon/repl-host.ts <id> [pid]   serve session <id> (callers start
 //                                        this); with pid, it ends when
@@ -36,15 +25,10 @@ const LOG_KEPT_MS = 7 * 24 * 60 * 60_000;
 // Longer than a session takes to answer once started (start).
 const STARTING_MS = 60_000;
 const START_MS = 30_000;
-// The release this code runs from. A host runs its starter's release for
-// as long as it is used, and each /run resets its idle end, so after a
-// deploy it kept the old site kits (SH-16, 11-06: a host from 25d2832
-// lacked the owner-only Slack delete). Calls refuse a host of another.
+// The release this code runs from.
 const ROOT = realpathSync(join(import.meta.dir, ".."));
 
-// owner: the agent that last ran code in the session (owner.ts). root:
-// the host's release (absent from hosts started before 11-06). browser:
-// the browser its calls drive (absent from hosts started before 11-29).
+// owner: the agent that last ran code in the session (owner.ts). root.
 export type SessionInfo = { id: string; pid: number; host: string; started: string; lastUsed: string; pwd: string; tabs: { id: number; url: string }[]; owner?: number; root?: string; browser?: Mode };
 
 // A unix socket path must fit in 104 bytes; ids stay short and plain.
@@ -108,9 +92,7 @@ async function startLock(id: string): Promise<number> {
   throw new Error(`the startup lock for session ${id} kept changing; no session was started`);
 }
 
-// The session connects to its Mac itself: a tunnel this process opened
-// ends with this process, so the child gets the host's name, not its port.
-// With endsWith, it also ends when that process does.
+// The session connects to its Mac itself: a tunnel this process opened ends with this process, so the child gets the host's.
 async function start(id: string, host: string | undefined, endsWith: number | undefined, lock: number): Promise<void> {
   const dir = join(REPL_DIR, id);
   await mkdir(dir, { recursive: true });
@@ -165,9 +147,7 @@ async function start(id: string, host: string | undefined, endsWith: number | un
   }
 }
 
-// Runs code in session id, starting the session if it is not running. A
-// session it starts says which others the calling agent runs, and ends
-// when the process endsWith names does, if one is named.
+// Runs code in session id, starting the session if it is not running.
 export async function runInSession(id: string, code: string, opts: { host?: string; timeoutMs?: number; endsWith?: number } = {}): Promise<ReplResult & { started: boolean; hint?: string }> {
   checkSessionId(id);
   const task = currentTask();
@@ -201,10 +181,7 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
   return hint === undefined ? result : { ...result, hint };
 }
 
-// The calling agent's other sessions, as a hint to go on in one. From 09-26
-// to 10-05, 40 of 191 session names were one agent's numbered retries (rh,
-// rh2 … rh16; tt-agent … tt-agent4), each starting over with new tabs, and
-// on 10-05 one agent ran its tire research in five sessions at once.
+// The calling agent's other sessions, as a hint to go on in one.
 async function alsoRunning(id: string): Promise<string | undefined> {
   const me = await ownerOf(process.pid);
   if (me === undefined) return undefined;
@@ -233,11 +210,7 @@ async function tidy(id: string): Promise<void> {
   if (s && (s.size === 0 || Date.now() - s.mtimeMs > LOG_KEPT_MS)) await unlink(log).catch(() => {});
 }
 
-// What sessions that are gone left, as a session starts: one killed, or
-// one ended before its folder was tidied (10-21: 11 folders and 15 logs,
-// all empty). One whose folder changed in the last minute may be starting.
-// An MCP server's own session (mcp-tools.ts) runs in that server, with no
-// socket, and is gone only once the server is.
+// What sessions that are gone left, as a session starts: one killed, or one ended before its folder was tidied.
 async function sweep(self: string): Promise<void> {
   const names = await readdir(REPL_DIR).catch(() => []);
   const ids = new Set(names.map((n) => /^(?:[A-Za-z0-9_-]{1,40})(?:\.log)?$/.test(n) ? n.replace(/\.log$/, "") : "").filter(Boolean));
@@ -253,9 +226,7 @@ async function sweep(self: string): Promise<void> {
   }
 }
 
-// Ends session id: its tabs close, the pages its scripts changed among
-// them; one kept for the user, or handed to him, stays. Its files stay in
-// its folder.
+// Ends session id: its tabs close, the pages its scripts changed among them; one kept for the user, or handed to him, stays.
 export async function closeSession(id: string): Promise<string> {
   checkSessionId(id);
   if (!(await runningHost(id))) return `no session ${id} is running`;

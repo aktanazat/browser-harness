@@ -1,15 +1,4 @@
-// Payment cards kept on this Mac only, so a fill asks the user nothing: no
-// Touch ID, no Face ID on his phone, no window. A mem-secret store of their
-// own (sops and age), sealed to this Mac's age key alone and never synced,
-// as his logins are (vault.ts): the owner's order of 11-13, after the
-// keychain helper that kept them asked Touch ID for fills.
-// scripts/import-cards.ts moved that helper's cards here once.
-//
-// A list reads only what names each card; a fill reads its one card's
-// digits, which go back to the fill alone (cards.ts). Nothing here logs a
-// value (mem-secret.ts). The store opens to anything running as the user on
-// this Mac, as his logins' does: what keeps digits from agents is that the
-// tools never answer with one, not a lock on the store.
+// Payment cards kept on this Mac only, so a fill asks the user nothing: no Touch ID, no Face ID on his phone, no window.
 
 import { randomBytes } from "node:crypto";
 import { mkdir, open } from "node:fs/promises";
@@ -36,9 +25,7 @@ export type CardVault = {
 
 export const CARDS_DIR = join(homedir(), ".config", "engram-cards");
 
-// CARD_<ID>_<PART>, with ID random: the names sit in the clear beside the
-// sealed values, so none says anything of the card. The expiry is kept as
-// MM/YYYY.
+// CARD_<ID>_<PART>, with ID random: the names sit in the clear beside the sealed values, so none says anything of the card.
 const ID = /^CARD_([0-9A-F]{12})_LABEL$/;
 const NAMING = ["LABEL", "BRAND", "LAST4", "EXP", "NAME"];
 const FILLING = ["NUMBER", "CSC", "EXP", "NAME", "ZIP"];
@@ -83,9 +70,7 @@ function expiry(raw: string): { month: number; year: number } {
   return { month, year };
 }
 
-// The card the user gave, checked as the keychain helper checked it: the
-// number's checksum, an expiry not past, a 3 or 4 digit code. With no label
-// it is named by its brand and last 4.
+// The card the user gave, checked as the keychain helper checked it: the number's checksum, an expiry not past, a 3 or 4 digit code.
 export function cardOf(input: { number?: unknown; exp?: unknown; csc?: unknown; name?: unknown; zip?: unknown; label?: unknown }): Checked {
   const number = text(input.number).replace(/[ -]/g, "");
   if (!/^\d{12,19}$/.test(number)) throw new Error("the card number must be 12 to 19 digits");

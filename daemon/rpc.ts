@@ -1,16 +1,4 @@
-// Client for the daemon's HTTP RPC port, for code that runs outside the
-// daemon: the MCP server, the REPL, and the tools that run in the calling
-// process. The address is read on each call, so a process that opens a
-// tunnel to another Mac (browser host) can point here after it starts.
-//
-// Every call carries this process's pid, from which the daemon finds the
-// agent it works for (owner.ts), except one bound for another Mac, whose
-// daemon cannot see this Mac's processes. A process that works for itself
-// says so (ownCalls), and one whose BROWSER_OWNER names a lease works for
-// that lease (lease.ts), on this Mac or another. A call the
-// daemon never took, refused while it restarts or answered 503 while it
-// finishes its calls in flight first, is made again, once, as soon as a
-// daemon answers again.
+// Client for the daemon's HTTP RPC port, for code that runs outside the daemon.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
@@ -24,9 +12,7 @@ import { holdLease, ownerKey } from "./lease.ts";
 import { BROWSER_NAME, DAEMONS, isFixturePort, MODE, WEBKIT } from "./front.ts";
 import { SELF_TEST_HEADER } from "./requests.ts";
 
-// The daemon of the browser this process drives (front.ts MODE), unless the
-// call is made inside onDaemon: a turn end looks for print sheets left in
-// each daemon it released pages in (omp/index.ts), not only the default's.
+// The daemon of the browser this process drives (front.ts MODE), unless the call is made inside onDaemon.
 const pinned = new AsyncLocalStorage<string>();
 export function onDaemon<T>(base: string, fn: () => T): T {
   return pinned.run(base, fn);
@@ -40,24 +26,18 @@ export function asSelfTest<T>(fn: () => T): T {
   return selfTests.run(true, fn);
 }
 
-// Every daemon an agent's pages may be in: each browser's this Mac runs
-// (its launchd job is installed), or the one BROWSER_HARNESS_HTTP names. A
-// turn end releases in all of them, since an agent may have used both.
+// Every daemon an agent's pages may be in: each browser's this Mac runs (its launchd job is installed), or the one.
 export function everyDaemon(): string[] {
   if (process.env.BROWSER_HARNESS_HTTP) return [process.env.BROWSER_HARNESS_HTTP];
   return Object.values(DAEMONS).filter((d) => existsSync(join(homedir(), "Library", "LaunchAgents", `${d.label}.plist`))).map((d) => `http://127.0.0.1:${d.http}`);
 }
 
-// Whether a fetch failed because nothing listens at its address. Older Bun
-// named this ConnectionRefused; 1.4.4 names it ECONNREFUSED, and under it a
-// call made while the daemon restarted failed at once instead of waiting.
+// Whether a fetch failed because nothing listens at its address.
 export function connectionRefused(e: unknown): boolean {
   return e instanceof Error && "code" in e && (e.code === "ECONNREFUSED" || e.code === "ConnectionRefused");
 }
 
-// While scripts/dev-install.sh deploys, this file holds the second it
-// expects to be done by. A daemon that does not answer then is restarting,
-// not missing: on 10-23 a call in a deploy said to install it (HD-13).
+// While scripts/dev-install.sh deploys, this file holds the second it expects to be done by.
 const DEPLOYING = join(homedir(), ".local", "share", "browser-harness", "deploying");
 
 // Seconds until the deploy on this Mac expects to be done, or undefined
@@ -74,16 +54,7 @@ export function deployingFor(): number | undefined {
   return left > 0 ? left : undefined;
 }
 
-// A named REPL session's process (repl-host.ts) outlives the command that
-// started it, which is the agent the daemon would find above it: its tabs
-// would close once that command exited, after the session's first call.
-// Each run names the process that asked for it instead (callFor), and the
-// run's calls work for the agent above that process, as the asker's own
-// calls would: their tabs join that agent's window and close as its turn
-// ends. Before (10-02), the session owned them: every session opened a
-// window of its own, and its tabs outlived the turn by 20 minutes. A call
-// outside any run, as the session closes its tabs on ending, works for the
-// session itself (ownCalls).
+// A named REPL session's process (repl-host.ts) outlives the command that started it, which is the agent the daemon would find.
 let ownsCalls: number | undefined;
 const asker = new AsyncLocalStorage<{ pid: number; proof?: string }>();
 
@@ -123,8 +94,6 @@ export async function withReplDelegation<T>(transport: number, run: (proof?: str
 }
 
 // A task is scoped to one invocation, not to a shared MCP process or REPL.
-// The object also represents an explicit unnamed invocation: it must not
-// fall back to the environment inherited when a named session started.
 const tasks = new AsyncLocalStorage<{ task: string | undefined }>();
 
 export function withTask<T>(task: string | undefined, fn: () => T): T {
@@ -138,9 +107,7 @@ export function currentTask(): string | undefined {
 
 export type Missed = "refused" | "restarting";
 
-// How long a call waits for the daemon to answer again: launchd starts a
-// stopped daemon again within a second or two, and one that answered 503
-// first finishes its calls in flight, for up to a minute.
+// How long a call waits for the daemon to answer again.
 const BACK_MS: Record<Missed, number> = { refused: 15000, restarting: 75000 };
 
 async function attempt(url: string, base: string, body: string, effectful: boolean, signal?: AbortSignal): Promise<Response | Missed> {
@@ -182,9 +149,7 @@ export function daemonBack(base: string, missed: Missed, signal?: AbortSignal): 
   return back(base, Math.max(BACK_MS[missed], Math.min((deployingFor() ?? 0) * 1000, BACK_MS.restarting)), signal);
 }
 
-// A call that runs in this process (call.ts) makes daemon calls of its own
-// along the way. Their answers leave the agent's news of its tabs
-// (continuity.ts) to the one the agent gets, which takes it once at the end.
+// A call that runs in this process (call.ts) makes daemon calls of its own along the way.
 const quiet = new AsyncLocalStorage<true>();
 
 export function quietly<T>(fn: () => Promise<T>): Promise<T> {
@@ -196,10 +161,7 @@ export function takesNews(): boolean {
   return quiet.getStore() === undefined;
 }
 
-// The answer to an agent's own MCP tool call reaches its model as the daemon
-// gives it (mcp-tools.ts); a CLI's or an eval cell's goes through code that
-// may keep a few lines. Only the first may answer a repeat read with what
-// changed (snapshot, tools.ts).
+// The answer to an agent's own MCP tool call reaches its model as the daemon gives it (mcp-tools.ts)
 const verbatimCalls = new AsyncLocalStorage<true>();
 const replWaits = new AsyncLocalStorage<string>();
 
@@ -211,10 +173,7 @@ export function verbatim<T>(fn: () => T): T {
   return verbatimCalls.run(true, fn);
 }
 
-// Harness Browser's pages are signed in as the user's Safari is: a call
-// from this Mac first hands it the cookies Safari changed since the last
-// call (safari-cookies.ts), which only a caller may read. A sync that fails
-// leaves the call to go on, and says so once.
+// Harness Browser's pages are signed in as the user's Safari is.
 const cookieSync = new Map<string, Promise<void>>();
 const COOKIE_SYNC_CALLS: Record<string, true> = {
   open: true, goto: true, history: true, map: true, repl: true, run: true, search_page: true,

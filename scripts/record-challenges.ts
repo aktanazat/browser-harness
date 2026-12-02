@@ -1,9 +1,4 @@
-// Records the live pages of daemon/challenge-corpus.json again, in background
-// tabs of the running harness, with the probe the daemon sends now. Run it
-// after changing the markers, answer fields, or text limit in challenge.ts,
-// read the texts it prints for anything personal, and commit the corpus.
-// Pages saved from a wall (source.saved) keep what they recorded, and so do
-// walls built from their vendor's documented markup (source.built).
+// Records the live pages of daemon/challenge-corpus.json again, in background tabs of the running harness, with the probe the.
 //   bun scripts/record-challenges.ts
 
 import { isIP } from "node:net";

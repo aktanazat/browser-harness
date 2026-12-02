@@ -1,13 +1,4 @@
-// Tabs that change under an agent. Safari may swap a tab for another under a
-// new id (a page it prepared ahead, shown in the tab's place), and gives
-// every tab a new id when the extension reloads (a deploy of it): a call
-// with an old id reaches the tab under its new one, and its result says
-// replaced: {from, to}, and that the old id goes on working. A popup an
-// agent's page opens later, outside any action (a sign-in window a script
-// opens), is that agent's tab too, and the agent's next result says popup:
-// {tab, url}. One that a tab the agent kept for the user opens stays his,
-// as that tab does, and the news says kept: true. The extension reports
-// all three (background.js); tools.ts moves what it keeps per tab.
+// Tabs that change under an agent.
 
 import { bridge } from "./bridge.ts";
 import { currentOwner } from "./owner.ts";
@@ -18,13 +9,7 @@ type PendingPopup = { popup: Popup; opener?: number; at: number };
 type PopupListener = (entry: PendingPopup) => boolean;
 type News = { replaced?: Replaced; popup?: Popup };
 
-// Old id to newest, for the extension connection it was reported on. Once
-// the extension connects again, Safari may have started over and given an
-// old id to another tab; a reloaded extension says again, each time it
-// connects, which tab each old id names now (recordRenumbered), and its own
-// aliases (background.js) lead an old id to its new tab while Safari runs.
-// Ids reported on an earlier connection lead nowhere (followTab), and go as
-// the next is recorded.
+// Old id to newest, for the extension connection it was reported on.
 const moved = new Map<number, { to: number; connectedAt: number | undefined }>();
 // Popups not yet reported, by the agent that owns them.
 const popups = new Map<number, PendingPopup[]>();
@@ -164,10 +149,7 @@ export function forgetPopups(owner: number): void {
   for (const run of sourceRuns.get(owner)?.values() ?? []) run.stop();
 }
 
-// Runs a tool call and adds its news to the result: replaced when the call
-// named a tab by an old id, and the caller's oldest unreported popup. A
-// result that is not an object (a list, a text) carries none, and the
-// popup waits for the next.
+// Runs a tool call and adds its news to the result.
 export async function withTabNews(tab: unknown, run: () => Promise<unknown>): Promise<unknown> {
   const result = await run();
   if (result === null || typeof result !== "object" || Array.isArray(result)) return result;

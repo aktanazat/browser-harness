@@ -1,6 +1,4 @@
-// The daemon shows the tab and watches for the user to finish. This caller
-// sends one phone alert if they are away and includes the viewer link when
-// configured. A background call returns the handoff ID for later checks.
+// The daemon shows the tab and watches for the user to finish.
 
 import { removeCapture } from "./evidence.ts";
 import { BROWSER_NAME } from "./front.ts";
@@ -12,14 +10,7 @@ import { rpc } from "./rpc.ts";
 import { resolveTab, TAB, type Tool } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
 
-// An MCP client set up as README.md says gives up on a tool call at 130 s,
-// and its agent hears nothing: on 10-05 a handoff on AWS's captcha page had
-// not answered by then, so the agent never called again and the captcha ran
-// out. So a call answers within its ms, at most LIMIT_MS, of its start,
-// whatever finding the tab, the away probe, the alert, or the daemon still
-// have under way; the 20 s left are for the MCP server's own steps around
-// the call. Within a call, the daemon is asked in slices, so a user who
-// walks away midway is alerted within a slice.
+// An MCP client set up as README.md says gives up on a tool call at 130 s, and its agent hears nothing.
 const LIMIT_MS = 110000;
 const SLICE_MS = 15000;
 
@@ -47,10 +38,7 @@ async function alertUser(tab: number, h: Handed, end: number): Promise<string> {
   }
 }
 
-// Each await shares one deadline, including finding the tab. When it wins,
-// this call stops; only the daemon keeps watching the handoff. An alert
-// already sending cannot be recalled, and its late outcome is not reported
-// by a continuation: a CLI caller exits as soon as it prints the answer.
+// Each await shares one deadline, including finding the tab.
 async function handoff(given: unknown, why: string | undefined, ms = 60000, until?: string, background = false, id?: number): Promise<Handed> {
   const start = Date.now();
   const end = start + Math.min(ms, LIMIT_MS);
@@ -94,12 +82,7 @@ async function handoff(given: unknown, why: string | undefined, ms = 60000, unti
   return answer({ ...h, waitedMs: h.waitedMs + (h.done ? 0 : Date.now() - heardAt), alerted: h.alerted ?? (lastAway === false ? "not sent: at the Mac" : "not sent yet") }, first, background);
 }
 
-// joined is this call's own (its later slices join its handoff too); alert
-// passes only between it and the daemon, and so does id, but for a
-// background call, whose agent checks back with it. alerted is always
-// there: on 09-29 two handoffs that ran out said nothing of the user's
-// phone, so the agent could not tell a user at the Mac from an alert that
-// never went.
+// joined is this call's own (its later slices join its handoff too)
 function answer(h: Handed, first: Handed | undefined, background: boolean): Handed {
   const out: Handed = { ...h, alerted: h.alerted ?? "not sent: at the Mac" };
   if (!background) delete out.id;

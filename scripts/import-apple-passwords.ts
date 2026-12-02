@@ -1,11 +1,4 @@
-// Rebuilds the logins this Mac keeps (daemon/vault.ts) from the file Apple
-// Passwords writes with File > Export All Passwords to File, then deletes
-// that file, which holds every password in plain text. Verification-code
-// keys (its OTPAuth column) are kept with their logins, so code fills need
-// no Touch ID either. Prints counts and hosts, never a username or password.
-// A rebuild that would drop or change any login the vault keeps refuses
-// unless --replace is passed: since 11-29 changed passwords and setup
-// codes live in the vault alone, so an older export would undo them.
+// Rebuilds the logins this Mac keeps (daemon/vault.ts) from the file Apple Passwords writes with File > Export All Passwords to.
 //
 //   bun scripts/import-apple-passwords.ts [--replace] /path/to/Passwords.csv
 

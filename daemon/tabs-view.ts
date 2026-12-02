@@ -32,9 +32,7 @@ export function tabsView(tabs: TabInfo[], owners: Map<number, number | undefined
     const host = URL.parse(t.url ?? "")?.hostname.toLowerCase().replace(/^www\./, "") ?? "";
     return site === undefined || host === site || host.endsWith(`.${site}`);
   };
-  // A listing whose look at Safari's windows did not finish within 2.5 s
-  // marks each row partial and names no front tab (background.js), which is
-  // not the user having none.
+  // A listing whose look at Safari's windows did not finish within 2.5 s marks each row partial and names no front tab.
   const unsure = tabs.some((t) => typeof t.partial === "string") ? "Safari did not say which tab is in front within 2.5 s; call tabs again to see it" : undefined;
   const { owner: me, terminal } = tabInventory();
   if (terminal) return listed(tabs.filter(onSite), unsure);

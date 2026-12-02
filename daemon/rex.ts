@@ -1,7 +1,4 @@
-// The Rex tab an agent runs in, from the REX_SESSION and REX_BLOCK its
-// process inherited from that tab's terminal, so its window can name the
-// tab and bring it up. On 11-08 the user went through each of 41 windows
-// titled "agent 14158" and the like to learn which task had opened it.
+// The Rex tab an agent runs in, from the REX_SESSION and REX_BLOCK its process inherited from that tab's terminal, so its window.
 import { homedir } from "node:os";
 
 export type RexTab = { session: string; block: string };
@@ -29,9 +26,7 @@ async function run(args: string[]): Promise<string> {
   return out;
 }
 
-// The tab's title while pid runs in it, without what its program draws
-// before the task: omp's π, a spinner, a ">" prompt, and icon glyphs. A tab
-// another program took over since is that program's.
+// The tab's title while pid runs in it, without what its program draws before the task.
 export async function rexTitle(tab: RexTab, pid: number): Promise<string | undefined> {
   const answer = JSON.parse(await run(["block", "call", "-s", tab.session, "-b", tab.block, "title"])) as { title?: unknown; owner?: { pid?: unknown } };
   if (typeof answer.title !== "string" || answer.owner?.pid !== pid) return undefined;

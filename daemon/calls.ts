@@ -1,9 +1,4 @@
-// The call log: a line for each call the daemon ran (/rpc in main.ts) and
-// for each drop of the extension's link (bridge.ts), kept KEPT_MS, so
-// browser status can say how the last day went. On 10-29 nothing kept which
-// calls failed or why the link dropped: counting the 533 drops of a day
-// and a half took reading the daemon's log (StormRootCause). A line holds
-// no argument, text, or address, only the host of a call's page.
+// The call log: a line for each call the daemon ran (/rpc in main.ts) and for each drop of the extension's link (bridge.ts)
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { appendFile, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -96,11 +91,7 @@ function append(line: Line) {
   } catch (error) { notWritten(error); }
 }
 
-// A call /rpc answered: when it came and how long it took, whose it was
-// (the agent's process; from its task, the agent and its lead's session),
-// its outcome (ok, or the failure's code, of a value that says it failed
-// too), the bytes of the reply, whether a read was cut, and its page's host.
-// The space calls of sessions from before 11-30 (tools.ts) are no agent's.
+// A call /rpc answered: when it came and how long it took, whose it was.
 export function logCall(call: { t: number; ms: number; owner: number | undefined; task: string | undefined; selfTest?: boolean; tool: string; args: Record<string, unknown>; reply: { ok: true; value: unknown } | { ok: false; failure: Failure }; bytes: number }): void {
   if (call.tool === "space") return;
   const value = call.reply.ok && call.reply.value !== null && typeof call.reply.value === "object" ? call.reply.value as Record<string, unknown> : undefined;

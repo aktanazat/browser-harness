@@ -1,21 +1,9 @@
-// Safari says only "Load failed" for a request that got no answer at all:
-// its host may not exist, or the page's rules (CORS, its security policy)
-// refused it, or the server dropped the connection. On 09-28 an agent read
-// it as this Mac's network failing, when the address it built from a
-// dealer page's settings named a host that exists nowhere. Where the
-// address is known, the error says whether its host exists.
-//
-// Its error page says only that a site did not answer. On 10-04 an agent
-// spent three minutes finding that the network's DNS block list answered
-// 0.0.0.0 for chat.z.ai (01a10612), and in late September three opens went
-// to hosts no DNS server knows.
+// Safari says only "Load failed" for a request that got no answer at all.
 
 import { redactUrl } from "./redact.ts";
 import { BROWSER_NAME } from "./front.ts";
 
-// node:dns and node:net load on the first failed request they explain:
-// every process that imports tools.ts imports this file, and the two cost
-// 2 ms of each start (11-23).
+// node:dns and node:net load on the first failed request they explain.
 
 // eval's own fetch names the latest request that got no answer, and how
 // many more did ("Load failed for <url> and 2 more"; eval in content.js).
@@ -23,10 +11,7 @@ const LOAD_FAILED = /^(?:TypeError: )?Load failed(?: for (\S+)(?: and (\d+) more
 const UNOPENED = /^Safari could not open (\S+?):? the site did not answer$/;
 const NET = "net shows the addresses the page itself calls";
 
-// What DNS says of a host, asked as Safari asks it, through the system's
-// resolver: an address; only 0.0.0.0 or ::, which a DNS block list answers
-// for a name it stops; no such name (as for every name offline); or
-// undefined when it could not say.
+// What DNS says of a host, asked as Safari asks it, through the system's resolver: an address.
 export type HostAnswer = "found" | "blocked" | "missing";
 export async function hostAnswer(host: string): Promise<HostAnswer | undefined> {
   const { promises: dns } = await import("node:dns");
@@ -54,11 +39,7 @@ export async function unanswered(e: unknown, url?: string): Promise<unknown> {
   return new Error(`${which}: ${host} ${answer === "found" ? "exists, so" : "may exist;"} the page's rules (CORS, its security policy) refused the request, or the server dropped it; ${NET}`);
 }
 
-// On 10-05 Safari could not open omp's sign-in server at localhost:54545,
-// which answered curl there, yet loaded the same port by its loopback
-// address: a URL filter on the Mac refused the name (01a10ea8). The
-// address the server listens on is named instead, found by a connection
-// alone, so a sign-in callback's one-time code is not spent asking.
+// On 10-05 Safari could not open omp's sign-in server at localhost:54545, which answered curl there, yet loaded the same port by.
 async function loopback(url: URL): Promise<string | undefined> {
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   for (const ip of ["127.0.0.1", "::1"]) {

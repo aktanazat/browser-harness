@@ -1,23 +1,4 @@
 // Calls a model wrote, checked and watched.
-//
-// Forgiving arguments: a near miss of a name (browsing-history for
-// browsing_history, value for select's option) runs, with a note saying
-// what was used, and a name no tool takes fails in the same call with the
-// nearest real one instead of being ignored. On 01a0da2f two run steps
-// failed on go for do and value for option; on 01a0e50b an agent searched
-// Messages with query instead of text.
-//
-// The loop guard: an agent that makes one call over and over and gets the
-// same answer each time is stopped with a next step, and one that sleeps
-// in a loop is told to wait on the page instead. On 01a0e20a an agent slept
-// 98 times, 829 s in all. An agent that reads a tab with snapshot right
-// after an action there is told once that the action could have answered
-// with that page. A model's call that meets a stuck extension has it
-// reloaded inside the call (healing in bridge.ts), and its answer says so.
-//
-// Calls the harness makes itself (the REPL's locators, the site kits)
-// poll on purpose and name their options exactly,
-// so neither applies to them.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { bridge } from "./bridge.ts";
@@ -37,17 +18,7 @@ export function nameIn(names: string[], name: string): string | undefined {
   return names.includes(name) ? name : names.find((n) => squash(n) === squash(name));
 }
 
-// Names models reach for that the tools spell otherwise. Each is taken only
-// by a tool that has the second name and not the first: history's do,
-// select's option, imessage_search's text; and, where a list follows, only
-// by the tools it names: click's text is the ref it names, press's is not.
-// action, code, note, mode, and js each failed a call in the 09-27 to
-// 09-29 logs; text, selector, y, and files in the 09-28 to 09-30 logs; on
-// 10-07 net's query, the part of the address it keeps; in the 10-12 to
-// 10-16 logs shot's path and passwords' account; on 10-05 map's script;
-// on 10-22 download's out_dir. On 11-17 click {query} and map {do} each
-// failed a call: an action's query is the words its snapshot keeps, taken
-// ahead of query for text, so type never types words meant to be read.
+// Names models reach for that the tools spell otherwise.
 const ACTS_WITH_PAGE = ["open", "goto", "click", "type", "press", "refill", "select", "hover", "upload", "history"];
 const ALIASES: [string, string, string[]?][] = [
   ["query", "snapshot", ACTS_WITH_PAGE], ["do", "what", ["map"]],
@@ -60,12 +31,7 @@ const ALIASES: [string, string, string[]?][] = [
   ["eval", "expression", ["map"]], ["out", "save", ["map"]],
 ];
 
-// Parameters that ask a tool for what it cannot do, with what to do
-// instead: snapshot {url} and extract {url} each read no page on 09-29,
-// and on 10-05 and 10-08 map {max: 6000} and {max: 2500} meant to cut
-// each page's text. On 11-17 passwords {do: "code", selector} named the
-// field its code call had not found, and in the work Mac's sessions shot
-// {url} and map {extract: {}} (twice) each failed a call.
+// Parameters that ask a tool for what it cannot do, with what to do instead.
 const MAP_READ = 'map reads each page with what: "extract" (the default), "snapshot", "eval" or "fetch", and takes that read\'s options (selector, query, maxBytes) beside urls';
 const MISSES: [string, string, string][] = [
   ["snapshot", "url", "snapshot reads the page a tab shows; open the url first (open) and pass its tab"],
@@ -89,9 +55,7 @@ const PASSES: Record<string, string[]> = { map: READS };
 type Param = Tool["params"][string];
 type Taken = { params: string[]; taken: Record<string, Param>; aliases: [string, string, string[]?][] };
 
-// What a tool takes: its listed parameters, every name it reads (its
-// unlisted ones and those of the tools it passes options to), and the
-// aliases it takes for them.
+// What a tool takes: its listed parameters, every name it reads (its unlisted ones and those of the tools it passes options to)
 function takenBy(tools: Record<string, Tool>, tool: string): Taken {
   const own = tools[tool];
   const taken: Record<string, Param> = Object.assign({}, ...(PASSES[tool] ?? []).map((t) => ({ ...tools[t].params, ...tools[t].unlisted })), own.params, own.unlisted);
@@ -105,9 +69,7 @@ function meant({ taken, aliases }: Taken, key: string): [string, Param] | undefi
   return real === undefined ? undefined : [real, taken[real]];
 }
 
-// The parameter of tool a name given for it means, and how it is typed:
-// itself, itself written another way, or the name an alias stands for.
-// The CLI reads its flags so (cli/browser.ts).
+// The parameter of tool a name given for it means, and how it is typed.
 export function paramFor(tools: Record<string, Tool>, tool: string, key: string): [string, Param] | undefined {
   return meant(takenBy(tools, tool), key);
 }
@@ -144,11 +106,7 @@ function checkArguments(tool: Tool, args: Record<string, unknown>): void {
   tool.validate?.(args);
 }
 
-// The tool and arguments a call means. A model's call may name either in
-// another way, and each one taken so is noted; names the tool does not
-// take fail the call, all named at once: on 10-22 map {max_chars,
-// output_dir} took two calls to learn that neither was map's.
-// Calls the harness makes itself are taken as written.
+// The tool and arguments a call means.
 export function checkCall(tools: Record<string, Tool>, name: string, given: Record<string, unknown>, model: boolean): Checked {
   const names = Object.keys(tools);
   const tool = model ? nameIn(names, name) : Object.hasOwn(tools, name) ? name : undefined;
@@ -210,10 +168,7 @@ export function checkStep(tools: Record<string, Tool>, name: string, given: Reco
   return call;
 }
 
-// real_input called in the shape of another tool: its verb as a parameter
-// (type: "hello", as the type tool takes text), or press for its key; net
-// and console with their verb as a flag (start: true). Each failed a call
-// on 09-29.
+// real_input called in the shape of another tool: its verb as a parameter.
 function reshaped(tool: string, given: Record<string, unknown>, notes: string[]): Record<string, unknown> {
   if ((tool === "net" || tool === "console") && given.do === undefined) {
     const verb = ["start", "read", "stop"].find((v) => given[v] === true);
@@ -248,9 +203,7 @@ export function nearest(name: string, names: string[]): string | undefined {
   return best;
 }
 
-// The parameter a wrong name most likely meant: one a slip away, else the
-// one sharing most of its words. maxChars, a guess in the 10-15 to 10-28
-// logs, is five letters from maxBytes and was named nothing nearer.
+// The parameter a wrong name most likely meant.
 export function closestParam(name: string, params: string[]): string | undefined {
   const near = nearest(name, params);
   if (near !== undefined) return near;
@@ -280,9 +233,7 @@ export function distance(a: string, b: string): number {
   return row[b.length];
 }
 
-// A result with a line for the model beside it: a note on how its call was
-// taken, or a hint at a better next call. A result that already has one
-// keeps it after the new one.
+// A result with a line for the model beside it: a note on how its call was taken, or a hint at a better next call.
 export function beside(result: unknown, key: "note" | "hint", text: string): unknown {
   if (!result || typeof result !== "object" || Array.isArray(result)) return { [key]: text, value: result };
   const had = key in result ? result[key] : undefined;
@@ -294,9 +245,7 @@ export function beside(result: unknown, key: "note" | "hint", text: string): unk
 const byModel = new AsyncLocalStorage<boolean>();
 export const fromModel = () => byModel.getStore() === true;
 
-// Runs a checked call, and for a model's, reloads a stuck extension inside
-// it, watches it for loops, notes a read its last action could have
-// answered, and adds the notes its check made.
+// Runs a checked call, and for a model's, reloads a stuck extension inside it, watches it for loops, notes a read its last.
 export async function guard(call: Checked, model: boolean, run: () => Promise<unknown>): Promise<unknown> {
   let result: unknown;
   if (model) {
@@ -309,9 +258,7 @@ export async function guard(call: Checked, model: boolean, run: () => Promise<un
   return call.notes.length ? beside(result, "note", call.notes.join("; ")) : result;
 }
 
-// The sixth call in a row with the same arguments and the same answer, in
-// 3 minutes, fails: five is past any polling that works, and a page that
-// changes gives a new answer, which starts the count again.
+// The sixth call in a row with the same arguments and the same answer, in 3 minutes, fails.
 const REPEATS = 6;
 const REPEAT_MS = 3 * 60_000;
 // Sleeps past a minute in 10 minutes get a hint to wait on the page.
@@ -319,9 +266,7 @@ const SLEEP_BUDGET_MS = 60_000;
 const SLEEP_MS = 10 * 60_000;
 
 type Streak = { outcome: string; times: number[] };
-// Each owner's streaks, by call, and the last action it took. A new action
-// (the next field typed, another button) is progress, so the checks after
-// it count again from one; the same action again is part of the loop.
+// Each owner's streaks, by call, and the last action it took.
 type Watch = { act: string | undefined; at: number; calls: Map<string, Streak> };
 const watches = new Map<number, Watch>();
 const sleeps = new Map<number, { at: number; ms: number }[]>();
@@ -379,13 +324,7 @@ function repeat(calls: Map<string, Streak>, key: string, outcome: string, now: n
   return times.length;
 }
 
-// A wait with only ms names nothing the agent waits for. Its time counts
-// toward the owner's budget; past it, the answer carries the hint once,
-// and again only when the total has doubled or 10 minutes on. In the two
-// weeks of logs before 10-19 it came with every such wait: 125 answers
-// carried it, and agents cut it from their output with grep 50 times. It
-// names changed, which a script after a click or a scroll can wait on
-// where it cannot name the text to come.
+// A wait with only ms names nothing the agent waits for.
 function slept(owner: number, args: Record<string, unknown>, start: number, result: unknown): unknown {
   if (waitsOnPage(args)) return result;
   const now = Date.now();
@@ -399,11 +338,7 @@ function slept(owner: number, args: Record<string, unknown>, start: number, resu
   return beside(result, "hint", `you slept ${Math.round(total / 1000)} s in the last 10 minutes; wait on the page instead: with text or a selector it returns once the page shows them, with changed: true (a script's page.waitForChange()) once new lines appear`);
 }
 
-// An action's own snapshot answers with the page after it, so a snapshot
-// of that tab as the next call costs a call and a turn: in the logs from
-// 09-28 to 10-19 agents did so after 373 actions, at a median 2.6 s of
-// the model's time each. An owner's first such read says so; 97% of them
-// came within 30 s of the action.
+// An action's own snapshot answers with the page after it, so a snapshot of that tab as the next call costs a call and a turn.
 const FOLD_MS = 30_000;
 const lastActs = new Map<number, { tool: string; tab: string; at: number }>();
 const toldFold = new Set<number>();

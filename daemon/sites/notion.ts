@@ -1,12 +1,6 @@
-// Notion, through the owner's Safari session. The web app, now served from
-// app.notion.com, talks to /api/v3 with JSON posts and its session cookie,
-// which is HttpOnly and travels with every request the tab sends; with
-// several accounts signed in, x-notion-active-user-header picks one.
-// Everything here reads: records through syncRecordValues, pages by walking
-// their block tree, search and recent edits through the app's own search,
-// database rows through queryCollection.
+// Notion, through the owner's Safari session.
 
-import { NotSignedIn, type SiteKit } from "./kit.ts";
+import { NotSignedIn, toIso as iso, type SiteKit } from "./kit.ts";
 import { BROWSER_NAME } from "../front.ts";
 
 const SITE = "Notion";
@@ -56,10 +50,6 @@ function ids(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
-function iso(v: unknown): string {
-  return typeof v === "number" ? new Date(v).toISOString() : "";
-}
-
 // A page or block id from a share link, a 32-character id, or a uuid.
 export function uuid(input: string): string {
   let raw = input.trim();
@@ -77,9 +67,7 @@ function pageUrl(id: string): string {
 }
 
 // ---------- rich text ----------
-// Notion text is a list of [text, [decorations]] segments; a decoration is
-// [kind, argument]: b, i, s, c for style, a for a link, e an equation, p a
-// page mention, u a user mention, d a date.
+// Notion text is a list of [text, [decorations]] segments; a decoration is [kind, argument]
 
 function dateText(d: Rec): string {
   const start = `${str(d.start_date)}${d.start_time ? ` ${str(d.start_time)}` : ""}`;
@@ -119,9 +107,7 @@ function format(b: Rec): Rec {
   return b.format && typeof b.format === "object" ? (b.format as Rec) : {};
 }
 
-// A page's properties by name: database rows key them by the ids of the
-// parent collection's schema. Created and edited times and people are no
-// stored values; they come from the row itself.
+// A page's properties by name: database rows key them by the ids of the parent collection's schema.
 function propertiesOf(b: Rec, schema: Rec | null, names?: Map<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(props(b))) {
@@ -370,9 +356,7 @@ function client(kit: SiteKit, account: Account) {
       return { results, hasMore };
     },
 
-    // Pages edited after since (default: a day ago), newest first, as the
-    // app's search sorted by last edit finds them; hasMore when limit cut
-    // the list short.
+    // Pages edited after since (default: a day ago), newest first, as the app's search sorted by last edit finds them.
     async recent(opts: { since?: Date | string | number; limit?: number; spaceId?: string } = {}) {
       const since = opts.since === undefined ? Date.now() - DAY_MS : new Date(opts.since).getTime();
       if (Number.isNaN(since)) throw new Error(`since "${String(opts.since)}" is not a date or time`);

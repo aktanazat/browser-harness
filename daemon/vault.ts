@@ -1,15 +1,4 @@
-// Logins and their verification-code keys kept on this Mac only, the one
-// source of every fill, code, and login list, so none needs Touch ID: a
-// mem-secret store of their own (sops and age), sealed to this Mac's age
-// key alone and never synced, so no other host can open them. It was
-// built from an Apple Passwords export (scripts/import-apple-passwords.ts).
-// On 10-13 the user chose fewer prompts over Apple Passwords asking on
-// every fill; on 10-23, that no website login sit where the VPS can read
-// it; on 11-13, that Apple Passwords never be asked for a password or a
-// code; on 11-29, that a changed password or a setup code be kept here
-// alone, so a rebuild from an export refuses to undo one unless told to
-// The first keep makes the store. A proposed password is encrypted
-// separately until the user confirms it.
+// Logins and their verification-code keys kept on this Mac only, the one source of every fill, code, and login list, so none.
 
 import { createHmac } from "node:crypto";
 import { mkdir, open } from "node:fs/promises";
@@ -72,11 +61,7 @@ const PROBE = "HARNESS_VAULT_PROBE";
 
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 
-// LOGIN_<HOST>___<ID>_USERNAME, _PASSWORD and _OTPAUTH: the host upper-cased with "."
-// as "_" and "-" as "__", and ID from the username. No DNS label starts or
-// ends with "-", so a host makes runs of one "_" or an even number, never
-// three: no two hosts share a prefix (shop-goodwill.com and
-// shop.goodwill.com stay apart), and "___" ends the host.
+// LOGIN_<HOST>___<ID>_USERNAME, _PASSWORD and _OTPAUTH.
 function prefix(host: string): string {
   if (!HOST.test(host)) throw new Error(`the vault keeps no logins for ${host}`);
   return `LOGIN_${host.toUpperCase().replaceAll("-", "__").replaceAll(".", "_")}___`;
@@ -321,10 +306,7 @@ export function memSecretVault(dir = LOGINS_DIR): Vault & {
         (e: Error) => ({ ok: false, detail: e.message }),
       ),
 
-    // Replaces every login kept with logins. Since 11-29 a changed password
-    // or a setup code lives in the vault alone, so a rebuild from an older
-    // export would undo it: without replace, one that would drop or change
-    // any login kept refuses, naming only how many.
+    // Replaces every login kept with logins.
     rebuild: (logins, { replace = false } = {}) => write(async (kept) => {
       const set = entries(logins);
       if (!replace) {

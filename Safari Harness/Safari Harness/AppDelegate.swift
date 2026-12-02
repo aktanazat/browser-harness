@@ -1,9 +1,4 @@
-//
-//  AppDelegate.swift
-//  Safari Harness
-//
-//  Created by Aktan Azat on 9/25/26.
-//
+// AppDelegate.swift Safari Harness Created by Aktan Azat on 9/25/26.
 
 import Cocoa
 

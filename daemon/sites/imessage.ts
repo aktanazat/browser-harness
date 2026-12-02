@@ -1,16 +1,11 @@
-// The REPL's imessage global: the helper's own Messages tools under the
-// names the other site globals use. Reading needs the calling terminal's
-// Full Disk Access; send returns a draft until the owner approves that
-// draft by its draftId, in a later run than the one that made it.
+// The REPL's imessage global: the helper's own Messages tools under the names the other site globals use.
 
 import { HarnessError } from "../failures.ts";
 import type { SiteKit } from "./kit.ts";
 
 export function imessage(kit: SiteKit) {
   const call = (tool: string, args: Record<string, unknown>) => kit.invoke(tool, args);
-  // The run of the session each draft was made in (kit.run), as draftOrSend
-  // keeps for the other sites: a script that drafts and approves in one run
-  // sends what no one saw.
+  // The run of the session each draft was made in (kit.run), as draftOrSend keeps for the other sites.
   const madeIn = new Map<string, number>();
   return {
     listChats: (opts: { limit?: number } = {}) => call("imessage_chats", { limit: opts.limit }),

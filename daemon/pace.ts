@@ -1,24 +1,14 @@
-// One pacer for the daemon, by host: the requests every agent and every
-// REPL session sends a site take turns here, and a host that rate-limited
-// one of them is held for all. A REPL session runs in a process of its own
-// (repl-host.ts), so its site kits reach this through the hidden pace tool
-// (sites/kit.ts); map takes its turns in process.
+// One pacer for the daemon, by host: the requests every agent and every REPL session sends a site take turns here, and a host.
 
 import type { Tool } from "./tools.ts";
 
-// A hold that ends sooner is waited out; a later one fails at once with its
-// reset time. A REPL run gets 120 s (repl.ts), and some MCP clients end a
-// call at 60 s.
+// A hold that ends sooner is waited out; a later one fails at once with its reset time.
 export const WAIT_MS = 30_000;
 // The first back-off after a 429 that names no reset; each 429 in a row
 // doubles it, up to MAX_BACKOFF_MS.
 const BACKOFF_MS = 60_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
-// A results page of Google or Bing starts at least this long after the
-// engine's one before it, from any agent, map or session: both answer a
-// burst of searches with a check (on 10-22 a map of four Google searches
-// met four reCAPTCHA pages; on 11-18 Google's came up two minutes after
-// 40 of its results pages loaded under 2.5 s apart).
+// A results page of Google or Bing starts at least this long after the engine's one before it, from any agent, map or session.
 export const SEARCH_GAP_MS = 3000;
 
 export type Limit = { host: string; resetAt: number; guessed: boolean };
@@ -117,9 +107,7 @@ export function nextTurn(host: string): number {
   return Math.max(now, turns.get(key) ?? 0, holdOn(key, undefined, now)?.until ?? 0);
 }
 
-// Holds host, or its bucket, after a rate limit: until resetAt when the
-// site named it, else for a back-off from base ms that doubles with each
-// limit that comes within MAX_BACKOFF_MS of the last hold's end.
+// Holds host, or its bucket, after a rate limit.
 export function hold(host: string, bucket: string | undefined, resetAt: number | undefined, base = BACKOFF_MS): Limit {
   const key = hostOf(host);
   const name = bucket === undefined ? key : `${key} ${bucket}`;

@@ -1,6 +1,4 @@
-// The site globals `browser repl` binds, by name. Each factory takes the
-// session's SiteKit and returns plain methods; nothing opens until a method
-// runs.
+// The site globals `browser repl` binds, by name.
 
 import type { SiteKit } from "./kit.ts";
 import { imessage } from "./imessage.ts";

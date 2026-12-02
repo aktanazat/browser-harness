@@ -1,11 +1,4 @@
-// Logins filled into a Safari tab without the password ever reaching the
-// agent. Every login, verification-code key, and changed password lives in
-// the vault engram keeps on this Mac (vault.ts), which needs no Touch ID:
-// the user's orders of 10-13 and 11-13, after his Apple Passwords were
-// imported there. On 11-29 he dropped the Apple Passwords pairing (a hidden
-// Helium kept about 533 MB running for it): logins lists what the vault
-// keeps, and a changed password or a setup code is kept there alone, never
-// synced to his other devices.
+// Logins filled into a Safari tab without the password ever reaching the agent.
 
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { bridge } from "./bridge.ts";
@@ -33,12 +26,7 @@ const DIGITS = "0123456789";
 // refused rather than given a weak one.
 const MIN_MADE = 8;
 
-// Safari's strong-password shape: 18 lowercase letters, one of them made an
-// uppercase letter and another a digit, in three groups of six joined by
-// hyphens (xxxxxx-xxxxxx-xxxxxx), 20 characters. A form whose new-password
-// fields allow fewer gets as many as they allow, without hyphens. Each draw
-// is uniform (randomInt), so no character is likelier than another. A form
-// with passwordrules gets a password made to them (ruledPassword).
+// Safari's strong-password shape: 18 lowercase letters, one of them made an uppercase letter and another a digit, in three.
 function strongPassword(maxLength?: number, rules?: string): string {
   if (rules) return ruledPassword(rules, maxLength);
   const grouped = maxLength === undefined || maxLength >= 20;
@@ -55,12 +43,7 @@ function strongPassword(maxLength?: number, rules?: string): string {
 const SPECIAL = "-~!@#$%^&*_+=`|(){}[:;\"'<>,.?]";
 const CLASSES: Record<string, string> = { lower: LOWER, upper: UPPER, digit: DIGITS, special: SPECIAL, "ascii-printable": LOWER + UPPER + DIGITS + SPECIAL, unicode: LOWER + UPPER + DIGITS + SPECIAL };
 
-// A password made to a form's passwordrules, in Apple's syntax
-// (minlength: 8; maxlength: 16; required: [!@#$&]), which Safari follows.
-// Costco wants one of !@#$& and says so only in words, so an agent sets
-// the attribute from them (09-29). It is 20 characters where the rules
-// allow, lowercase letters where allowed, with one character from each
-// required set, and an uppercase letter and a digit where allowed.
+// A password made to a form's passwordrules, in Apple's syntax.
 function ruledPassword(rules: string, maxLength?: number): string {
   let min = 20;
   let max = maxLength ?? Infinity;
@@ -114,9 +97,7 @@ export class Passwords {
     return this.loginsAt((await loginForm(tab)).site);
   }
 
-  // The usernames kept for a host the agent names, with no sign-in page
-  // open yet: on 10-05 logins for accounts.google.com wanted a tab
-  // (01a10ea8). Never includes passwords.
+  // The usernames kept for a host the agent names, with no sign-in page open yet.
   async loginsAt(host: string): Promise<{ site: string; usernames: string[] }> {
     const site = httpsHost(`https://${host}`);
     return { site, usernames: (await this.vault.logins(site)).map((l) => l.username) };
@@ -140,10 +121,7 @@ export class Passwords {
     throw new HarnessError("not_content", `no login${username === undefined ? "" : ` ${username}`} is kept for ${site}${seen ? `; kept: ${seen}` : ""}; pass site: the host the login is kept for, with its username, or ${host} with a username to save a new login`);
   }
 
-  // Fills the login the vault keeps for the tab's sign-in form's site (the
-  // one named, else the only one), with no Touch ID. The result names the
-  // fields filled, never the password, and where the page went when the
-  // form submitted itself.
+  // Fills the login the vault keeps for the tab's sign-in form's site (the one named, else the only one), with no Touch ID.
   async fill(tab: number, username?: string): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string }> {
     const form = await signInProbe(tab);
     if (!form.password && !form.username) throw new HarnessError("not_content", "no sign-in form on this page", { next: "open the page with the sign-in form, then call fill again" });
@@ -160,9 +138,7 @@ export class Passwords {
     return { ...filledOf(res, sent, "login"), username: login.username, site };
   }
 
-  // Types the current code of the verification-code key the vault keeps
-  // for the site into the tab's code field, in whichever frame holds it.
-  // The result never carries the code.
+  // Types the current code of the verification-code key the vault keeps for the site into the tab's code field, in whichever frame.
   async fillCode(tab: number, username?: string): Promise<{ filled: string[]; navigated?: Navigated; username: string; site: string }> {
     const frames = await probe(tab, "code");
     const field = frames.find((f) => f.found);
@@ -336,10 +312,7 @@ function fillTarget({ origin, document }: Probe) {
   return { origin, document };
 }
 
-// Where a login for this tab goes: the frame holding its sign-in form, top
-// page first, and that frame's own site (Apple's sign-in form on
-// appstoreconnect.apple.com is a frame from idmsa.apple.com). With no form,
-// the top page.
+// Where a login for this tab goes: the frame holding its sign-in form, top page first, and that frame's own site.
 async function signInProbe(tab: number): Promise<Probe> {
   const frames = await probe(tab, "login");
   const form = frames.find((f) => f.username || f.password) ?? frames[0];

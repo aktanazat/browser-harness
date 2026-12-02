@@ -1,10 +1,4 @@
-// The user's Safari cookies for Harness Browser (webkit/), his order of
-// 11-30: "copy my safari cookies". Safari keeps them in Cookies.binarycookies
-// in its container, which only a process with Full Disk Access may read: the
-// caller (terminal, MCP server) reads them, never the launchd daemon, and
-// hands them to the daemon, which sets them in Harness Browser's own store.
-// The receiving browser serializes and acknowledges changes before publishing
-// a checkpoint. Callers check its watermark without reading the digests.
+// The user's Safari cookies for Harness Browser (webkit/), his order of 11-30: "copy my safari cookies".
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
@@ -29,16 +23,10 @@ export type SafariCookie = {
   sameSite?: "strict" | "lax" | "none"; expirationDate?: number;
 };
 
-// SameSite in a record's flags, as CFNetwork writes them (11-30: a file it
-// wrote with one cookie of each): 0x18 Strict, 0x08 Lax, 0x10 none given,
-// neither bit None. A cookie that loses Strict or Lax would go with
-// cross-site requests Safari keeps it from.
+// SameSite in a record's flags, as CFNetwork writes them: 0x18 Strict, 0x08 Lax, 0x10 none given, neither bit None.
 const SAME_SITE = { 0x18: "strict", 0x08: "lax", 0x00: "none" } as const;
 
-// Cookies.binarycookies: "cook", a big-endian page count and page sizes,
-// then pages of little-endian cookie records, each with its flags (1
-// secure, 4 HttpOnly, SAME_SITE), offsets to its domain, name, path and
-// value strings, and its expiry time.
+// Cookies.binarycookies: "cook", a big-endian page count and page sizes, then pages of little-endian cookie records, each with.
 export function parseBinaryCookies(file: Buffer): SafariCookie[] {
   if (file.length < 8 || file.toString("latin1", 0, 4) !== "cook") throw new Error("not a Safari cookie file");
   const pages = file.readUInt32BE(4);
@@ -184,9 +172,7 @@ export async function syncSafariCookies(base?: string): Promise<ImportResult> {
 
 const lockOf = (namespace: string) => join(STATE, `${createHash("sha256").update(namespace).digest("hex")}.lock`);
 
-// A store's checkpoint without its watermark: the next import looks at the
-// store again even though Safari's cookies did not change. The bridge asks
-// for it as it starts (webkit/bridge.ts).
+// A store's checkpoint without its watermark: the next import looks at the store again even though Safari's cookies did not change.
 export async function recheckSafariCookies(namespace: string, store: string): Promise<void> {
   if (!identityPattern.test(store)) throw new Error("Harness Browser did not identify its cookie store");
   // A store never imported into has no watermark to drop.
@@ -221,12 +207,7 @@ export async function receiveSafariCookies(namespace: string, stamp: string, coo
         entries[keyOf(intent)] = { domain, name, path, source, stored: digest, ...(restored ? { restored } : {}) };
       }
     }
-    // A cookie it stored that the browser no longer holds goes again, once
-    // per Safari value: on 11-30 Google's session left Harness Browser, and a
-    // checkpoint that skipped every unchanged cookie never put it back. Lost
-    // again, it was the site's doing (a sign-out, a cookie it clears on every
-    // visit), and the import lets it go. One a site replaced stays the
-    // site's (prepare).
+    // A cookie it stored that the browser no longer holds goes again, once per Safari value.
     const stored = Object.entries(entries).filter(([, entry]) => entry.stored !== undefined);
     const kept = new Set(stored.length ? (await destination.held(stored.map(([, entry]) => entry))).map((position) => stored[position]?.[0]) : []);
     const active = new Map<string, SafariCookie>();

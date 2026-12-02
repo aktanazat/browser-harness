@@ -1,17 +1,4 @@
-// Agent windows: every tab the harness opens goes into a Harness Browser
-// window of the agent's own, on the daemon's /space page, titled with the
-// assignment's name. The page also lets the extension find the window after
-// it reloads, which gives every window a new id (adopt in background.js):
-// about:blank runs no content script to keep the window's id.
-//
-// Safari opens none: agents' windows reached the user's screens from it,
-// and he gave agents a browser of their own (his order of 11-30). Safari
-// keeps his own tabs alone.
-//
-// A turn's end or its agent's exit ends an empty owned window: an exited
-// agent can use none of its windows again. The windows are saved as they
-// change, so a restarted daemon picks up where the last left off
-// (loadSpaces).
+// Agent windows: every tab the harness opens goes into a Harness Browser window of the agent's own, on the daemon's /space page.
 
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -23,12 +10,7 @@ import { alive, currentOwner, currentTask, matchesTask, runAs, taskFamily, watch
 import { closeTab, endUntrackedTurns, linkDropped, stillFinding, windowPageClosed, type TabInfo } from "./tools.ts";
 
 type Size = { width: number; height: number };
-// name: the window's name, which labels it for the user
-// id: this window alone, in its page's address
-// done: the agent's turn ended (turnEnded); the window ends once it holds
-// nothing but its page, and its agent's next open clears it
-// page: last verified marker tab and connection. A blocked close can
-// blank the marker. Another connection may reuse its id (spaces.test.ts).
+// name: the window's name, which labels it for the user id: this window alone, in its page's address done.
 export type Space = { name: string; key: string; id: string; window: number; size: Size; owner?: number; task?: string; done?: true; used?: number; proof?: string; page?: { tab: number; link?: number } };
 
 const spaces = new Map<string, Space>();
@@ -46,10 +28,7 @@ const PAGE = `http://127.0.0.1:${httpPort()}/space`;
 // for a desktop.
 const SIZE: Size = { width: 1280, height: 800 };
 
-// An assignment's name, which labels its window: the task's group, or
-// "agent", with the agent's process id, which keeps two agents apart, and
-// a window number when a window already has it. Quotes and % would blur
-// the name in the window's page address.
+// An assignment's name, which labels its window.
 function spaceName(group: string | undefined, owner: number | undefined): string {
   const label = (group ?? "").replace(/[%"“”]/g, "").replace(/\s+/g, " ").trim().slice(0, 40).trim();
   const who = owner === undefined ? "agent" : `agent ${owner}`;
@@ -63,17 +42,12 @@ function spaceName(group: string | undefined, owner: number | undefined): string
 
 const isPage = (t: TabInfo, s: Space) => (t.url ? t.url.startsWith(`${PAGE}?id=${s.id}&`) : t.id === s.page?.tab && s.page.link === bridge.extensionInfo?.connectedAt);
 
-// The tabs in s's window besides its page. A lone blank tab of Safari's
-// own, no address, holds nothing: counted as a page, it held six ended
-// windows open on 10-30. Beside other tabs, a tab with no address may be a
-// page still loading.
+// The tabs in s's window besides its page.
 function pagesIn(inWindow: TabInfo[], s: Space): TabInfo[] {
   return inWindow.length === 1 && !inWindow[0].url ? [] : inWindow.filter((t) => !isPage(t, s));
 }
 
-// Requests no agent's own call makes (sweeps, the space tool, the
-// agents page) never start a Safari the user quit, even one he quit after
-// they looked (socket in bridge.ts).
+// Requests no agent's own call makes (sweeps, the space tool, the agents page) never start a Safari the user quit, even one he.
 const quiet: RequestOptions = { start: false };
 
 const listTabs = async (options = quiet) => (await bridge.request("tabs.list", [], undefined, options)) as TabInfo[];
@@ -86,10 +60,7 @@ async function identify(space: Space, tab: number): Promise<void> {
   save();
 }
 
-// Ended windows Safari answered it no longer has: a listing that shows
-// neither the window nor its page asks Safari no more about one. The
-// agents page, polled every 2 s, resolved each of 18 such windows' gone
-// windows every time (11-06).
+// Ended windows Safari answered it no longer has.
 const goneWindows = new WeakSet<Space>();
 
 // Browser window aliases and the original page's history state establish
@@ -214,10 +185,7 @@ export async function spaceWindow(group?: string, lost?: Space, isolated = false
   return made;
 }
 
-// The extension refused space's window as none it made for an agent
-// (background.js agentWindow): its page, which located followed, is in a
-// window Safari restored under a new id, or one the user moved it to. The
-// space ends as any other; the agent's next open makes a new window.
+// The extension refused space's window as none it made for an agent (background.js agentWindow)
 export async function refusedSpace(space: Space): Promise<void> {
   note("window refused", { name: space.name, window: space.window });
   await end(space);
@@ -280,11 +248,7 @@ function save() {
   }
 }
 
-// What an agent window's page says in its address (spaceWindow): the
-// window's id and name, and the size asked for it, which marks the page as
-// the window's own; Safari may have made the window taller (Space.size). A
-// copy the user opened from /agents, which links pages by id and name
-// alone, is his.
+// What an agent window's page says in its address (spaceWindow)
 function pageAt(t: TabInfo): { tab: number; window: number; id: string; name: string; size: Size } | undefined {
   if (!t.url?.startsWith(`${PAGE}?`) || t.windowId === undefined) return undefined;
   const q = new URL(t.url).searchParams;
@@ -294,16 +258,7 @@ function pageAt(t: TabInfo): { tab: number; window: number; id: string; name: st
   return id && name && width && height ? { tab: t.id, window: t.windowId, id, name, size: { width, height } } : undefined;
 }
 
-// A window page Safari would not close (a native sheet holds it, or the
-// extension does not answer) is asked again after one, two, then four
-// minutes, then every 15: in the daemon log of 09-30 to 10-16 one lost
-// window's close failed 69 times in 5.7 min, one try each sweep, each a
-// wait in the extension's queue, and a page left after its third try
-// stayed open until the daemon started again. A page already gone is
-// closed. A close the extension's link took down with it was never
-// answered: the sweep stops there, and the next connection's sweep asks
-// again at once (onConnect in tools.ts). On 10-28 and 10-29 the journal
-// noted 149 agents' cleanups failed by a dropped link in 18 hours.
+// A window page Safari would not close (a native sheet holds it, or the extension does not answer) is asked again after one.
 const CLOSE_RETRY_MS = [60_000, 120_000, 240_000];
 const SLOW_RETRY_MS = 15 * 60_000;
 const unclosed = new Map<Space | string, { tries: number; at: number }>();
@@ -377,9 +332,7 @@ function sweepSoon() {
 let spaceSweeping: Promise<void> | undefined;
 let sweepAgain = false;
 
-// A sweep asked for while one runs runs again after it: the one running may
-// have listed Safari before the change that asked. One the extension's link
-// took down ends there, for the next connection's.
+// A sweep asked for while one runs runs again after it: the one running may have listed Safari before the change that asked.
 export function sweep(): Promise<void> {
   if (spaceSweeping) {
     sweepAgain = true;
@@ -466,10 +419,7 @@ async function sweepOnce() {
   }
 }
 
-// When each window's task was first seen ended, for the journal's note of
-// one that holds nothing but its page five minutes on (browser status
-// --journal): on 10-23 ended agents' windows stayed open through restarts,
-// and nothing said so. Each window is looked at once, at five minutes.
+// When each window's task was first seen ended, for the journal's note of one that holds nothing but its page five minutes on.
 const STILL_OPEN_MS = 5 * 60_000;
 const doneAt = new Map<Space, { at: number; checked?: true }>();
 
@@ -528,9 +478,7 @@ export function spaceEnded(id: string): boolean {
   return [...ended].some((s) => s.id === id);
 }
 
-// The agent each window is for, read off the window pages in tabs: a
-// Safari that started again gave the windows new ids (restored, tools.ts).
-// A window that ended still holds its agent's tabs until they close.
+// The agent each window is for, read off the window pages in tabs.
 export function ownersByPage(tabs: TabInfo[]): Map<number, Pick<Space, "owner" | "task"> & { family?: true }> {
   const owners = new Map<number, Pick<Space, "owner" | "task"> & { family?: true }>();
   const byId = new Map([...ended, ...spaces.values()].map((space) => [space.id, space]));
@@ -545,9 +493,7 @@ export function ownersByPage(tabs: TabInfo[]): Map<number, Pick<Space, "owner" |
   return owners;
 }
 
-// The daemon's own window for group (no agent's), read off its page in
-// tabs as ownersByPage reads an agent's: search tabs live in one
-// (openSearchTab in tools.ts).
+// The daemon's own window for group (no agent's), read off its page in tabs as ownersByPage reads an agent's.
 export function daemonWindow(group: string, tabs: TabInfo[]): number | undefined {
   const space = runAs(undefined, () => heldSpace(group));
   return space && tabs.find((t) => pageAt(t)?.id === space.id)?.windowId;
@@ -621,10 +567,7 @@ export async function closeManagedWindow(id: string, why = "from the windows pag
   return { ok: true, closed, remaining: 0 };
 }
 
-// close {window} (tools.ts): a window whose agent has ended, or that no
-// task record names, closes with every tab in it, kept pages too, once the
-// caller says the user agreed to the question the windows on /agents ask
-// (mission.ts). A working agent's window closes as its turn ends.
+// close {window} (tools.ts): a window whose agent has ended, or that no task record names, closes with every tab in it, kept.
 export async function closeWindow(window: number, confirm: boolean): Promise<unknown> {
   const w = (await managedWindows()).find((m) => m.window === window);
   const s = w && [...spaces.values(), ...ended].find((space) => space.id === w.id);

@@ -1,17 +1,5 @@
 #!/usr/bin/env bun
-// browser — drive the browser (Harness Browser or Safari) from the terminal, aside-cli style.
-//
-//   browser tabs
-//   browser open https://example.com --bg      # prints the tab's id, say 7
-//   browser snapshot --tab 7
-//   browser click 12 --tab 7
-//   browser type 14 "hello" --tab 7
-//   browser eval "document.title" --tab 7
-//   browser extract --tab 7
-//   browser shot --tab 7
-//   browser repl "const p = await openTab('https://example.com'); console.log(await p.title())"
-//   browser serve            # start the daemon (the extension connects to it)
-//
+// browser — drive the browser (Harness Browser or Safari) from the terminal, aside-cli style. browser tabs browser open.
 import "./choose.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -38,9 +26,7 @@ import { BROWSER_NAME, DAEMONS, httpPort, MODE, WEBKIT, WEBKIT_RESTART } from ".
 import type { ReplResult } from "../daemon/repl.ts";
 import { ALIAS, COMMAND_FLAGS, COMMON_FLAGS, hasHelpFlag, isFlag, isFlagValue, isKnownFlag, isSavePath, isShortFlag, isSnapshotJson, jsonObject, splitCommand, toolName, toolsOf } from "./flags.ts";
 
-// Commands beyond the tools (guide, repl, daemon, routine, doctor)
-// import their own modules when they run: imported here, those modules
-// would add 5 ms to the start of every command.
+// Commands beyond the tools (guide, repl, daemon, routine, doctor) import their own modules when they run.
 
 const USAGE = `browser — drive the browser from the terminal: Harness Browser, the agents'
   own (nothing it does shows on screen), or Safari
@@ -304,10 +290,7 @@ function print(value: unknown) {
   console.log(json ? JSON.stringify(value) : formatResult(value));
 }
 
-// What a command would print, written to a file instead (map, repl), with
-// one line saying where. A folder, named so or one that exists, gets a new
-// file in it, named for the command and the time: until review on 11-29 a
-// saved folder not yet made became a file of that name.
+// What a command would print, written to a file instead (map, repl), with one line saying where.
 function writeAnswer(to: string | { dir: string }, text: string, cmd: string): void {
   const dir = typeof to === "string" ? (statSync(to, { throwIfNoEntry: false })?.isDirectory() ? to : undefined) : to.dir;
   const file = dir === undefined ? String(to) : join(dir, `${cmd}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`);
@@ -333,9 +316,7 @@ function missOf(r: unknown): string | undefined {
   return a.ok === false || a.found === false || textNotKept(r) ? JSON.stringify(r) : undefined;
 }
 
-// A miss exits 1, with or without -q, so a && chain stops at it: a wait
-// that found nothing exited 0 (S99PartA). Its line goes to stderr when
-// stdout holds nothing of it: quiet, or a value printed alone.
+// A miss exits 1, with or without -q, so a && chain stops at it: a wait that found nothing exited 0 (S99PartA).
 function exitOnMiss(result: unknown, alone = false): void {
   const miss = missOf(result);
   if (miss === undefined) return;
@@ -348,10 +329,7 @@ function answer(result: unknown): void {
   exitOnMiss(result);
 }
 
-// eval --raw: the value alone, for n=$(browser eval --raw ...): a string as
-// it is, anything else as JSON on one line, nothing for undefined. Agents
-// cut it out with grep -o '"result".*' 47 times (S99PartA). The answer's
-// other words (note, hint) go to stderr.
+// eval --raw: the value alone, for n=$(browser eval --raw ...)
 function printRaw(result: unknown): void {
   const { result: value, ...more } = result as { result?: unknown };
   for (const [k, v] of Object.entries(more)) if (k !== "ok") console.error(`${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
@@ -359,11 +337,7 @@ function printRaw(result: unknown): void {
   exitOnMiss(result);
 }
 
-// open --id: the tab's id alone, for T=$(browser open <url> --id). Agents
-// scraped it with grep -oE '[0-9]+' | head -1 48 times (S99PartA), which
-// takes the first number an error names too. Its note and hint go to
-// stderr: on 11-16 a script opened two Proton pages, got one tab's id
-// twice (the second open reused the first's tab), and closed both at once.
+// open --id: the tab's id alone, for T=$(browser open <url> --id).
 function printId(result: unknown): void {
   const { id, file, note, hint } = result as { id?: unknown; file?: unknown; note?: unknown; hint?: unknown };
   for (const [k, v] of Object.entries({ note, hint })) if (typeof v === "string") console.error(`${k}: ${v}`);
@@ -401,10 +375,7 @@ function fileFlags(argv: string[]): string[] | undefined {
   return files.length ? files.map((f) => resolve(f)) : undefined;
 }
 
-// --tab takes a tab's id, front or latest. An empty one is a variable an
-// earlier open never set, as in `id=$(browser open --id …)` after that open
-// failed: it was sent as tab 0, and the call failed on another rule (11-28:
-// "learning needs one local numeric tab opened by this agent").
+// --tab takes a tab's id, front or latest.
 function tabArg(argv: string[], tool?: string, cmd?: string): Record<string, unknown> {
   const t = flag("tab", argv, tool, cmd);
   const named = t !== undefined || argv.some((a, i) => a === "--tab" && !isFlagValue(i, argv, tool, cmd));
@@ -417,18 +388,13 @@ function tabArg(argv: string[], tool?: string, cmd?: string): Record<string, unk
     : `--tab takes a tab's id (a number), front or latest, not ${JSON.stringify(t)}`, 2);
 }
 
-// --out is the file a command writes. On a read that keeps its whole output
-// in a file of its own (--save), it is that file: agents gave eval, fetch
-// and map --out as shot takes it, and each failed "takes no --out" (11-28).
+// --out is the file a command writes.
 function outIsSave(tool: string | undefined): boolean {
   const params = tool === undefined ? undefined : toolsOf(tool)[tool]?.params;
   return params !== undefined && Object.hasOwn(params, "save") && !Object.hasOwn(params, "out");
 }
 
-// --out's path, or undefined without --out. One with no path after it, an
-// empty one, or another flag in its place fails: an empty $f saved into the
-// current folder, and `--out --tab 7` saved to a file named --tab (review,
-// 11-29).
+// --out's path, or undefined without --out.
 function outArg(argv: string[], tool?: string, cmd?: string): string | undefined {
   const named = argv.some((a, i) => (a === "--out" || a.startsWith("--out=")) && !isFlagValue(i, argv, tool, cmd));
   if (!named) return undefined;
@@ -437,18 +403,12 @@ function outArg(argv: string[], tool?: string, cmd?: string): string | undefined
   return path;
 }
 
-// A page's address as open and goto take it: a file that exists here, given
-// by its path, is its file:// address (Harness Browser opens local pages); any
-// other word goes as it is.
+// A page's address as open and goto take it.
 function addressOf(word: string): string {
   return !URL.canParse(word) && statSync(word, { throwIfNoEntry: false })?.isFile() ? pathToFileURL(resolve(word)).href : word;
 }
 
-// --save writes a read's whole output to a new file in the saved folder;
-// --save=<path> names the file, as does a path after --save: agents wrote
-// --save /private/var/tmp/rows.json, and the path went into eval's code. A
-// relative path is the terminal's, not the daemon's. --out <path> is the
-// same where the read takes --save (outIsSave).
+// --save writes a read's whole output to a new file in the saved folder; --save=<path> names the file, as does a path after --save.
 function saveArg(argv: string[], tool?: string, cmd?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--save" && !isFlagValue(idx, argv, tool, cmd));
   if (i >= 0) return isSavePath(i + 1, argv) ? { save: resolve(argv[i + 1]) } : { save: true };
@@ -456,15 +416,10 @@ function saveArg(argv: string[], tool?: string, cmd?: string): Record<string, un
   return path === undefined ? {} : { save: resolve(path) };
 }
 
-// What a command's help says of --save: a word after it is its file only
-// when it starts as a path does (isSavePath), so --save rows.json saves
-// into the saved folder and reads rows.json as the command's word.
+// What a command's help says of --save: a word after it is its file only when it starts as a path does (isSavePath), so --save.
 const SAVE_HOW = " (--save alone saves into the saved folder; give a path as --save=<path> or --save ./<path>, a relative one taken from the current folder)";
 
-// --snapshot prints the page after an action whole, --snapshot=<words>
-// only its lines that have them, and --snapshot '<json>' (or =<json>)
-// passes a PageRead object. A non-JSON word after a bare --snapshot stays
-// positional, unless it is true or false.
+// --snapshot prints the page after an action whole, --snapshot=<words> only its lines that have them, and --snapshot '<json>'.
 function snapshotArg(argv: string[], tool?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--snapshot" && (tool === undefined || !isFlagValue(idx, argv, tool)));
   if (i >= 0) {
@@ -511,23 +466,12 @@ const CHAIN_WORDS: Readonly<Record<string, number>> = {
   open: 1, goto: 1, snapshot: 0, extract: 1, info: 0, type: 2,
   select: 2, click: 1, press: 1, wait: 1, close: 1, keep: 1,
 };
-// A parameter a command takes under another flag: tabs's host is --site,
-// since --host names another Mac. Its help said --host (10-04, 01a10737).
-// shot's fullPage is --full, as its usage says: its help listed --fullPage
-// under [--full] (S99PartC).
+// A parameter a command takes under another flag: tabs's host is --site, since --host names another Mac.
 const FLAG_FOR: Record<string, Record<string, string>> = { tabs: { host: "site" }, shot: { fullPage: "full" }, shots: { fullPage: "full" } };
-// Parameters that name a file or folder, which the CLI resolves against the
-// folder it runs in, given as words or as flags: the daemon runs in a
-// folder of its own, so it refuses a relative out and found no relative
-// upload (S99PartB). Their help said absolute, as the tools' do (smoke run
-// after the 10-16 deploy).
+// Parameters that name a file or folder, which the CLI resolves against the folder it runs in, given as words or as flags.
 const PATH_PARAMS: Record<string, string[]> = { shot: ["out"], shots: ["out"], download: ["out"], pdf: ["out", "path"], upload: ["paths"] };
 
-// A tool's parameters given as --name value, however the name is written
-// (--max-bytes, or --note for learn's fact, as a model's call may name
-// them: guard.ts); a boolean one needs only --name. A flag neither the
-// tool nor the command takes fails, naming those they do: learn --note
-// once dropped the fact it carried, and the command still went through.
+// A tool's parameters given as --name value, however the name is written.
 function flagArgs(cmd: string, tool: string, argv: string[]): Record<string, unknown> {
   const tools = toolsOf(tool);
   const own = COMMAND_FLAGS[cmd] ?? [];
@@ -583,9 +527,7 @@ function commandHelp(cmd: string): string | null {
   });
   const def = toolDef(cmd);
   if (!def) return usage.length ? usage.join("\n") : null;
-  // A parameter the usage gives as a word is a flag too: window's help
-  // listed --width as required under <width>, and agents read --help 6
-  // times for window and shot alone (S99PartA).
+  // A parameter the usage gives as a word is a flag too.
   const paths = PATH_PARAMS[toolName(cmd) ?? ""] ?? [];
   const params = Object.entries(def.params).map(([name, p]) => {
     const how = [...(def.required?.includes(name) ? ["required"] : []), ...(usage.some((l) => l.includes(`<${name}>`)) ? [`or as <${name}> above`] : [])].join(", ");
@@ -644,10 +586,7 @@ async function replCommand(argv: string[]) {
   const { closeSession, listSessions, runInSession } = await import("../daemon/repl-host.ts");
   const { ReplSession } = await import("../daemon/repl.ts");
   const session = flag("session", argv);
-  // --out <path> or --save <path>: the output goes to that file (a folder: a
-  // new file in it), and --save alone to the saved folder, as a read's
-  // --save does: on 11-28 agents gave repl --save as eval takes it. With
-  // --json, the file holds the JSON. Checked before the code runs.
+  // --out <path> or --save <path>: the output goes to that file.
   const saveAt = outArg(argv) ?? saveArg(argv).save;
   if (hasFlag("list", argv)) {
     const running = await listSessions();
@@ -656,9 +595,7 @@ async function replCommand(argv: string[]) {
     for (const s of running) console.log(`${s.id}  on ${s.host}  last used ${s.lastUsed.slice(0, 16).replace("T", " ")}  ${s.tabs.length} tab(s)  ${s.pwd}`);
     return;
   }
-  // --close names a session to end, or, with no name after it, ends the
-  // session this run uses once it has run. A bare --close was dropped
-  // unheard until 11-27, leaving sessions open that two agents meant to end.
+  // --close names a session to end, or, with no name after it, ends the session this run uses once it has run.
   const closing = flag("close", argv);
   const closeAfter = argv.includes("--close") && (closing === undefined || closing.startsWith("--"));
   if (closing && !closeAfter) return console.log(await closeSession(closing));
@@ -667,11 +604,7 @@ async function replCommand(argv: string[]) {
   const code = file !== undefined ? await Bun.file(resolve(file)).text() : argv.filter((a, i) => !a.startsWith("--") && !isFlagValue(i, argv)).join(" ") || (await readStdin());
   if (!code.trim()) fail('usage: browser repl [--session name] "<code>" | --file path (or pipe the code in)', 2);
   let result: ReplResult;
-  // Without --session, a call runs in its agent's own session (the agent
-  // above this process: owner.ts), so what one call binds the next reads:
-  // on 10-07 Akyl's globalThis.dmid was gone in its next call, each call
-  // then a session of its own. The session ends when that agent does. An
-  // agent has one in each browser it drives.
+  // Without --session, a call runs in its agent's own session.
   const agent = session ? undefined : await ownerOf(process.pid);
   const name = session ?? (agent === undefined ? undefined : `agent-${agent}-${MODE}`);
   if (name !== undefined) {
@@ -708,10 +641,7 @@ async function fillCommand(argv: string[]) {
   fail("usage: browser fill login [--user name]", 2);
 }
 
-// The daemon's answer at path, as JSON. Only a refused connection means
-// nothing listens there, which daemon install fixes: on 10-16 a reload
-// whose fetch failed after 28 s said to install the daemon that was
-// running (S99PartC, DaemonLogs). Anything else says what came back.
+// The daemon's answer at path, as JSON.
 async function daemonJson<T>(path: string, init?: RequestInit): Promise<T> {
   const base = daemonHttp();
   const res = await fetch(`${base}${path}`, init).catch((e: unknown) => {
@@ -869,10 +799,7 @@ async function main() {
     return console.log(action === "confirm" ? "The new password is now saved." : "The proposal was discarded. The saved password is unchanged.");
   }
 
-  // doctor: this Mac's harness only, whatever host is the default; it exits
-  // 1 when a check fails (--json: the checks as data). Under -q it printed
-  // nothing at all, the failures with the rest: each failed check is a
-  // line on stderr, with its fix.
+  // doctor: this Mac's harness only, whatever host is the default; it exits 1 when a check fails (--json: the checks as data).
   if (cmd === "doctor") {
     const { doctor, report } = await import("./doctor.ts");
     const checks = await doctor(undefined, { deep: hasFlag("deep", rest) });
@@ -892,16 +819,7 @@ async function main() {
     return print({ owner: key, pid: await holdLease(key) });
   }
 
-  // status: the daemon; its extension, stuck (connected, but its calls
-  // time out), connected, or disconnected; whether alerts reach the user's
-  // phone; how far the live release is ahead of origin/master, as its
-  // deploy found it (scripts/dev-install.sh); the last 24 hours' calls,
-  // those that failed by code, and the extension's drops by why (calls.ts,
-  // which an older daemon lacks); and the extension's own events of the
-  // last 10 minutes, 5 at most (--json: the whole health answer, with
-  // alerts, upstream, and calls). It printed every tab and window event,
-  // 2.2 KB for a yes or no, and said connected while every call timed out
-  // (S99PartC).
+  // status: the daemon; its extension, stuck (connected, but its calls time out), connected, or disconnected.
   if (cmd === "status") {
     type Health = { pid?: number; code?: string; root?: string; inFlight?: number; stopping?: string; extension: { connected?: boolean; stuck?: boolean; reloadIgnored?: boolean; sinceAnswerMs?: number | null; timeouts?: Record<string, number>; connectedAt?: number } | null; journal?: JournalEvent[] };
     type Upstream = { branch: string; ahead: number; master: string; at: string };
@@ -951,9 +869,7 @@ async function main() {
     return console.log(`the extension reloaded, and connected again in ${(r.value.ms / 1000).toFixed(1)} s`);
   }
 
-  // agents: every agent that used the browser in the last hour, its last call,
-  // and the pages that show it and let the user pause or stop it (--json:
-  // the whole answer).
+  // agents: every agent that used the browser in the last hour, its last call, and the pages that show it and let the user pause.
   if (cmd === "agents") {
     const o = await daemonJson<Overview>("/agents.json");
     if (json) return print(o);
@@ -970,10 +886,7 @@ async function main() {
     return;
   }
 
-  // my-search: the owner's own search page (daemon/search-page.ts),
-  // opened in his default browser and signed in with a ticket that works
-  // once; words after it search at once, --type picks the tab. Its
-  // modules load here, as every command's own do (see USAGE).
+  // my-search: the owner's own search page (daemon/search-page.ts), opened in his default browser and signed in with a ticket that.
   if (cmd === "my-search") {
     const { apiKey } = await import("../daemon/web-api.ts");
     const { PAGE_KEY_FILE } = await import("../daemon/search-page.ts");
@@ -1021,12 +934,7 @@ async function main() {
   const raw = cmd === "eval" && hasFlag("raw", rest);
   if (raw && args.save !== undefined) fail("eval --raw prints the value, and --save writes it to a file: give one of them", 2);
 
-  // map --save or --out with a file's path: the answer map prints, in that
-  // file, each page cut as it prints. A folder keeps each page's whole read
-  // in a file of its own. A file's path is one with a text file's extension
-  // (as daemon/save.ts reads it), not a folder that is there or written
-  // with a closing slash: ./v1.2 and ./example.com/ are folders (review,
-  // 11-29).
+  // map --save or --out with a file's path: the answer map prints, in that file, each page cut as it prints.
   const given = tool === "map" ? flag("out", rest, "map") ?? flag("save", rest, "map") : undefined;
   const mapFile = given !== undefined && !given.endsWith("/") && typeof args.save === "string" && /\.(?:md|json|txt|html|csv|tsv)$/i.test(basename(args.save)) && !statSync(args.save, { throwIfNoEntry: false })?.isDirectory() ? args.save : undefined;
   if (mapFile !== undefined) delete args.save;
@@ -1093,10 +1001,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     if (cliFlag !== undefined) fail(`${cliFlag} does not belong inside a run step; see browser run --help`, 2);
     if (positional.length > CHAIN_WORDS[cmd]) fail(`too many words for ${cmd} in run; quote multiword values and separate steps with then`, 2);
   }
-  // A command's words are words, not its call's JSON: on 09-30 an agent
-  // wrote `browser dialog --tab front '{"do":"read"}'`, which sent the whole
-  // object as do, and open, snapshot, and goto failed on theirs with errors
-  // that hid why.
+  // A command's words are words, not its call's JSON.
   if (cmd !== "call" && jsonObject(positional[0])) {
     fail(`${cmd} takes words and flags, not a JSON object: browser call ${toolName(cmd) ?? cmd} '${positional[0]}' (flags such as --tab still apply), or its flags (browser ${cmd} --help)`, 2);
   }
@@ -1236,9 +1141,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       break;
     }
     case "shot": {
-      // A path is this terminal's, and one given as a word is the file too:
-      // from 10-04 a 99point agent's `--out ui-evidence/...` shots went to
-      // the daemon's folder (S99PartB), which now refuses a relative one.
+      // A path is this terminal's, and one given as a word is the file too.
       const given = flag("out", rest, named);
       if (given !== undefined && positional[0] !== undefined) fail(`shot takes one path, not both --out ${given} and ${positional[0]}`, 2);
       const out = given ?? positional[0];
@@ -1304,11 +1207,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     case "learn": if (positional[0] !== undefined) args.site = positional[0]; if (positional.length > 1) args.fact = positional.slice(1).join(" "); break;
     case "ask": if (positional.length) args.question = positional.join(" "); else if (jargs?.question === undefined) args.question = ""; break;
     case "run": {
-      // Steps from a file, or stdin for --steps -, need no shell quoting:
-      // an apostrophe in one step's text broke an agent's quoted JSON (09-29).
-      // A bare JSON array is the steps too: `run --json '[…]'` failed then.
-      // A file may hold the MCP call's object, {"steps": […], "tab": N}, as
-      // the guide shows it: two agents' files so were refused (10-22).
+      // Steps from a file, or stdin for --steps -, need no shell quoting: an apostrophe in one step's text broke an agent's quoted JSON.
       const file = flag("steps-file", rest, named);
       const bare = positional[0]?.trimStart().startsWith("[") ? positional.join(" ") : undefined;
       const steps = file !== undefined ? await Bun.file(resolve(file)).text() : flag("steps", rest, named) === "-" ? await readStdin() : bare;

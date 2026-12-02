@@ -1,6 +1,4 @@
 // Safari does not identify which tab started a file in Downloads.
-// Only an explicit download uses this observation. A new path is a
-// candidate, not proof that this tab saved it.
 
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,10 +12,7 @@ const POLL_MS = 250;
 export type Downloads = { downloaded?: { path: string; bytes: number }[]; downloading?: string[] };
 export type Clock = { now: () => number; sleep: (ms: number) => Promise<void> };
 
-// Starts watching dir. The function it returns, called once the action has
-// ended, waits up to 30 s for the downloads that began meanwhile to finish,
-// and reports them: finished files as downloaded, the rest by the path each
-// will have as downloading, nothing ({}) when there were none.
+// Starts watching dir.
 export async function watchDownloads(dir: string, clock: Clock = { now: Date.now, sleep: Bun.sleep }): Promise<() => Promise<Downloads>> {
   const before = await readdir(dir).then((names) => new Set(names), () => null);
   // In a folder it could not read first, every name would look new.

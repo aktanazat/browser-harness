@@ -1,16 +1,7 @@
-// X (x.com) for browser repl: the web app's own GraphQL and REST endpoints,
-// called from the kit's background x.com tab so the owner's session goes
-// with each request. x.com's security policy refuses page-world eval, so
-// the calls run in the extension's content-script world: it reads the csrf
-// cookie, the app's bearer token from its main bundle, and each operation's
-// query id from the bundle that defines it (they change with every deploy),
-// and none of those leave the tab. Every request also carries the
-// x-client-transaction-id header the web app derives from the page; search
-// answers 404 without it. Nothing here marks notifications or messages
-// seen: the web app posts those cursors separately, and we never do.
+// X (x.com) for browser repl: the web app's own GraphQL and REST endpoints, called from the kit's background x.com tab so the.
 
 import { HarnessError, rateLimited } from "../failures.ts";
-import { draftOrSend, NotSignedIn, pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
+import { draftOrSend, NotSignedIn, pagePoint, takeSitePage, toIso as iso, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://x.com";
 const SITE = "x.com";
@@ -176,8 +167,6 @@ export type User = { id: string; handle: string; name: string; bio: string; loca
 export type Tweet = { id: string; url: string; author: { id: string; handle: string; name: string }; text: string; createdAt: string; replies: number; reposts: number; quotes: number; likes: number; bookmarks: number; views: number | null; inReplyTo?: string; repostOf?: Tweet; quoted?: Tweet; media?: { type: string; url: string }[] };
 export type Timeline = { tweets: Tweet[]; users: User[]; nextCursor?: string };
 
-const iso = (twitterDate: string | undefined): string => (twitterDate && !Number.isNaN(Date.parse(twitterDate)) ? new Date(twitterDate).toISOString() : "");
-
 function user(u: RawUser): User {
   const l = u.legacy ?? {};
   return {
@@ -289,9 +278,7 @@ export function x(kit: SiteKit) {
     const r = await kit.eval<Reply>(ORIGIN, `(async () => {${PAGE}\nreturn run(${JSON.stringify(job)});})()`, { read });
     if (r.actorChanged) throw new HarnessError("invalid_argument", "the signed-in X account changed; make a new draft", { effect: "none" });
     if (r.signedOut || r.status === 401) throw new NotSignedIn(SITE, r.signedOut ? "no session cookie" : "HTTP 401");
-    // Search answers 404 to about one transaction key in eight, every time
-    // that key is used (10-31: 1 of 8 fresh keys), so a kept key failed
-    // every search after it. A read is asked once more with a new key.
+    // Search answers 404 to about one transaction key in eight, every time that key is used, so a kept key failed every search after it.
     if (r.status === 404 && read && !again) {
       tx = null;
       return call({ ...job, tx: null }, true);

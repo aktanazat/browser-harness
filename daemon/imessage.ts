@@ -1,9 +1,4 @@
-// Messages: read chats, history, and search from ~/Library/Messages/chat.db
-// (read-only), wait for sign-in codes, look up contacts, and send texts and
-// files through the Messages app. Reading needs Full Disk Access for the
-// process that runs this, so these tools run in the caller (terminal, MCP
-// server) rather than in the launchd daemon, which macOS denies. Sending needs
-// the caller to be allowed to control Messages, and returns a draft first.
+// Messages: read chats, history, and search from ~/Library/Messages/chat.db (read-only), wait for sign-in codes, look up.
 
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
@@ -174,11 +169,7 @@ function describe(db: Database, c: ChatRow, names: Map<string, string>): ChatInf
 
 const CHAT_COLS = "c.ROWID id, c.guid, c.chat_identifier ident, c.display_name dn, c.service_name svc, c.style";
 
-// A chat by guid, handle, group name, or contact name. A person's direct chat
-// wins over group chats they are in; if that person has several direct chats
-// (different numbers), the most recent one is theirs. Anything else ambiguous
-// is an error listing the candidates. `direct` leaves groups out unless named
-// by guid.
+// A chat by guid, handle, group name, or contact name.
 function resolveChat(db: Database, q: string, names: Map<string, string>, direct = false, book: Contact[] = []): ChatRow {
   const needle = String(q ?? "").trim();
   if (!needle) throw new Error("give a chat: its id from imessage_chats, a phone number, an email, or a contact name");
@@ -279,10 +270,7 @@ function threadCols(db: Database): ThreadCols {
   };
 }
 
-// Tapback rows point at one part of a message as "p:<part>/<guid>",
-// "bp:<guid>" or the bare guid, which is always 36 characters; types
-// 2000-2007 add one, the same type plus 1000 takes it back. Dates can't
-// bound the lookup: another device's clock can date a tapback before its message.
+// Tapback rows point at one part of a message as "p:<part>/<guid>", "bp:<guid>" or the bare guid, which is always 36 characters.
 const REACTIONS = ["loved", "liked", "disliked", "laughed", "emphasized", "questioned", "emoji", "sticker"];
 
 type Reaction = { from: string; reaction: string };
@@ -607,9 +595,7 @@ export function findCode(text: string): string | null {
   return smsCode(text);
 }
 
-// The code of a text: the one its last line binds to a site in the WebOTP
-// form ("@shop.example #123456", Apple adding "%apple.com"), so the site
-// it is for is known, or else the one findCode finds.
+// The code of a text: the one its last line binds to a site in the WebOTP form.
 const BOUND = /^@([a-z\d.-]+\.[a-z]{2,}) #([a-z\d]{4,10})(?:\s|$)/i;
 
 function codeOf(text: string, format?: SmsFormat): { code: string; bound?: string } | null {
@@ -624,10 +610,7 @@ function codeOf(text: string, format?: SmsFormat): { code: string; bound?: strin
 export type CodeText = { rowid: number; at: number; handle: string; from: string; text: string; code: string; bound?: string };
 export type CodeTexts = { read(): CodeText[]; last(): number; close(): void };
 
-// The texts with a code that come in after row after, or from time since
-// on (ms since 1970; the minute before by default, as the code often lands
-// before the call). Each read gives those new since the last, oldest first;
-// last is the newest row of all, for a later wait to start after.
+// The texts with a code that come in after row after, or from time since on.
 export function codeTexts(opts: { after?: number; since?: number; format?: (handle: string) => SmsFormat | undefined } = {}): CodeTexts {
   const db = openChatDb();
   try {
@@ -653,9 +636,7 @@ export function codeTexts(opts: { after?: number; since?: number; format?: (hand
   }
 }
 
-// A poll is one read by row id: about a microsecond on a 160,000-message
-// database, so a 90-second wait costs about 2 ms of CPU. At 1.5 s a code sat
-// unseen for 0.75 s on average.
+// A poll is one read by row id: about a microsecond on a 160,000-message database, so a 90-second wait costs about 2 ms of CPU.
 export const CODE_POLL_MS = 100;
 
 export async function waitCode(opts: { seconds?: number; since?: number } = {}) {
@@ -691,11 +672,7 @@ function sendScript(what: "text" | "file", to: "chat" | "handle"): string {
 end run`;
 }
 
-// Messages is sandboxed and reads a file handed to it by AppleScript only
-// under ~/Library/Messages. From ~/Pictures the send passes, and Messages
-// marks it delivered, as an empty bubble with no attachment row; from
-// elsewhere the transfer fails. So each file is copied into a folder of its
-// own here first; Messages copies it into its Attachments on taking it.
+// Messages is sandboxed and reads a file handed to it by AppleScript only under ~/Library/Messages.
 const STAGING = join(HOME, "Library", "Messages", ".send-staging");
 
 // Receipts must belong to the intended conversation, not another chat
@@ -807,12 +784,7 @@ async function sendFile(file: FileToSend, dir: string, index: number, chat: bool
   });
 }
 
-// Drafts the user was shown, a file each, so that the CLI's next process
-// can approve one: <id>.json holds a hash of what it would send and when it
-// was made; approving renames it to <id>.used, which only one caller can.
-// Approval was approved: true, which a model could set on its first call
-// and which re-resolved the recipient, so a draft to one chat by name could
-// go to another (audit SH-21).
+// Drafts the user was shown, a file each, so that the CLI's next process can approve one.
 const DRAFTS = join(HOME, ".local", "share", "browser-harness", "drafts");
 const DRAFT_MS = 30 * 60_000;
 

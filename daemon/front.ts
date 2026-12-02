@@ -1,13 +1,4 @@
-// Putting a tab on screen: its window shows the tab, the browser comes to
-// the front, and afterwards the user gets back the tab and the app they had in
-// front. In Safari, real input needs it for the length of one action because
-// events land on whatever is on screen; `wait` with front needs it because
-// some pages stall until they are visible; handoff needs it until the user
-// has done what the tab waits on. scripts/input's front and activate need no
-// Accessibility permission, so both the caller and the launchd daemon can
-// run them; each passes its own way of reaching tabs. Harness Browser needs
-// none of it: its pages draw and take input off screen (webkit/host), so
-// only a handoff shows one (tools.ts).
+// Putting a tab on screen: its window shows the tab, the browser comes to the front, and afterwards the user gets back the tab.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,22 +6,9 @@ import { join } from "node:path";
 import { isMode, MODES, type Mode } from "./browser-modes.ts";
 import { HarnessError } from "./failures.ts";
 
-// The browser the harness drives, its mode: Safari, through the Safari
-// Harness extension, or Harness Browser, the agents' own browser, through
-// its bridge (webkit/bridge.ts). Each mode has a daemon of its own on ports
-// of its own (DAEMONS), and both run at once: until 11-29 one daemon drove
-// the mode `browser mode` set for the whole Mac, and two agents switching
-// it for one step each sent the other's calls to the wrong browser. A
-// process drives the browser BROWSER_HARNESS_MODE names: each daemon's
-// launchd job sets it, the CLI sets it from --browser (cli/choose.ts), and
-// an agent may export it for its session. Without it, the default `browser
-// mode` keeps in BROWSER_CHOICE. A scratch daemon on a test copy names its
-// bundle in BROWSER_HARNESS_BUNDLE. The native helpers (scripts/*.swift)
-// get the bundle from input's environment.
+// The browser the harness drives, its mode.
 export const BROWSER_CHOICE = join(homedir(), ".local", "share", "browser-harness", "browser.json");
-// Each browser's daemon: its ports, launchd job and log. Safari's extension
-// dials 37333 (extension/background.js), so Safari keeps the ports, job and
-// log the harness always had.
+// Each browser's daemon: its ports, launchd job and log.
 export const DAEMONS: Record<Mode, { ws: number; http: number; label: string; log: string }> = {
   safari: { ws: 37333, http: 37334, label: "at.aktan.browser-harness.daemon", log: "daemon.log" },
   webkit: { ws: 37335, http: 37336, label: "at.aktan.browser-harness.daemon.webkit", log: "daemon-webkit.log" },
@@ -63,9 +41,7 @@ export const BROWSER_NAME = WEBKIT ? "Harness Browser" : "Safari";
 // The extension origin Harness Browser's bridge (webkit/bridge.ts)
 // presents; Safari's is its own safari-web-extension:// id.
 export const WEBKIT_EXTENSION_ID = "harness-browser";
-// Whether an extension socket from origin is the driven browser's: on 11-27
-// Safari's extension took the link 0.2 s after the other browser went down,
-// and kept that browser's bridge out when it came back.
+// Whether an extension socket from origin is the driven browser's.
 export function drivenExtension(origin: string): boolean {
   return (origin === `safari-web-extension://${WEBKIT_EXTENSION_ID}`) === WEBKIT;
 }

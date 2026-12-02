@@ -70,9 +70,7 @@ export function readJson(path: string): unknown {
   }
 }
 
-// Written whole and renamed over the old one, so another process never
-// reads half of it. mode, when given, is the file's before any of it is
-// written.
+// Written whole and renamed over the old one, so another process never reads half of it. mode, when given, is the file's before.
 export function writeJson(path: string, value: unknown, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
   const part = `${path}.${process.pid}`;
@@ -84,9 +82,7 @@ export function writeJson(path: string, value: unknown, mode?: number): void {
   renameSync(part, path);
 }
 
-// The log's lines, oldest first. Each is appended whole, so processes
-// sending at once never write over each other's; a line cut short (a
-// process that died mid-write) is passed over.
+// The log's lines, oldest first.
 function logLines(): Sent[] {
   return (readText(dataFile("alerts.jsonl")) ?? "").split("\n").flatMap((line) => {
     if (!line) return [];

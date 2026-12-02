@@ -1,12 +1,4 @@
-// Payment cards kept in this Mac's card vault (card-vault.ts), filled into
-// a checkout without the agent seeing a digit and without asking the user
-// anything: no Touch ID, no Face ID on his phone, no window (the owner's
-// order of 11-13). An agent names a card by its label or last 4 (cards
-// lists them); this process reads that card's digits from the vault and
-// sends each frame of the checkout only what that frame's fields take, and
-// only to frames on the page's own site or a card processor's. No answer
-// carries a digit, and the tab's answers have the number and security code
-// cut from then on (card_fill in tools.ts).
+// Payment cards kept in this Mac's card vault (card-vault.ts), filled into a checkout without the agent seeing a digit and.
 
 import { type Card, cardOf, type Listed, memSecretCards } from "./card-vault.ts";
 import { INPUT_TOOLS } from "./input.ts";
@@ -14,10 +6,7 @@ import { navigatedOf } from "./navigated.ts";
 import { rpc } from "./rpc.ts";
 import { credentialSite, PUBLISHED_CONTENT } from "./vault.ts";
 
-// Embedded card fields served by Stripe, Braintree, Adyen, Cybersource
-// Unified Checkout (AAA's renewal, 10-19), or Shopify's card vault (a
-// Shopify store's checkout, 11-27). Do not trust arbitrary pages on the
-// processors' parent domains.
+// Embedded card fields served by Stripe, Braintree, Adyen, Cybersource Unified Checkout (AAA's renewal, 10-19), or Shopify's.
 const PROCESSOR_FRAME = /^(?:[a-z0-9-]+\.)*js\.stripe\.com$|^(?:[a-z0-9-]+\.)+braintreegateway\.com$|^checkoutshopper-[a-z0-9-]+\.adyen\.com$|^(?:[a-z0-9-]+\.)*cdn\.adyen\.com$|^up\.cybersource\.com$|^checkout\.pci\.shopifyinc\.com$/;
 
 type Reply = Record<string, unknown>;
@@ -26,9 +15,7 @@ type Frame = { frame: number; origin: string; host: string; https: boolean; fiel
 // A field of a frame the page did not take the card into (fillCard).
 type Miss = { field: string; token: string; ref?: string };
 
-// What to do when no card is saved. On 10-05 an agent told only to have
-// him save one stopped at a checkout that offered Apple Pay, which paid
-// with his card once he asked for it (01a10eb8).
+// What to do when no card is saved.
 const NONE_SAVED = "card-save keeps a card the user gives in the chat; or, where the checkout offers Apple Pay, choose it, press its pay button with real_input, and handoff so he confirms with Touch ID";
 
 // The saved card an agent named, by its label or its last 4; the only
@@ -113,12 +100,7 @@ function missesOf(res: unknown): Miss[] {
   );
 }
 
-// card-fill: the named card into the tab's checkout. The page must be
-// https, and a frame gets the card only while it is on the page's own site
-// or a card processor's. A text field the page did not take the card into
-// from a script gets it by real keys (real_input), as GEICO's card frame
-// needs (docs/sites/geico.md). The card's digits are read from the vault
-// only for a page with card fields to take them.
+// card-fill: the named card into the tab's checkout.
 async function fill(a: Reply): Promise<unknown> {
   const resolved = await rpc("resolve_tab", { tab: a.tab });
   const tab = resolved && typeof resolved === "object" && "tab" in resolved && typeof resolved.tab === "number" ? resolved.tab : undefined;

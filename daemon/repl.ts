@@ -1,9 +1,4 @@
-// browser repl: a persistent JavaScript session over the helper's tools, in
-// the manner of Playwright. Code runs in a V8 context of its own whose
-// top-level bindings last from call to call. `page`, `openTab`, `snapshot`,
-// locators and the rest call the same tools the CLI and MCP server call, so
-// there is no second way into the browser. The site globals (slack, gmail,
-// ...) read the owner's signed-in sites through tabs of their own.
+// browser repl: a persistent JavaScript session over the helper's tools, in the manner of Playwright.
 
 import vm from "node:vm";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -30,31 +25,16 @@ import { withReplWait } from "./rpc.ts";
 
 export const REPL_TIMEOUT_MS = 120_000;
 
-// A run's output past this many characters is saved whole, and the result
-// keeps its head and the file's path. On 10-14 one agent's 36 runs reading
-// Calendly's and Ashby's bundles printed 250 KB, two of them 30 KB of
-// minified source each, cut only where a reply cuts (replyText, tools.ts).
+// A run's output past this many characters is saved whole, and the result keeps its head and the file's path.
 const SPILL_CHARS = 10_000;
 const SPILL_HEAD_CHARS = 2_000;
-// A failed run's output, and its error, past this many lines are cut to
-// them, the whole saved: on 10-22 a failed script's answer began with a
-// page's whole snapshot, its error at the end.
+// A failed run's output, and its error, past this many lines are cut to them, the whole saved.
 const ERROR_LINES = 8;
 
-// failure: the error's envelope (failures.ts), as the MCP repl tool and the
-// CLI answer it: the code and effect of what failed inside the run, made
-// uncertain once a call that may have changed a page ran earlier in it.
-// On 11-03 a run's rate_limited came back as command_failed, effect none
-// (AuditSafariHarness-23).
-// redacted: how many secret-shaped values of each kind were cut from the
-// output and error (redact.ts); absent when none were.
+// failure: the error's envelope (failures.ts), as the MCP repl tool and the CLI answer it.
 export type ReplResult = { output: string; error?: string; failure?: Failure; redacted?: Redacted };
 
-// One run of a session's code: its output, whether a call of its may have
-// changed a page (acted), and its acting calls in flight. A run past its
-// time limit is abandoned: its later calls are refused, and what it prints
-// stays its own; the session's next run waits for it, then answers what it
-// did instead of running (late) (AuditSafariHarness-13, -22).
+// One run of a session's code: its output, whether a call of its may have changed a page (acted), and its acting calls in flight.
 type Run = { out: string[]; acted: boolean; inflight: number; pending: Set<Promise<unknown>>; cleanup: Set<() => Promise<unknown>>; cancelled?: Promise<unknown>; finished?: true; abandoned?: number; late?: ReplResult };
 const runs = new AsyncLocalStorage<Run>();
 
@@ -85,9 +65,7 @@ type SnapshotOptions = { interactive?: boolean; showHidden?: boolean; ref?: stri
 type HarvestOptions = { selector?: string; item?: string; key?: string; expand?: boolean; scroll?: boolean; max?: number; ms?: number };
 type Snapshot = { tree: string; diff: string; pageState?: PageState; memoryReceipt?: ResearchReceipt; memoryWarning?: string };
 
-// "[12]" and Aside-style "e12" name the ref "12", and "f1e3" the frame ref
-// "f1:3"; anything else passes as a selector or visible text, which the
-// page resolves the way actions do.
+// "[12]" and Aside-style "e12" name the ref "12", and "f1e3" the frame ref "f1:3"
 function targetOf(target: unknown): string {
   const t = String(target).trim();
   const frame = /^f(\d+)e(\d+)$/.exec(t);
@@ -96,9 +74,7 @@ function targetOf(target: unknown): string {
   return m ? m[1] : t;
 }
 
-// Text that a getBy* names. Digits alone read as a ref in the page, so they
-// go as text=: on 10-02 getByRole('option', { name: '15' }) for a birthday's
-// day clicked ref 15, the page's language menu.
+// Text that a getBy* names.
 function textTarget(text: unknown): string {
   const t = String(text);
   return /^\s*\d+\s*$/.test(t) ? `text=${t.trim()}` : t;
@@ -111,10 +87,7 @@ function codeSource(opts: CodeSource = {}): CodeSource {
   return { ...(secret === undefined ? {} : { secret }), ...(from === undefined ? {} : { from }), ...(from_selector === undefined ? {} : { from_selector }), ...(sender === undefined ? {} : { sender }), ...(account === undefined ? {} : { account }) };
 }
 
-// A url glob as Playwright reads one: ** is any text, * any text but "/",
-// {a,b} either choice, \ keeps the next character as it is, and ? is itself.
-// The glob covers the whole url. waitForURL('**/apply/frm?<id>') ran out its
-// 30 s on that very address, the glob read as text to find (09-30).
+// A url glob as Playwright reads one: ** is any text, * any text but "/", {a,b} either choice, \ keeps the next character as it.
 function globRegExp(glob: string): RegExp {
   const literal = (c: string) => c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   let re = "";
@@ -167,9 +140,7 @@ async function waitCondition(page: Page, condition: { url: RegExp } | { ready: t
 // fs functions whose first two arguments are both paths.
 const TWO_PATHS = new Set(["copyFile", "cp", "rename", "link"]);
 
-// node:fs/promises and node:path with relative paths starting at the
-// session's folder rather than the process's, which only a one-shot call
-// shares.
+// node:fs/promises and node:path with relative paths starting at the session's folder rather than the process's, which only a.
 function rootedFs(cwd: string): typeof fsp {
   const at = (p: unknown) => (typeof p === "string" && !nodePath.isAbsolute(p) ? nodePath.resolve(cwd, p) : p);
   return new Proxy(fsp, {
@@ -234,10 +205,7 @@ export class Locator {
   async click(opts: { noWaitAfter?: boolean } = {}): Promise<void> {
     await this.#page.clickTarget(this.target, opts.noWaitAfter === true);
   }
-  // opts names where a {{code}} in text comes from: { secret: "mail" } for
-  // a mailed one, which skips the wait for a text, or { secret: "page",
-  // from: <mail tab> }. On 10-02 a script's emailed code waited 30 s for a
-  // text message.
+  // opts names where a {{code}} in text comes from: { secret.
   async fill(text: string, opts?: CodeSource & { noWaitAfter?: boolean }): Promise<void> {
     await this.#page.act("type", { ref: this.target, text: String(text), ...codeSource(opts), ...(opts?.noWaitAfter === true ? { noWaitAfter: true } : {}) });
   }
@@ -298,9 +266,7 @@ export class Locator {
   first(): Locator {
     return this;
   }
-  // The match at i, counted from 0, or from the end when negative, in the
-  // page's order (matchesOf in content.js): in the two weeks of logs before
-  // 10-19, three scripts called nth and one last, which locators lacked.
+  // The match at i, counted from 0, or from the end when negative, in the page's order (matchesOf in content.js)
   nth(i: number): Locator {
     return new Locator(this.#page, `${this.target} >> nth=${i}`);
   }
@@ -370,12 +336,7 @@ export class Page {
     if (title !== undefined) this.#title = title;
   }
 
-  // The page's calls go through here, and what each answer says of where
-  // the page is becomes page.url(), which reads no page itself: an action's
-  // navigated (it loaded a page) or its effect's url (it moved the page
-  // within its document, as a single-page app does), else the url of an
-  // answer that names the page (snapshot, extract, info, goto, a wait that
-  // missed). A move after the latest answer shows with the next one.
+  // The page's calls go through here, and what each answer says of where the page is becomes page.url(), which reads no page itself.
   async call(tool: string, args: Record<string, unknown> = {}, model = false): Promise<unknown> {
     const r = await this.session.call(tool, { tab: this.id, ...args }, model);
     if (r !== null && typeof r === "object") {
@@ -410,9 +371,7 @@ export class Page {
     await this.info();
   }
 
-  // Runs in the page's own world, as in Playwright. A page whose security
-  // policy forbids that runs it beside the page instead: the same DOM, but
-  // none of the page's own script variables.
+  // Runs in the page's own world, as in Playwright.
   async evaluate(fn: unknown, arg?: unknown): Promise<unknown> {
     const expression = typeof fn === "function" ? `(${String(fn)})(${arg === undefined ? "" : JSON.stringify(arg)})` : String(fn);
     const run = async (page: boolean) => {
@@ -517,10 +476,7 @@ export class Page {
     await this.info();
     return this.locator(selector);
   }
-  // Ends once the page shows lines it did not have at the last look, as
-  // wait's changed does (tools.ts), and returns them. A script after a
-  // click or a scroll can rarely name the text to come, so it slept: in the
-  // two weeks of logs before 10-19, 1,935 s past the budget in 19 sessions.
+  // Ends once the page shows lines it did not have at the last look, as wait's changed does (tools.ts), and returns them.
   async waitForChange(opts: { timeout?: number } = {}): Promise<string[]> {
     const ms = opts.timeout ?? 10_000;
     const r = (await this.call("wait", { changed: true, ms })) as { found?: boolean; unanswered?: boolean; added?: string[] };
@@ -530,15 +486,7 @@ export class Page {
     await this.info();
     return r.added ?? [];
   }
-  // Ends once the page is quiet, ms at most, as a wait with only ms does
-  // (tools.ts): fixed sleeps in scripts held agents over a minute. The wait
-  // tool takes 30 s at a time. Each part goes as the model's own wait: a
-  // script's pause is the agent's sleep, and on 09-30 scripts slept 161 s
-  // in 46 of them past the budget whose hint (guard.ts) never reached them.
-  // A wait's answer says nothing of where the tab is, so the wait ends by
-  // reading it: on 10-05 three scripts printed page.url() after one and got
-  // where the page had been (Cvent's sign-on, AWS's sign-in, the form)
-  // while a snapshot right after showed where it had gone.
+  // Ends once the page is quiet, ms at most, as a wait with only ms does (tools.ts)
   async waitForTimeout(ms: number): Promise<void> {
     let hint: unknown;
     for (let left = Number(ms); left > 0; ) {
@@ -576,9 +524,7 @@ export class Page {
     }
     throw new Error(`url did not match within ${Math.round(limit / 1000)} s; it is ${this.#url}`);
   }
-  // Ends once fn, run in the page as evaluate runs it, returns something
-  // truthy, and returns that: on 10-05 a script waited so for a button to
-  // show, and the page had no waitForFunction.
+  // Ends once fn, run in the page as evaluate runs it, returns something truthy, and returns that.
   async waitForFunction(fn: unknown, arg?: unknown, opts: { timeout?: number } = {}): Promise<unknown> {
     return withReplWait(async () => {
       const limit = opts.timeout ?? 30_000;
@@ -642,9 +588,7 @@ const PAGE_METHODS = [...Object.getOwnPropertyNames(Page.prototype), ...Object.g
 
 type FetchInit = { method?: string; headers?: unknown; body?: unknown };
 
-// A value from the session's own V8 context, copied into this one so it
-// prints as it would in Node: objects made there do not share this
-// context's Object.prototype, and print their prototype's methods.
+// A value from the session's own V8 context, copied into this one so it prints as it would in Node.
 function toHost(v: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
   if (typeof v === "function") return new Label(`[Function: ${v.name || "anonymous"}]`);
   if (v === null || typeof v !== "object") return v;
@@ -697,10 +641,7 @@ async function cutLines(text: string, what: string, lines = ERROR_LINES): Promis
   return `${all.slice(0, lines).join("\n")}\n…${all.length - lines} more lines of ${what}; the whole is in ${path}`;
 }
 
-// A parse error with its line, column, and the line itself. On 10-01 and
-// 10-02 three scripts failed with a bare "Unterminated string literal":
-// each had a \n in a quoted string, which the call's JSON turned into a
-// line break.
+// A parse error with its line, column, and the line itself.
 function syntaxError(x: unknown): string {
   const m = x as { message?: string; position?: { line?: number; column?: number; lineText?: string } | null };
   const p = m.position;
@@ -712,12 +653,7 @@ function syntaxError(x: unknown): string {
 // A word of code: a name, a number, or a word of a string.
 const WORD = /[\w$]+/g;
 
-// Where in the script an error was thrown, from the first frame of its stack
-// in the transpiled code: "line 4" or "lines 3-5". The transpiler reflows the
-// script and keeps no source map, but keeps its names, numbers and strings in
-// order, so the transpiled line is found as the fewest script lines holding
-// its words in order. undefined when the stack has no such frame, or the
-// words fit more than one place.
+// Where in the script an error was thrown, from the first frame of its stack in the transpiled code: "line 4" or "lines 3-5".
 function scriptLines(code: string, js: string, stack: unknown): string | undefined {
   const frame = typeof stack === "string" ? /\brepl:(\d+):\d+/.exec(stack) : null;
   if (!frame) return undefined;
@@ -740,12 +676,7 @@ function scriptLines(code: string, js: string, stack: unknown): string | undefin
   return s === e ? `line ${s + 1}` : `lines ${s + 1}-${e + 1}`;
 }
 
-// The transpiler hoists each top-level declaration to a `var` line above
-// the script (`let a, b = 2` to `var a, b;`), and a var declared again keeps
-// the value an earlier call left: on 10-19 `let cursor;` began a paginated
-// fetch from the last call's cursor, mid-list. So each name the script
-// declares starts undefined, as in a new script, on the same line, so the
-// lines an error names stay put. Names it does not declare keep their values.
+// The transpiler hoists each top-level declaration to a `var` line above the script (`let a, b = 2` to `var a, b;`), and a var.
 function freshDeclarations(js: string): string {
   return js.replace(/^(?:var [^=;\n]+;\n)+/, (head) => head.replace(/[^\s,;]+(?=[,;])/g, "$& = void 0"));
 }
@@ -762,11 +693,7 @@ export class ReplSession {
   readonly #g: Record<string, unknown>;
   readonly #trees = new Map<string, string>();
   readonly #transpiler = new Bun.Transpiler({ loader: "ts", replMode: true });
-  // What the script's `page` holds: the last page opened or attached, or
-  // whatever the script assigned to it. It is a plain global, as every
-  // other one is: the transpiler hoists `const page = ...` to `var page`,
-  // and over a global with a getter and setter that var read undefined
-  // ever after, though the setter took the value (10-16).
+  // What the script's `page` holds: the last page opened or attached, or whatever the script assigned to it.
   get #page(): unknown {
     return this.#g.page;
   }
@@ -822,9 +749,7 @@ export class ReplSession {
     Object.assign(this.#g, this.#globals(), this.#sites(), { page: undefined });
   }
 
-  // The site globals, made with the session: making one opens nothing
-  // until a method runs (sites/index.ts). Plain values, so a script that
-  // declares `const x = ...` over one has its own x, as with page.
+  // The site globals, made with the session: making one opens nothing until a method runs (sites/index.ts).
   #sites(): Record<string, object> {
     const made: Record<string, object> = {};
     for (const [name, site] of Object.entries(SITE_GLOBALS)) made[name] = site(this.kit);
@@ -848,12 +773,7 @@ export class ReplSession {
     if ("notes" in result && typeof result.notes === "string") this.#out.push(result.notes);
   }
 
-  // A hint beside a result goes to the script's output on a line of its
-  // own, as formatResult prints one (tools.ts), once in a run however
-  // many of its actions came back with it. A hint that differs from an
-  // earlier one only in its numbers takes that one's place: on 10-16 one
-  // script printed "you slept 60 s ...", "61 s", "62 s" ... on 80 lines
-  // (guard.ts).
+  // A hint beside a result goes to the script's output on a line of its own, as formatResult prints one (tools.ts), once in a run.
   showHint(hint: unknown): void {
     if (this.#quiet || typeof hint !== "string") return;
     const line = `hint: ${hint}`;
@@ -875,15 +795,7 @@ export class ReplSession {
 
   async #exec(code: string, timeoutMs: number): Promise<ReplResult> {
     if (this.closed) return failed("", new HarnessError("unavailable", "this session has ended", { effect: "none", retryable: false, next: "start a new session" }));
-    // Code run beside a run that timed out read and acted beside it, and
-    // its prints came back in this run's answer; once it ended, a rerun of
-    // an approved send sent twice (AuditSafariHarness-13, -22). So this
-    // code waits its turn: it does not run while that run does, and the
-    // first call after it ends answers what it did. A run that changed no
-    // page leaves nothing to check first, so this code runs after its
-    // report: on 11-28 two reads were dropped after a slow read.
-    // A run whose script ended with an action it never awaited still on its
-    // way is still running (review, 11-29).
+    // Code run beside a run that timed out read and acted beside it, and its prints came back in this run's answer.
     const before = this.#abandoned;
     if (before?.abandoned !== undefined && (before.late === undefined || before.inflight > 0)) {
       const s = Math.round((Date.now() - before.abandoned) / 1000);
@@ -915,9 +827,7 @@ export class ReplSession {
     } catch (e) {
       const error = errorText(e);
       if (!/Top-level return/.test(error)) return failed("", new HarnessError("invalid_argument", error));
-      // Playwright scripts often end with `return x`, which the transpiler
-      // refuses beside a top-level await. Such a script runs as the body of
-      // one async function, on the same lines, and its declarations stay in it.
+      // Playwright scripts often end with `return x`, which the transpiler refuses beside a top-level await.
       try {
         js = this.#transpiler.transformSync(`await (async () => {${code}\n})()`);
       } catch (again) {
@@ -979,10 +889,7 @@ export class ReplSession {
     }
   }
 
-  // What to do about an error: scripts written for the page reach for its
-  // globals, which only the page has, and a name a script got wrong gets
-  // its nearest: on 10-22 getTab(745000) failed "getTab is not defined",
-  // and a page from listBrowserTabs() "snapshot is not a function".
+  // What to do about an error: scripts written for the page reach for its globals, which only the page has, and a name a script.
   #hint(text: string): string {
     if (/^ReferenceError: (document|window|localStorage|location) is not defined/.test(text)) return "\nscripts run outside the page; read it with page.evaluate(() => ...)";
     if (this.#page === undefined && /\(evaluating 'page\./.test(text)) return "\nhint: no page yet: openTab(url) or attachBrowserTab(id) first";
@@ -997,10 +904,7 @@ export class ReplSession {
     return near === undefined ? "" : `\nhint: did you mean ${on}.${near}()?`;
   }
 
-  // A run's output, taken from out, its secret-shaped values cut and
-  // counted into cut (redact.ts); past SPILL_CHARS, or past lines, saved
-  // whole and its head returned with the path. A person reads a quiet
-  // session's output, not a file.
+  // A run's output, taken from out, its secret-shaped values cut and counted into cut (redact.ts)
   async #flush(out: string[], cut: Redacted = {}, lines = Infinity): Promise<string> {
     const text = redactSecretText(out.splice(0).join("\n"), cut);
     if (this.#quiet) return text;
@@ -1033,9 +937,7 @@ export class ReplSession {
     }));
   }
 
-  // The tabs tool's rows. An agent's own call lists its tabs, the user's
-  // front tab, and a note counting his others; all lists his too, their
-  // addresses cut at the path (tabs-view.ts). A page may be one of his.
+  // The tabs tool's rows.
   async #rows(all = false): Promise<TabRow[]> {
     const r = (await this.call("tabs", all ? { all: true } : {})) as { tabs: unknown[] };
     return r.tabs.filter((t): t is TabRow => typeof t === "object" && t !== null);
@@ -1077,9 +979,7 @@ export class ReplSession {
     const row = (await this.#rows(true)).find((r) => r.id === id);
     if (!row) throw new Error(`no open tab ${String(targetId)}; see listBrowserTabs()`);
     const p = this.#attached(row);
-    // The tab list cuts a tab not this session's to origin and path, and a
-    // named session is its own owner: an agent's own tab lost its query
-    // (09-30). info answers with the tab's full address.
+    // The tab list cuts a tab not this session's to origin and path, and a named session is its own owner.
     await p.info();
     this.#page = p;
     return p;
@@ -1097,12 +997,7 @@ export class ReplSession {
     return rows.map((r) => this.#attached(r));
   }
 
-  // A tab this session opened on the same address in an earlier call loads
-  // it again, unless new: true (open in tools.ts takes it only while it is
-  // free). On 10-05 a sign-up retry loop ran its script in one session
-  // every 10 minutes, and each run opened partiful.com in another tab.
-  // Within one call each openTab gets a tab of its own, as a script may
-  // read several copies of a page at once.
+  // A tab this session opened on the same address in an earlier call loads it again, unless new.
   async openTab(url: string, opts: { background?: boolean; new?: boolean } = {}): Promise<Page> {
     const address = String(url);
     const earlier = (p: Page) => {
@@ -1205,10 +1100,7 @@ export class ReplSession {
     }
   }
 
-  // A request from a page of this session, with that page's cookies: one on
-  // the url's own site if the session has one, else the current page. Its
-  // answer's url is the address fetched, not the page's, so the call goes
-  // past page.call.
+  // A request from a page of this session, with that page's cookies.
   async fetchFrom(page: Page | undefined, input: unknown, init: FetchInit = {}): Promise<Response> {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : String((input as { url?: unknown })?.url ?? input);
     const from = page ?? this.page;
@@ -1229,10 +1121,7 @@ export class ReplSession {
     return res;
   }
 
-  // asked: the session was ended on request (browser repl --close), so the
-  // pages its scripts changed close too, as at a turn's end; ended by itself
-  // (30 minutes unused, its agent's exit) it leaves those be. A tab kept for
-  // the user, or handed to him, stays either way (close in tools.ts).
+  // asked: the session was ended on request (browser repl --close), so the pages its scripts changed close too, as at a turn's end.
   async close(asked = false): Promise<{ closed: number }> {
     if (this.closed) return { closed: 0 };
     this.closed = true;
@@ -1270,11 +1159,7 @@ export class ReplSession {
       require: (name: unknown) => {
         throw new Error(`repl code is a script with top-level await, not CommonJS, so there is no require(${JSON.stringify(name)}): use the globals fs (node:fs/promises, as await fs.readFile), path, Bun.file and Bun.write, fetch and crypto (browser guide repl, "Files and helpers")`);
       },
-      // Bun.write, as scripts reach for it to save a page's text: 5 of the 8
-      // "Bun is not defined" in the two weeks of logs before 10-19. Bun.file
-      // reads back what an earlier run saved (10-22). Their paths start in
-      // the session's folder, as fs's do, and write makes folders as Bun's
-      // does; the rest of Bun is not here.
+      // Bun.write, as scripts reach for it to save a page's text: 5 of the 8 "Bun is not defined" in the two weeks of logs before 10-19.
       Bun: {
         write: async (file: string, data: string | Blob | ArrayBuffer | Uint8Array | Response) => {
           const to = nodePath.resolve(this.cwd, String(file));

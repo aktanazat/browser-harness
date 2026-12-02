@@ -1,18 +1,4 @@
-// The Safari extension, run against Harness Browser, the agents' own
-// browser (webkit/host): Safari's engine with no window anyone sees. It has
-// no extension API, so this process gives the extension's own background.js
-// the browser.* calls it makes (tabs, windows, scripting, cookies, storage,
-// alarms, runtime), each done over the app's WebDriver BiDi-shaped commands
-// (host.ts), and puts start.js, dialogs.js and the messaging content.js
-// needs in every frame as a preload script. background.js, content.js and
-// the daemon run unchanged: background.js connects to the daemon as the
-// extension does. browser.harness adds what only this browser has: real
-// input into a tab without its coming in front, showing a tab to the user
-// for a handoff, and taking in the user's Safari cookies.
-//
-// As in Safari, the content scripts run in a world of their own (the
-// sandbox SANDBOX), with their own globals and built-ins over the page's
-// DOM; dialogs.js and MAIN-world scripts run in the page's world.
+// The Safari extension, run against Harness Browser, the agents' own browser (webkit/host)
 //
 //   bun webkit/bridge.ts [--daemon-port 37335] [--state DIR]
 
@@ -177,9 +163,7 @@ ${start}
 }`;
 }
 
-// The function a scripting.executeScript runs in a frame: the extension's
-// own func (or a file's source as a function body), handed browser.* in
-// the extension's world, its result back as JSON.
+// The function a scripting.executeScript runs in a frame.
 function injected(src: string, world: string): string {
   const bind = world === "MAIN" ? "undefined" : "shim.api";
   return `(json) => {
@@ -244,9 +228,7 @@ class Browser {
   // snapshot was asked for before it.
   #placements = 0;
   #placedAt = new Map<number, number>();
-  // Ids go on from where the bridge's last run left them (idsFile): the
-  // extension's storage and the daemon keep tabs by id across runs, and a
-  // new tab with an old one's id would take that tab's owner and marks.
+  // Ids go on from where the bridge's last run left them (idsFile)
   #nextTab: number;
   #nextWin: number;
   #reserved: { tab: number; win: number };
@@ -303,9 +285,7 @@ class Browser {
     return id;
   }
 
-  // A tab a page opened goes in its opener's window, any other in the
-  // window last in front; one this bridge made then goes where it asked
-  // (create).
+  // A tab a page opened goes in its opener's window, any other in the window last in front.
   #placeTab(opener: number | undefined): number {
     const beside = opener !== undefined ? this.tabs.get(opener)?.windowId : undefined;
     if (beside !== undefined && this.windows.has(beside)) return beside;
@@ -745,10 +725,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
   }) as Listener;
   b.events.message.addListener(onPageMessage);
 
-  // Content scripts' runtime.connect ports (the ticks that keep an owned
-  // hidden tab running, dialogs.js), handed to background.js's onConnect.
-  // A port closes when its page says so, when its frame goes, and when a
-  // message to it finds a newer page in the frame.
+  // Content scripts' runtime.connect ports (the ticks that keep an owned hidden tab running, dialogs.js), handed to.
   type Port = { frame: Frame; port: object; heard: Ev; closed: Ev };
   const ports = new Map<string, Port>(); // context + the page's port id
   const callPort = (frame: Frame, fn: string, args: Remote[]) => b.host.call<CallResult>("script.callFunction", {
@@ -1008,9 +985,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         return b.host.call("browsingContext.navigate", { context: b.tab(tabId).context, url, wait: "commit" });
       },
       code: ctx.code,
-      // Real input into the tab (webkit/host/Input.swift): action click,
-      // move, key or type with its params, or webarea for the page's area
-      // in the points input takes.
+      // Real input into the tab (webkit/host/Input.swift)
       async input(tabId: number, action: string, params: Record<string, unknown> = {}) {
         const context = b.tab(tabId).context;
         if (action === "webarea") return b.host.call("webkit:webarea", { context });
@@ -1062,12 +1037,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
   return { api, dispose };
 }
 
-// background.js as Safari runs it: upgrades.js and background.js in one
-// scope, given browser.*, a WebSocket that presents the extension's
-// origin to the daemon, the app's user agent, and the image calls a
-// screenshot makes (raster.ts). Answers its unload: as Safari unloads an
-// extension it reloads, its sockets close and its timers stop, so the
-// daemon sees the old socket go and no old reconnect comes back.
+// background.js as Safari runs it: upgrades.js and background.js in one scope, given browser.*, a WebSocket that presents the.
 async function runBackground(api: object, userAgent: string): Promise<() => void> {
   const sources = await Promise.all((MANIFEST.background.scripts as string[]).map((f) => Bun.file(join(EXT, f)).text()));
   const sockets = new Set<WebSocket>();
@@ -1122,12 +1092,7 @@ async function main() {
   console.log(`[webkit] Harness Browser started, ${host.userAgent}`);
   const b = new Browser(host, idsFile, ids);
   await b.start();
-  // A site may drop an imported cookie at any time, and an import whose
-  // Safari cookies did not change stops at the watermark: the first import
-  // after the bridge starts checks the whole store (safari-cookies.ts). A
-  // store that cannot say who it is fails that import itself, with reason.
-  // host.call has no time limit, so startup does not wait on it; an import
-  // that takes the lock first costs one more full import.
+  // A site may drop an imported cookie at any time, and an import whose Safari cookies did not change stops at the watermark.
   void b.cookieStore()
     .then(({ namespace, store }) => recheckSafariCookies(namespace, store))
     .catch((e: unknown) => console.error(`[webkit] cookie store not rechecked: ${e instanceof Error ? e.message : String(e)}`));
@@ -1163,9 +1128,7 @@ async function main() {
   };
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("SIGTERM", () => void stop("SIGTERM"));
-  // The app ends only by crashing while the bridge runs: exiting as a
-  // failure has launchd (KeepAlive, restarted only on failure) start the
-  // bridge and with it the app again.
+  // The app ends only by crashing while the bridge runs.
   await stop(await host.closed, 1);
 }
 

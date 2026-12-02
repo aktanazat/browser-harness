@@ -1,11 +1,4 @@
 // Safari Harness start script.
-// Safari's manifest puts this, not content.js, in every frame of every page:
-// content.js cost a page 0.9 MB of its WebContent process's memory, and
-// 0.4 MB more for each embedded frame, against 0.03 MB a frame for this
-// (11-11). This reports the frame in as its page loads; in a tab agents work
-// in, background.js puts content.js in then, and any other tab gets it once
-// an agent asks for that tab (drive in background.js). Until then this
-// stands in for content.js where the page must hear before any agent comes.
 
 (() => {
   // Safari runs this again in each page open as the extension reloads, in
@@ -36,9 +29,7 @@
     // The page drops its request log and keeps its own fetch.
     if (r) document.dispatchEvent(new Event("__sh_net_off"));
   });
-  // A second run reports nothing, as content.js's guard had a copy do: its
-  // answer would put the tab's new ids in place of the old ones adopt (in
-  // background.js) reads to map each old id to its new one.
+  // A second run reports nothing, as content.js's guard had a copy do.
   if (!again || window.__safariHarnessTab === undefined || window.__safariHarnessWindow === undefined) report();
   addEventListener("pageshow", (e) => { if (e.persisted && !window.__safariHarnessInjected) report(); }, { signal });
 

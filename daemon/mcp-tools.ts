@@ -1,8 +1,4 @@
-// The tools an MCP server offers, as one release has them. The server
-// (mcp.ts) holds its client's connection for the whole agent session, across
-// deploys, and runs each call with this module from the newest release the
-// daemon runs (fresh.ts). Servers started on older releases call these three
-// exports of newer ones: keep their names and signatures as they are.
+// The tools an MCP server offers, as one release has them.
 
 import { join } from "node:path";
 import { TOOLS, codeFrom, inputSchema, replyText, type Tool } from "./tools.ts";
@@ -20,11 +16,7 @@ import { BROWSER_NAME } from "./front.ts";
 // connection runs this release, and its tabs close with it.
 let repl: ReplSession | undefined;
 
-// Each release's session for this connection, in the server's process: a
-// deploy loads this module again from the new release (fresh.ts), its
-// session empty. On 10-22 the first call after one failed "mp is not
-// defined", the page bound an hour before; the session that made a new
-// one says so with its first answer, and names the pages to attach again.
+// Each release's session for this connection, in the server's process.
 type Made = { started: string; tabs: () => { id: number; url: string }[] };
 const MADE = Symbol.for("browser-harness.mcp-repl");
 let fresh: string | undefined;
@@ -59,9 +51,6 @@ const REPL_TOOL: Tool = {
     if (own) fresh = undefined;
     const cut = r.redacted === undefined ? "" : `\n${redactedLine(r.redacted)}`;
     // The error first: output printed before it can be a page's snapshot.
-    // It keeps the run's own failure: on 11-03 a rate limit inside a run
-    // came back command_failed, effect none (AuditSafariHarness-23). A host
-    // that names none (an older release) may have acted.
     if (r.error) {
       const failure = readFailure(r.failure);
       throw new HarnessError(failure?.code ?? "command_failed", `${notice}${r.error}${r.output ? `\noutput before the error:\n${r.output}` : ""}${cut}`, failure ? { effect: failure.effect, retryable: failure.retryable, next: failure.next } : { effect: "possibly_effected" });
@@ -75,11 +64,7 @@ const SESSION_NOTES: Record<string, string> = {
   close: " Not needed once you have the answer: your tabs close themselves when your turn ends. Reply instead.",
 };
 
-// A tool's schema as the client gets it. do is never listed required: the
-// daemon takes action and go as do (guard.ts) and refuses a call with none,
-// but omp checks required before a call leaves it, and refused real_input
-// {action: "click"} for want of do before the daemon could take it
-// (01a0f145, 09-30).
+// A tool's schema as the client gets it. do is never listed required.
 function published(t: Tool) {
   const schema = inputSchema(t);
   const entries = Object.entries(schema.properties);
@@ -101,10 +86,7 @@ export function listTools(): unknown[] {
 
 const RUN_STEP_TOOLS = { ...TOOLS, ...CALLER_TOOLS };
 
-// A call's answer as the client reads it; a failed call throws. The omp
-// extension adds keys that begin __safari (omp/index.ts), and a session
-// keeps the extension it started with: one this release does not read is
-// dropped, so a later release's still calls this one after a rollback.
+// A call's answer as the client reads it; a failed call throws.
 export async function callTool(name: string, args: Record<string, unknown>): Promise<string> {
   const { __safariTask, __safariVerbatim } = args;
   const input = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));

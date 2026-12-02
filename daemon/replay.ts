@@ -1,10 +1,4 @@
-// Replay: does again a playbook's verified agent run (recordings.ts), in a
-// background tab of the caller's. Each step's target is found by its
-// fingerprint (fingerprint.ts) among the page's lookalikes, looked for again
-// while the page draws; one still missing, or one of several, stops the
-// replay at its step. It acts through the tools, as an agent would, so
-// lanes, tab ownership, action receipts, and bot checks work as they do for
-// one. Replay stops at a bot check.
+// Replay: does again a playbook's verified agent run (recordings.ts), in a background tab of the caller's.
 
 import { createHmac, randomBytes } from "node:crypto";
 import type { Challenge } from "./challenge.ts";
@@ -48,9 +42,7 @@ function wallOf(result: unknown): void {
   if (typeof c.kind === "string" && (c.where === "page" || c.where === "box" || c.where === "block")) throw new Wall({ kind: c.kind, where: c.where });
 }
 
-// vars give each parameter's text, by the parameter's name or its field's
-// name, id, or label. A name no field has is a mistake, told before
-// anything opens.
+// vars give each parameter's text, by the parameter's name or its field's name, id, or label.
 function varsOf(v: unknown, steps: unknown[]): Record<string, string> {
   if (v === undefined) return {};
   const vars = fields(v);
@@ -78,9 +70,7 @@ export async function readPlaybookResult(call: Call, tab: unknown, selector: str
   return text.replace(/\s+/g, " ").trim();
 }
 
-// The page shows the run's input where the learned run showed it: the
-// decoded fragment equals the prefix plus the value, or the query key holds
-// exactly that one value.
+// The page shows the run's input where the learned run showed it.
 function inputApplied(state: { hash?: unknown; search?: unknown }, applied: AppliedInput, vars: Record<string, string>): boolean {
   const value = vars[applied.param];
   const { hash, search } = state;
@@ -277,19 +267,14 @@ export async function replay(a: Record<string, unknown>, call: Call, clock: Cloc
   return { ok: true, ...done, ...(value === undefined ? {} : { value }), ...(rows === undefined ? {} : { rows }), verified: true };
 }
 
-// A wait the page gave no answer by its end (unanswered: wait in tools.ts)
-// says nothing of what the page shows, and the replay fails saying so, not
-// that the page lacks it: on 10-16, with Safari slow after a deploy, a wait
-// on example.com, which showed its words all along, read as a miss.
+// A wait the page gave no answer by its end.
 function shown(w: unknown, missing: string, unknown: string): void {
   const f = fields(w);
   if (f.found === true) return;
   throw new Error(f.unanswered === true ? `the page gave no answer in time (${BROWSER_NAME} or the page is slow), so ${unknown}` : missing);
 }
 
-// A failed replay leaves its tab open, for the caller to look at, hand to
-// the user, or go on in; where the tab is, and a bot check it shows, come
-// with the error.
+// A failed replay leaves its tab open, for the caller to look at, hand to the user, or go on in.
 async function failed(e: unknown, tab: unknown, at: number, raw: unknown, done: { name: string; steps: number }, call: Call): Promise<Replayed> {
   const where = at === 0 ? "the first page" : at > done.steps ? "the end check" : `step ${at} (${String(fields(raw).kind)})`;
   const page = tab === undefined || e instanceof Wall ? {} : fields(await call("snapshot", { tab, maxNodes: 1 }).catch(() => ({})));

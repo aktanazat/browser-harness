@@ -1,17 +1,10 @@
-// Live checks against Harness Browser, where agents' tabs live, through
-// its running daemon (Safari opens no agent tabs). The input this process
-// sends itself follows the daemon's mode, so the two never differ (on 11-30
-// Safari's daemon got Harness Browser's native.input). Needs `browser
-// status` to show the extension connected. Works only in tabs it opens in
-// the background, and closes them; the user's tabs stay as they are.
+// Live checks against Harness Browser, where agents' tabs live, through its running daemon (Safari opens no agent tabs).
 //
 //   bun scripts/check-live.ts
 //   bun scripts/check-live.ts --restart          restarts the daemon (below)
 //   bun scripts/check-live.ts --before-install   then a deploy that changes
 //   bun scripts/check-live.ts --after-install    the extension, then this
-//
-// Most checks serve both sites locally, so page content, status codes and
-// script policy stay under this check's control; sign-in needs a secure frame.
+// Most checks serve both sites locally, so page content, status codes and script policy stay under this check's control.
 
 import { existsSync, readFileSync } from "node:fs";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
@@ -45,13 +38,7 @@ function check(name: string, pass: boolean, detail: unknown) {
   console.log(`${pass ? "PASS" : "FAIL"} ${name}${pass ? "" : `\n     got: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
 }
 
-// The app in front, with its process. A check that a step left the app in
-// front where it was cannot judge a step during which that app quit: macOS
-// then puts in front the app that was there before it, often Safari. On
-// 11-11 another session's scratch app, quit and opened again every minute
-// or two, failed two such checks; no harness call raised Safari in either
-// run, and the system log has the app's own quit give Safari the front.
-// Such a check is skipped, saying so; one whose app still runs fails.
+// The app in front, with its process.
 type FrontApp = { app?: string; pid?: number };
 async function frontNow(): Promise<FrontApp> {
   const osa = Bun.spawn(["osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); const a = $.NSWorkspace.sharedWorkspace.frontmostApplication; a.isNil() ? "{}" : JSON.stringify({ app: a.bundleIdentifier.js, pid: a.processIdentifier })'], { stdout: "pipe", stderr: "ignore" });
@@ -91,15 +78,7 @@ async function withPage(html: string, setup: string, body: (tab: number) => Prom
 }
 
 // ---------- deploys (opt in: each restarts or reloads something) ----------
-// --restart: the daemon finishes a call in flight before it restarts.
-// --before-install, then scripts/dev-install.sh with an extension change,
-//   then --after-install: the reload leaves the daemon alone, and a tab
-//   opened before it answers at once by the id it had.
-//   Safari gives every tab a new id on a reload and the extension maps the
-//   old ones, except across the reload that installs that mapping; refs
-//   from the page's old script likewise (content.js hands them over). To
-//   check what is installed, run `browser extension reload` in place of
-//   the deploy.
+// --restart: the daemon finishes a call in flight before it restarts. --before-install, then scripts/dev-install.sh with an.
 const HEALTH = `${ORIGIN}/health`;
 const INSTALL_STATE = "/private/var/tmp/check-live-install.json";
 const health = async () => (await (await fetch(HEALTH)).json()) as { pid: number; inFlight: number };
@@ -303,9 +282,7 @@ check("a page tool without tab is an error, not a read of the front tab", untarg
 
 const TAB_OPS = { tabs: async () => (await call("tabs")).tabs as Tab[], activate: (tab: number) => call("activate", { tab }) };
 
-// A close of a tab the harness closed already succeeds at once and says
-// when (closeTab): on 10-16 `browser close 5203` failed after the repl had
-// closed it.
+// A close of a tab the harness closed already succeeds at once and says when (closeTab)
 const closed = (await call("open", { url: HOME, background: true })).id as number;
 await call("close", { tab: closed });
 const closeStart = Date.now();
@@ -315,9 +292,7 @@ check("closing a tab the harness closed already says when, at once", closedAgain
 
 // ---------- a page whose script stops answering, and actions that navigate ----------
 
-// A copy left behind by an extension reload can stop answering. The next
-// request must answer promptly, and refs from before the replacement must
-// still reach the same control.
+// A copy left behind by an extension reload can stop answering.
 await withPage(`<button id=b onclick="this.textContent = 'pressed'">Press</button>`, "", async (tab) => {
   const ref = refOf((await call("snapshot", { tab })).snapshot, /button "Press"/);
   await call("eval", { tab, expression: "(window.__safariHarnessInjected = {}, 1)" });
@@ -387,15 +362,7 @@ await withPage(TARGETS, TARGETS_JS, async (tab) => {
 
 // ---------- no fixed pause after an action ----------
 
-// Each control's script marks the page at once and retitles it 1500 ms
-// after the click. An action that starts no load watches a page that
-// reacted for 800 ms at most (its receipt), so the page it returns still
-// has the old title; a fixed pause, or a wait for a load that never comes
-// (3 s), would show the new one. The order of two events, not a time
-// budget. The mark matters: a page that shows no reaction while a timer
-// the click set is out is watched for 2 s (RECEIPT_SPAN in content.js,
-// since 10-05), past the retitle. The link's scheme has no handler, so no
-// app opens.
+// Each control's script marks the page at once and retitles it 1500 ms after the click.
 const LATER_JS = `document.head.appendChild(Object.assign(document.createElement("script"),
   { textContent: 'for (const id of ["later", "app"]) document.getElementById(id).onclick = () => { document.getElementById("mark").textContent = id + " clicked"; setTimeout(() => { document.title = id + " retitled"; }, 1500); }' }))`;
 
@@ -410,9 +377,7 @@ await withPage('<button id=later>Later</button> <a id=app href="shnohandler-zz:a
 
 // ---------- action receipts ----------
 
-// A click answers with what it did to the page (withReceipt in content.js,
-// daemon/receipt.ts): nothing, with what to try; a menu it opened; a
-// request of the page's that failed, listed first.
+// A click answers with what it did to the page (withReceipt in content.js, daemon/receipt.ts): nothing, with what to try.
 const RECEIPT_JS = `document.head.appendChild(Object.assign(document.createElement("script"),
   { textContent: 'document.getElementById("menu").onclick = (e) => { e.currentTarget.setAttribute("aria-expanded", "true"); document.getElementById("m").hidden = false; }; document.getElementById("save").onclick = () => { setTimeout(() => { fetch("/?receipt-ok"); fetch("/nope-receipt", { method: "POST" }).catch(() => {}); }, 20); };' }))`;
 
@@ -469,9 +434,7 @@ await withPage(LOOSE_TEXT, "", async (tab) => {
 
 // ---------- waiting in a hidden tab ----------
 
-// Safari stops a content script's timers in a hidden tab about two seconds
-// after it opens, while the page's own timers keep running. The page script
-// below shows text 6 s in, well after that point.
+// Safari stops a content script's timers in a hidden tab about two seconds after it opens, while the page's own timers keep running.
 const LATE_JS = `document.head.appendChild(Object.assign(document.createElement("script"),
   { textContent: 'setTimeout(() => { document.getElementById("late").textContent = "arrived late"; }, 6000)' }))`;
 
@@ -480,10 +443,7 @@ await withPage(`<p id="late">waiting</p>`, LATE_JS, async (tab) => {
   check("wait in a hidden tab sees text the page adds after several seconds", r.found === true && r.waitedMs < 10000, r);
 });
 
-// Safari draws nothing in a hidden tab and soon nearly stops its timers; a
-// tab the harness opened runs them anyway (see dialogs.js), so a web app in
-// it renders without coming to the front. The page counts 40 frame callbacks
-// and 40 chained timers, in the top page and in an embedded frame.
+// Safari draws nothing in a hidden tab and soon nearly stops its timers.
 const COUNT_JS = (out: string) => `
   let frames = 0, timers = 0;
   const show = () => { if (frames >= 40 && timers >= 40) ${out}.textContent = "kept running " + document.visibilityState; };
@@ -512,9 +472,7 @@ await withPage("<p>busy</p>", BUSY_JS, async (tab) => {
   check("wait on a page too busy to answer still ends at its limit", r.found === false && r.waitedMs < 3000, r);
 });
 
-// Text that is on the page for one instant: the page adds it and takes it
-// away in the next microtask. The page reports the change as it happens, so
-// wait sees it; polling the page, however often, never could.
+// Text that is on the page for one instant: the page adds it and takes it away in the next microtask.
 const FLASH_JS = `document.head.appendChild(Object.assign(document.createElement("script"),
   { textContent: 'setTimeout(() => { const p = document.getElementById("flash"); p.textContent = "saved"; queueMicrotask(() => { p.textContent = ""; }); }, 800)' }))`;
 
@@ -535,11 +493,7 @@ await withPage("<p>start</p>", "setTimeout(() => location.reload(), 300)", async
 
 // ---------- shadow roots ----------
 
-// Web components draw into shadow roots, which a plain query and innerText
-// never enter (CVS's insurance-card upload lives in them). The outline, the
-// text, waits, clicks, and uploads read open ones as part of the page, and a
-// <slot> as what the host put in it. The page's own script, not the
-// extension's, reacts and adds the later text, as a site's would.
+// Web components draw into shadow roots, which a plain query and innerText never enter (CVS's insurance-card upload lives in them).
 const SHADOW_PAGE_JS = `const r = document.getElementById("host").shadowRoot;
   r.getElementById("sf").onchange = (e) => { r.getElementById("sout").textContent = "got " + e.target.files[0].name; };
   setTimeout(() => r.getElementById("sp").append(", back side"), 1500);`;
@@ -570,9 +524,7 @@ await withPage("<div id=host><span>slotted words</span></div>", SHADOW_JS, async
 
 // ---------- secrets in the outline ----------
 
-// Autofill fills these without the agent typing: a password from Apple
-// Passwords, a saved card, a code from Messages. A show-password toggle
-// leaves a password in a text field. The snapshot says filled.
+// Autofill fills these without the agent typing: a password from Apple Passwords, a saved card, a code from Messages.
 const SECRETS = { p: "dummy-pass-XYZ", s: "dummy-shown-XYZ", c: "4111111111111111", o: "123456" };
 const SECRET_FIELDS = '<label>Pw <input type=password id=p></label><label>Shown <input autocomplete=current-password id=s></label>' +
   '<label>Card <input autocomplete=cc-number id=c></label><label>Code <input autocomplete=one-time-code id=o></label><label>Name <input id=n></label>';
@@ -610,9 +562,7 @@ await withPage("<button id=go>Load</button><p id=out></p>", PAGE_CALLS_JS, async
 
 // ---------- controls without a role ----------
 
-// A span with a hand cursor, a label, and a click handler added from script
-// (CloudKit's "Add field") is a control. Text inside a hand-cursor control,
-// and plain text under a hand cursor, are not.
+// A span with a hand cursor, a label, and a click handler added from script (CloudKit's "Add field") is a control.
 const POINTER = '<span id=add style="cursor:pointer" aria-label="Add field" data-testid="add-new-field-button">+</span><p id=added></p>' +
   '<div style="cursor:pointer" aria-label="Product card"><span title="Price">$5</span></div><div style="cursor:pointer"><span>plain one</span></div>';
 const POINTER_JS = 'document.getElementById("add").addEventListener("click", () => { document.getElementById("added").textContent = "added"; })';
@@ -627,9 +577,7 @@ await withPage(POINTER, POINTER_JS, async (tab) => {
 
 // ---------- requests from the page's load ----------
 
-// The page keeps its own copy of fetch and calls it before any net start
-// (CVS's insurance form did). net still sees the calls, with the start of
-// each body, and the page still reads each whole body.
+// The page keeps its own copy of fetch and calls it before any net start (CVS's insurance form did). net still sees the calls.
 const LOAD_CALLS = '{ const f = window.fetch; window.got = {}; f("/nope").then((r) => r.text()).then((t) => { got.missing = t.length; });' +
   ' f("data:text/plain," + "a".repeat(100000)).then((r) => r.text()).then((t) => { got.long = t.length; }); }';
 const LOAD_CALLS_JS = `document.head.appendChild(Object.assign(document.createElement("script"), { textContent: ${JSON.stringify(LOAD_CALLS)} }))`;
@@ -651,9 +599,7 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
 
 // ---------- the request log in tabs agents work in ----------
 
-// A page that fetches as it loads, served here. A harness tab's log has the
-// call without any start. The page also fetches a body the server sends in
-// parts, which the WebKit bench cannot make: net's body gives it whole.
+// A page that fetches as it loads, served here.
 {
   const parts = Array.from({ length: 5 }, (_, i) => `part ${i} `.padEnd(1000, "."));
   const server = Bun.serve({
@@ -697,10 +643,7 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
 
 // ---------- fetch with the page's sign-in header ----------
 
-// A site whose API, on another origin, takes a token the page's script
-// keeps, not cookies (Robinhood's, 10-07: the agent's fetch got 401). The
-// page sends it as it loads; the agent's fetch to that API then carries it,
-// and never shows it. A header the agent gives itself wins.
+// A site whose API, on another origin, takes a token the page's script keeps, not cookies.
 {
   const token = `Bearer check-${crypto.randomUUID()}`;
   let pageOrigin = "";
@@ -742,9 +685,7 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
 
 // ---------- frames ----------
 
-// Harness Browser runs the extension's scripts in every frame (the bridge),
-// a srcdoc frame's too, which Safari left to its page to read inline: each
-// frame's lines come back under its <iframe> with refs naming the frame.
+// Harness Browser runs the extension's scripts in every frame (the bridge), a srcdoc frame's too, which Safari left to its page.
 const FRAMES = `<iframe id=inner srcdoc="<button onclick='this.textContent=&quot;inner clicked&quot;'>Inner button</button>" style="width:300px;height:80px"></iframe>` +
   `<iframe id=outer src="${ELSEWHERE}" style="width:500px;height:300px;margin-left:40px"></iframe>`;
 
@@ -804,11 +745,7 @@ await withPage(FADE, "", async (tab) => {
 
 // ---------- bot checks ----------
 
-// A Turnstile-style box that the page removes 2.5 s later, the way a passed
-// check goes away. handoff runs here, as it does in any caller. Two at once
-// share one handoff (the second joins it), and once the check is gone the
-// user gets back the tab and app he had in front. At the Mac (forced here),
-// nothing is sent: the alert log gains no line.
+// A Turnstile-style box that the page removes 2.5 s later, the way a passed check goes away. handoff runs here, as it does in.
 const BOT_CHECK = '<form><div class="cf-turnstile" style="width:300px;height:65px"></div><button>Sign in</button></form>';
 const BOT_CHECK_JS = `document.head.appendChild(Object.assign(document.createElement("script"), { textContent: "setTimeout(() => document.querySelector('.cf-turnstile').remove(), 2500)" }))`;
 const SELF_TEST = "Safari Harness self-test: nothing to do";
@@ -913,12 +850,7 @@ await withPage("<p>page</p>", `${PAGE_VAR_JS}; ${TRUSTED_TYPES_JS}`, async (tab)
   check("eval page: true runs on a page that demands Trusted Types", r === 42, r);
 });
 
-// A page whose policy forbids eval may still take a script tag: Robinhood's
-// takes one with the nonce its own scripts carry, and blob:, Slack's takes
-// blob:. On 10-07 four page: true evals were refused on the two. Each page
-// here sets its global from a script its policy takes; page: true reads it.
-// A page that takes neither still refuses page: true and says so, while
-// eval without page, in the extension's world, still runs.
+// A page whose policy forbids eval may still take a script tag.
 {
   const nonce = crypto.randomUUID().replaceAll("-", "");
   const SETS_GLOBAL = "window.pageSecret = 41";
@@ -956,9 +888,7 @@ await withPage("<p>page</p>", `${PAGE_VAR_JS}; ${TRUSTED_TYPES_JS}`, async (tab)
   }
 }
 
-// Safari passes results on as JSON and aborts the whole browser on a NaN or
-// Infinity; a result holding them must come back, with Safari still up. Its
-// native side does not keep an object's key order.
+// Safari passes results on as JSON and aborts the whole browser on a NaN or Infinity.
 await withPage("<p>page</p>", "", async (tab) => {
   for (const page of [false, true]) {
     const r = (await call("eval", { tab, page, expression: "({ a: NaN, b: [Infinity, 1] })" })).result;
@@ -1001,10 +931,7 @@ await withPage('<button id=b style="width:200px;height:50px">Shot</button><div s
 
 // ---------- real input ----------
 
-// A single click on a tab behind is pressed through Safari's accessibility
-// tree, and the app in front stays there. Typing and keys bring Safari to
-// the front for about a second, then give back the app and tab that were in
-// front.
+// A single click on a tab behind is pressed through Safari's accessibility tree, and the app in front stays there.
 const TRUST = `<button id=b onclick="this.dataset.trusted = event.isTrusted">Real</button><input id=f>`;
 
 await withPage(TRUST, "", async (tab) => {
@@ -1039,16 +966,7 @@ check("run takes a real_input step", mixedSteps.length === 5 && mixedSteps.every
 
 // ---------- tabs close with the program that opened them ----------
 
-// Each program below stands for an agent: the daemon must take it for one
-// of its own. Since 10-06 (owner.ts, HARNESSES) a process anywhere under
-// omp, claude or codex works for that harness, so a child of this check,
-// run from an agent session, was that session: two "agents" were one, and
-// none exiting closed anything. So the program starts through a shell that
-// leaves it in the background and exits, launchd adopts it, and no harness
-// is above it; it waits for that before its first call. It prints its pid
-// first, for stopping it, then up to `lines` lines, read here through the
-// pipe it inherits; ended comes once it exits and the pipe closes. One
-// still running when this check exits is stopped then.
+// Each program below stands for an agent: the daemon must take it for one of its own.
 const programs = new Set<number>();
 process.on("exit", () => {
   for (const pid of programs) stopProgram(pid);
@@ -1088,9 +1006,7 @@ function openedTab(line = ""): number {
   return opened.id;
 }
 
-// Here that program runs the CLI and exits. The daemon looks each second
-// (owner.ts), so the tab is gone within a few seconds; the --keep tab must
-// outlive a look after that.
+// Here that program runs the CLI and exits.
 const CLI = new URL("../cli/browser.ts", import.meta.url).pathname;
 async function openFromChild(keep: boolean): Promise<number> {
   const argv = [process.execPath, CLI, "open", HOME, "--bg", "--json", ...(keep ? ["--keep"] : [])];
@@ -1116,12 +1032,7 @@ try {
 
 // ---------- each agent's own window ----------
 
-// Two agents, each a program that opens two background tabs through the CLI
-// and then keeps running: each pair lands in one window of that agent's own,
-// never the user's, while the app he has in front stays in front. Once an
-// agent exits, its tabs close and its window with them. Without --new, an
-// agent's open on a site it has a tab on loads in that tab (since 10-05),
-// and both opens here got one tab.
+// Two agents, each a program that opens two background tabs through the CLI and then keeps running.
 type Placed = { id: number; windowId?: number; front?: boolean };
 async function agentWithTabs() {
   const argv = [process.execPath, CLI, "open", HOME, "--bg", "--json", "--new"];
@@ -1167,9 +1078,7 @@ const CARDS = Array.from({ length: 40 }, (_, i) =>
 const OPTIONS = Array.from({ length: 60 }, (_, i) => `<option>Choice ${i}</option>`).join("");
 const LISTING = `<select aria-label="Sort">${OPTIONS}</select><ul>${CARDS}</ul>`;
 
-// 40 cards x 2 lines, plus the dropdown: about 110 bytes a card. A picture
-// link repeating its card's text link prints once; full tracking URLs alone
-// would add about 40 x 250 = 10 kB. It was 8,000 before the one-walk outline.
+// 40 cards x 2 lines, plus the dropdown: about 110 bytes a card.
 const LISTING_MAX_BYTES = 5000;
 
 await withPage(LISTING, "", async (tab) => {
@@ -1180,9 +1089,7 @@ await withPage(LISTING, "", async (tab) => {
 
 // ---------- snapshot work ----------
 
-// A long page's outline stops reading at its last line. The render used to
-// go on through the rest: on Wikipedia's World War II article it parsed
-// 5,010 link addresses for 600 printed lines, 40% of a warm snapshot.
+// A long page's outline stops reading at its last line.
 const LINK_COUNT = 2000;
 const LINKS = Array.from({ length: LINK_COUNT }, (_, i) => `<p><a href="${ELSEWHERE}${i}">Link ${i}</a></p>`).join("");
 const COUNT_URLS = "const U = URL; window.__urls = 0; window.URL = new Proxy(U, { construct(t, a) { window.__urls++; return new t(...a); } })";
@@ -1194,13 +1101,7 @@ await withPage(LINKS, COUNT_URLS, async (tab) => {
     s.truncated === true && s.nodes === 100 && urls <= s.nodes + 1, { urls, nodes: s.nodes, truncated: s.truncated });
 });
 
-// A snapshot reads each element's name once for all the fingerprints it
-// takes (withCensus in content.js). Safari runs the microtask queue each
-// time WebKit calls back into the content script mid-request, and a census
-// kept until the next microtask was taken anew for each ref: on 10-21 a
-// read of Wikipedia's Europa page read link names 1.1 million times for
-// 342 refs, 3.2 s after a pause. The bench's web view runs no microtask
-// there, so only Safari shows this.
+// A snapshot reads each element's name once for all the fingerprints it takes (withCensus in content.js).
 const COUNT_NAMES = `const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText"); window.__names = 0;
   Object.defineProperty(HTMLElement.prototype, "innerText", { ...d, get() { window.__names++; return d.get.call(this); } })`;
 

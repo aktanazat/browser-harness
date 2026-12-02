@@ -1,6 +1,4 @@
-// Real mouse and keyboard input through WebKit's native input handler
-// (webkit/host/Input.swift), so pages see event.isTrusted true without
-// bringing any window forward.
+// Real mouse and keyboard input through WebKit's native input handler (webkit/host/Input.swift), so pages see event.isTrusted.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { WEBKIT } from "./front.ts";
 import { HarnessError } from "./failures.ts";
@@ -35,9 +33,7 @@ export function webKitInputTool(): Tool {
   };
 }
 
-// Refuses real input that would send a Slack message from Slack's own
-// page (slack-send.ts): a click on its send button, Return in its message
-// box, or text ending in a line break or with send there.
+// Refuses real input that would send a Slack message from Slack's own page (slack-send.ts)
 async function slackSend(tab: number, a: Record<string, unknown>): Promise<void> {
   const act: SlackAct | undefined = a.do === "click" ? { tool: "click" }
     : a.do === "key" && typeof a.key === "string" ? { tool: "press", key: a.key }
@@ -61,10 +57,7 @@ async function slackSend(tab: number, a: Record<string, unknown>): Promise<void>
   });
 }
 
-// Waits in the page, up to ms, until it has seen more than `after` marks and,
-// when focus is asked for, has keyboard focus. Returns the count and the
-// focus either way. Safari stops a hidden tab's timers, which would stall
-// the wait in the page, so it has a limit here as well.
+// Waits in the page, up to ms, until it has seen more than `after` marks and, when focus is asked for, has keyboard focus.
 async function pageState(tab: number, want: InputStateOptions): Promise<InputState> {
   const { promise: late, reject } = Promise.withResolvers<never>();
   const timer = setTimeout(() => reject(new Error(`tab ${tab} stopped answering`)), want.ms + 3000);
@@ -156,13 +149,6 @@ async function deliver(tab: number, args: string[], timeout?: number, stdin?: st
 }
 
 // Posts real input to the tab with a helper click, type, or key command.
-// Safari hands an event to whichever tab is in front when it gets to it, not
-// when it was posted, so both ends are guarded. Keys go only to a page that
-// has keyboard focus. Afterwards this waits until the page has seen the
-// helper's closing F20 press, which follows all the rest, before the user's
-// tab can come back. A page does not see keys that go into an embedded
-// frame, so that wait ends after half a second. Its failure is ignored: the
-// input is already sent, and an error would invite a retry that repeats it.
 async function post(tab: number, args: string[], keys: boolean, timeout?: number, stdin?: string, point?: Point): Promise<unknown> {
   const checkFocus = keys ? deliveryState.getStore()?.focus : undefined;
   const document = deliveryState.getStore()?.document;
@@ -186,19 +172,7 @@ async function post(tab: number, args: string[], keys: boolean, timeout?: number
 // Safari holding the user's front all that while.
 const ENABLE_MS = 5000;
 
-// Clicks the middle of ref, or the point x, y, with the real mouse; the tab
-// must be in front. x and y are what click takes: a point of the viewport
-// in CSS px, as the page's clientX and clientY count it. locate gives the
-// target in CSS px within the top page's viewport, and that viewport's
-// size, once the tab has painted: an element's box scrolled into view with
-// frame offsets added, or the point as a box of no size. webarea gives the
-// page area of Safari's front window in screen points; their width ratio
-// is the page zoom. An area whose height at that zoom is not the
-// viewport's shows another page (another window came in front), where the
-// click would land, so nothing is clicked. A window with no page on show
-// has a prompt or panel in front of it, such as Touch ID or a passkey,
-// which only the user can answer. The point clicked is in global screen
-// points, negative on a display above or left of the main one.
+// Clicks the middle of ref, or the point x, y, with the real mouse; the tab must be in front. x and y are what click takes.
 async function clickAt(tab: number, a: Record<string, unknown>, count: number, button: string, holdMs?: number): Promise<Point> {
   const point = a.ref === undefined;
   const what = point ? `${String(a.x)}, ${String(a.y)}` : String(a.ref);
@@ -237,23 +211,15 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   return at;
 }
 
-// press_mark's answer once it has marked the element (pressMark in
-// extension/content.js): the class the helper finds it by, and its
-// window's size.
+// press_mark's answer once it has marked the element (pressMark in extension/content.js)
 type Mark = { mark: string; width: number; height: number };
 const isMark = (v: unknown): v is Mark =>
   !!v && typeof v === "object" && "mark" in v && typeof v.mark === "string" && "width" in v && typeof v.width === "number" && "height" in v && typeof v.height === "number";
 
-// type_mark's answer (typeMark in extension/content.js): the field typed
-// into, focused and with autocorrect off; how many boxes it begins of a
-// row of code boxes, which takes a character a box; whether it takes line
-// breaks (a textarea or editable text); and whether its text is plain (not
-// editable text), which more can be set after.
+// type_mark's answer (typeMark in extension/content.js): the field typed into, focused and with autocorrect off.
 type Field = Mark & { boxes: number; multiline: boolean; plain: boolean; focused: boolean };
 
-// Marks the field: ref's, or with no ref the focused element. null where
-// there is no text field to check (a canvas editor, a frame of another
-// site's, a page that keeps focus on its body).
+// Marks the field: ref's, or with no ref the focused element. null where there is no text field to check.
 async function markField(tab: number, ref: unknown, text: string, append: boolean, beforeSubmit = false): Promise<Field | null> {
   const r = await rpc("type_mark", { tab, ...(ref === undefined ? {} : { ref }), text, append, ...(beforeSubmit && { beforeSubmit }) });
   if (r && typeof r === "object" && "field" in r) return null;
@@ -271,15 +237,10 @@ async function held(tab: number, ref: unknown, field: Field, text: string): Prom
   return { kept: r.kept, focused: "focused" in r && r.focused === true };
 }
 
-// Real keys go FAST_GAP_MS apart where the field is checked after: text
-// that came out wrong is typed again at the helper's own 40 ms, which a
-// page that reformats the field after each key (a card mask) needs.
+// Real keys go FAST_GAP_MS apart where the field is checked after.
 const FAST_GAP_MS = 8;
 
-// Types text with real keys into the tab in front. A character takes about
-// 60 ms at the slow pace (input.swift); allow twice that. Answers whether
-// the field holds the text, where field can tell; whole: the text is all
-// the field should hold, so typing it again after Cmd+A mends it.
+// Types text with real keys into the tab in front.
 async function typeKeys(tab: number, ref: unknown, field: Field | null, text: string, whole: boolean): Promise<boolean | undefined> {
   const timeout = 10000 + text.length * 120;
   if (field === null || !whole) {
@@ -293,9 +254,7 @@ async function typeKeys(tab: number, ref: unknown, field: Field | null, text: st
   return (await held(tab, ref, field, text)).kept;
 }
 
-// After a Return, whether the page took the text out of the field, as a
-// chat does once it has sent it; undefined where the page cannot say (it
-// moved on).
+// After a Return, whether the page took the text out of the field, as a chat does once it has sent it.
 async function wasSent(tab: number, ref: unknown, field: Field, text: string): Promise<boolean | undefined> {
   const r = await rpc("type_field", { tab, ...(ref === undefined ? {} : { ref }), mark: field.mark, text, sent: true }).catch(() => undefined);
   return r && typeof r === "object" && "sent" in r && typeof r.sent === "boolean" ? r.sent : undefined;

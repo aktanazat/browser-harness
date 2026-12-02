@@ -1,15 +1,4 @@
-// Form drafts: what a form held when a click or an Enter sent it on
-// (Submit, Next, Continue), kept so that refill can put it back when the
-// page answers with an error, its check emptied the form, or it asks to
-// sign in first (formDraft, draftFrame, and refill in content.js). They
-// are the user's: the folder is 0700 and each site's file 0600, named by a
-// hash so a listing names no site, and no secret reaches the disk: no
-// password, card, code, or private number's field, no field the harness
-// typed a secret into, no value that looks like one. A draft is of one
-// form on one page and goes back only to that page: on a job board every
-// company's application shares the site and the fields' names (11-11). It
-// keeps a day from its last save, and goes once its form's last step went
-// through.
+// Form drafts: what a form held when a click or an Enter sent it on (Submit, Next, Continue), kept so that refill can put it.
 
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -33,9 +22,7 @@ const VALUE_MAX = 5_000;
 const DRAFT_CHARS_MAX = 30_000;
 const TEXT_MAX = 2000;
 const LABEL_MAX = 80;
-// A draft is a page read (relay p50 3 ms in the call log of 11-11, against
-// a click's 422 ms); a page that does not answer in this long gets its
-// click without one.
+// A draft is a page read (relay p50 3 ms in the call log of 11-11, against a click's 422 ms)
 const TAKE_MS = 3000;
 // The look after a click waits for the page it led to be ready (probe in
 // background.js), this long at most.
@@ -80,18 +67,11 @@ function fieldOf(v: unknown): DraftField | null {
 // all read "applicant SSN".
 const words = (s: string) => s.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[\W_]+/g, " ");
 
-// A private number's field, by its words: a social security, insurance, or
-// tax number, a passport or a license, a bank account. Certn's applicant
-// form asks for an SSN (docs/sites/certn.md).
+// A private number's field, by its words: a social security, insurance, or tax number, a passport or a license, a bank account.
 const PRIVATE_NUMBER = /\b(?:ssn|social (?:security|insurance)|(?:tax|taxpayer) (?:id|identification|number)|itin|tin|ein|sin|nino?|national (?:id|identity|insurance)|passport|driver ?s? licen[cs]e|licen[cs]e (?:number|no)|routing|bank account|account (?:number|no)|iban)\b/i;
 const SSN = /(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)/;
 
-// Whether a field must not be kept: a password's, a code's, a card's, or a
-// private number's field by its type, autocomplete, name, id, or label; or
-// a value holding a secret: one the harness typed into a tab, which this
-// tab's answers have cut to "..." (bridge.ts) and so is no longer what the
-// user typed, or one that looks like a card number, a social security
-// number, a code, a token, or a labeled password or key.
+// Whether a field must not be kept: a password's, a code's, a card's, or a private number's field by its type, autocomplete.
 function secret(tab: number, f: DraftField): boolean {
   const named = { ...f, name: words(f.name), id: words(f.id) };
   if (secretOfField(f) || secretOfField(named) || PRIVATE_NUMBER.test(`${named.name} ${named.id} ${f.label} ${f.autocomplete}`)) return true;
@@ -156,9 +136,7 @@ function writeSite(origin: string, drafts: Draft[]): void {
   replacePrivateText(file, JSON.stringify({ origin, drafts }));
 }
 
-// Each site's drafts past DRAFT_MS are deleted, and a site's file with none
-// left, or that is no site's drafts, goes; then a timer comes back when the
-// oldest draft left is due. A draft so never outlives its day on disk.
+// Each site's drafts past DRAFT_MS are deleted, and a site's file with none left, or that is no site's drafts, goes.
 let due: Timer | undefined;
 export function sweepDrafts(now?: number): Promise<void> {
   return withLockedDirectory(folder(), () => sweepLocked(now ?? Date.now()));
@@ -191,17 +169,7 @@ function takenOf(v: unknown): { final: boolean; form: string; page: string; orig
   return { final: t.final, form: t.form, page: t.page, origin: site.origin, fields: t.fields.slice(0, FIELDS_MAX).map(fieldOf).filter((f): f is DraftField => f !== null) };
 }
 
-// Keeps what a click or an Enter is about to send on (formDraft's answer),
-// merged into the draft its form had on this page (an earlier step's),
-// each field's newer value winning in its place and a radio group's newer
-// choice replacing the older. Refill sets the fields in the draft's order,
-// so a list another's choices hang on (a country, its state) stays ahead
-// of it. Past FIELDS_MAX fields or DRAFT_CHARS_MAX characters the draft
-// drops the fields it has held longest, and none of the step's: a step's
-// fields come to DRAFT_CHARS_MAX at most, the first on the page kept. A
-// draft is kept with two fields at least that are not checkboxes: one is
-// no work to type again. Answers the step with its draft, or null when it
-// sends no form on or its form has none.
+// Keeps what a click or an Enter is about to send on (formDraft's answer), merged into the draft its form had on this page.
 export async function saveDraft(tab: number, answer: unknown, now?: number): Promise<Sent | null> {
   const taken = takenOf(answer);
   if (!taken) return null;
@@ -305,11 +273,7 @@ const labels = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => 
 const FAILED = /\b(?:error|went wrong|try again|failed|unable to|could not|couldn't|cannot|can't|invalid|expired|timed out|required|please (?:enter|fill|complete|correct|check|select|provide))\b/i;
 const WENT_THROUGH = /\b(?:thank(?:s| you)|success(?:ful(?:ly)?)?|submitted|received|sent|saved|confirmed)\b/i;
 
-// What became of a form a click sent on, from each frame's look after it:
-// unseen with no look at the top page; kept while the form's fields still
-// hold their text; emptied when they are back on show empty, unless the
-// page says the form went through; signIn or error when the form left for
-// a sign-in or an error; sent when it left for anything else.
+// What became of a form a click sent on, from each frame's look after it: unseen with no look at the top page.
 export function outcome(looks: Look[], origin: string, savedPage?: string): Outcome {
   const top = looks.find((l) => l.frame === 0);
   if (!top || (savedPage !== undefined && !top.scopedDraft)) return "unseen";
@@ -328,10 +292,7 @@ export function outcome(looks: Look[], origin: string, savedPage?: string): Outc
 
 const BACK_ON_FORM = "once back on the form, refill puts back what its fields held before this click (kept a day)";
 
-// The click's answer after a look at the page it led to: a note when the
-// form came back emptied, or left for a sign-in or an error; its draft
-// deleted when its last step went through. It never throws: the click
-// happened, and an error would read as one to do again.
+// The click's answer after a look at the page it led to: a note when the form came back emptied, or left for a sign-in or an error.
 export async function afterStep(tab: number, sent: Sent, result: unknown, look = true): Promise<unknown> {
   if ("unsaved" in sent) return beside(result, "note", `the form's fields were not saved before this click: ${sent.unsaved}`);
   if (!look) return result;
@@ -365,11 +326,7 @@ export async function afterStep(tab: number, sent: Sent, result: unknown, look =
   }
 }
 
-// Puts back what the tab's forms held before a click or an Enter sent them
-// on, in each frame on a page with a draft kept (refill in content.js): it
-// fills empty fields only and sends nothing. The answer counts the fields
-// that hold their saved value and names by label those that do not, never
-// a value.
+// Puts back what the tab's forms held before a click or an Enter sent them on, in each frame on a page with a draft kept.
 export async function refill(tab: number, now?: number): Promise<unknown> {
   await sweepDrafts(now);
   const answer = await bridge.request("probe", [tab, "draft", null], LOOK_MS);

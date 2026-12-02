@@ -4,12 +4,7 @@ import { currentOwner, currentTask } from "./owner.ts";
 import { gateOfStep, playbookUrl } from "./recordings.ts";
 import { jsonWall } from "./page-state.ts";
 
-// net {tab, pages}: the JSON list behind a page, read a page at a time the
-// way the page itself asks for its next one. The request is one the tab made
-// (net's log), the rows are the array whose texts the page shows, and the
-// pager is learned from consecutive requests for the selected list, after a
-// scroll when only one was seen. Next pages go out from the page with its
-// cookies and sign-in header, and stop at the first unexpected answer.
+// net {tab, pages}: the JSON list behind a page, read a page at a time the way the page itself asks for its next one.
 
 export type NetEntry = { request?: string; url: string; method?: string; kind?: string; status?: number; t: number; ms?: number; frame?: number; body?: string; error?: string };
 export type Fetched = { status?: number; url?: string; type?: string | null; text?: string; truncated?: boolean; headers?: [string, string][]; note?: string };
@@ -100,9 +95,7 @@ export function siteOf(host: string): string {
   return parts.slice(-keep).join(".");
 }
 
-// An exact public path the feed may ask again: no query, fragment,
-// credentials, or shortened address, and no path that signs in or out or
-// changes the account.
+// An exact public path the feed may ask again.
 function endpointOf(value: unknown): string {
   const url = playbookUrl(value);
   if (value !== url || url.length > 500) throw new Error("the observed endpoint must be an exact public path without a query, fragment, credentials, or a shortened URL");
@@ -115,20 +108,14 @@ function endpointOf(value: unknown): string {
 // white space one space.
 const folded = (text: string) => text.toLowerCase().replace(/\s+/g, " ");
 
-// A JSON string as a text a page shows and few pages share by chance: 8 to
-// 300 characters, or from 4 with a space, digit, dot, dash, or underscore
-// in it, and not an address. Numbers are left out: counts and times match
-// any page.
+// A JSON string as a text a page shows and few pages share by chance.
 function textOf(value: string): string | undefined {
   const text = folded(value).trim();
   return text.length <= 300 && (text.length >= 8 || (text.length >= 4 && /[\s\d._-]/.test(text)))
     && !/^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/.test(text) ? text : undefined;
 }
 
-// Where each word of a folded text starts, so a text is looked for only
-// where its rarest word is: on 11-11 matching 12 bodies of 89 KB (63,012
-// strings) against a 300,000-character page by reading the page for each
-// string took 544 ms of the daemon's one thread.
+// Where each word of a folded text starts, so a text is looked for only where its rarest word is.
 function wordsAt(page: string): Map<string, number[]> {
   const at = new Map<string, number[]>();
   for (const { 0: word, index } of page.matchAll(/[\p{L}\p{N}]+/gu)) {
@@ -374,9 +361,7 @@ export function idKeyOf(rows: Row[]): string | undefined {
 
 const TOTAL = /^(?:total|totalcount|total_count|totalresults|total_results|totalitems|total_items|totalhits|nbhits|count)$/i;
 
-// The list's length as the reply gives it. A count no larger than this
-// reply's rows is the page's size, not the list's: Django's count is the
-// list's, other APIs' count the page's.
+// The list's length as the reply gives it.
 function totalOf(body: unknown, rows: RowsPath): number | undefined {
   const here = rowsAt(body, rows)?.length ?? 0;
   for (const holder of [at(body, rows.path.slice(0, -1)), body, at(body, [...rows.path.slice(0, -1), "pageInfo"])]) {
@@ -431,10 +416,7 @@ function cursorSource(body: unknown, rows: RowsPath, key: string, value: string,
   return link ? { kind: "cursor", key, from: link, link: true } : undefined;
 }
 
-// The pager two requests to one endpoint show: the one query key that
-// changed between them, a page number when it went up by one, an offset
-// when by the earlier reply's row count, and a cursor when the earlier
-// reply held its new value.
+// The pager two requests to one endpoint show.
 function learnPager(earlier: Reply, later: Reply, rows: RowsPath, key: string): Pager | undefined {
   const a = flatQuery(earlier.url).get(key);
   const b = flatQuery(later.url).get(key);
@@ -839,10 +821,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   return result;
 }
 
-// For a table or list read: a hint naming the JSON request whose reply
-// holds what it read, when the page fetched one; texts are the read's own.
-// Its cost is one net read and one body: the request whose logged start
-// holds a text, else the latest.
+// For a table or list read: a hint naming the JSON request whose reply holds what it read, when the page fetched one.
 export async function feedHint(tab: number, texts: string[], pageUrl: string, deps: Pick<FeedDeps, "entries" | "body">): Promise<string | undefined> {
   const sample = texts.filter((t) => t.length >= 4 && t.length <= 200).slice(0, 8);
   if (sample.length < 2) return undefined;

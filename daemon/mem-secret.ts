@@ -1,11 +1,4 @@
-// A mem-secret store of the harness's own, sealed to this Mac's age key
-// alone: the logins (vault.ts) and the cards (card-vault.ts). mem-secret is
-// the one engram's install puts on PATH: on the work Mac it lives in
-// ~/.local/bin and ~/memory/bin does not exist (11-20).
-//
-// mem-secret never prints a value: run hands the wanted variables to env,
-// whose output only this process reads, and batch takes new values on
-// stdin. Nothing here logs a value.
+// A mem-secret store of the harness's own, sealed to this Mac's age key alone.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { link, mkdir, rm, writeFile } from "node:fs/promises";
@@ -17,20 +10,14 @@ import { dirname, join } from "node:path";
 const CALL_MS = 15000;
 const AGE_KEY = join(homedir(), ".config", "sops", "age", "keys.txt");
 
-// The age key every call hands mem-secret, as the variable sops reads it
-// from. With one named, mem-secret looks for no key of its own: unnamed, it
-// runs the Keychain's through ~/memory/bin/_age-key-cmd unless ENGRAM_ROOT
-// says otherwise, and launchd sets no ENGRAM_ROOT.
+// The age key every call hands mem-secret, as the variable sops reads it from.
 type Key = { name: "SOPS_AGE_KEY_FILE" | "SOPS_AGE_KEY_CMD"; value: string; source: string };
 
 export type Opened = { memSecret: string; key: string; names: string[] | undefined };
 
 export type Store = {
   call(args: string[], stdin?: string): Promise<string>;
-  // mem-secret, the key's source, and the names the store keeps; with
-  // make, a store not made yet is made, sealed to this Mac's key; without,
-  // names is undefined for it, once mem-secret has run (it checks for sops
-  // and age first). Throws why the store cannot be used.
+  // mem-secret, the key's source, and the names the store keeps; with make, a store not made yet is made, sealed to this Mac's key.
   open(make: boolean): Promise<Opened>;
 };
 
@@ -47,9 +34,7 @@ function memSecretPath(): string {
   return found;
 }
 
-// The daemon's own key wins; then the key file, which sops reads with no
-// Keychain prompt; then the Keychain, through the _age-key-cmd that ships
-// beside mem-secret.
+// The daemon's own key wins; then the key file, which sops reads with no Keychain prompt.
 function keyOf(memSecret: string): Key {
   const { SOPS_AGE_KEY_CMD: cmd, SOPS_AGE_KEY_FILE: file } = process.env;
   if (cmd) return { name: "SOPS_AGE_KEY_CMD", value: cmd, source: `the command ${cmd} (SOPS_AGE_KEY_CMD)` };

@@ -1,6 +1,4 @@
-// Messages attachment download buttons and Finder-style file clipboard writes.
-// fetch reads {guid, conversation, file:{id,name}} from stdin.
-// It requests downloads; daemon/imessage.ts confirms their files in chat.db.
+// Messages attachment download buttons and Finder-style file clipboard writes. fetch reads {guid, conversation, file:{id,name}}.
 import AppKit
 import ApplicationServices
 import Foundation

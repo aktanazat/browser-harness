@@ -1,14 +1,4 @@
-// map: one read of each of up to 20 pages, a few at a time. Each of its
-// readers opens a background tab of the caller's agent window, loads the
-// pages it reads into it one after another, and closes it as map ends. The
-// tabs are the caller's meanwhile (open with background), so they still
-// close if the caller exits first. A page that fails is reported in its
-// place and the others go on. So is a bot check still up once open has
-// waited on it (settledChallenge): nobody watches these tabs to clear one.
-// With wait, each page is read once it shows what the wait asks for: a
-// page its script draws after it loads reads empty before. A page the task
-// read in the last 10 minutes, or one on a site that showed it a check, is
-// answered from that (reads.ts) unless fresh.
+// map: one read of each of up to 20 pages, a few at a time.
 
 import type { Challenge } from "./challenge.ts";
 import { site, WAIT_NEEDS, waitsOnPage } from "./receipt.ts";
@@ -26,11 +16,7 @@ export const MAP_MAX_URLS = 20;
 // which would close map's own tabs mid-read.
 const AT_ONCE = 4;
 const MAX_AT_ONCE = 4;
-// omp's MCP client ends a call at 60 s, and on 09-30 a map of six pages
-// whose eval ran 31.5 s each, three at once, lost all six there
-// (01a0f031). One read alone may take 32 s (eval's 30, and the 2 more the
-// daemon waits on the extension), so map answers at 50 s with the pages it
-// read and names the rest: the other 10 s carry the answer back.
+// omp's MCP client ends a call at 60 s, and on 09-30 a map of six pages whose eval ran 31.5 s each, three at once, lost all six.
 const BUDGET_MS = 50_000;
 // Five of the ten seconds left before the MCP deadline are for cleanup.
 const CLEANUP_MS = 5000;
@@ -40,21 +26,13 @@ export const MAP_EVAL_SOURCE = Symbol("map eval source");
 export const MAP_WAIT_CHECK = Symbol("map wait check");
 export const MAP_SIGNAL = Symbol("map cancellation");
 
-// A check that stands in for the page leaves nothing to read; one in a box
-// on a page that otherwise reads normally is noted beside what was read.
-// "or leave it" here was read as leave it: 28 of 48 runs that met a check
-// in October never opened the page (harness-audit), and on 10-23 the
-// Lancet's check that stood through map's 9 s let a tab opened later in.
+// A check that stands in for the page leaves nothing to read.
 const CHECKED: Record<"page" | "block", string> = {
   page: "a bot check stands in for the page; open it in a tab and wait a few seconds, since many checks clear on their own in a browser tab; one that still stands is yours to solve there (browser guide reference bot checks)",
   block: "the site turns the browser away; no one can clear that",
 };
 
-// A site's error page in place of the page (open's warning) is often only
-// a burst's answer: in the October hunts eBay answered searches with "Error
-// Page | eBay", the same address loaded when opened again, and two agents
-// wrote loops of their own to ask again (AkylHunts AH4). map loads it again
-// after each of these.
+// A site's error page in place of the page (open's warning) is often only a burst's answer.
 const RETRY_MS = [2000, 5000];
 
 // Each engine's results pages load one at a time, SEARCH_GAP_MS apart,
@@ -72,33 +50,19 @@ function serialHostOf(url: string): string | undefined {
 // The start of the error a page gets that never showed what its wait asked.
 const MISSED = "it did not show";
 
-// With follow, wait holds each page followed, as it holds map's pages; a
-// listing waits for follow's match. In a shopping task on 10-22 three maps
-// waited for a listing's heading on every page they followed, and each ran
-// out its 50 s (SR-1).
+// With follow, wait holds each page followed, as it holds map's pages; a listing waits for follow's match.
 const FOLLOWED_WAIT = "wait holds each page followed, not the listing, and none of them showed it; a listing waits for follow's match, when it is a CSS selector";
 
 // pageState: what an eval's page is, judged from its title and address
 // (readTab), when that names a page that is not content.
 type Outcome = ({ ok: true; value: unknown } | { ok: false; error: string; failure?: Failure; value?: unknown }) & { challenge?: Challenge; pageState?: PageState };
-// title and finalUrl describe the document read, not the navigation reply.
-// retried: how many times it was loaded again after its site's error page;
-// reopened: it was read in a new tab after Safari barred the first;
-// from: whose read of this task's it is (reads.ts). A failed page's value is what an
-// error page read.
-// paged: its place in a listing map read page by page (pagedPages).
+// title and finalUrl describe the document read, not the navigation reply. retried.
 export type Page = Outcome & { url: string; finalUrl?: string; title?: string; ms: number; closeError?: string; retried?: number; reopened?: true; from?: string; paged?: { n: number; of: string } };
 type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
-// What map does with each page: what it waits for (and how a miss names
-// it), the read, its arguments, where to save it, whether to load it
-// whatever this task has read or met, the key its reads are kept by, and
-// map's deadline.
+// What map does with each page: what it waits for (and how a miss names it), the read, its arguments, where to save it, whether.
 type Job = { wait?: Record<string, unknown>; waited?: string; read: SaveKind; args: Record<string, unknown>; target?: Target; fresh?: boolean; key?: string; until?: number; call: Call; over?: () => boolean };
 type Opened = { id?: number; url?: string; title?: string; challenge?: Challenge; ok?: boolean; warning?: string; file?: string; note?: string };
-// What map answers: its pages; the addresses it did not read (past follow's
-// max, or past its 50 s), for the next map; the folder's manifest; with
-// pages, each listing's next page left unread, for a map with the same
-// arguments.
+// What map answers: its pages; the addresses it did not read (past follow's max, or past its 50 s), for the next map.
 export type MapAnswer = { pages: (Page | Listing)[]; urls?: string[]; next?: string[]; index?: string; note?: string };
 // A reader's tab (readAll): the address of the page it shows, as map last
 // read it, that page, and every tab id created for it.
@@ -147,17 +111,12 @@ const UNANSWERED = /extension request (\S+) timed out|extension stuck: .*? none 
 
 const DISCONNECTED = /^(?:the Safari extension (?:disconnected|restarted) before it answered\b|Safari was not running: it is starting in the background, and its extension did not connect within \d+ s; try again$)/;
 
-// A page that answered nothing in time: a dialog or a load held it, or
-// Safari was loaded. Read again after the others it often answers: on
-// 10-29 os.html, the longest of 20 python docs pages map read four at a
-// time, did not answer in 10 s (baseline).
+// A page that answered nothing in time: a dialog or a load held it, or Safari was loaded.
 const STALLED = /^(?:the page (?:at \S+ )?did not answer\b|Safari did not answer \S+ in time\b|it gave the wait no answer in time\b)/;
 
 const BARRED = /\bSafari would not let the extension into the tab\b/;
 
-// A close the link dropped is asked again, each ask waiting for the
-// extension to connect again (bridge.ts): of the 61 map pages answered
-// "not closed" in the 10-29 audit, 48 had met a dropped link.
+// A close the link dropped is asked again, each ask waiting for the extension to connect again (bridge.ts)
 const CLOSE_TRIES = 3;
 
 function readOf(what: unknown): SaveKind {
@@ -204,18 +163,11 @@ function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: J
   const atOnce = Number(concurrency);
   if (!Number.isFinite(atOnce)) throw new HarnessError("invalid_argument", "concurrency must be a number", { effect: "none" });
   const target = save === undefined || save === false ? undefined : targetOf(save, "folder");
-  // With save each page's file holds its whole read, and maxBytes limits
-  // only the answer, which gives a saved page's head: on 11-13 a map with
-  // maxBytes 2000 saved two ServiceNow pages cut at 2,022 bytes, short of
-  // the API reference the agent waited for (LOCK#1560).
+  // With save each page's file holds its whole read, and maxBytes limits only the answer, which gives a saved page's head.
   const { maxBytes: _, ...whole } = asked;
   const args = target ? withLimit(read, whole) : asked;
   const waits = wait === undefined ? undefined : waitOf(wait);
-  // This task's reads are kept (reads.ts) by the read, its arguments as the
-  // page is asked them, and the wait. eval is not kept, though it only
-  // reads (read: true): the page or the expression may have changed since,
-  // and a kept eval answers with measurements that no longer hold. Nor is a
-  // fetch that changes something.
+  // This task's reads are kept (reads.ts) by the read, its arguments as the page is asked them, and the wait. eval is not kept.
   const key = read === "eval" || affectsPage(read, args) ? undefined : JSON.stringify([read, Object.entries(args).sort(), waits ? Object.entries(waits).sort() : null]);
   return { urls, job: { wait: waits, read, args, target, fresh: fresh === true, key, call }, atOnce };
 }
@@ -318,9 +270,7 @@ async function readAll(urls: string[], job: Job, atOnce: number, scope: Scope, t
   }
   await Promise.all(writing);
   const answered = urls.map((url, i) => pages[i] ?? unfinished(url, progress[i]?.began, progress[i]?.dispatched === true));
-  // An extension that answers nothing fails each page alike, and a list of
-  // failed pages read as a map that worked: on 10-13 two maps took 30 s
-  // each and answered every page "extension request tabs.list timed out".
+  // An extension that answers nothing fails each page alike, and a list of failed pages read as a map that worked.
   const unanswered = answered.map((p) => (p.ok ? null : UNANSWERED.exec(p.error)));
   const [first] = unanswered;
   if (first && unanswered.every(Boolean)) throw new Error(`extension stuck: the ${BROWSER_NAME} extension answered none of map's ${urls.length} pages (its ${first[1] ?? first[2]} requests went unanswered); map again in a minute, and if it fails the same way, tell the user ${BROWSER_NAME} is not answering`);
@@ -336,14 +286,7 @@ function searchGap(url: string): number {
   return turnAt(u.hostname, SEARCH_GAP_MS, now) - now;
 }
 
-// follow reads each of urls as a listing (search results, a category):
-// the links on it to its own site that match, each once and max in all,
-// then those pages as map reads its urls, each listing's under it. In the
-// two weeks of logs before 10-19 an agent copied a map's addresses out of
-// the answer before into its next call 165 times, 153 of them a listing's.
-// While max wants more links, a listing's next page (linksIn) is read as
-// one too; next: the one max or map's 50 s left unread. The links past
-// max, and those the 50 s left unread, come back as urls.
+// follow reads each of urls as a listing (search results, a category)
 export type Listing = { url: string; title?: string; ms: number; closeError?: string } & ({ ok: true; items: Page[]; unread?: number; next?: string } | { ok: false; error: string; challenge?: Challenge });
 
 export async function followPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
@@ -444,14 +387,7 @@ function followOf(follow: unknown): { match: string | RegExp; max: number } {
   }
 }
 
-// What a listing shows, in its order. links: each element the selector
-// matches, its own link or the first inside it (a card); every link for a
-// regex, which followPages tests. next: its next page, the link marked
-// rel=next, else the first that says next (its text, label, or class) in
-// the nearest box around the first match that holds one, as a category
-// lists its subcategories' next page and its pages' apart (Wikipedia). On
-// 10-29 a category of 1,019 members over 6 pages read 20, and nothing told
-// of its other 5 (completeness).
+// What a listing shows, in its order. links: each element the selector matches, its own link or the first inside it (a card)
 function linksIn(match: string | RegExp): string {
   const links = typeof match === "string"
     ? `sh.qa(${JSON.stringify(match)}).map((e) => (e.closest("a[href]") ?? e.querySelector("a[href]"))?.href).filter(Boolean)`
@@ -475,10 +411,7 @@ const NEXT_PAGE = String.raw`(first) => {
   return [...document.querySelectorAll("a[href]")].find((a) => usable(a) && says(a))?.href ?? null;
 }`;
 
-// A page's next page, as NEXT_PAGE finds it near first (extract's
-// selector); with none, whether a control that is no link says next or
-// load more: a button, or a link only a script follows. Its words are the
-// page's, so only whether there is one comes back.
+// A page's next page, as NEXT_PAGE finds it near first (extract's selector)
 function pagerOf(selector: unknown): string {
   const first = typeof selector === "string" ? `sh.q(${JSON.stringify(selector)})` : "null";
   return String.raw`(() => {
@@ -490,13 +423,7 @@ function pagerOf(selector: unknown): string {
 })()`;
 }
 
-// pages reads each of urls as a listing, page by page: the page, read as
-// map reads its urls, then its next page (NEXT_PAGE) in the same tab, up
-// to pages in all. A listing stops at its last page, at a next page that
-// is a button, at an address it read already, at a page that reads as one
-// before it (a site that answers ?page=99 with its last page), and at a
-// page that fails or reads as no content. next: a listing's next page left
-// unread, for a map with the same arguments.
+// pages reads each of urls as a listing, page by page.
 export async function pagedPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
   const { pages: asked, follow, ...rest } = a;
   if (follow !== undefined) throw new HarnessError("invalid_argument", "map takes pages or follow, not both: follow already reads a listing's next pages while its max wants more links; pages reads the listings' own pages", { effect: "none" });
@@ -553,9 +480,7 @@ export async function pagedPages(a: Record<string, unknown>, call: Call, opts: {
   return { pages, ...(left.length ? { urls: left } : {}), ...(nexts.length ? { next: nexts } : {}), ...(index ? { index } : {}), note: notes.join("; ") };
 }
 
-// A listing as pagedPages reads it: its pages so far; at, the address
-// being read, which the 50 s may leave unread; next, the one it left
-// unread; stop, why it ended.
+// A listing as pagedPages reads it: its pages so far; at, the address being read, which the 50 s may leave unread.
 type Run = { pages: Page[]; at?: { url: string; progress: Progress }; next?: string; stop?: string };
 
 const BUTTON_NEXT = "its next is a button, not a link: read the rest with extract {scroll: true} or {expand: true} in a tab, or net {pages}";
@@ -627,10 +552,7 @@ async function walk(url: string, run: Run, most: number, job: Job, warm: Warm, w
   }
 }
 
-// What a page read, to tell two pages apart by: its text, tables, outline,
-// or an eval's value, without the address and title each page has.
-// An empty read (no rows, no text) is not a page to compare: two of them
-// say nothing of a site answering past its last page.
+// What a page read, to tell two pages apart by.
 function printOf(value: unknown): string | undefined {
   if (!value || typeof value !== "object") return undefined;
   const key = ["text", "tables", "rows", "snapshot", "result"].find((k) => k in value);
@@ -662,10 +584,7 @@ function stateOf(page: Page | Listing): PageState | undefined {
   return page.pageState ?? ("pageState" in v ? (v.pageState as PageState | undefined) : undefined);
 }
 
-// A read of a page that read as content, with no check on it, which the
-// task may be answered with again; one not judged is kept only if it read
-// some text. On 11-13 ServiceNow's "Loading application..." read as content
-// and answered a later map for 10 minutes (LOCK#1312).
+// A read of a page that read as content, with no check on it, which the task may be answered with again.
 function keeps(page: Page): boolean {
   if (!page.ok || page.challenge) return false;
   const state = stateOf(page);
@@ -674,9 +593,7 @@ function keeps(page: Page): boolean {
   return state === undefined || state.kind === "content" || (state.kind === "unjudged" && text.trim() !== "");
 }
 
-// The page as this task met it in the last 10 minutes (reads.ts): read as
-// job reads it, or on a site that showed it a check. fresh loads it all
-// the same.
+// The page as this task met it in the last 10 minutes (reads.ts)
 function recalled(url: string, job: Job): Page | undefined {
   if (job.fresh) return undefined;
   const kept = job.key === undefined ? undefined : recall(job.key, url);
@@ -686,16 +603,7 @@ function recalled(url: string, job: Job): Page | undefined {
   return { ok: false, error: check.error, failure: failureOf(new HarnessError("blocked", check.error, { next: check.error })), challenge: check.challenge, url, ms: 0 };
 }
 
-// One page, start to end, in warm's tab (load); it answers for every
-// failure, so one page never takes the others down with it. A page that
-// opens as its site's error page is loaded again after each of RETRY_MS.
-// One that threw leaves its tab in a state not known, so the tab closes;
-// a read of the page the tab showed before is that page's, not url's, so
-// url loads again in a new tab. A page Safari barred the extension from
-// (background.js barredText, where nothing was done) loads once more in
-// a new tab: on 11-16 a map failed a Google Forms page so after 21.9 s,
-// and an open of it at once read it. barred: that first try's start and
-// its tab's close error, which the page keeps.
+// One page, start to end, in warm's tab (load); it answers for every failure, so one page never takes the others down with it.
 async function visit(url: string, job: Job, warm: Warm, recovering = false, barred?: { started: number; closeError?: string }): Promise<Visit> {
   const started = barred?.started ?? performance.now();
   const effectful = affectsPage(job.read, job.args);
@@ -765,10 +673,7 @@ function trackTab(warm: Warm, id: number | undefined): void {
   warm.tab = id;
 }
 
-// url in warm's tab: a goto where the reader's last page shows, a new tab
-// for its first. A goto that answers that last page's address did not
-// load url (a load that never began): its tab closes and url opens in a
-// new one, as a page must never be read as another.
+// url in warm's tab: a goto where the reader's last page shows, a new tab for its first.
 async function load(url: string, { call, fresh }: Job, warm: Warm): Promise<Opened> {
   const freshly = fresh ? { fresh: true } : {};
   if (warm.tab !== undefined) {
@@ -873,15 +778,9 @@ async function readTab(opened: Opened, url: string, { wait, waited, read, args, 
   const check = opened.challenge;
   const wall = checkedWall(check);
   if (wall) return wall;
-  // open answers a site's error page (its guide's error-titles) as not ok,
-  // with a warning: the page holds nothing to read. On 10-16 a hunt's eBay
-  // searches answered "Error Page | eBay", read as no listings (HuntsUsage).
+  // open answers a site's error page (its guide's error-titles) as not ok, with a warning: the page holds nothing to read.
   if (opened.ok === false && opened.warning) return { ok: false, error: opened.warning, failure: failureOf(new HarnessError("not_content", opened.warning)) };
-  // An address Safari saves as a file opens no page: open and goto answer
-  // with the file read (tools.ts fileOpened), which is the page's read; its
-  // note tells of a tab map closes. A PDF Safari shows inline answers
-  // extract that it is one, and reads through pdf. On 10-23 a map of two
-  // leaflet PDFs waited 36 s on each to read nothing (SR-7).
+  // An address Safari saves as a file opens no page.
   if (opened.file) {
     const { id: _, note: __, ...file } = opened;
     return { ok: true, value: file };
@@ -962,11 +861,7 @@ function pageError(value: unknown, effectful: boolean): { ok: false; error: stri
   return { ok: false, error: value.error, failure: known ?? failureOf(new Error(value.error), { effectful }) };
 }
 
-// A read of a page that is not the one asked for: an HTTP error, or a page
-// its state (judged, for an eval's page) calls an error (page-state.ts: a
-// page not found, a rate limit). It failed, and what it read stays beside
-// the error: on 10-23 three saved pages not found, three raw 404s, and an
-// API's rate limit counted as read (K4).
+// A read of a page that is not the one asked for.
 function errorRead(value: unknown, title: string | undefined, judged?: PageState): Outcome | undefined {
   if (!value || typeof value !== "object") return undefined;
   const v = value as { status?: unknown; title?: unknown; pageState?: PageState };
@@ -979,9 +874,7 @@ function errorRead(value: unknown, title: string | undefined, judged?: PageState
   return { ok: false, error, failure, value };
 }
 
-// A page's read written to the folder, which the page then answers with
-// (save.ts); an error page's too, though it failed. An eval's value is
-// saved with the page it came from.
+// A page's read written to the folder, which the page then answers with (save.ts); an error page's too, though it failed.
 async function savePage(page: Page, job: Job, target: Target): Promise<Page> {
   const { value: _, ...rest } = page;
   try {
@@ -991,10 +884,7 @@ async function savePage(page: Page, job: Job, target: Target): Promise<Page> {
   }
 }
 
-// An eval's value as its file holds it: in the hunts of October an agent
-// keyed its retries on an eBay search's address parameters, as its files
-// held only the expression's value (AkylHunts AH5). A string (HTML, text)
-// is saved as it is.
+// An eval's value as its file holds it: in the hunts of October an agent keyed its retries on an eBay search's address.
 function sourced(page: Page): unknown {
   const v = page.value;
   if (!v || typeof v !== "object" || !("result" in v) || typeof v.result === "string") return v;
@@ -1021,11 +911,7 @@ async function indexed(target: Target | undefined, pages: Page[]): Promise<{ ind
   return writeIndex(target.dir, entries).then((index) => ({ index }), (e: unknown) => ({ note: `no ${MAP_INDEX}: ${messageOf(e)}` }));
 }
 
-// A page that never showed what the wait asked for is most often another
-// page (a redirect, a page not found): the address and title say which. A
-// page that gave the wait no answer in time (unanswered, a loaded Safari)
-// may show it all the same. One sent to another address says it was
-// redirected.
+// A page that never showed what the wait asked for is most often another page (a redirect, a page not found)
 function missOf(seen: unknown, waited = "what wait asked for", asked?: string): { ok: false; error: string; failure: Failure } | undefined {
   if (!seen || typeof seen !== "object" || !("found" in seen) || seen.found !== false) return undefined;
   const at = "url" in seen && typeof seen.url === "string" ? seen.url : "an address Safari did not give";
@@ -1045,13 +931,7 @@ function redirectedTo(seen: object, asked: string | undefined): URL | undefined 
   return at && from && at.origin + at.pathname !== from.origin + from.pathname ? at : undefined;
 }
 
-// A wait that ended on a sign-in page says so: in the 11-16 work sessions
-// ServiceNow, SAP and UKG doc pages missed their waits 6 times at 20-27 s
-// each, mostly on sign-in redirects the miss did not name. An address or
-// title only nominates the page, since docs pages about sign-on match
-// them too ("Configure single sign-on | ServiceNow", help.sap.com/.../sso);
-// it is a sign-in only when its read finds a sign-in form (page-state.ts
-// login_wall). The address is read without its query (?next=/login).
+// A wait that ended on a sign-in page says so.
 const SIGN_IN_AT = /^https?:\/\/(?:(?:login|signin|sso|auth|accounts|idp)\.|[^/]*\.(?:okta|onelogin|microsoftonline)\.com\/)|\/(?:signin|sign-in|login|log-in|sso|saml2?|oauth2?|auth)(?:\/|$)/i;
 const SIGN_IN_TITLE = /\b(?:sign[ -]?in|log[ -]?in|login|single sign-on)\b/i;
 async function signedOut(seen: unknown, asked: string, waited = "what wait asked for", tab: number | undefined, call: Call, includeDirect = false): Promise<WaitWall | undefined> {
@@ -1071,9 +951,7 @@ async function signedOut(seen: unknown, asked: string, waited = "what wait asked
 
 type Row = { page: Page | Listing; depth: number; head: string; body: string; sep: string; wall?: string };
 
-// What a page read as, when it read as no content: map counts it apart
-// from the pages it read. On 11-15 a map of three pages answered "3 read"
-// for a sign-in page and an empty one (LOCK#1865).
+// What a page read as, when it read as no content: map counts it apart from the pages it read.
 const NOT_CONTENT: Partial<Record<PageKind, string>> = { login_wall: "sign-in", paywall: "paywall", region_block: "region block", consent: "consent", loading: "loading", empty: "empty", error: "error" };
 
 export function mapCounts(answer: MapAnswer): { read: number; notContent: number; failed: number; unfinished: number } {
@@ -1101,15 +979,7 @@ export function mapCounts(answer: MapAnswer): { read: number; notContent: number
   return counts;
 }
 
-// map's answer as text: a line counting its pages, then each page under
-// its title and address, as its read prints alone; a read that prints its
-// own title (extract, snapshot) is not given it twice. A listing map
-// followed has the pages it links to under it. Past max, an index of every
-// page comes first, and each page keeps an even share of the rest: on
-// 10-23 seven map answers were cut at a reply's 30,000 characters, and
-// three of their pages did not show at all (K6). A page the answer's urls
-// name again is not read, not failed: on 11-16 a map of 20 X profiles
-// answered "2 read, 18 failed" while its urls named pages to map again.
+// map's answer as text: a line counting its pages, then each page under its title and address, as its read prints alone.
 function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: number): { rendered: string; truncated: { row: Row; share: number }[] } {
   const rows: Row[] = [];
   const left = new Set(answer.urls);
@@ -1157,9 +1027,7 @@ function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: n
   const text = (bodies: string[], lines: string[]) => [...(lines.length ? [`${lines.join("\n")}\n\n`] : []), ...rows.map((r, i) => `${r.sep}${r.head}${bodies[i] ? `\n${bodies[i]}` : ""}`)].join("");
   const whole = text(rows.map((r) => r.body), top);
   if (whole.length <= max) return { rendered: whole, truncated: [] };
-  // A page's size as its read found it: an extract cut at its limit keeps
-  // the whole text's length and its file (tools.ts fit), a saved read its
-  // file's bytes; on 10-29 a 237,685-byte page read as about 20,000.
+  // A page's size as its read found it: an extract cut at its limit keeps the whole text's length and its file (tools.ts fit), a.
   const sizes = rows.map((r) => {
     const v = "value" in r.page && r.page.value && typeof r.page.value === "object" ? r.page.value : {};
     const saved = "saved" in v && typeof v.saved === "string" ? `, saved in ${v.saved}` : "";
@@ -1171,9 +1039,7 @@ function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: n
     return `${"  ".repeat(r.depth)}- ${p.url}: ${state}`;
   });
   const lines = [...top, `each page below is cut to its share of ${max} characters:`, ...index];
-  // Each body is given the room left, shortest first: one that needs less
-  // than an even share keeps all of it, and the rest share what it leaves.
-  // 40 characters each are kept for the line that says where it was cut.
+  // Each body is given the room left, shortest first.
   let room = max - text(rows.map(() => ""), lines).length - 40 * rows.length;
   const shares: number[] = [];
   const order = rows.map((_, i) => i).sort((a, b) => rows[a].body.length - rows[b].body.length);

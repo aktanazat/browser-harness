@@ -1,12 +1,4 @@
-// What a task's agents read and met, for the task's later loads: map's
-// pages read in the last 10 minutes, and the bot checks sites showed. A
-// task is a session of the agent process its calls come from (owner.ts):
-// a lead and the helpers it started share one, and nothing it read passes
-// to another session or process; only a check that does not clear by
-// itself is kept for every task, by host alone (walls). On 10-23 a kernel
-// research task's 1526 loads covered 1016 addresses, and 297 of them read
-// a page another of its agents had read (K9); on 10-22 five agents of a
-// shopping task met Yelp's DataDome check six times in 2 h 22 min (SR-2).
+// What a task's agents read and met, for the task's later loads.
 
 import { passesByItself, type Challenge } from "./challenge.ts";
 import { paces } from "./checks.ts";
@@ -21,10 +13,7 @@ const MAX_CHARS = 32_000_000;
 type Kept = { owner: number; at: number; task?: string };
 const reads = new Map<string, Kept & { value: unknown; chars: number }>();
 const checks = new Map<string, Kept & { challenge: Challenge }>();
-// Every task's together, by host, naming no agent and no page: a check
-// that does not clear by itself in Safari, as any agent's open or map met
-// it. osha.gov's showed 34 times in 27 sessions, 25 of them one lead's
-// helpers on 10-28, and Google's reCAPTCHA 21 times in 13 (SafariFriction).
+// Every task's together, by host, naming no agent and no page.
 const walls = new Map<string, { at: number; challenge: Challenge }>();
 let chars = 0;
 const watched = new Set<number>();
@@ -48,10 +37,7 @@ function drop(key: string) {
   chars -= read.chars;
 }
 
-// The key of what a task keeps: its process, its session, and parts. omp
-// names a task [session, agent], and a helper's [its own session, agent,
-// its lead's session] (omp/index.ts); another program's task is a session
-// of its own.
+// The key of what a task keeps: its process, its session, and parts. omp names a task [session, agent], and a helper's [its own.
 function keyOf(pid: number, ...parts: string[]): string {
   const task = currentTask();
   let session = task ?? null;
@@ -79,9 +65,7 @@ function by(kept: Kept): { who: string; when: string } {
   return { who: typeof agent === "string" ? agent : "another agent", when };
 }
 
-// A page as read (the read and its arguments) answered it at url, and
-// whose read it was; undefined unless this task read it in the last
-// KEEP_MS.
+// A page as read (the read and its arguments) answered it at url, and whose read it was.
 export function recall(read: string, url: string): { value: unknown; from: string } | undefined {
   const pid = owner();
   if (pid === undefined) return undefined;
@@ -111,11 +95,7 @@ export function keep(read: string, url: string, value: unknown) {
   }
 }
 
-// A check that stood in for a page of url's site, or turned the browser
-// away, as an open or a goto of this task met it (tools.ts); a page of the
-// site that loads with none ends it. A block of a site that turns away
-// visits too close together is no wall: the next visit is spaced out
-// instead (checks.ts).
+// A check that stood in for a page of url's site, or turned the browser away, as an open or a goto of this task met it (tools.ts)
 export function met(url: string, challenge: Challenge | null | undefined) {
   const pid = owner();
   const host = URL.parse(url)?.hostname;
@@ -151,9 +131,7 @@ export function checked(url: string): { error: string; challenge: Challenge } | 
   return { error, challenge: check.challenge };
 }
 
-// Why url is not loaded again: its host showed some agent a check that does
-// not clear by itself in the last KEEP_MS (met). Such a check waits for a
-// person, so another load only meets it again.
+// Why url is not loaded again: its host showed some agent a check that does not clear by itself in the last KEEP_MS (met).
 export function walled(url: string): { error: string; challenge: Challenge } | undefined {
   const host = URL.parse(url)?.hostname.replace(/^www\./, "");
   const wall = host === undefined ? undefined : walls.get(host);

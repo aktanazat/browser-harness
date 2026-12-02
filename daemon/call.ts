@@ -1,7 +1,4 @@
-// One way for code outside the daemon to run any tool by name: the tools
-// that need this process's permissions (Messages, history, real input) run
-// here, the rest in the daemon over its RPC port. On another Mac (safari
-// host), those tools run on that Mac over ssh.
+// One way for code outside the daemon to run any tool by name.
 
 import { CALLER_TOOLS } from "./caller.ts";
 import { beside, checkCall, checkStep, nameIn } from "./guard.ts";
@@ -19,9 +16,7 @@ const CALLER_NAMES = Object.keys(CALLER_TOOLS);
 const DAEMON_NAMES = Object.keys(TOOLS);
 const STEP_TOOLS = { ...TOOLS, ...CALLER_TOOLS };
 
-// A call that runs in this process: a caller tool, a type that fills in a
-// code (secret.ts), or a run with one among its steps or with real: true,
-// however a model wrote their names (browsing-history).
+// A call that runs in this process: a caller tool, a type that fills in a code (secret.ts), or a run with one among its steps or.
 export function runsHere(tool: string, args: Record<string, unknown>): boolean {
   return callerSteps(tool, args) || nameIn(CALLER_NAMES, tool) !== undefined || secretType(tool, args);
 }
@@ -46,9 +41,7 @@ function nativePlan(tool: string, args: Record<string, unknown>): NativePlan | u
   return { args: { ...a, do: name }, page: pageRead(snapshot) };
 }
 
-// model: the call is one a model wrote. The daemon checks the calls it
-// runs (guard.ts), and this process the ones that run here. real: the call
-// is a step of a run with real: true.
+// model: the call is one a model wrote.
 export async function invoke(tool: string, args: Record<string, unknown>, model = false, real = false, approved?: EnvironmentFill): Promise<unknown> {
   const name = nameIn([...DAEMON_NAMES, ...CALLER_NAMES], tool) ?? tool;
   const normalized = model ? checkCall(STEP_TOOLS, tool, args, true).args : args;
@@ -71,9 +64,7 @@ export async function pageAfterRefusal(error: unknown, tool: string, args: Recor
 }
 
 async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill): Promise<unknown> {
-  // Model runs stay here so each step checks the site's real-input mark,
-  // even without real: true (EOIR, 09-30). Internal runs keep the scripted
-  // daemon path unless they explicitly contain a caller tool.
+  // Model runs stay here so each step checks the site's real-input mark, even without real: true (EOIR, 09-30).
   if ((model && nameIn(DAEMON_NAMES, tool) === "run") || callerSteps(tool, args)) return runSteps(args.steps, (t, a) => invoke(t, a, model, args.real === true), (t, a) => checkStep(STEP_TOOLS, t, a), args.tab);
   const coded = secretType(tool, args);
   const plan = model && !coded ? nativePlan(tool, args) : undefined;
@@ -95,11 +86,7 @@ async function invokeInner(tool: string, args: Record<string, unknown>, model: b
   return withNews(args.tab, () => runHere(tool, args, model, coded, routed, approved));
 }
 
-// A call that runs here makes daemon calls along the way (real input's
-// locate and press, a handoff's watch, a card's fields). Their answers
-// leave the agent's news (continuity.ts) to this call's, which takes it
-// once at the end. Before, each took it and dropped it, so a tab a real
-// click opened was never reported. A failed call leaves it for the next.
+// A call that runs here makes daemon calls along the way (real input's locate and press, a handoff's watch, a card's fields).
 async function withNews(tab: unknown, run: () => Promise<unknown>): Promise<unknown> {
   const result = await quietly(run);
   if (!takesNews() || process.env.BROWSER_HARNESS_REMOTE || result === null || typeof result !== "object" || Array.isArray(result)) return result;
@@ -119,9 +106,7 @@ async function runHere(tool: string, args: Record<string, unknown>, model: boole
     const a = checkCall(TOOLS, tool, args, model).args;
     return typeSecret(a, model, (text, approvedOrigin) => rpc("type", { ...a, secret: true, text, ...(approvedOrigin === undefined ? {} : { approvedOrigin }) }, model), approved);
   }
-  // real_input takes a code's source as type does, and its own parameters
-  // go to it (secret.ts). Tab "latest" is the daemon's to name: it alone
-  // knows this agent's tabs (resolveTab in tools.ts).
+  // real_input takes a code's source as type does, and its own parameters go to it (secret.ts).
   const checked = checkCall(CALLER_TOOLS, tool, args, model);
   const latest = checked.args.tab === "latest" ? await rpc("resolve_tab", { tab: "latest" }) : undefined;
   const call = latest && typeof latest === "object" && "tab" in latest ? { ...checked, args: { ...checked.args, tab: latest.tab } } : checked;

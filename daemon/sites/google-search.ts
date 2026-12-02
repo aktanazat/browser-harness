@@ -1,10 +1,4 @@
-// Google Search for the REPL and web search: the organic results of a
-// query, read off the results page the daemon loads in its own tab for
-// Google (search-tabs.ts), so Google sees the owner's normal Safari
-// session. Google flags bursts of queries: its results pages load one at a
-// time, SEARCH_GAP_MS apart (search-tabs.ts), and a query that lands on its
-// "unusual traffic" page throws, since only the owner can pass that check,
-// in Safari.
+// Google Search for the REPL and web search.
 
 import { rateLimited } from "../failures.ts";
 import type { Limit } from "../pace.ts";
@@ -13,15 +7,10 @@ import type { SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.google.com";
 const PAGE_SIZE = 10;
-// How long every Google search, from any agent or session, rests after one
-// meets its human check: the check shows in the one Google tab they all
-// load in (search-tabs.ts), where the owner or an agent passes it.
+// How long every Google search, from any agent or session, rests after one meets its human check.
 export const GOOGLE_REST_MS = 10 * 60_000;
 
-// site: the result's host (for a Google result whose url is a sealed
-// Google link, the host Google prints above its title). News, image and
-// video results (bing-search.ts) add what their cards show: the image or
-// thumbnail, the age as printed, the channel, views, duration, pixel size.
+// site: the result's host (for a Google result whose url is a sealed Google link, the host Google prints above its title).
 export type SearchResult = {
   title: string;
   url: string;
@@ -47,9 +36,7 @@ export class HumanCheck extends Error {
   }
 }
 
-// A search an engine's tab could not take within its maxWait
-// (search-tabs.ts): when to ask again, and since when Safari has not
-// loaded that engine's results, when that is why.
+// A search an engine's tab could not take within its maxWait (search-tabs.ts)
 export class SearchBusy extends Error {
   constructor(readonly engine: string, readonly at: number, readonly stalled?: number) {
     super(stalled === undefined ? `${engine} is busy with other searches until ${new Date(at).toISOString()}` : `Safari has not loaded ${engine}'s results since ${new Date(stalled).toISOString()}`);
@@ -58,17 +45,7 @@ export class SearchBusy extends Error {
 
 type Collected = { url: string; captcha: boolean; results: SearchResult[]; next: string | null };
 
-// Runs in the results page (search-tabs.ts). Organic results carry
-// data-rpos; the title is the h3 inside a link; the snippet is the block's
-// text after the title and source lines, minus Google's own "Read more"
-// and "Missing: …" notes. Class names churn, so none are used.
-//
-// Harness Browser's Google links go through /url?q=<address> or
-// /goto?url=<sealed>. /url's address is read off it here; /goto's is
-// known only once a browser follows it, and asking Google for many at once
-// makes it answer "Verifying your request" for 35-46 s to every later
-// one, in the browser too (11-30), so a /goto link stays as it is, with
-// the host Google prints above its title as its site.
+// Runs in the results page (search-tabs.ts).
 export const COLLECT = `(() => {
   const captcha = /^\\/sorry(?:\\/|$)/.test(location.pathname) || !!document.querySelector("form#captcha-form, form[action^='/sorry/']");
   const out = { url: location.href, captcha, results: [], next: null };
@@ -99,12 +76,7 @@ export const COLLECT = `(() => {
 
 export function googleSearch(kit: SiteKit) {
   return {
-    // One page of organic results for query; start is Google's page
-    // offset (0, 10, 20, ...) and nextStart in the answer is the start of
-    // the page after it, when there is one. limit caps the results kept.
-    // With maxWait, a load that could not start within maxWait ms throws
-    // SearchBusy. While Google rests after its check, the search fails at
-    // once with rate_limited.
+    // One page of organic results for query; start is Google's page offset (0, 10, 20, ...) and nextStart in the answer is the start.
     async search(query: string, opts: { limit?: number; start?: number; maxWait?: number } = {}): Promise<SearchPage> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");

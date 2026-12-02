@@ -1,11 +1,4 @@
-// browser doctor: whether each part the harness needs works on this Mac,
-// with the one step that fixes each that does not. It only looks: it
-// changes no setting and starts no browser. It answers within FAST_MS, with
-// the daemon's /health and one list of the browser's tabs through the daemon;
-// with --deep it also times a round trip through a page, in one tab it
-// opens hidden, in a window of its own, and closes. It runs in the calling
-// process, because the Accessibility and Full Disk Access that the input
-// helper and Messages need belong to the caller (caller.ts).
+// browser doctor: whether each part the harness needs works on this Mac, with the one step that fixes each that does not.
 
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
@@ -35,24 +28,16 @@ const HIGH_SWAP_MB = 2048;
 const EXTENSIONS = WEBKIT
   ? WEBKIT_RESTART
   : "in Safari > Settings > Extensions, turn Safari Harness Bridge off and on (turning it on asks for the Mac's password or Touch ID)";
-// The card forbids browser extension reload: since 10-19 a call that meets a
-// stuck extension reloads it by itself (bridge.ts), yet on 11-11 an agent
-// ran it 12 s after status told it to.
+// The card forbids browser extension reload.
 const RELOAD = `make the call again: a browser call that meets a stuck extension reloads it by itself. If that call fails too, ${WEBKIT ? WEBKIT_RESTART : "quit Safari and open it again (History > Reopen All Windows brings its windows back)"}`;
 const TERMINAL = "turn on the terminal you run browser from";
-// On 10-13 and 10-16 doctor took 30 s while the extension was stuck: its
-// round trip waited out windows.open's limit, and host-headroom alone may
-// take 30 s. Each probe has until FAST_MS, one still running then counts
-// as not answering, and the round trip runs with --deep. /health has
-// HEALTH_MS of it, and the tab list asked once it answers, the rest.
+// On 10-13 and 10-16 doctor took 30 s while the extension was stuck.
 const FAST_MS = 3000;
 const HEALTH_MS = 1500;
 
 export type Status = "ok" | "warn" | "fail" | "off" | "skip";
 export type Check = { name: string; status: Status; detail: string; fix?: string };
-// What the doctor reads of the daemon's /health (main.ts): the extension
-// as the bridge tells it (bridge.ts health), null from an older daemon
-// while it is not connected.
+// What the doctor reads of the daemon's /health (main.ts)
 export type Health = {
   pid?: number;
   code?: string;
@@ -203,10 +188,7 @@ function launchdCheck(loaded: boolean, answering: boolean): Check {
   return { name: "launchd", status: "fail", detail: "the daemon's job is not loaded", fix: "browser daemon install" };
 }
 
-// Stuck: a kind of request the extension has left unanswered twice in a
-// row, which then fails at once until it answers again (bridge.ts). Its
-// reload ignored, the browser itself holds the calls, and only restarting
-// it, or Safari's Settings toggle, clears it.
+// Stuck: a kind of request the extension has left unanswered twice in a row, which then fails at once until it answers again.
 function extensionCheck(extension: Health["extension"]): Check {
   const name = "extension";
   if (!extension?.connected) return {
@@ -298,10 +280,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   const mismatched = up && (health.bridgePairing === "mismatch" || (health.bridgePairing === undefined && health.code !== undefined));
   const extension = up ? health.extension : null;
   const connected = running && !mismatched && extension?.connected === true;
-  // Nothing that asks the daemon runs while it is down (a call waits 15 s
-  // for it), no tab opens while the browser is not running (opening one would
-  // start it), and no tab list is asked of an extension that is stuck: the
-  // daemon would answer it at once that it is.
+  // Nothing that asks the daemon runs while it is down (a call waits 15 s for it), no tab opens while the browser is not running.
   const listed = async () => {
     const started = performance.now();
     return { tabs: await probe.tabs({ all: true }), ms: Math.round(performance.now() - started) };

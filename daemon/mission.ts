@@ -1,24 +1,7 @@
-// Mission control: what each agent does in Safari, and the user's hand on
-// it. Agent windows open behind his (spaces.ts), so he could see neither
-// what one was doing nor stop it. Each window's first tab is this file's
-// live page for its agent, and /agents lists every agent at work.
-//
-// Every call goes through watched (main.ts /rpc): it lands in its agent's
-// flight record, waits while the user has paused that agent, and fails once
-// he has stopped it. A call with no agent process behind it lands under "no
-// agent", and nothing holds it. The record is default-deny: an argument
-// shows its value only when its name is in SHOWN, and an answer only
-// whether it worked, where its tab went, and how many, so nothing the agent
-// typed or read (a password, a code, page text) is kept, beyond a tab's
-// title and address.
-//
-// The pages call back from their own origin, which main.ts's check for
-// local callers refuses; admitted checks these routes instead. A control
-// also needs the secret its page was served with, sent as JSON, which a
-// page of another origin cannot send without asking first.
+// Mission control: what each agent does in Safari, and the user's hand on it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { basename } from "node:path";
 import { bridge, type Presentation } from "./bridge.ts";
 import { followTab } from "./continuity.ts";
@@ -29,6 +12,7 @@ import { affectsPage, inspectionAllowed } from "./lanes.ts";
 import { captureSummaries, failureContextSummary, MissionHistory, type CaptureSummary, type FailureContext, type HistoryPicture } from "./mission-history.ts";
 import { note } from "./journal.ts";
 import { alive, currentOwner, watchOwner } from "./owner.ts";
+import { cspHash, escHtml as html, WARM_STONE_ROOT_CSS } from "./page-chrome.ts";
 import { rexTabOf, rexTitle, showRexTab, type RexTab } from "./rex.ts";
 import { closeManagedWindow, inspectUntrackedWindows, managedWindows, spaceById, spaceEnded, type ManagedWindow } from "./spaces.ts";
 import { closeTabsOf, codeFrom, consoleRead, keptTabProof, netRead, presentKeptTab, recentlyClosedTabs, recentTabs, resolveTab, restoreClosedTab, screenshot, tabsOpenedBy, tabsOwnedBy, tabUrl, TOOLS, type RecentTab, type TabInfo } from "./tools.ts";
@@ -72,9 +56,7 @@ type Hold = "paused" | "driving";
 type Status = "working" | "waiting on the user" | "paused" | "user is driving" | "stopped" | "ended";
 type View = { revision: number; stale: boolean; retries: Set<string>; native?: Map<string, Call>; all?: true };
 
-// raised: the times it brought Safari to the front (front.ts); sites: its
-// uncertain requests that hold on every tab of their site (siteKey), each
-// with that site's origin and the outermost call that sent it
+// raised: the times it brought Safari to the front (front.ts); sites.
 type Agent = {
   id: string;
   revision: number;
@@ -114,9 +96,7 @@ let historyError: string | undefined;
 const scope = new AsyncLocalStorage<{ agent: Agent; call: Call; root: Call; delegated: boolean; nested: boolean; tab?: number }>();
 const spaceAgents = new Map<string, string>();
 
-// A living owner without a runtime record is unknown after a restart or
-// pruning, not completed. Only a recorded end or an exited process admits
-// completion cleanup.
+// A living owner without a runtime record is unknown after a restart or pruning, not completed.
 export function tracksOwner(owner: number | undefined): boolean | undefined {
   if (owner === undefined) return true;
   const agent = agents.get(owner);
@@ -144,11 +124,7 @@ export function openMissionHistory(path: string): void {
   }
 }
 
-// A call's start and end reach the file within HISTORY_FLUSH_MS, written
-// once for every agent with calls since: two writes of the whole file a call
-// held the daemon's one thread 4.7 to 9.2 ms (median of 400 calls, the
-// 448 KB history of 11-08). A crash loses at most that last stretch of
-// calls; every other change to a record is written at once.
+// A call's start and end reach the file within HISTORY_FLUSH_MS, written once for every agent with calls since.
 const HISTORY_FLUSH_MS = 500;
 const unsaved = new Set<Agent>();
 let flushing: Timer | undefined;
@@ -266,9 +242,7 @@ async function named(agent: Agent): Promise<void> {
   remember(agent);
 }
 
-// A Rex tab's title follows its task, so a live agent's summary older than
-// REX_TITLE_MS reads it again in the background; an ended agent's keeps the
-// title it last had.
+// A Rex tab's title follows its task, so a live agent's summary older than REX_TITLE_MS reads it again in the background.
 const REX_TITLE_MS = 15_000;
 
 async function readRexTitle(agent: Agent): Promise<void> {
@@ -414,9 +388,7 @@ export function requireNativeInputTurn(tab: number): void {
   if (agent?.inspectionOnly) throw new HarnessError("blocked", "the task switched to inspect-only; no more native input was sent", { effect: "none" });
 }
 
-// A gather (extract with expand or scroll, harvest) clicks and scrolls its
-// page for up to 25 s: the task's pause, Take over, inspect-only and stop
-// end it there (stop).
+// A gather (extract with expand or scroll, harvest) clicks and scrolls its page for up to 25 s.
 export async function withGather<T>(stop: () => void, run: () => Promise<T>): Promise<T> {
   const agent = scope.getStore()?.agent;
   if (!agent) return run();
@@ -612,10 +584,7 @@ function observed(tool: string, args: Record<string, unknown>, value: unknown): 
   if (typeof value !== "object") return tool === "extract" && typeof value === "string";
   if ("ok" in value && value.ok === false || "isError" in value && value.isError === true || "error" in value) return false;
   if ("cut" in value && !!value.cut) return false;
-  // An extract cut at its limit whose whole text went to the saved folder
-  // (tools.ts fit) saw the whole page; one past SAVED_CHARS did not. On
-  // 10-29 a read after GitHub's "Load more" was cut at 20,011 characters,
-  // and nothing an agent could read released the action after it.
+  // An extract cut at its limit whose whole text went to the saved folder (tools.ts fit) saw the whole page.
   const savedWhole = tool === "extract" && "saved" in value && typeof value.saved === "string" && "total" in value && typeof value.total === "number" && value.total <= SAVED_CHARS;
   if ("truncated" in value && value.truncated === true && !savedWhole) return false;
   if ("unchanged" in value && value.unchanged === true) return false;
@@ -627,9 +596,7 @@ function observed(tool: string, args: Record<string, unknown>, value: unknown): 
   return tool === "extract" && "text" in value && typeof value.text === "string";
 }
 
-// Whether this agent must read tab whole before it acts there again
-// (checkAction). snapshot then answers with the whole page, not only its
-// changes, so the read the hold asks for is the one that releases it.
+// Whether this agent must read tab whole before it acts there again (checkAction). snapshot then answers with the whole page.
 export function mustReadWhole(tab: number): boolean {
   const agent = scope.getStore()?.agent;
   if (!agent) return false;
@@ -637,12 +604,7 @@ export function mustReadWhole(tab: number): boolean {
   return agent.views.has(followTab(tab)) || agent.sites.size > 0;
 }
 
-// A request whose effect does not hang on the tab it goes from: a fetch, or
-// code run in the page, does the same from any tab on its site. Its
-// uncertain run holds on every tab there, so a second repl session's new
-// tab cannot send it again (MineSessionE-4). Clicks, typing and the rest
-// stay held on their own tab: a ref names an element of one tab's
-// snapshot, and the same ref in another tab is another element.
+// A request whose effect does not hang on the tab it goes from.
 const SITE_WIDE: Record<string, true> = { fetch: true, eval: true };
 
 // The site a request acts on: a fetch's address, else its tab's page.
@@ -657,16 +619,10 @@ function siteKey(tool: string, args: Record<string, unknown>, origin: string): s
   return createHmac("sha256", KEY).update(origin).update(fingerprint(tool, { ...args, tab: undefined })).digest("hex");
 }
 
-// A refusal sends nothing, but names an earlier identical action whose
-// effect is unknown, and says so as effect_unknown does: possibly
-// effected, not to be repeated until read. On 11-04 one said effect none
-// beside "may already have happened" (MineSessionD-7). On 11-17 an agent
-// read "this call was not sent" without its why, so the refusal says it.
+// A refusal sends nothing, but names an earlier identical action whose effect is unknown, and says so as effect_unknown does.
 const ALREADY = "the same action failed after it was sent and may already have happened, so this call was not sent";
 
-// eval and fetch take read: true for code or a request that only reads,
-// which the harness cannot tell by itself; such a call holds nothing. On
-// 11-17 an eval that only read script bundles was refused this way.
+// eval and fetch take read: true for code or a request that only reads, which the harness cannot tell by itself.
 const READS_AGAIN: Record<string, string> = {
   eval: "if its code only reads, send it again with read: true (--read in the CLI)",
   fetch: "if the request only reads, send it again with read: true (--read in the CLI)",
@@ -690,10 +646,7 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   if (effectful && key !== undefined && (view?.all || view?.retries.has(key))) {
     throw new HarnessError("effect_unknown", `${ALREADY}; ${reads}only a snapshot or extract of this tab releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { repeatHeld: true, next: `${reads}snapshot or extract this tab with no query, root, selector or ref, not cut short, and check whether the action already happened` });
   }
-  // A map that runs one eval on each of its pages asked for every one of
-  // them in one call: a page after one whose eval failed is not that page's
-  // repeat. From 11-28 to 11-30 a failed page stopped the rest of its site
-  // in 7 maps (depop.com, ebay.com, zimmerli.com), and no agent recovered.
+  // A map that runs one eval on each of its pages asked for every one of them in one call.
   const held = site === undefined ? undefined : agent.sites.get(site);
   const root = scope.getStore()?.root;
   if (held !== undefined && !(held.by === root && root.tool === "map")) {
@@ -702,9 +655,7 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   return { tab, effectful, key, site };
 }
 
-// eval {file} is compared by the code the file holds when sent: on 11-17
-// an agent rewrote its file after an eval that failed, and the new code
-// was refused as a repeat of the old, since only the path was compared.
+// eval {file} is compared by the code the file holds when sent.
 async function withCode(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (tool !== "eval" || args.file === undefined) return args;
   const { file, ...rest } = args;
@@ -837,9 +788,7 @@ function collect(v: unknown, withheld: string[]) {
   }
 }
 
-// An address shows its site and path. Its query and fragment (a token, a
-// search, an email) show only that they were there, and a scheme other
-// than http only itself.
+// An address shows its site and path.
 function place(url: string, withheld: string[]): string {
   const u = URL.parse(url);
   if (!u) return kindOf(url, withheld);
@@ -941,9 +890,7 @@ function summaryOf(a: Agent): Summary {
   };
 }
 
-// Safari's tabs, only while the extension is there: a page's poll must
-// never start a Safari the user quit (socket in bridge.ts). The pages poll
-// every 2 s for calls; the tabs they show may be 10 s old.
+// Safari's tabs, only while the extension is there: a page's poll must never start a Safari the user quit (socket in bridge.ts).
 const PAGE_LIST_MS = 10_000;
 
 async function tabList(maxAgeMs = PAGE_LIST_MS): Promise<TabInfo[] | undefined> {
@@ -1060,9 +1007,7 @@ async function overview(): Promise<Overview> {
       tabs: tabs ? tabsOpenedBy(a.owner) : null,
     };
   });
-  // Agents at work first, then those stopped or ended, each newest first:
-  // a row stays put while its agent works, so its buttons never move under
-  // the user's pointer.
+  // Agents at work first, then those stopped or ended, each newest first.
   const over = (s: Status) => s === "stopped" || s === "ended";
   return {
     now,
@@ -1267,9 +1212,7 @@ async function control(owner: number | undefined, action: unknown, from: string,
   return Response.json({ ok: true, status: statusOf(agent) });
 }
 
-// The tab the user takes over: the one the agent used last among the tabs
-// of its windows (or of the window whose page he pressed), else the last
-// one there. Safari brings it to the front of its window.
+// The tab the user takes over: the one the agent used last among the tabs of its windows.
 async function raise(agent: Agent, window: number | undefined): Promise<number | undefined> {
   const tabs = await tabList(0);
   if (!tabs || agent.stopped !== undefined || agent.ended !== undefined) return undefined;
@@ -1305,37 +1248,11 @@ async function raise(agent: Agent, window: number | undefined): Promise<number |
 
 // ---------- the pages ----------
 
-const html = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-const STYLE = String.raw`
-:root {
-  color-scheme: light dark;
-  --bg: oklch(98.5% 0.004 90);
-  --text: oklch(23% 0.01 90);
-  --muted: oklch(45% 0.012 90);
-  --line: oklch(89% 0.008 90);
-  --hover: oklch(95% 0.006 90);
-  --hold: oklch(45% 0.11 240);
-  --go: oklch(45% 0.1 150);
-  --ask: oklch(49% 0.11 65);
-  --stop: oklch(50% 0.17 27);
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
-}
+const STYLE = String.raw`${WARM_STONE_ROOT_CSS}
+:root { --hold: oklch(45% 0.11 240); --go: oklch(45% 0.1 150); --ask: oklch(49% 0.11 65); --stop: oklch(50% 0.17 27); --mono: ui-monospace, "SF Mono", Menlo, monospace; }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: oklch(19% 0.006 90);
-    --text: oklch(94% 0.006 90);
-    --muted: oklch(73% 0.01 90);
-    --line: oklch(31% 0.008 90);
-    --hover: oklch(25% 0.008 90);
-    --hold: oklch(79% 0.09 240);
-    --go: oklch(79% 0.11 150);
-    --ask: oklch(83% 0.11 75);
-    --stop: oklch(73% 0.15 27);
-  }
+  :root { --hold: oklch(79% 0.09 240); --go: oklch(79% 0.11 150); --ask: oklch(83% 0.11 75); --stop: oklch(73% 0.15 27); }
 }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
 main { max-width: 58rem; padding: 2.5rem clamp(1rem, 4vw, 2.5rem) 4rem; }
 h1 { margin: 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
 h2 { margin: 2.5rem 0 0.4rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
@@ -1387,7 +1304,6 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .facts { color: var(--muted); }
 .last { color: var(--muted); font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
 .agents .controls { margin-top: 0.8rem; }
-[hidden] { display: none !important; }
 a { color: var(--hold); text-underline-offset: 0.15em; }
 header p a, .tasks a, .windows h3 a, .foot a { display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; }
 .picture { grid-column: 2; margin: 0.4rem 0; min-width: 0; }
@@ -1909,11 +1825,9 @@ const SCRIPT = String.raw`
 }
 `;
 
-const hash = (s: string) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
-
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
-  "content-security-policy": `default-src 'none'; script-src ${hash(SCRIPT)}; style-src ${hash(STYLE)}; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+  "content-security-policy": `default-src 'none'; script-src ${cspHash(SCRIPT)}; style-src ${cspHash(STYLE)}; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",

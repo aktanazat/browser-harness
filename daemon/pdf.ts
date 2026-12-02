@@ -1,8 +1,4 @@
-// PDF output and input through scripts/pdfkit (WebKit printing and PDFKit),
-// and the QR codes in a page's capture (Core Image). Rendering prints a
-// page's HTML the way Safari's Export as PDF does: letter pages, images
-// loaded against the page's own address. None of these touches a
-// privacy-protected resource, so this runs inside the daemon.
+// PDF output and input through scripts/pdfkit (WebKit printing and PDFKit), and the QR codes in a page's capture (Core Image).
 
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";

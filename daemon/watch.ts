@@ -1,14 +1,4 @@
-// Watch routines: a page read on a schedule, with no model. Each run opens
-// the page in a background tab, reads one value from it, closes the tab,
-// and keeps the reading in a short series. A plain watch alerts the user's
-// phone when the value is not what the last run read; a price watch only
-// when the price falls below every price in the series; an availability
-// watch only when something opens after a reading of none. The first run
-// only records. A bot check or a sign-in page is his to clear, never the
-// run's: it alerts him about one at most once a day. A search watch runs a
-// web search instead of reading a page and alerts on results no earlier
-// run found.
-// The routine runs from launchd; alerts use the same phone helper as handoffs.
+// Watch routines: a page read on a schedule, with no model.
 
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
@@ -83,10 +73,7 @@ export function history(name: string, kind?: Kind): HistoryRow[] {
   }));
 }
 
-// An amount: a currency mark or code before it, then a whole number: one
-// with thousands commas (or lakh commas, 1,29,999), or one with a decimal
-// point (up to three places, as a fuel price has) or comma; never one that
-// starts or ends inside more digits, or a percentage.
+// An amount: a currency mark or code before it, then a whole number.
 const AMOUNT = /(?:([$€£¥₹]|\b(?:USD|EUR|GBP|CAD|AUD|JPY|INR)\b)\s?)?(?<![\d.,])(\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,3})?|\d+(?:\.\d{1,3}|,\d{1,2})?)(?![\d.,]*\d|\s*%)/g;
 // Words that make the amount after them a price the item is not sold at:
 // a crossed-out "was" price, a list price, or a saving.
@@ -137,10 +124,7 @@ export function parseWatch(url: string, reads: Partial<Record<How, string>>, kin
   return { url, how, what, ...(k ? { kind: k } : {}) };
 }
 
-// A price element's text without its crossed-out parts (s, del, strike, or
-// a line through it), where a sale shows the "was" price; hidden parts are
-// left out as the page leaves them out. Inline parts join as drawn ($, 79,
-// .49 in separate spans read $79.49); a block part stands apart.
+// A price element's text without its crossed-out parts (s, del, strike, or a line through it), where a sale shows the "was" price.
 const unstruck = (selector: string) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});
   if (!el) return null;
@@ -186,9 +170,7 @@ async function valueOf(tab: number, how: How, what: string, kind?: Kind): Promis
   }
 }
 
-// The page's value, or what stands in its way: a check, or a sign-in form
-// where the value should be. On an availability watch, a page that shows
-// nothing for the read, with neither in the way, reads as none open.
+// The page's value, or what stands in its way: a check, or a sign-in form where the value should be.
 async function read(w: PageWatch): Promise<Read> {
   const tab = (await rpc("open", { url: w.url, background: true })) as { id: number; challenge?: Challenge };
   try {
@@ -287,9 +269,7 @@ function canonicalKey(r: SearchResult): string {
   return u.href;
 }
 
-// A search watch's run: the search's result keys (a result's address
-// unless it has its own key) are its reading, and a key no reading in the
-// series holds is new.
+// A search watch's run: the search's result keys (a result's address unless it has its own key) are its reading, and a key no.
 async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   const file = stateFile(name);
   const state = loadState(file);

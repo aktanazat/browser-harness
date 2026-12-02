@@ -1,9 +1,4 @@
-// The pages agents' tabs load, so browsing_history can tell the user's
-// visits from theirs: Safari's History.db records both alike. On 09-30 its
-// four days of history held 2,350 visits to example.com, the page the live
-// checks open, and 338 to the daemon's own pages, and browsing_history
-// gave them back as his. It runs in the caller (safari-history.ts), not in
-// the daemon, so the daemon keeps the loads in a file for it to read.
+// The pages agents' tabs load, so browsing_history can tell the user's visits from theirs: Safari's History.db records both alike.
 
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -28,11 +23,7 @@ export function loadsFile(port: number | string): string {
   return dataFile(`loads-${port}.jsonl`);
 }
 
-// An address as a load and a visit both give it: parsed, so
-// https://Example.com is https://example.com/ as Safari writes it; without
-// its fragment, which a page's script can change after the load, and Safari
-// records that as a visit too; and with its secrets cut (redact.ts), so the
-// file keeps none.
+// An address as a load and a visit both give it: parsed, so https://Example.com is https://example.com/ as Safari writes it.
 export function addressKey(url: string): string {
   const u = URL.parse(url);
   if (u) u.hash = "";
@@ -64,16 +55,12 @@ export function openLoads(path: string): void {
   rewrite(path);
 }
 
-// Notes a load the extension saw in an owned tab. Tool results do not also
-// note it: each page is recorded once, even when no tool caused its load.
-// Until the daemon opens the file (main.ts), nothing is noted.
+// Notes a load the extension saw in an owned tab.
 export function noteLoad(load: { from: number; to: number; urls: (string | undefined)[] }): void {
   if (!file) return;
   const urls = [...new Set(load.urls.filter((url): url is string => !!url).map(addressKey))];
   if (urls.length === 0) return;
-  // The page has loaded by now: a file the daemon cannot write (its folder
-  // deleted, the disk full) must not fail the call, as the journal's must
-  // not stop the bridge.
+  // The page has loaded by now: a file the daemon cannot write (its folder deleted, the disk full) must not fail the call, as the.
   try {
     const line = JSON.stringify({ from: load.from, to: load.to, urls });
     if (size >= MAX && appended + 1 >= TRIM_EVERY) rewrite(file, line);

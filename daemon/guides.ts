@@ -1,8 +1,4 @@
-// The guides `browser guide` prints: docs/GUIDE.md, the short card of rules;
-// one section of docs/REFERENCE.md, a tool's (`browser guide eval`) or an
-// idea's (`browser guide reference troubleshooting`); docs/REPL.md for
-// browser repl; and one per site in docs/sites/, followed by the notes
-// agents have learned on that site (notes.ts).
+// The guides `browser guide` prints: docs/GUIDE.md, the short card of rules.
 
 import { readFile } from "node:fs/promises";
 import { distance } from "./guard.ts";
@@ -18,9 +14,7 @@ function readReference() {
     .catch(error => { reference = undefined; throw error; });
 }
 
-// which is what followed `browser guide`, its words joined by spaces. Words
-// that name nothing together are each a topic of their own: on 10-22
-// `browser guide repl x linkedin` missed, and its agent asked three times.
+// which is what followed `browser guide`, its words joined by spaces.
 export async function guide(which?: string): Promise<string | null> {
   const words = (which ?? "").trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return readFile(new URL("GUIDE.md", DOCS), "utf8");
@@ -43,13 +37,7 @@ export async function guide(which?: string): Promise<string | null> {
   return [...new Set(each.map((text, i) => (text ?? noGuide(words[i])).trimEnd()))].join("\n\n") + "\n";
 }
 
-// Only the parts of a guide that hold one of query's phrases (`a|b` is
-// either), any case; null when none does. A part is a paragraph, a list
-// item with its indented lines, or a code block. It comes under its
-// headings and its section's lead paragraphs, which in a site guide often
-// hold the section's rule (Slack's: every write drafts first); a heading
-// that holds a phrase keeps its whole section. On 11-16 agents piped the
-// 7 KB Slack guide into head or grep about 15 times.
+// Only the parts of a guide that hold one of query's phrases (`a|b` is either), any case; null when none does.
 export function narrow(text: string, query: string): string | null {
   const phrases = query.toLowerCase().split("|").map((p) => p.trim()).filter(Boolean);
   const holds = (s: string) => phrases.some((p) => s.toLowerCase().includes(p));
@@ -98,8 +86,6 @@ export function narrow(text: string, query: string): string | null {
 }
 
 // A `## ` section of the reference, up to the next `#` or `## ` heading.
-// A tool's heading is its name alone (`## real_input`); an idea's is a
-// phrase (`## Two lanes: this harness or Apple's safaridriver`).
 type Section = { heading: string; tool?: string; text: string };
 
 function sections(md: string): Section[] {
@@ -132,9 +118,7 @@ function find(all: Section[], words: string): Section | undefined {
     ?? all.find((s) => !s.tool && s.heading.toLowerCase().includes(q));
 }
 
-// `browser guide reference` lists the sections: on 10-16 an agent printed
-// all 113 KB of the reference (omp showed 52 KB of it), and others paged
-// it with sed. `all` prints the whole file; a name prints that section.
+// `browser guide reference` lists the sections.
 function referenceSection({ markdown, index: all }: { markdown: string; index: Section[] }, words: string): string | null {
   if (words === "all") return markdown;
   if (words) return find(all, words)?.text ?? null;
@@ -169,11 +153,7 @@ export async function siteGuide(which: string): Promise<string | null> {
     const domains = named.hosts.map((entry) => entry.split("/")[0]);
     return withLearned(named.text, notedHosts().filter((n) => domains.some((d) => covers(d, n))));
   }
-  // A bare name is every site with that name among its host's labels:
-  // geico is geico.com, discover card.discover.com and discover.com. 16 of
-  // 95 lookups from 09-28 to 09-30 gave a bare name and missed. google is
-  // google-search, and search too: on 10-22 six agents asked for it again
-  // after the list of google's guides, and one's search missed.
+  // A bare name is every site with that name among its host's labels: geico is geico.com, discover card.discover.com and discover.com.
   if (/^[a-z0-9-]+$/.test(q)) {
     const docs = guides.filter((g) => g.hosts.some((entry) => labels(entry.split("/")[0]).includes(q)));
     const noted = notedHosts().filter((h) => labels(h).includes(q));
@@ -200,22 +180,16 @@ function withLearned(text: string | null, hosts: string[]): string | null {
   return [...(text === null ? [] : [text.trimEnd()]), ...learned].join("\n\n");
 }
 
-// Labels that name a door into a site, not the site: on 09-30 the nearest
-// noted site to apply.knight-hennessy.stanford.edu, and to smapply, was
-// apply.coveredca.com, on the word apply alone.
+// Labels that name a door into a site, not the site.
 const DOORS: Record<string, true> = Object.fromEntries(["www", "m", "mobile", "app", "apps", "my", "myaccount", "account", "accounts", "login", "signin", "auth", "id", "sso", "secure", "portal", "apply", "jobs", "careers", "online", "web"].map((l) => [l, true]));
 
-// A host's labels that name it, without the top-level domain or a door:
-// geico for geico.com, card and discover for card.discover.com, stanford
-// for applygrad.stanford.edu.
+// A host's labels that name it, without the top-level domain or a door.
 function labels(host: string): string[] {
   const all = host.split(".");
   return (all.length > 1 ? all.slice(0, -1) : all).filter((l) => !Object.hasOwn(DOORS, l));
 }
 
-// What to say when no guide or notes answer which: the noted hosts nearest
-// it, and the call that lists every site (list). $s is a shell variable the
-// shell passed as written, as it did for an agent's loop on 09-29.
+// What to say when no guide or notes answer which.
 export function noGuide(which: string, list = "browser guide sites"): string {
   if (/^reference\s/.test(which)) return `no section of the reference is named ${which.replace(/^reference\s+/, "")}; browser guide reference lists them`;
   if (/^\$\{?\w+\}?$/.test(which)) return `no guide for ${which}: the shell passed the variable as written, so it was empty or unset, or in single quotes; give the site itself, like geico.com`;

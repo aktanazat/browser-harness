@@ -1,19 +1,10 @@
-// The owner's own search page at /search on the daemon's HTTP port: an
-// answer on top, results below, and a tab for each search type, his
-// signed-in accounts included. It is its own file rather than part of
-// web-api.ts: that file answers other apps in their providers' shapes with
-// the shared API key; this page answers only him, with a key of its own.
-//
-// Who may use it: `browser my-search` reads the page key (a file of its
-// own, 0600, never the API key other apps hold), trades it for a ticket
-// that works once within TICKET_MS, and opens the page with that ticket.
-// The browser keeps the session in an HTTP-only cookie scoped to /search.
-// A search or history request also needs the page's session-bound header.
+// The owner's own search page at /search on the daemon's HTTP port.
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { failureOf, HarnessError } from "./failures.ts";
+import { cspHash, escHtml as html } from "./page-chrome.ts";
 import { localRequest } from "./requests.ts";
 import type { SearchType } from "./sites/web-search.ts";
 import { AGENT_TYPES, answered, apiKey, askHistory, search, searchType, type Searched } from "./web-api.ts";
@@ -88,8 +79,6 @@ function refused(req: Request, url: URL): Response {
   console.log(`[browser-harness] refused ${req.method} ${url.pathname} for ${url.host}, origin ${req.headers.get("origin") ?? "(none)"}, site ${req.headers.get("sec-fetch-site") ?? "(none)"}`);
   return new Response("forbidden", { status: 403 });
 }
-
-const html = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // The answer to one of the page's routes; undefined for any other request.
 export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY_FILE, track?: (work: Promise<void>) => void): Promise<Response | undefined> {
@@ -671,11 +660,9 @@ if (!csrf) signedOut();
 else if (input.value.trim() || type === "history") go(false);
 `;
 
-const hash = (s: string) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
-
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
-  "content-security-policy": `default-src 'none'; script-src ${hash(SCRIPT)}; style-src ${hash(STYLE)}; connect-src 'self'; img-src https: http: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+  "content-security-policy": `default-src 'none'; script-src ${cspHash(SCRIPT)}; style-src ${cspHash(STYLE)}; connect-src 'self'; img-src https: http: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "cross-origin-opener-policy": "same-origin",

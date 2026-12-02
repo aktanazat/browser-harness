@@ -1,9 +1,4 @@
-// YouTube for the REPL: search, video metadata, transcripts, and comments,
-// read through the same private API the YouTube page uses (/youtubei/v1),
-// called from a background tab of the kit's own. The calls carry the tab's
-// cookies but not the account signature header the page adds, so YouTube
-// answers them as signed out: nothing lands in the owner's search or watch
-// history. The player endpoint, which the watch page uses, is never called.
+// YouTube for the REPL: search, video metadata, transcripts, and comments, read through the same private API the YouTube page.
 
 import { pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
 
@@ -64,9 +59,7 @@ export function videoId(idOrUrl: string): string {
 
 // ---------- the API ----------
 
-// One /youtubei/v1 call made by the page itself, with the key and client
-// context from its ytcfg. drop names branches of the answer to leave in the
-// page (related videos and the like run to a megabyte).
+// One /youtubei/v1 call made by the page itself, with the key and client context from its ytcfg. drop names branches of the.
 async function innertube(kit: SiteKit, endpoint: string, body: Json, drop: string[] = []): Promise<Json> {
   const expression = `(async () => {
     if (typeof ytcfg === "undefined") throw new Error("the YouTube page did not load its config");
@@ -131,9 +124,7 @@ async function searchPage(kit: SiteKit, body: Json): Promise<{ hits: VideoHit[];
 
 // ---------- transcripts ----------
 
-// The transcript panel's language menu carries one params string per
-// track: a protobuf whose field 2 is a base64 protobuf of {1: "asr" for
-// auto-generated, 2: language code}. This reads those two fields.
+// The transcript panel's language menu carries one params string per track: a protobuf whose field 2 is a base64 protobuf of {1.
 function protoFields(bytes: Uint8Array): Map<number, Uint8Array | number> {
   const fields = new Map<number, Uint8Array | number>();
   let i = 0;
@@ -183,13 +174,7 @@ export type TranscriptLanguage = { lang: string; name: string; auto: boolean; se
 export type TranscriptSegment = { start: number; end: number; text: string };
 export type Transcript = { videoId: string; lang: string; name: string; auto: boolean; segments: TranscriptSegment[]; text: string };
 
-// Since late 2025 the transcript endpoint only answers requests the page
-// itself attests, so transcripts come from the watch page's own transcript
-// panel, opened in the kit's tab the way a reader opens it. Before the tab
-// ever reaches a real watch page, media playback is switched off in it,
-// so the player never starts and nothing lands in watch history; the page
-// then navigates itself to the video, as a click on a link would, which
-// keeps that switch (a reload would drop it).
+// Since late 2025 the transcript endpoint only answers requests the page itself attests, so transcripts come from the watch.
 const NO_PLAY = `if (!window.__safariHarnessNoPlay) {
   window.__safariHarnessNoPlay = true;
   HTMLMediaElement.prototype.play = function () { return Promise.reject(new DOMException("playback is off in this helper tab", "NotAllowedError")); };
@@ -215,9 +200,7 @@ const until = (cond: string, ms: number) => `(() => {
   return promise;
 })()`;
 
-// The panel's data, trimmed: each segment's times and text, the language
-// menu, and the first segment's target (video id, track, times), which
-// tells whose transcript the panel holds.
+// The panel's data, trimmed: each segment's times and text, the language menu, and the first segment's target.
 const PANEL_DATA = `(() => {
   const panel = document.querySelector(${JSON.stringify(PANEL)});
   const list = panel && panel.querySelector("ytd-transcript-segment-list-renderer");
@@ -266,8 +249,6 @@ async function openTranscript(kit: SiteKit, id: string): Promise<Panel> {
   await kit.tab(ORIGIN, TAB_URL);
   const flexy = `ytd-watch-flexy[video-id=${JSON.stringify(id)}]`;
   // A watch renderer may have error data while the app is still upgrading.
-  // Wait for the app's navigation handler and initial response, not for a
-  // renderer belonging to the deliberately unavailable bootstrap video.
   await kit.eval(ORIGIN, `(() => { ${NO_PLAY} })()`, { page: true });
   const settled = await kit.eval(ORIGIN, until(`(() => {
     const app = document.querySelector("ytd-app");
@@ -290,9 +271,7 @@ async function openTranscript(kit: SiteKit, id: string): Promise<Panel> {
   // no effect. Watch the target page rather than retrying a page change.
   const loaded = await kit.eval(ORIGIN, until(`document.querySelector(${JSON.stringify(`${flexy} ytd-watch-metadata`)}) && "loaded"`, 15000), { page: true });
   if (!loaded) throw new Error(`the YouTube watch page for ${id} did not load in time`);
-  // Transcript availability comes from this video's completed watch data,
-  // not a description button left behind by the previous video. Its newer
-  // button can open a start-only summary panel instead of timed captions.
+  // Transcript availability comes from this video's completed watch data, not a description button left behind by the previous video.
   const state = await kit.eval<{ transcript: boolean; blocked: boolean }>(ORIGIN, until(`(() => {
     const page = document.querySelector(${JSON.stringify(flexy)});
     const data = page && page.data;
@@ -358,9 +337,7 @@ async function switchTrack(kit: SiteKit, id: string, name: string): Promise<Pane
 export type Comment = { id: string; author: string; channelId?: string; text: string; likes: string; published: string; replies?: string; url: string };
 export type Comments = { videoId: string; comments: Comment[]; continuation?: string };
 
-// Comments arrive as commentThreadRenderers that point, by key, at
-// commentEntityPayloads in frameworkUpdates, where the author, text, and
-// counts are.
+// Comments arrive as commentThreadRenderers that point, by key, at commentEntityPayloads in frameworkUpdates, where the author.
 function commentsPage(id: string, res: Json): Comments {
   const entities = new Map<string, Json>();
   for (const m of arr(at(res, "frameworkUpdates", "entityBatchUpdate", "mutations"))) {
@@ -402,9 +379,7 @@ export type VideoMetadata = {
 };
 
 export function youtube(kit: SiteKit) {
-  // The watch page's "next" call: everything about a video except its
-  // player: title, owner, description, counts, chapters, the comments
-  // token, and the transcript token.
+  // The watch page's "next" call: everything about a video except its player.
   const next = (id: string) => innertube(kit, "next", { videoId: id }, NEXT_DROP);
 
   return {
@@ -423,9 +398,7 @@ export function youtube(kit: SiteKit) {
       return hits.slice(0, limit);
     },
 
-    // Title, channel, description, counts, date, and chapters. The length
-    // comes from a search for the id, since the watch data does not carry
-    // it and the player endpoint is left alone.
+    // Title, channel, description, counts, date, and chapters.
     async getMetadata(idOrUrl: string): Promise<VideoMetadata> {
       const id = videoId(idOrUrl);
       // one page call at a time: the tab runs them in turn anyway
@@ -479,9 +452,7 @@ export function youtube(kit: SiteKit) {
       return (await openTranscript(kit, id)).languages;
     },
 
-    // The transcript as timed segments plus the joined text. lang picks a
-    // track by language code ("en", "ko") or by YouTube's name for it;
-    // without it, the video's default track.
+    // The transcript as timed segments plus the joined text. lang picks a track by language code ("en", "ko") or by YouTube's name.
     async getTranscript(idOrUrl: string, opts: { lang?: string } = {}): Promise<Transcript> {
       const id = videoId(idOrUrl);
       let panel = await openTranscript(kit, id);

@@ -1,24 +1,4 @@
-// Extension bridge: the daemon's link to the Safari extension's background
-// worker over a WebSocket, plus request/response plumbing every verb rides on.
-//
-// Protocol (JSON over ws):
-//   extension -> daemon  {op:"hello", role:"extension", ua, started, closed}
-//                        when its page started, and its last socket's close code
-//   daemon -> extension  {op:"limit", bytes}  in reply, the most one message
-//                        may hold (MESSAGE_MAX)
-//   daemon -> extension  {id, op, args}   (op handled by background.js)
-//   extension -> daemon  {id, value} | {id, error, failure?}  (failures.ts)
-//   extension -> daemon  {op:"ticks", on}  start or stop the tick clock
-//   daemon -> extension  {op:"tick"}       every TICK_MS while it runs
-//   daemon -> extension  {op:"reload"}     have Safari reload the extension,
-//                        stuck (see STUCK_AFTER) or asked to (reload)
-//   extension -> daemon  {op:"note", kind, ...}  an event for the journal
-//   extension -> daemon  {op:"tab", kind:"replaced", from, to}  Safari swapped a tab
-//   extension -> daemon  {op:"tab", kind:"popup", tab, opener, url}  an owned
-//                        tab's page opened another outside an action
-//   extension -> daemon  {op:"tab", kind:"renumbered", tabs}  each old tab id
-//                        and its tab's id now, after the extension reloaded
-//   extension -> daemon  {op:"load", url, from, to}  an owned tab loaded a page
+// Extension bridge: the daemon's link to the Safari extension's background worker over a WebSocket, plus request/response.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { TabInfo } from "./tools.ts";
@@ -32,20 +12,13 @@ import { compatibleWebKitBridge } from "./codehash.ts";
 
 export const DEFAULT_PORT = 37333;
 
-// Both socket ends enforce this limit. A 100 MiB file (DOWNLOAD_MAX in
-// content.js) takes about 134 MiB in base64. An oversized message dropped
-// the whole connection at Bun's default limit (StormRootCause).
+// Both socket ends enforce this limit.
 export const MESSAGE_MAX = 160 * 1024 * 1024;
 
-// The clock for hidden tabs the extension keeps running (see "keeping owned
-// tabs running" in background.js): Safari holds the extension's own timers
-// to four a second, and this one is exact.
+// The clock for hidden tabs the extension keeps running (see "keeping owned tabs running" in background.js)
 const TICK_MS = 50;
 
-// How long a request waits for the extension when none is connected. It
-// connects again within a second or two of a daemon restart or an extension
-// reload (its retries back off to 10 s at most); a Safari that was not
-// running starts hidden and connects in about 5 s.
+// How long a request waits for the extension when none is connected.
 const CONNECT_MS = 10000;
 const PLACEMENT_CONNECT_MS = 60_000;
 
@@ -61,16 +34,10 @@ const STUCK_AFTER = 2;
 // timeouts do not count toward a stuck operation (bridge.safari.ts).
 const CONNECT_GRACE_MS = 20_000;
 
-// While a kind is stuck its requests do not each wait out their own limit:
-// on 10-13 map's opens waited 30 s each all through a storm. A model's call
-// has the extension reloaded (healed); the harness's own fail at once
-// (extension stuck: …). One goes through each TRIAL_MS to learn whether
-// the extension answers again, and its answer ends it.
+// While a kind is stuck its requests do not each wait out their own limit.
 const TRIAL_MS = 10_000;
 
-// Brief load spikes can clear without a reload, which fails requests in
-// flight. A kind stuck for a minute may trigger a reload, within the
-// shared budget (bridge.safari.ts).
+// Brief load spikes can clear without a reload, which fails requests in flight.
 const RELOAD_AFTER_MS = 60_000;
 const RELOADS = 2;
 const RELOADS_MS = 600_000;
@@ -88,21 +55,13 @@ const IGNORED_FIX = WEBKIT
 // Wait past that bound so a partial list is not mistaken for a stuck link.
 const LIST_MS = 8000;
 
-// A request the extension did not answer within its limit, from a slow
-// Safari as from a stuck extension: an open goes on without the tab list
-// (spaceWindow in spaces.ts).
+// A request the extension did not answer within its limit, from a slow Safari as from a stuck extension.
 export class TimedOut extends Error {}
 
-// Why the extension's socket closed (causeOf), as /health counts it:
-// too_large, a message on it was over MESSAGE_MAX; restarted, the daemon had
-// it reload, its page went away with Safari still running, or a new socket
-// took over; quit, Safari is not running; dropped, anything else.
+// Why the extension's socket closed (causeOf), as /health counts it: too_large, a message on it was over MESSAGE_MAX.
 export type DropCause = "too_large" | "restarted" | "quit" | "dropped";
 
-// A request in flight when its socket closed, and why it closed. It is
-// unavailable (failures.ts): a read, done nothing, may go again at once;
-// an action may have run. On 11-03 an extension restart answered a read
-// "try again" beside retryable false (MineSessionA-7).
+// A request in flight when its socket closed, and why it closed.
 class Dropped extends Error {
   readonly code = "unavailable";
   constructor(message: string, readonly why: DropCause) {
@@ -120,11 +79,7 @@ function droppedMessage(why: DropCause, code: number | undefined, reason: string
   }
 }
 
-// The requests a drop sends once more, on the socket that takes over
-// (again): those that only read, so asking twice is asking once. A relay
-// counts by its page op. A full-page shot scrolls the page and a file may
-// be one to fetch once, so neither goes again, nor does any action. From
-// 10-28 to 10-29 each drop failed 4.6 requests on average (StormRootCause).
+// The requests a drop sends once more, on the socket that takes over (again): those that only read, so asking twice is asking once.
 const REPEATABLE: Record<string, true> = { "tabs.list": true, "tabs.url": true, probe: true, cookies: true, "cookies.count": true, "windows.resolve": true };
 const PAGE_READS: Record<string, true> = { snapshot: true, tabInfo: true, element: true, painted: true, lookalikes: true, netBody: true };
 
@@ -146,16 +101,10 @@ function byOp(lost: Pending[]): Record<string, number> {
   return counts;
 }
 
-// A tabs.list asked within JOIN_MS of another still unanswered shares its
-// answer rather than asking again: on 10-13 the sweep, the agent windows'
-// pages, and agents asked over each other, 191 of a storm's 235 timeouts.
-// Never one asked before the extension's latest answer (epoch): a caller
-// that closed a tab lists the tabs after the close.
+// A tabs.list asked within JOIN_MS of another still unanswered shares its answer rather than asking again.
 const JOIN_MS = 1000;
 
-// The bounds (ms) of /health's counts of how long each kind of request took
-// to answer: the daemon log had only timeouts, so no one could say how
-// slow tabs.list was on a good day.
+// The bounds (ms) of /health's counts of how long each kind of request took to answer.
 const LATENCY_MS = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 
 // Minimal structural view of Bun's ServerWebSocket so the bridge stays
@@ -238,47 +187,25 @@ type Pending = {
   asked?: Asked;
 };
 
-// A request on the wire and the callers waiting on it, each until its own
-// limit: one, or each tabs.list caller that shared it (JOIN_MS). It ends
-// unanswered once the last of them gives up; ms is the longest limit, and
-// latencyKey what its answer's time counts under (a relay by its page op).
+// A request on the wire and the callers waiting on it, each until its own limit.
 type Opening = { args: unknown[]; owner?: number; task?: string };
 type Asked = { id: string; op: string; latencyKey: string; detail: Record<string, unknown>; sock: ExtSocket; sent: number; epoch: number; ms: number; waiters: Set<Waiter>; opens?: Opening };
 type Waiter = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: Timer };
 
-// One kind of request's timeouts in a row on the connected extension: how
-// many, since when it was asked through them, when the latest came, the
-// ids of those an answer may still come for, and when one may go as the
-// trial while it is stuck (Infinity while one waits).
+// One kind of request's timeouts in a row on the connected extension.
 type Run = { misses: number; since: number; last: number; ids: Set<string>; trial: number };
 
-// What a socket last said about itself: its user agent, when its page
-// started and the code its last socket closed with, whether it wants
-// ticks, and the new ids a reload gave the tabs. A socket waiting to take
-// over is heard only once it has.
+// What a socket last said about itself: its user agent, when its page started and the code its last socket closed with, whether.
 type Said = { ua?: string; started?: number; closed?: number; code?: string; ticks: boolean; windowPlacement?: boolean; draftCheckpoint?: boolean; renumbered?: Extract<TabEvent, { kind: "renumbered" }> };
 
-// The requests a tab's page answers, the tab first among their arguments:
-// its content script (relay), its own world's script (evalPage),
-// its dialogs, and its frames (probe). Each answer has what the harness
-// typed there as a secret cut (redact.ts): a request log, a console, and
-// the page's own script answer here without passing content.js's cut.
+// The requests a tab's page answers, the tab first among their arguments.
 const FROM_TAB: Record<string, true> = { relay: true, evalPage: true, dialogs: true, probe: true };
 
-// The requests whose time is a page's or a site's, not the extension's: a
-// tab's requests (including screenshots, resize, and storage and cookie
-// writes) wait on a page a dialog can hold, and fetchFile on a server.
-// Their timeouts make no kind stuck.
+// The requests whose time is a page's or a site's, not the extension's.
 const ELSEWHERE: Record<string, true> = { ...FROM_TAB, shot: true, "window.resizeOwned": true, "storage.clear": true, "cookies.writeVerified": true, fetchFile: true };
-// An answer that took this long from the extension itself is noted: the
-// log held only timeouts, so no one could say which kinds were slow
-// (DaemonLogs).
+// An answer that took this long from the extension itself is noted.
 const SLOW_ANSWER_MS = 5000;
-// Opens and navigations answer once their page has loaded, waiting on it
-// up to this long (extension/background.js, tabs.open and tabs.navigate):
-// that wait is the page's, so only time past it counts as slow. From 11-21
-// to 11-23, 142 of 146 slow notes were opens and navigations of 5.0-20.1 s,
-// while a local page opened in 60-80 ms and navigated in 11-57 ms.
+// Opens and navigations answer once their page has loaded, waiting on it up to this long.
 const PAGE_WAIT_MS: Record<string, number> = { "tabs.open": 15000, "tabs.navigate": 20000 };
 function canLeaveOwnedTab(op: string, args: unknown[]): boolean {
   return op === "windows.open" || (op === "tabs.open" && args[3] === true);
@@ -350,11 +277,7 @@ export class Bridge {
   // A copy that keeps retrying is refused twice a second: noted once.
   private refusing = false;
   private refusedOther = false;
-  // The connected extension's answers, for telling when a kind of request
-  // is stuck on it: when it last answered anything, each kind's timeouts in
-  // a row, and when the daemon asked it to reload itself, the latest last.
-  // An answer can change what tabs.list says, so a list asked after one
-  // shares none asked before (epoch, listing).
+  // The connected extension's answers, for telling when a kind of request is stuck on it.
   private answeredAt = 0;
   // when the extension last answered a request Safari's own tab and window
   // calls carry (not ELSEWHERE): it is not stuck then, Safari is slow
@@ -369,9 +292,7 @@ export class Bridge {
   // the calls that meet a stuck kind wait on together.
   private healer = new AsyncLocalStorage<{ reloadedMs?: number }>();
   private reloading: Promise<ExtSocket> | null = null;
-  // When the daemon had each socket reload (askReload), whose close is then
-  // a restart; how many times the link dropped since the daemon started, by
-  // why; and when the connected extension's page started, to tell a new one by.
+  // When the daemon had each socket reload (askReload), whose close is then a restart.
   private reloaded = new WeakMap<ExtSocket, number>();
   private drops: Partial<Record<DropCause, number>> = {};
   private pageStarted: number | undefined;
@@ -389,18 +310,7 @@ export class Bridge {
     return this.sock !== null;
   }
 
-  // A socket that opens while another is connected is the same extension
-  // again, its old socket dead without the daemon noticing (it reloaded),
-  // or a second copy of it: Safari runs one inside each WebDriver session,
-  // as Apple's safaridriver opens, and that copy sees none of the user's
-  // windows. The newest socket used to win, so the two copies took it from
-  // each other twice a second for as long as the session lasted. The
-  // connected one keeps it while it answers a ping. A ping under load says
-  // nothing about which copy is the user's, so a copy from a Safari
-  // launched for automation (automation.ts) is refused outright (10-17);
-  // 4002 tells it to stop trying (background.js). So is the extension of
-  // the browser the harness does not drive now (front.ts drivenExtension),
-  // with 4003: it tries again seldom, for a `browser mode` that switches.
+  // A socket that opens while another is connected is the same extension again, its old socket dead without the daemon noticing.
   attach(sock: ExtSocket, refused?: "automation" | "other browser") {
     if (refused === "automation") {
       note("connect", { refused: "a copy of the extension in a Safari launched for automation, which sees none of the user's windows" });
@@ -428,9 +338,7 @@ export class Bridge {
     });
   }
 
-  // What the old socket was asked it will never answer, so those requests
-  // fail now, not at their limit, and those that only read go again on the
-  // new one (again).
+  // What the old socket was asked it will never answer, so those requests fail now, not at their limit, and those that only read.
   private take(sock: ExtSocket) {
     const old = this.sock;
     const said = this.said.get(sock);
@@ -453,9 +361,7 @@ export class Bridge {
     for (const wake of this.waiting) wake();
   }
 
-  // What the connected extension said in its hello, for /health. A page
-  // that started since the last one's is noted: Safari loaded the extension
-  // again, where a socket that dropped keeps its page.
+  // What the connected extension said in its hello, for /health.
   private hello(said: Said) {
     this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, code: said.code, windowPlacement: said.windowPlacement, draftCheckpoint: said.draftCheckpoint };
     if (said.windowPlacement !== undefined) for (const wake of this.waitingForHello) wake();
@@ -482,10 +388,7 @@ export class Bridge {
     return promise;
   }
 
-  // A socket closed, with Bun's code and reason (main.ts). Only the current
-  // one takes the connection with it; an old one closing after its
-  // replacement leaves the new one alone. What it was asked fails saying
-  // why it closed (causeOf), and the journal notes how long it lived.
+  // A socket closed, with Bun's code and reason (main.ts).
   detach(sock: ExtSocket, code?: number, reason = "") {
     this.candidates.delete(sock);
     this.said.delete(sock);
@@ -619,10 +522,7 @@ export class Bridge {
     this.onDrop({ cause: why, ...(code === undefined ? {} : { code }), lost: lost.length });
   }
 
-  // Why sock closed. Bun closes at a message over MESSAGE_MAX with 1006 and
-  // its reason (StormRootCause). A page going away (1001) or a socket cut
-  // (1006) means Safari quit if it no longer runs; a page going away while
-  // it does means Safari loaded the extension again.
+  // Why sock closed.
   private async causeOf(sock: ExtSocket, code: number | undefined, reason: string): Promise<DropCause> {
     if (code === 1009 || reason === "Received too big message") return "too_large";
     if (this.reloaded.has(sock)) return "restarted";
@@ -636,13 +536,7 @@ export class Bridge {
     this.ticker = on ? setInterval(() => { if (this.sock) sendOn(this.sock, '{"op":"tick"}'); }, TICK_MS) : undefined;
   }
 
-  // The extension's socket, waiting for one when there is none. With the
-  // extension gone, it is reconnecting, Safari has quit, or the extension is
-  // off. A quit Safari starts again hidden, without taking the screen; an
-  // agent that got only "not connected" once spent 2 min before anyone
-  // opened it. Without start (timer, keeper, and page work), no socket
-  // fails at once: the user may have quit Safari since that work looked
-  // (connected), and only a caller's own call may start it again.
+  // The extension's socket, waiting for one when there is none.
   private async socket(start: boolean, placement: boolean, hello: boolean): Promise<ExtSocket> {
     let running = true;
     if (!this.sock) {
@@ -707,10 +601,7 @@ export class Bridge {
     });
   }
 
-  // A request that only reads (REPEATABLE), in flight when the link
-  // dropped, goes once more on the socket that takes over within
-  // CONNECT_MS, never starting Safari: timer work must not (sweepOnce in
-  // tools.ts). With none, it fails saying why the link dropped.
+  // A request that only reads (REPEATABLE), in flight when the link dropped, goes once more on the socket that takes over within.
   private async again(dropped: Dropped, op: string, args: unknown[], timeoutMs: number): Promise<unknown> {
     if (!this.sock) await this.taken(CONNECT_MS);
     if (!this.sock) throw dropped;
@@ -722,11 +613,7 @@ export class Bridge {
     return [...this.runs.values()].some((r) => r.misses >= STUCK_AFTER);
   }
 
-  // The extension as /health tells it (main.ts): connected or not, stuck or
-  // not, how long since it last answered anything, each kind of request's
-  // timeouts in a row, and how many times its link dropped since the daemon
-  // started, by why; while connected, its user agent, when it connected,
-  // when its page started, and the code its socket before closed with.
+  // The extension as /health tells it (main.ts)
   health(): { connected: boolean; stuck: boolean; reloadIgnored: boolean; sinceAnswerMs: number | null; timeouts: Record<string, number>; drops: Partial<Record<DropCause, number>>; ua?: string; connectedAt?: number; started?: number; closed?: number; code?: string } {
     return {
       connected: this.sock !== null,
@@ -739,26 +626,18 @@ export class Bridge {
     };
   }
 
-  // Safari ignored the reload: RELOADED_MS after the connected socket was
-  // asked to reload it is still open, a kind is stuck, and nothing it sent
-  // since the ask was an answer (a Safari call its page gave up on is none).
-  // Another reload goes the same unheard way, so none goes until a new
-  // socket connects or the extension answers anything again.
+  // Safari ignored the reload: RELOADED_MS after the connected socket was asked to reload it is still open, a kind is stuck, and.
   private reloadIgnored(now: number): boolean {
     const asked = this.sock ? this.reloaded.get(this.sock) : undefined;
     return asked !== undefined && now - asked >= RELOADED_MS && this.stuck && this.answeredAt <= asked;
   }
 
-  // How long each kind of request took to answer since the daemon started:
-  // for each, how many answers came within each of boundsMs, and last how
-  // many took longer. A relay counts by its page op.
+  // How long each kind of request took to answer since the daemon started.
   latency(): { boundsMs: number[]; ops: Record<string, number[]> } {
     return { boundsMs: LATENCY_MS, ops: Object.fromEntries(this.answeredIn) };
   }
 
-  // Sends op on sock, or has a tabs.list caller share one asked within
-  // JOIN_MS; the caller waits until timeoutMs. A stuck kind's request fails
-  // at once, but for one each TRIAL_MS.
+  // Sends op on sock, or has a tabs.list caller share one asked within JOIN_MS; the caller waits until timeoutMs.
   private ask(sock: ExtSocket, op: string, args: unknown[], timeoutMs: number): Promise<unknown> {
     if (needsWindowPlacement(op, args) && (sock !== this.sock || this.extensionInfo?.windowPlacement !== true)) throw placementUnavailable();
     const now = Date.now();
@@ -819,9 +698,7 @@ export class Bridge {
     return promise;
   }
 
-  // The connected extension answered request id (asked, unless the daemon
-  // had given up on it): any answer, a late one or an error too, ends its
-  // kind's run of timeouts.
+  // The connected extension answered request id (asked, unless the daemon had given up on it)
   private heard(id: string, asked: Asked | undefined, ok: boolean) {
     const now = Date.now();
     this.answeredAt = now;
@@ -842,9 +719,7 @@ export class Bridge {
     if (ms > SLOW_ANSWER_MS + (PAGE_WAIT_MS[asked.op] ?? 0) && !Object.hasOwn(ELSEWHERE, asked.op)) note("slow", { op: asked.op, ms });
   }
 
-  // No one waits on request asked any longer, and the extension never
-  // answered it. Its kind's run grows: stuck, its requests fail at once
-  // (ask), and stuck a while, the extension is asked to reload itself.
+  // No one waits on request asked any longer, and the extension never answered it.
   private unanswered(asked: Asked) {
     this.pending.delete(asked.id);
     const now = Date.now();
@@ -873,13 +748,7 @@ export class Bridge {
     this.askReload(asked.sock, `${asked.op} went unanswered for ${Math.round((now - run.since) / 1000)} s, ${run.misses} requests in a row`);
   }
 
-  // The extension answered a call of Safari's tabs or windows since run
-  // began: it is running, and Safari is what is slow (a page or a sheet
-  // holding its main thread, too many tabs), which a reload does not cure.
-  // On 11-16 three reloads in such stalls each took the link away for 7 to
-  // 10 minutes, until Safari was free (a client certificate sheet
-  // cancelled) or quit; reloads on 10-13, when nothing but pages answered,
-  // ended the stall in 10 s.
+  // The extension answered a call of Safari's tabs or windows since run began.
   private safariSlow(run: Run): boolean {
     return this.safariAnsweredAt >= run.since;
   }
@@ -903,11 +772,7 @@ export class Bridge {
       : `the extension reloaded but did not connect again within ${RELOADED_MS / 1000} s; run browser doctor for the fix`);
   }
 
-  // A request of a kind stuck now (ask). In a model's call (healing) the
-  // extension reloads, once for every call that meets a stuck kind
-  // meanwhile and at most RELOADS times in RELOADS_MS, its own reloads
-  // (unanswered) counted, and the request goes out once it is back; the
-  // call learns how long it waited. Otherwise the request fails at once.
+  // A request of a kind stuck now (ask).
   private healed(sock: ExtSocket, op: string, args: unknown[], timeoutMs: number, run: Run, now: number): Promise<unknown> {
     const heal = this.healer.getStore();
     const stuck = `extension stuck: the Safari extension has answered none of the last ${run.misses} ${op} requests (for ${Math.round((now - run.since) / 1000)} s)`;
@@ -931,9 +796,7 @@ export class Bridge {
     });
   }
 
-  // Runs a model's call (guard.ts), whose requests of a stuck kind have
-  // the extension reloaded (healed): its value, and how long it waited on
-  // a reload if it did.
+  // Runs a model's call (guard.ts), whose requests of a stuck kind have the extension reloaded (healed)
   async healing<T>(call: () => Promise<T>): Promise<{ value: T; reloadedMs: number | undefined }> {
     const heal: { reloadedMs?: number } = {};
     const value = await this.healer.run(heal, call);
@@ -951,9 +814,7 @@ export class Bridge {
     return { ms: Date.now() - began };
   }
 
-  // relay a DOM op into the content script of a specific tab: its top page,
-  // or the embedded frame frameId. The extension gets the time limit too,
-  // and answers first, so it never re-sends an op the daemon has given up on.
+  // relay a DOM op into the content script of a specific tab: its top page, or the embedded frame frameId.
   tab(tabId: number, op: string, args: unknown[] = [], timeoutMs = 30000, frameId = 0, options: RequestOptions = {}): Promise<unknown> {
     return this.request("relay", [tabId, op, args, timeoutMs, frameId], timeoutMs + 2000, options);
   }

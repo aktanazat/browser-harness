@@ -12,9 +12,7 @@ export const TELL_SHOWN = "~/.local/bin/tell-aktan";
 // The helper drafts, then sends; each browser command has 120 seconds.
 const SEND_MS = 2 * 120_000 + 5000;
 
-// Why no alert can go, when the command is not there to run. On 10-23 it
-// was gone after the Mac moved, and handoff, ask, and passwords still told
-// agents his phone was alerted (HD-5, SONA-03).
+// Why no alert can go, when the command is not there to run.
 export function alertsOff(): string | undefined {
   try {
     accessSync(TELL, constants.X_OK);

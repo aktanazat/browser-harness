@@ -1,19 +1,4 @@
-// Codes typed without the agent seeing them. A type whose text has {{code}}
-// waits up to 30 s for the code the site sent and types it there: one
-// texted to him (Messages) from the start, and one mailed to his Gmail
-// once 10 s pass with none by text. secret: "sms" waits
-// for a text alone and "mail" for mail alone, from the start; sender takes
-// a code only from that number, address, or domain, and account picks the
-// Gmail account (0 by default). secret: "page" types the one code shown in
-// tab from (an opened email), within from_selector when given; secret:
-// "env" takes one local environment value for an explicitly named HTTPS origin;
-// secret: "passwords" types the code of the key his login vault keeps for the
-// site. real_input's type takes the same, for a field that ignores
-// scripted typing. The answer says only how many characters went in, and
-// where a sent code came from, so the code stays out of the transcript, the
-// journal, and the logs: on 01a0e50b an agent typed an emailed code by hand
-// and type echoed it back. Runs in the caller (call.ts), where Messages can
-// be read (imessage.ts).
+// Codes typed without the agent seeing them.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,9 +20,7 @@ export function secretType(tool: string, args: Record<string, unknown>): boolean
   return nameIn(["type", "real_input"], tool) !== undefined && (args.secret !== undefined || coded);
 }
 
-// Types the code a's source gives with put, which types text as its tool
-// does. model: the call is one a model wrote, which the daemon watches
-// (guard.ts).
+// Types the code a's source gives with put, which types text as its tool does. model.
 export async function typeSecret(a: Record<string, unknown>, model: boolean, put: (text: string, origin?: string) => Promise<unknown>, approved?: EnvironmentFill): Promise<unknown> {
   const source = a.secret;
   if (source === "passwords") {
@@ -67,16 +50,7 @@ export async function typeSecret(a: Record<string, unknown>, model: boolean, put
 
 export type EnvironmentFill = { origin: string; value: string };
 
-// The codes text shows: a run of 4 to 8 digits standing alone, or of 6 to
-// 8 capital letters and digits with both (GEICO's, 09-30) on a line that
-// says code, or just under one, since such a run elsewhere is an order or
-// policy number; those 6 long when there are several lengths. A run
-// touching a letter is part of a word, as the "recentdata" Gmail puts after
-// Delta's footer (09-29), and one after © is a year: Gmail's page for a
-// thread it could not find typed its footer's 2026 into TikTok's code field
-// (10-02). A period may end the sentence a code ends, as mailed codes do
-// ("Your code is 482915."): on 11-11 such a mail's ZIP code was the only
-// code it was taken to show.
+// The codes text shows: a run of 4 to 8 digits standing alone, or of 6 to 8 capital letters and digits with both.
 function codesIn(shown: string): string[] {
   const mixed = [...shown.matchAll(/(?<![\w.,:/-])(?=[A-Z\d]*\d)(?=[A-Z\d]*[A-Z])[A-Z\d]{6,8}(?![\w,:/-]|\.\w)/g)].filter((m) => {
     const lines = shown.slice(0, m.index).split("\n");
@@ -106,10 +80,7 @@ const WAIT_MS = 30_000;
 // Gmail waits 10 s on a text, as a code texted at once needs no Gmail tab,
 // which takes 10 s to open (the median of the week to 11-11).
 const MAIL_AFTER_MS = 10_000;
-// A code often lands before the call, sent for before the field was found:
-// on 11-27 Shop's came 63 s before, past the minute this once was, and two
-// waits of 30 s each missed it. One from minutes before is an earlier
-// try's, and goes untyped.
+// A code often lands before the call, sent for before the field was found.
 const BEFORE_MS = 90_000;
 // Gmail is searched every 2 s, as waitForMail does: about 0.6 s a search.
 const LOOK_MS = 2_000;
@@ -252,12 +223,7 @@ async function watchWorkspaceMail(from: string, since: number) {
   };
 }
 
-// Looks in Gmail every 2 s for mail from the page's domain, or from sender
-// when given, that came after since, and adds the code of each to found;
-// mail that shows other than one code is skipped. Until the 11-11 review
-// mail that named the domain counted from any sender, a lookalike's too.
-// Only a mailed code loads the connectors, and stop cancels the request or
-// closes the Gmail tab.
+// Looks in Gmail every 2 s for mail from the page's domain, or from sender when given, that came after since, and adds the code.
 async function watchMail(mailHost: string | undefined, sender: string | undefined, account: unknown, since: number, typed: Set<string>, skipped: Set<string>, found: Sent[]): Promise<MailWatch> {
   const box = typeof account === "number" || typeof account === "string" ? account : 0;
   const from = sender ?? mailHost;
@@ -328,12 +294,7 @@ async function watchMail(mailHost: string | undefined, sender: string | undefine
   return {
     looked: () => looks > 0,
     failed: () => failed,
-    // A look still out finishes first: a call in a tab closed under it
-    // would open another (kit.ts). The first look opens Gmail, which may
-    // take 45 s (google.ts), so the answer waits only for a later one: in
-    // the 11-11 review a code texted 11 s in waited until 35.7 s for a
-    // Gmail that took 25 s to open. A caller that exits first leaves that
-    // tab to the daemon, which closes it as the caller's turn ends.
+    // A look still out finishes first: a call in a tab closed under it would open another (kit.ts).
     stop() {
       stopped = true;
       wake();
@@ -414,9 +375,7 @@ function missed(host: string | undefined, sender: string | undefined, byText: bo
   ].join("; ");
 }
 
-// The messages whose codes were typed, so each is typed once: a site takes
-// a code once, and a resend's new code comes in beside the old one. A line
-// is the time in ms and the message's key, never the code; an hour is kept.
+// The messages whose codes were typed, so each is typed once.
 const TYPED = join(homedir(), ".local/share/browser-harness/codes-typed");
 const TYPED_MS = 3_600_000;
 

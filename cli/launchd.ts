@@ -1,9 +1,4 @@
-// launchd plumbing: keep the daemon always on, and run saved prompts
-// ("routines") on a schedule through headless omp, which reaches the
-// browser through the browser MCP tools. A watch is a routine with no model:
-// each run reads one value off a page and alerts the user when it changes
-// (daemon/watch.ts). A script routine runs no model either: it runs a saved
-// `browser repl` script and texts the user what it printed.
+// launchd plumbing: keep the daemon always on, and run saved prompts ("routines") on a schedule through headless omp, which.
 
 import { appendFile, mkdir, open, readdir, readFile, rename, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -84,10 +79,7 @@ function launchctl(...args: string[]): { code: number; out: string } {
   return { code: r.status ?? 1, out: `${r.stdout}${r.stderr}`.trim() };
 }
 
-// bootout returns while the old job's process may still be finishing its
-// calls in flight (main.ts drains for up to 60 s on SIGTERM); a bootstrap
-// of the label before launchd lets go of it fails with "5: Input/output
-// error", so wait for the label to go first.
+// bootout returns while the old job's process may still be finishing its calls in flight.
 async function bootout(label: string): Promise<void> {
   const target = `gui/${uid()}/${label}`;
   launchctl("bootout", target);
@@ -114,10 +106,7 @@ async function unload(label: string): Promise<boolean> {
 
 // ---------- daemon ----------
 
-// A daemon for each browser (front.ts DAEMONS), each job naming its browser
-// in BROWSER_HARNESS_MODE, and for Harness Browser its bridge, which starts
-// the app as its child and starts again with it if it crashes. A job
-// already loaded starts again.
+// A daemon for each browser (front.ts DAEMONS), each job naming its browser in BROWSER_HARNESS_MODE, and for Harness Browser its.
 export async function daemonInstall(modes: Mode[] = Object.keys(MODES).filter(isMode)): Promise<string> {
   const main = join(CURRENT, "daemon", "main.ts");
   if (!existsSync(main)) throw new Error("no release is deployed; run scripts/dev-install.sh in the checkout");
@@ -145,9 +134,7 @@ export async function daemonInstall(modes: Mode[] = Object.keys(MODES).filter(is
   return said.join("; ");
 }
 
-// `browser mode <mode>`: the browser calls without --browser drive from now
-// on, for every agent on this Mac. Each browser's daemon keeps running, so
-// no agent's tabs move or close.
+// `browser mode <mode>`: the browser calls without --browser drive from now on, for every agent on this Mac.
 export async function setMode(mode: Mode): Promise<string> {
   const was = readChoice();
   await mkdir(join(BROWSER_CHOICE, ".."), { recursive: true });

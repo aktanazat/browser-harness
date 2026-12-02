@@ -1,6 +1,4 @@
-// Query shape and SERP overlap checks for web_search (sites/web-search.ts,
-// sites/bing-search.ts, web-api.ts): complex boolean queries degrade on Bing,
-// and an off-topic SERP fallback must not trigger page reads or Haiku calls.
+// Query shape and SERP overlap checks for web_search (sites/web-search.ts, sites/bing-search.ts, web-api.ts)
 
 const SITE_OP = /(?:^|\s)(?:site|inurl|intitle|filetype):\S+/gi;
 export const COMPLEX_BOOLEAN_QUERY = /\([^)]*\bOR\b[^)]*\)/;

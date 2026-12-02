@@ -147,10 +147,6 @@ function decodeRgbaBytes(image: Png): { width: number; height: number; data: Uin
   return { width, height, data };
 }
 
-export function rgbaBytes(bytes: Buffer, codec: PngCodec): { width: number; height: number; data: Uint8ClampedArray } {
-  return decodeRgbaBytes(png(bytes, codec));
-}
-
 export async function rgbaBytesAsync(bytes: Buffer, codec: AsyncPngCodec): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
   return decodeRgbaBytes(await pngAsync(bytes, codec));
 }

@@ -36,10 +36,7 @@ function write(path: string, value: unknown): void {
 function remove(path: string): void {
   try { unlinkSync(path); } catch (e) { if (!missing(e)) throw e; }
 }
-// The kernel drops the lock with its process, so a caller killed mid-call
-// leaves nothing behind. Never unlink a lock file another process may hold:
-// all contenders must lock the same inode. Its suffix is not the .lock the
-// O_EXCL lock of earlier releases took, which would read it as held.
+// The kernel drops the lock with its process, so a caller killed mid-call leaves nothing behind.
 async function locked<T>(path: string, run: () => Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const lock = openSync(`${path}.flock`, "a", 0o600);
@@ -104,9 +101,7 @@ export function sweepPlaybookLearning(): void {
   }
 }
 
-// Read only control identity and field facts, never an input value, page
-// text, nearby rows, title, cookie, or URL query. Names use the extension's
-// accessible-name convention; unsupported controls fail closed.
+// Read only control identity and field facts, never an input value, page text, nearby rows, title, cookie, or URL query.
 const CONTROL = String.raw`(() => {
   const el = /^\d+$/.test(TARGET) ? sh.resolve(TARGET) : document.querySelector(TARGET);
   if (!el || el.getRootNode() !== document) return null;

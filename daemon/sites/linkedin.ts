@@ -1,18 +1,7 @@
-// LinkedIn (www.linkedin.com) for browser repl: the web app's own Voyager
-// API, called from the kit's background tab so the owner's session goes
-// with each request. The tab parks on a path LinkedIn has nothing for (its
-// small not-found page), because the feed starves a hidden tab's scripts.
-// LinkedIn's security policy refuses page-world eval, so the calls run in
-// the extension's content-script world: they read the csrf token from the
-// JSESSIONID cookie there, and it never leaves the tab. Messaging, posts,
-// and jobs go through the app's GraphQL, whose query ids the app's bundles
-// name; they are read from the bundles once per session (fetched, never
-// navigated to, so nothing is marked read). Requests are paced 1 to 1.75 s
-// apart across every agent (pace.ts); LinkedIn flags bursts hard, and this
-// is the owner's real account.
+// LinkedIn (www.linkedin.com) for browser repl.
 
 import { HarnessError, rateLimited } from "../failures.ts";
-import { draftOrSend, NotSignedIn, type SiteKit } from "./kit.ts";
+import { draftOrSend, NotSignedIn, toIso as iso, type SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.linkedin.com";
 const SITE = "LinkedIn";
@@ -123,7 +112,6 @@ type DateRange = { start?: DateParts; end?: DateParts } | null | undefined;
 
 const text = (t: Text): string => t?.text ?? "";
 const dateOf = (d: DateParts): string => (d?.year ? [d.year, d.month, d.day].filter((n) => n !== undefined).map((n, i) => (i ? String(n).padStart(2, "0") : String(n))).join("-") : "");
-const iso = (ms: unknown): string => (typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : "");
 const stripQuery = (url: string): string => url.split("?")[0];
 // An activity id is a timestamp in its top bits, the way the app shows "2d".
 const activityTime = (activityUrn: string): string => {
@@ -512,12 +500,7 @@ export function linkedin(kit: SiteKit) {
       return { id, url: `${ORIGIN}/messaging/thread/${id}/`, participants, messages: raw.map((m) => message(bag, m)) };
     },
 
-    // ----- writes: drafts until approved -----
-    // The approved paths post what the web app's bundles post for the same
-    // actions; they were read from the bundles, not exercised, since sending
-    // from the owner's account is not a test.
-    // conversationId: a thread from getInbox; to: a member's public id or
-    // profile url (their existing conversation is used, or a new one starts).
+    // ----- writes: drafts until approved ----- The approved paths post what the web app's bundles post for the same actions.
     async sendMessage(opts: { conversationId?: string; to?: string; text: string; approved?: string | boolean }) {
       const thread = opts.conversationId ? threadOf(opts.conversationId) : "";
       const recipient = opts.to ? memberIdentity(opts.to) : "";

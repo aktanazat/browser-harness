@@ -1,17 +1,4 @@
-// Whether an extension socket comes from a Safari that Apple's safaridriver
-// launched for WebDriver (the safari-clean MCP server, safaridriver --mcp).
-// That Safari is a second process, started with --automation, and it runs
-// its own copy of the extension, which sees none of the user's windows and
-// answers the daemon's ping like the real one. On 10-17 one stayed up for
-// 70 minutes behind an agent's clean-lane session; whenever the user's copy
-// was slow to answer under load, the copy took the connection, and every
-// tab request timed out until Safari was quit. navigator.webdriver is false
-// in that copy, so the extension cannot tell; the process can.
-//
-// The socket's client end belongs to the WebKit networking process of its
-// Safari (lsof); macOS names the Safari responsible for that process; and
-// that Safari's arguments say whether it was launched for automation. A
-// step that fails answers false, and the copy is judged by its ping alone.
+// Whether an extension socket comes from a Safari that Apple's safaridriver launched for WebDriver.
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
 

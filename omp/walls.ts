@@ -1,10 +1,4 @@
 // Web reads that did not load, and what the Safari helper makes of them.
-// Over Oct 1-24, helpers gave up on a page with no Safari call in 32 of 73
-// give-up replies, and 28 of 48 runs that met a bot check in map never opened
-// the page (harness-audit/web-giveup-report.md). A read the web tool could
-// not load gets Safari's copy of the page beside it; a shell fetch that met a
-// wall gets the map command; and a run that ends with such a page unanswered
-// by Safari is sent back to it once.
 
 import { quietly, rpc, withTask } from "../daemon/rpc.ts";
 import { cutFenced } from "../daemon/injection.ts";
@@ -27,11 +21,7 @@ const LOADING_MS = 10_000;
 // Below these, a page that names a wall is the wall, not an article about one.
 const SHELL_CHARS = 1500;
 const JS_SHELL_CHARS = 500;
-// A read Safari did not judge (no pageState, or unjudged) with less text
-// than this did not show the page either: the Chromium tracker's read only
-// "Sign in" before the app drew. A judged read goes by its judgment: on
-// 11-14 dokumen.tips's robots.txt, 198 characters judged content, failed
-// this floor, and the agent was told to open it in a tab.
+// A read Safari did not judge (no pageState, or unjudged) with less text than this did not show the page either.
 const COPY_CHARS = 200;
 const SHELL_OUTPUT_CHARS = 5000;
 
@@ -64,34 +54,21 @@ const SHELL_WALLS: [RegExp, string, boolean][] = [
   [/Access Denied/i, "Access Denied", true],
   [/captcha|verify you are (?:a )?human|Just a moment\.\.\./i, "a bot check", true],
 ];
-// Browser calls that act on the page in a tab, alone or as a step of a run:
-// a check they still show is theirs to judge, where map would only answer
-// it again from the task's memory of the check (daemon/reads.ts).
+// Browser calls that act on the page in a tab, alone or as a step of a run.
 const ATTEMPTS: Record<string, true> = { open: true, goto: true, wait: true, handoff: true, repl: true, real_input: true };
 
 const NEXT_CHECK = "open it in a tab (browser open URL) and wait a few seconds, since many checks clear on their own in a real browser tab; one that still stands is yours to solve there (browser guide reference bot checks), not a reason to stop";
 const NEXT_THIN = 'open it in a tab with browser open URL --snapshot, which prints its tab id N and the page; if its text has not drawn yet, browser wait --tab N --text "<words the page should show>" --snapshot';
 const NEXT_MAP = "read it in the browser (browser map URL)";
-// Safari's own next, where its answer gave one that a tab and a wait would
-// not change. On 11-14 each of these was told to open the page in a tab
-// and wait: ejcl.org's Cloudflare block, researchgate's DataDome check
-// that Safari met minutes before (reads.ts), an ecfr.gov XML file, and a
-// PDF address that downloaded.
+// Safari's own next, where its answer gave one that a tab and a wait would not change.
 const NEXT_BLOCK = "use another permitted source, or report that the page is unavailable: the site turns this browser away, and no one can clear that";
 const NEXT_REMEMBERED = "use another permitted source, or solve the check in a tab (browser guide reference bot checks; browser map URL --fresh loads it anyway)";
 const NEXT_DOWNLOAD = "save the file the address downloads (browser download URL)";
 const NEXT_SOURCE = "read its source (browser map URL --what fetch)";
 const REMEMBERED = /^\S+ showed this browser .*\bthat check does not clear by waiting\b/;
-// Page states whose next is Safari's word on what to do: a tab and a wait
-// would show the same sign-in, paywall, or error page. A consent page's
-// next may name its reject choice's label, which is the page's word and
-// may not reach the run's end (unanswered); an empty or loading page may
-// draw in a tab.
+// Page states whose next is Safari's word on what to do: a tab and a wait would show the same sign-in, paywall, or error page.
 const STATE_NEXT: Record<string, true> = { login_wall: true, paywall: true, region_block: true, error: true };
-// The run's end names a wall's site alone, with these reasons of the
-// harness's own: it reaches the model as the harness's word, and a page's
-// title, the address it sent a read on to, or a URL in its text can carry
-// instructions (review of 10-24).
+// The run's end names a wall's site alone, with these reasons of the harness's own.
 const CHECKED_REASON = "a read did not load a page there, and the browser's quick read met a bot check";
 const THIN_REASON = "a read did not load a page there, and the browser's quick read did not load it either";
 const BROWSER_CHECKED: Hold = { reason: "the browser showed a bot check", next: NEXT_CHECK };
@@ -141,10 +118,7 @@ function sameAddress(a: string, b: string): boolean {
 
 type Read = { final: string; method: string; notes: string; title: string; base: string; body: string; html: boolean };
 
-// read's answer for a web page: "URL:", "Method:" and "Notes:" lines, then
-// "---" and the page, which starts with its own front matter (title, base),
-// or is the page's HTML as served when no reader rendered it (Method:
-// raw-html) or it came as something else (raw).
+// read's answer for a web page: "URL:", "Method:" and "Notes:" lines, then "---" and the page, which starts with its own front.
 function readOf(text: string): Read | undefined {
   if (!text.startsWith("URL: ")) return undefined;
   const cut = text.indexOf("\n---\n");
@@ -164,9 +138,7 @@ function readOf(text: string): Read | undefined {
   return { final: field(head, "URL"), method: field(head, "Method"), notes, title: field(front, "title"), base: field(front, "base"), body: body.trim(), html };
 }
 
-// A page's words, past its links' and images' addresses; of a page read
-// gave as HTML, what a browser without scripts shows of it: its text past
-// scripts, styles, and comments, and the <noscript> that asks for them.
+// A page's words, past its links' and images' addresses; of a page read gave as HTML, what a browser without scripts shows of it.
 function wordsOf(read: Read): string {
   if (read.html) return read.body.replace(/<!--[\s\S]*?-->|<(script|style|template|title)\b[\s\S]*?<\/\1\s*>|<[^>]*>/gi, " ").replace(/\s+/g, " ").trim();
   return read.body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
@@ -177,21 +149,14 @@ function signInOnly(words: string): boolean {
   return words.length < 300 && /^(?:#+\s*)?(?:log ?in|sign ?in)\b/im.test(words);
 }
 
-// The loading line of an app that never drew past it, as the read showed
-// it: confex's meeting program read only "please wait while the program
-// loads" on 10-21. Safari's copy waits for it to go.
+// The loading line of an app that never drew past it, as the read showed it.
 function loadingLine(words: string): string | undefined {
   if (words.length >= JS_SHELL_CHARS) return undefined;
   const line = words.match(/\bplease wait\b[^\n]{0,80}?\bload\w*|^(?:#+\s*)?(loading)\b/im);
   return line ? (line[1] ?? line[0]) : undefined;
 }
 
-// The bot check that challenge.ts's classify, as open and map use it, sees
-// in a read short enough to be one, given the page's words as content.js
-// gives them: Walmart's PerimeterX "Robot or human?", whose title no list
-// here knows. A page read gave as HTML is given as source too, as only a
-// fetch sees it: AWS WAF's silent wall on mapquest (10-22). Loaded here,
-// not at the top, as tools.ts is below.
+// The bot check that challenge.ts's classify, as open and map use it, sees in a read short enough to be one, given the page's.
 async function checkOf(url: string, read: Read, words: string): Promise<string | undefined> {
   const { classify, TEXT_MAX } = await import("../daemon/challenge.ts");
   if (words.length > TEXT_MAX) return undefined;
@@ -200,10 +165,7 @@ async function checkOf(url: string, read: Read, words: string): Promise<string |
   return check.kind === "other" ? "a bot check" : `a bot check from ${check.kind}`;
 }
 
-// Why read's answer for url is not the page, and what Safari's copy waits
-// for, or undefined when it is the page. A redirect to the site's own error
-// page is its answer, which Safari would only repeat: calrecycle's search
-// went to /NotFound with a 404 (10-06).
+// Why read's answer for url is not the page, and what Safari's copy waits for, or undefined when it is the page.
 async function readWall(url: string, text: string): Promise<{ why: string; wait?: Record<string, unknown> } | undefined> {
   const read = readOf(text);
   if (!read) return undefined;
@@ -229,9 +191,7 @@ async function readWall(url: string, text: string): Promise<{ why: string; wait?
   return undefined;
 }
 
-// The page a shell fetch of command met a wall on, and the wall. The page
-// is the one the command fetched nearest the wall in the output: a URL the
-// output printed is the site's to choose.
+// The page a shell fetch of command met a wall on, and the wall.
 function shellWall(command: string, output: string): { url: string; why: string } | undefined {
   if (!FETCHES.test(command)) return undefined;
   const fetched = urlsIn(command);
@@ -264,10 +224,7 @@ function readOfPage(page: MapPage | undefined): { text: string; state?: { kind: 
   };
 }
 
-// What the run's end says of a page map's copy did not load: Safari's own
-// next where its answer gave one, else a tab and a wait. Its error is
-// matched only from its start, where the harness's words are: an error
-// page's error names the page's title after them.
+// What the run's end says of a page map's copy did not load: Safari's own next where its answer gave one, else a tab and a wait.
 function holdOf(page: MapPage | undefined, state: { kind: string; next: string } | undefined): Hold {
   const error = page && "error" in page && typeof page.error === "string" ? page.error : "";
   const where = page && "challenge" in page ? page.challenge?.where : undefined;
@@ -281,10 +238,7 @@ function holdOf(page: MapPage | undefined, state: { kind: string; next: string }
   return THIN;
 }
 
-// Safari's copy of url, as `browser map url` prints it, loaded for task by
-// this omp process. It waits as wait says (an app's loading line to go); an
-// X post waits for the post itself (docs/sites/x.md). A page loaded when
-// map read it and judged it content, or, with no judgment, read enough.
+// Safari's copy of url, as `browser map url` prints it, loaded for task by this omp process.
 async function safariCopy(url: string, task: string | undefined, wait: Record<string, unknown> | undefined): Promise<Copy> {
   const waits = wait ?? (X_POST.test(url) ? { selector: "article" } : undefined);
   const args = { urls: [url], ...(waits ? { wait: waits } : {}) };
@@ -296,9 +250,7 @@ async function safariCopy(url: string, task: string | undefined, wait: Record<st
     const judged = state !== undefined && state.kind !== "unjudged";
     const loaded = !!page?.ok && !("challenge" in page && page.challenge?.where === "page") && (judged ? state.kind === "content" : text.trim().length >= COPY_CHARS);
     const hold = loaded ? undefined : holdOf(page, state);
-    // Loaded here, not at the top: tools.ts brings the daemon's whole tool
-    // graph, 36-57 ms and 33 MB more in every omp process at its start
-    // (measured 10-23), for a path few runs take.
+    // Loaded here, not at the top: tools.ts brings the daemon's whole tool graph, 36-57 ms and 33 MB more in every omp process at.
     const { formatResult, REPLY_CHARS } = await import("../daemon/tools.ts");
     const whole = formatResult(answer);
     if (whole.length <= REPLY_CHARS) return { text: whole, hold };
@@ -327,10 +279,7 @@ const nudged = new Set<string>();
 // Each tab's site, for calls that name only the tab (wait, handoff).
 const tabs = new Map<number, string>();
 
-// A wall the run met at url's site, with what the run's end says of it;
-// with no hold, Safari's copy of a page there, which answers the site's
-// open wall. An open wall takes a later hold, but not a shell fetch's,
-// which knows less of what Safari met there.
+// A wall the run met at url's site, with what the run's end says of it.
 function metWall(session: string, url: string, hold: Hold | undefined) {
   const list = walls.get(session) ?? [];
   const host = hostOf(url);
@@ -366,19 +315,13 @@ async function safariCall(toolName: string, input: Record<string, unknown>, text
   return tool === undefined ? undefined : { tool: tool.replaceAll("-", "_"), input, text };
 }
 
-// One of ATTEMPTS, or a run with one among the steps its answer lists
-// ("[2 wait] …", from the MCP tool and the CLI alike): NCBI's check on
-// 10-24 cleared during a run's open, wait and info.
+// One of ATTEMPTS, or a run with one among the steps its answer lists ("[2 wait] …", from the MCP tool and the CLI alike)
 function attempts(call: SafariCall): boolean {
   if (call.tool !== "run") return Object.hasOwn(ATTEMPTS, call.tool);
   return [...call.text.matchAll(/^\[\d+ ([a-z_]+)\]/gm)].some((m) => Object.hasOwn(ATTEMPTS, m[1] ?? ""));
 }
 
-// What a Safari call tells of the run's walls. Its sites are the ones it
-// asked for and those of the tabs it names, never ones its page links to:
-// a search result's link is not a call there. A call at a wall's site
-// answers that wall; a check it met at one of its sites, other than on a
-// page it acts on in a tab, is a wall of its own.
+// What a Safari call tells of the run's walls.
 function sawSafari(session: string, call: SafariCall) {
   if (call.tool === "open" || call.tool === "goto") {
     const shown = call.text.match(/"id":\s*(\d+),\s*"url":\s*"([^"]+)"/);
@@ -413,9 +356,7 @@ export function unanswered(session: string): string | undefined {
 
 const copied = new Set<string>();
 
-// What a tool's result tells of the web: a read that did not load gets
-// Safari's copy, once; a shell fetch that met a wall gets the map command;
-// a Safari call answers the run's walls or adds its bot check to them.
+// What a tool's result tells of the web: a read that did not load gets Safari's copy, once.
 export async function webResult(event: ToolResult, session: string | undefined, task: () => string | undefined): Promise<{ content: Block[] } | undefined> {
   const text = event.content.flatMap((b) => (b.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n");
   const url = event.toolName === "read" ? asked(event.input.path) : undefined;

@@ -1,7 +1,4 @@
-// The daemon's code as one hash: everything the daemon runs or reads from
-// its own directory. The daemon reports the hash it started with in
-// /health, and scripts/dev-install.sh restarts it only when a release's
-// differs.
+// The daemon's code as one hash: everything the daemon runs or reads from its own directory.
 //
 //   bun daemon/codehash.ts [--webkit] [DIR]     prints the component hash
 
@@ -21,9 +18,7 @@ const BRIDGE_PARTS: typeof PARTS = {
 };
 
 function hashParts(root: string, parts: typeof PARTS): string {
-  // Bun's hasher, not node:crypto's: every MCP server imports this file,
-  // and node:crypto with node:net (host.ts) held 1 MB of each one that
-  // made no call (10-21).
+  // Bun's hasher, not node:crypto's: every MCP server imports this file, and node:crypto with node:net (host.ts) held 1 MB of each.
   const hash = new Bun.CryptoHasher("sha256");
   for (const file of ["package.json", "bun.lock"]) {
     const path = join(root, file);

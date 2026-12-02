@@ -8,11 +8,7 @@ export function localRequest(req: Request, url: URL): boolean {
   return site === null || site === "same-origin" || (site === "none" && req.method === "GET");
 }
 
-// The phone's search (web-api.ts /v1/ask) comes through `tailscale serve`,
-// which keeps the phone's Host, his Mac's tailnet name. Only that route,
-// only from no web page, and the route still needs the API key. A ts.net
-// name resolves only inside a tailnet, so no web page can rebind one to
-// this Mac.
+// The phone's search (web-api.ts /v1/ask) comes through `tailscale serve`, which keeps the phone's Host, his Mac's tailnet name.
 export function phoneRequest(req: Request, url: URL): boolean {
   const site = req.headers.get("sec-fetch-site");
   return url.pathname === "/v1/ask" && url.hostname.endsWith(".ts.net") && !req.headers.has("origin") && (site === null || site === "none");

@@ -1,11 +1,4 @@
-// Slack, through the owner's Safari session. The web client keeps a token
-// per workspace in app.slack.com's localStorage (localConfig_v2), and the
-// token only works beside the session cookie, which is HttpOnly: each call
-// reads the token and sends the request in one expression in the page's
-// own world, so the token never leaves the page. Requests go to
-// app.slack.com/api, the page's own origin; workspace hosts refuse a
-// credentialed request from it. A file's bytes come from files.slack.com,
-// fetched from the same tab with the cookie alone.
+// Slack, through the owner's Safari session.
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -16,21 +9,13 @@ import { BROWSER_NAME } from "../front.ts";
 
 const SITE = "Slack";
 const ORIGIN = "https://app.slack.com";
-// The tab parks on a page that costs almost nothing: this path does not
-// exist, so Slack serves its small "glitch" page, on the origin whose
-// localStorage the client fills. The client itself forbids eval in its page
-// and weighs hundreds of megabytes, so it is booted only to fill an empty
-// store, then left again.
+// The tab parks on a page that costs almost nothing.
 const PARK_URL = `${ORIGIN}/safari-repl`;
 const CLIENT_URL = `${ORIGIN}/client`;
 const BOOT_MS = 60_000;
 const MAX_RESPONSE = 2_000_000;
 const PACE_MS = 200;
-// Slack answers a burst with HTTP 429 and, in Retry-After, the seconds to
-// wait: every agent waits them (pace.ts), and the request goes again,
-// TRIES times in all. A page reads only four of files.slack.com's headers
-// (content-type among them, 10-07), so a file's 429 may come without one:
-// the wait starts at RETRY_MS then.
+// Slack answers a burst with HTTP 429 and, in Retry-After, the seconds to wait.
 const TRIES = 3;
 const RETRY_MS = 5_000;
 // The most a download takes, as the REPL's own fetch: the bytes cross the
@@ -75,17 +60,13 @@ const BOOT_STATE_EXPR = `(() => {
   return { url: location.href, teams };
 })()`;
 
-// Every page-world evaluation happens on the parked page; the tab is opened
-// there first, or SiteKit would open the origin's heavy root. read: it only
-// reads, so it may run twice (kit.ts eval).
+// Every page-world evaluation happens on the parked page.
 async function pageEval<T>(kit: SiteKit, expression: string, read = false): Promise<T> {
   await kit.tab(ORIGIN, PARK_URL);
   return kit.eval<T>(ORIGIN, expression, { page: true, read });
 }
 
-// Boots the client in the background tab until it has stored the
-// workspaces, then parks the tab again. Landing on workspace-signin means
-// Slack wants a sign-in.
+// Boots the client in the background tab until it has stored the workspaces, then parks the tab again.
 async function bootClient(kit: SiteKit): Promise<Store> {
   const tab = await kit.tab(ORIGIN, PARK_URL);
   await pageEval(kit, `location.assign(${JSON.stringify(CLIENT_URL)})`);
@@ -104,9 +85,7 @@ async function bootClient(kit: SiteKit): Promise<Store> {
   return pageEval<Store>(kit, STORE_EXPR, true);
 }
 
-// The stored workspaces. An empty store means the owner is signed out, or
-// signed in but has not opened Slack in Safari since the store was cleared:
-// the landing page tells which, and the client is booted once for the latter.
+// The stored workspaces.
 async function readStore(kit: SiteKit): Promise<Store> {
   const store = await pageEval<Store>(kit, STORE_EXPR, true);
   if (store.teams.length) return store;
@@ -164,9 +143,7 @@ function requestExpr(teamId: string, method: string, params: Record<string, unkn
   })()`;
 }
 
-// One request to host in its turn (PACE_MS apart), sent again after a 429
-// once the wait Slack names has passed: on 10-07 a burst of Akyl's image
-// downloads drew one.
+// One request to host in its turn (PACE_MS apart), sent again after a 429 once the wait Slack names has passed.
 async function paced<T extends { status: number; retryAfter?: string | null }>(kit: SiteKit, host: string, send: () => Promise<T>): Promise<T> {
   for (let tried = 1; ; tried++) {
     await kit.turn(host, PACE_MS);
@@ -226,9 +203,7 @@ function channel(c: RawChannel) {
 
 type RawFile = { id: string; name?: string; title?: string; mimetype?: string; size?: number; user?: string; url_private?: string; url_private_download?: string };
 
-// A file as history and replies list it, with what download needs: its
-// address and size. Until 10-07 only id, name and type came, and each
-// download cost a files.info call first.
+// A file as history and replies list it, with what download needs: its address and size.
 type SlackFile = { id: string; name: string; type: string; size?: number; url?: string };
 
 function fileOf(f: RawFile): SlackFile {
@@ -321,9 +296,7 @@ function client(kit: SiteKit, workspace: Workspace) {
     const slot = await api<{ upload_url: string; file_id: string }>("files.getUploadURLExternal", { filename: f.name, length: f.bytes.length });
     const host = new URL(slot.upload_url).host;
     const sent = await paced(kit, new URL(slot.upload_url).origin, async () => {
-      // The bytes go from this process, not the page: Safari's fetch takes
-      // only text. On 11-11 this Mac's connection to the host was refused
-      // three times and the error named neither the host nor the outcome.
+      // The bytes go from this process, not the page: Safari's fetch takes only text.
       const res = await fetch(slot.upload_url, { method: "POST", body: f.bytes }).catch((e: unknown) => {
         throw new HarnessError("command_failed", `this Mac could not reach ${host}, Slack's upload address (${e instanceof Error ? e.message : String(e)}); nothing was shared`, { effect: "none", next: "try again in a minute" });
       });
@@ -393,11 +366,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return user((await api<{ user: RawUser }>("users.info", { user: userId })).user);
     },
 
-    // Saves a file of a message at out (a relative path begins in the
-    // session's folder) and answers {path, size, type}. file is one that
-    // history or replies listed, which carries its address, or a file id,
-    // which costs a files.info call first. A web page in place of its
-    // bytes (Slack's sign-in page) fails, and nothing is saved.
+    // Saves a file of a message at out (a relative path begins in the session's folder) and answers {path, size, type}. file is one.
     async download(file: string | SlackFile, out: string) {
       if (typeof out !== "string" || !out) throw new Error("download needs out, the path to save the file at");
       const f = typeof file !== "string" && file.url ? file : fileOf((await api<{ file: RawFile }>("files.info", { file: typeof file === "string" ? file : file.id })).file);
@@ -443,15 +412,7 @@ function client(kit: SiteKit, workspace: Workspace) {
 
     messageAt,
 
-    // Edits a message the owner wrote. The draft shows the text it replaces
-    // as was, so the owner approves the change, not just the new text.
-    // files (local paths) take the place of the message's files, or join
-    // them with keepFiles: they are uploaded private, chat.update puts them
-    // on the message, and the owner's files they replaced are deleted, so
-    // no stale copy stays in the channel's files. On 11-16 a posted html
-    // could only be followed by a thread reply. text null keeps the text
-    // and its formatting, sent back with the message's blocks: on 11-09 a
-    // link sent back as <http://…|…> text came out escaped.
+    // Edits a message the owner wrote.
     async update(channel: string, ts: string, text: string | null, opts: { thread_ts?: string; files?: string[]; keepFiles?: boolean; approved?: string | boolean } = {}) {
       const raw = await rawAt(channel, ts, opts);
       const was = raw.text ?? "";
@@ -525,9 +486,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       return { ...out, was };
     },
 
-    // Deletes a message the owner wrote; the draft's text is the message
-    // that would go. An admin may delete others' messages, for good: only
-    // the owner's own are taken.
+    // Deletes a message the owner wrote; the draft's text is the message that would go.
     async delete(channel: string, ts: string, opts: { thread_ts?: string; approved?: string | boolean } = {}) {
       const gone = await messageAt(channel, ts, opts);
       if (!workspace.userId || gone.user !== workspace.userId) throw new Error(`message ${ts} in ${channel} is not the owner's (its author is ${gone.user ?? "unknown"}); delete takes only his own messages`);
@@ -669,9 +628,7 @@ function client(kit: SiteKit, workspace: Workspace) {
       });
     },
 
-    // Uploads a local file (a relative path begins in the session's
-    // folder) to a channel or thread through Slack's external upload: one
-    // address to send the bytes to, then one call that shares the file.
+    // Uploads a local file (a relative path begins in the session's folder) to a channel or thread through Slack's external upload.
     async upload(channel: string, path: string, opts: { thread_ts?: string; title?: string; comment?: string; approved?: string | boolean } = {}) {
       const f = await localFile(kit, path);
       return draftOrSend(kit, {
@@ -719,9 +676,7 @@ export function slack(kit: SiteKit) {
       return (await readStore(kit)).teams;
     },
 
-    // teamId may also be the workspace's domain or its name, case aside
-    // (getClient("openfunnel") missed the "OpenFunnel" workspace, 11-17);
-    // without it, the workspace the owner used last, or the first stored one.
+    // teamId may also be the workspace's domain or its name, case aside (getClient.
     async getClient(teamId?: string) {
       const { teams } = await readStore(kit);
       const want = teamId?.toLowerCase();

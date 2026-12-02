@@ -1,7 +1,4 @@
-// An action whose page navigates while it runs is answered for the page it
-// went to, { ok: true, navigated: { url, title } } (act in background.js):
-// the page that would have given the action's own answer is gone. A caller
-// that reads a field of that answer asks here first.
+// An action whose page navigates while it runs is answered for the page it went to, { ok: true, navigated.
 
 export type Navigated = { url: string; title: string };
 
@@ -21,9 +18,7 @@ export function newTabOf(res: unknown): { id: number; url: string } | undefined 
   return { id: t.id, url: "url" in t && typeof t.url === "string" ? t.url : "" };
 }
 
-// What a fill reports: the fields the page says it filled, or, when a form
-// that submits itself took the page away before it could say, the fields
-// sent to it and where the page went.
+// What a fill reports: the fields the page says it filled, or, when a form that submits itself took the page away before it.
 export function filledOf(res: unknown, sent: string[], what: string): { filled: string[]; navigated?: Navigated } {
   const navigated = navigatedOf(res);
   const said = res && typeof res === "object" && "filled" in res && Array.isArray(res.filled) ? res.filled.map(String) : [];

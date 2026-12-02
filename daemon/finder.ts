@@ -1,13 +1,4 @@
-// upload's find: a Spotlight search of the four folders where the user keeps
-// his own files, so an agent can look for "insurance card" instead of
-// asking him for a path he already saved. It attaches nothing: the agent
-// picks a candidate (asking him when more than one could be right) and
-// calls upload again with its path. It never returns a path outside those
-// folders, and it reads Spotlight's record of each file (name, kind, date,
-// size), never the file: the daemon opening one in iCloud Drive makes
-// macOS ask the user whether it may, and the open waits on that prompt in
-// one of the daemon's file threads (on 2026-09-28 four hung until he came
-// back). Spotlight lists no symlinks, so none leads out of the folders.
+// upload's find: a Spotlight search of the four folders where the user keeps his own files, so an agent can look for "insurance.
 
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";

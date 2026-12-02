@@ -1,6 +1,4 @@
-// The passwords tool as callers run it: the card steps run here, in the
-// caller (cards.ts), and every other step in the daemon (passwords.ts). No
-// reply carries what was filled, only which fields got it.
+// The passwords tool as callers run it: the card steps run here, in the caller (cards.ts), and every other step in the daemon.
 
 import { TOOLS, type Tool } from "./tools.ts";
 import { rpc } from "./rpc.ts";

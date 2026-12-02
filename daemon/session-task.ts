@@ -1,10 +1,4 @@
-// The task of an omp session's shell commands. omp keeps each command's
-// text as written and gives the command its session's id (PI_SESSION_ID,
-// since omp 18.12.4). Before the command runs, the omp extension leaves the
-// session's task here (omp/index.ts), and the calls the command makes, by
-// the CLI, scripts or REPL code, carry it (rpc.ts). Before (10-24), the
-// extension wrapped every command in a BROWSER_HARNESS_TASK assignment,
-// which transcripts, job labels and the commands agents copied carried.
+// The task of an omp session's shell commands. omp keeps each command's text as written and gives the command its session's id.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";

@@ -1,13 +1,4 @@
-// The bundled site guides, docs/sites/<slug>.md, each opening with `name:`
-// and `hosts:` front matter. A hosts entry is a domain, optionally with a
-// path prefix (docs.google.com/spreadsheets); subdomains match, and the
-// longest matching entry wins. `real-input: true` marks the guide's hosts
-// for real input, as learn {site, real: true} does (notes.ts).
-// `error-titles:` names the exact titles of the site's error page, comma
-// separated: open and goto answer such a page as not ok (tools.ts). `safari
-// guide` prints them (guides.ts); the first result on a site names its own
-// (tools.ts). `code-senders:` names the numbers a site texts its codes
-// from without its name in the text, comma separated (secret.ts).
+// The bundled site guides, docs/sites/<slug>.md, each opening with `name:` and `hosts:` front matter.
 
 import { readdirSync, readFileSync } from "node:fs";
 
@@ -45,18 +36,14 @@ export function covering(guides: Guide[], host: string, path: string): Guide | u
   return best?.guide;
 }
 
-// The name of the bundled guide for the page at url, which the first
-// result on its host carries: 39 of 77 `browser guide <site>` lookups on
-// 10-01 and 10-02 found none, run before every site.
+// The name of the bundled guide for the page at url, which the first result on its host carries.
 export function guideFor(url: string): string | undefined {
   if (!URL.canParse(url)) return undefined;
   const { hostname, pathname } = new URL(url);
   return covering(bundled(), hostname, pathname)?.slug;
 }
 
-// Whether the page at url, titled title, is its site's error page, as its
-// guide's error-titles name it: on 10-16 a hunt's eBay searches answered
-// "Error Page | eBay", which an agent read as no listings (HuntsUsage).
+// Whether the page at url, titled title, is its site's error page, as its guide's error-titles name it.
 export function errorPage(url: string, title: string): boolean {
   const parsed = URL.parse(url);
   if (!parsed || title.trim() === "") return false;

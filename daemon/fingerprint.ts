@@ -1,6 +1,4 @@
-// A stale ref or saved playbook matches role, label, tag, nearby text and
-// uniqueness. Older saved recordings also carry path and index, which
-// cannot establish identity after a reorder.
+// A stale ref or saved playbook matches role, label, tag, nearby text and uniqueness.
 
 export type Fingerprint = { role: string; name: string; tag: string; near: string; path: string; index: number; count: number };
 
@@ -11,11 +9,7 @@ export type Candidate = { role: string; name: string; tag: string; near: string;
 // none is clearly the one (0: nothing does).
 export type Match = { index: number } | { count: number };
 
-// content.js carries these two bodies, between its "shared with
-// daemon/fingerprint.ts" markers, to heal a stale ref inside the page;
-// fingerprint.test.ts runs both copies on one table. Replacements must
-// preserve unique nearby text, or remain the sole context-free control.
-// Ordinals and CSS positions never establish business identity.
+// content.js carries these two bodies, between its "shared with daemon/fingerprint.ts" markers, to heal a stale ref inside the.
 export function lookalikeKey(c: { role: string; name: string; tag: string }): string {
   return `${c.role}\n${c.name}\n${c.tag}`;
 }

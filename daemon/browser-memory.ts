@@ -43,9 +43,7 @@ const SUMMARY_MS = 60_000;
 const COLUMNS = "id, url, title, site, visitedAt, summary, note, state, error, observation, scope, reason, partial, session, agent, lead, summarySource, summaryEditedAt, noteEditedAt";
 const READABLE_SCOPE = "(observation='viewed' OR (observation='agent_research' AND scope='public'))";
 const RECEIPT_MS = 10 * 60_000;
-// A receipt is held for every eligible read, about 9 in 10 of them, and
-// checked only at save; when the check came first, about 1 in 4 held one,
-// against 32 receipts in all and 20 per caller.
+// A receipt is held for every eligible read, about 9 in 10 of them, and checked only at save.
 const MAX_CANDIDATES = 128;
 const MAX_CALLER_CANDIDATES = 80;
 const MAX_CANDIDATE_BYTES = 3 * 1_048_576;
@@ -78,9 +76,7 @@ const SEARCH_SCHEMA = `CREATE VIRTUAL TABLE pages_search USING fts5(${SEARCH_COL
 const IN_SEARCH = "rowid IN (SELECT rowid FROM pages_search WHERE pages_search MATCH ?)";
 const STOP_WORDS = new Set("what did do i read viewed view visited visit see saw about on in the a an of for from was were me my at please find show page pages website websites is are to and with remember can you help tell look looking search searching article articles that this these those it we our need want using use recent recently latest earlier before after something anything how when where which".split(" "));
 
-// What a stored copy keeps of page text: secrets in addresses and those
-// typed into a tab masked. The public copy a save checks against is masked
-// the same way, so a masked line can still match it.
+// What a stored copy keeps of page text: secrets in addresses and those typed into a tab masked.
 export function maskText(value: string): string {
   let text = redactUrl(value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ""));
   for (const tab of tabSecrets.keys()) {

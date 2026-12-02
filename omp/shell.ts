@@ -34,11 +34,7 @@ function ownWords(words: Command): Command {
   return [name, ...words.slice(i)];
 }
 
-// The pipelines of a shell command, each a list of commands' words, in the
-// order they run; a command substitution's, a subshell's and a backquoted
-// command's are pipelines of their own. A here-document's lines are its
-// command's input, not commands: a repl script's `for` and `|` are not the
-// shell's.
+// The pipelines of a shell command, each a list of commands' words, in the order they run.
 function pipelinesOf(command: string): Pipeline[] {
   const lines = command.split("\n");
   const kept: string[] = [];

@@ -1,26 +1,7 @@
 // Safari Harness content script.
-// Runs in each frame of a tab agents work in: start.js reports the frame
-// in, and background.js puts this there. Implements the DOM-side verbs the
-// daemon calls: aria snapshots with stable element refs, click/type/scroll
-// by ref, JS evaluation, and extraction.
-//
-// This is a clean-room implementation of the same contract Aside's
-// injected.ts snapshot module provides for Chrome, adapted to Safari's
-// Web Extension API (no chrome.debugger available).
 
 (() => {
-  // One copy of this script answers in each page. The extension sets the
-  // claim to null to put a fresh copy in where the one there answers
-  // nothing (a copy left behind when the extension reloaded): the old copy
-  // then ignores every message, and the new one numbers its refs after the
-  // ones already on the page. The new one first retires the old one (see
-  // __safariHarnessRetire at the end), whose page listeners and watches
-  // would otherwise run on for the page's life with no one to answer, and
-  // takes the refs it gave with their fingerprints: a ref from a snapshot
-  // taken before the reload still names its element, and an action on a
-  // control that changed since is refused as before. From 10-22 to 11-11
-  // every deploy made each ref in the pages open across it stale. A copy
-  // from before 11-11 hands over nothing.
+  // One copy of this script answers in each page.
   if (window.__safariHarnessInjected) return;
   const takeover = window.__safariHarnessInjected === null;
   const handed = takeover ? window.__safariHarnessRetire?.() : undefined;
@@ -31,10 +12,7 @@
 
   let refSeq = handed?.refSeq ?? 0;
   const refMap = new Map(handed?.refMap); // ref -> element
-  // element -> its ref, kept here and never written into the page: a mark
-  // on the element is a change the page's own MutationObserver sees, and
-  // on 11-13 bu-detect refused every sign-in whose report listed the
-  // data-sh-ref attributes snapshot used to set.
+  // element -> its ref, kept here and never written into the page.
   const refOf = handed?.refOf ?? new WeakMap([...refMap].map(([ref, el]) => [el, ref]));
 
   // ---------- role / name computation (ARIA-lite) ----------
@@ -98,15 +76,7 @@
   const ACTION_ROLES = new Set(["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio",
     "slider", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "spinbutton"]);
 
-  // A control the page made of a plain element, with no role or tab stop
-  // and its click handler added from script (CloudKit's "Add field" span),
-  // shows only as a hand cursor. It counts when the page also names it,
-  // for assistive tech or its tests (a snapshot also counts one floating
-  // over the page: handStarts): plain text under a hand cursor stays
-  // text. A name another element holds counts: each Gmail thread row is
-  // named by a summary hidden in it, and a click on the row opens the
-  // thread (09-30). Inside a control that shows the hand (inHand), the
-  // hand is that control's.
+  // A control the page made of a plain element, with no role or tab stop and its click handler added from script.
   function isInteractive(el, style, inHand = false, role) {
     if (el.tabIndex >= 0 && !el.hasAttribute("disabled")) return true;
     if (ACTION_ROLES.has(role === undefined ? getExplicitRole(el) : role)) return true;
@@ -128,13 +98,7 @@
     return false;
   }
 
-  // In a list floating over the page, a dropdown's options or a menu, the
-  // hand alone marks a control: DriveCentric draws each option as a div
-  // with no role, tab stop, or name, its click handler added from script.
-  // There the element where the hand starts counts in a snapshot; one that
-  // only inherits the hand does not, so a page that shows the hand
-  // everywhere marks nothing. A layer floats when it is fixed, or placed
-  // absolutely with a z-index.
+  // In a list floating over the page, a dropdown's options or a menu, the hand alone marks a control.
   const floats = (style) => style.position === "fixed" || (style.position === "absolute" && style.zIndex !== "auto");
   function handStarts(el, style, inHand) {
     if (inHand || style.cursor !== "pointer") return false;
@@ -215,15 +179,9 @@
   }
 
   // ---------- words no one sees ----------
-  // Pages hide text from people but not from agents: instructions addressed
-  // to an AI, parked where no one looks. The page as an agent reads it
-  // (snapshot, extract) leaves such words out; showHidden keeps them.
+  // Pages hide text from people but not from agents: instructions addressed to an AI, parked where no one looks.
 
-  // A box whose content no scroll shows: a frame or an overflow-hidden box
-  // of at most a pixel (the screen-reader-only pattern), a positioned box
-  // clipped to nothing, or one moved wholly left of or above the page. A
-  // collapsed panel, flat one way only, stays: its text is a click away.
-  // Most boxes sit in the flow unclipped and skip the layout read.
+  // A box whose content no scroll shows: a frame or an overflow-hidden box of at most a pixel (the screen-reader-only pattern), a.
   function unseenBox(el, style, bounds) {
     const frame = el.tagName === "IFRAME" || el.tagName === "FRAME";
     const shut = style.overflowX !== "visible" && style.overflowY !== "visible" && style.display !== "inline" && style.display !== "contents";
@@ -249,12 +207,7 @@
     if (!placed || !r.width || !r.height) return false;
     if (style.position === "fixed") return r.right <= 0 || r.bottom <= 0 || putAway(r, view);
     if (r.right + view.scrollX > 0 && r.bottom + view.scrollY > 0) return false;
-    // Above the window is where a box scrolled past sits too: LinkedIn
-    // scrolls its main box, not the window, and on 10-30 a read after
-    // expand had scrolled it 14,084 px kept 219 of 2,803 words. Only the
-    // boxes that hold it count: an absolute box escapes those between it
-    // and its offsetParent, so a span at top: -9999px stays unseen however
-    // far a box it escapes is scrolled.
+    // Above the window is where a box scrolled past sits too.
     const up = (box, position) => (position === "absolute" ? box.offsetParent : box.parentElement ?? box.getRootNode().host);
     let x = view.scrollX;
     let y = view.scrollY;
@@ -268,10 +221,7 @@
     return r.right + x <= 0 || r.bottom + y <= 0;
   }
 
-  // A fixed box past the window's right or bottom edge: a consent banner or
-  // drawer put away slides there. Unlike a skip link held above or left of
-  // the page, nothing brings it back on focus: its controls print nowhere
-  // either. A dismissed consent dialog stayed in every snapshot (SR-16).
+  // A fixed box past the window's right or bottom edge: a consent banner or drawer put away slides there.
   function putAway(r, view) {
     return r.width > 0 && r.height > 0 && (r.left >= view.innerWidth || r.top >= view.innerHeight);
   }
@@ -412,12 +362,7 @@
     return name && suffix ? `${name} ${suffix}` : name;
   }
 
-  // The name an element states itself: aria-labelledby, aria-label, an
-  // image's alt, or a field's label. null when its name comes from its
-  // content or title. A control in a row that takes the row's own label
-  // is a part of the row: Gmail's checkbox names itself by its thread's
-  // summary, the row carries that name, and a click meant for the thread
-  // only ticked the box (09-30).
+  // The name an element states itself: aria-labelledby, aria-label, an image's alt, or a field's label. null when its name comes.
   function ownName(el, withQuestion = true) {
     const labelledby = el.getAttribute("aria-labelledby");
     if (labelledby && labelledby !== el.parentElement?.closest("[role=row]")?.getAttribute("aria-labelledby")) {
@@ -459,13 +404,7 @@
     return TEXT_NAMED_TAGS.test(el.tagName) || NAME_FROM_CONTENT.has(el.getAttribute("role"));
   }
 
-  // A box named by a label elsewhere that opens a list of choices shows
-  // the one picked as its own text, which is its value, as a select's
-  // picked option is: Robinhood's "Sell in" box printed "Dollars" on a line
-  // of its own, which a query for the box left out, and on 11-17 an agent
-  // opened the list to learn the choice. A box that holds its field or
-  // list (ARIA 1.1's combobox around an input and its listbox) shows no
-  // choice of its own: its text is the options'.
+  // A box named by a label elsewhere that opens a list of choices shows the one picked as its own text, which is its value, as a.
   function showsChoice(el, role) {
     return !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && (role === "combobox" || el.getAttribute("aria-haspopup") === "listbox")
       && !el.querySelector("input, select, textarea, [role=listbox], [role=option], [role=textbox]");
@@ -485,23 +424,13 @@
     return (el.getAttribute("title") || "").trim();
   }
 
-  // A field whose value is a secret: its value is never printed, only
-  // whether it is filled. Autofill puts these in without the agent typing,
-  // and a show-password toggle turns a password field into a text field. A
-  // field the harness filled with a secret (keepSecret) is one too.
+  // A field whose value is a secret: its value is never printed, only whether it is filled.
   const secretFields = handed?.secretFields ?? new WeakSet();
   function secretField(el) {
     return secretFields.has(el) || el.type === "password" || /\b(current-password|new-password|cc-(number|csc|exp)|one-time-code)/.test(el.getAttribute("autocomplete") ?? "");
   }
 
-  // What the harness types as a secret (type's secret, a saved login or
-  // code, a card) never comes back from this page, wherever the page shows
-  // it: USCIS names its code field by a label that repeats the code, so a
-  // snapshot printed it past the field's {filled} (USCIS, 09-30). fields
-  // are where it went; every answer has texts cut (unsecret, in answer).
-  // They last as long as this page: a copy that takes over keeps them. A
-  // text under 3 characters is not kept: a cut of every "4" would garble
-  // the page and hide next to nothing.
+  // What the harness types as a secret (type's secret, a saved login or code, a card) never comes back from this page, wherever.
   const secretTexts = handed?.secretTexts ?? new Set();
   function keepSecret(fields, ...texts) {
     for (const f of fields) secretFields.add(f);
@@ -512,9 +441,7 @@
   // card's security code of 234 leaves a total of $1,234.56 whole.
   const secretPattern = (t) => /^\d+$/.test(t) ? `(?<!\\d|\\d[.,])${t}(?![.,]?\\d)` : t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-  // value with each kept text cut to "...", however deep, the longest
-  // first, so a code inside a longer secret cannot split it; but for a
-  // file's bytes (a top-level data, in base64), which a cut would break.
+  // value with each kept text cut to "...", however deep, the longest first, so a code inside a longer secret cannot split it.
   function unsecret(value) {
     if (!secretTexts.size) return value;
     const secrets = new RegExp([...secretTexts].sort((a, b) => b.length - a.length).map(secretPattern).join("|"), "g");
@@ -525,13 +452,7 @@
     return cut(value, true);
   }
 
-  // An input named for a code shows only that it is filled once it holds
-  // digits, and its name loses its value (protectedFieldName): a code the
-  // user or the page put in, which the harness never typed, is a secret
-  // too (USCIS, 09-30). A term must start a word, so "shipping" holds no
-  // pin; a zip, postal, promo, or phone country code stays readable, as
-  // address fill types those and an agent checks them, and so does a text
-  // area, as a code editor's.
+  // An input named for a code shows only that it is filled once it holds digits, and its name loses its value (protectedFieldName)
   const CODE_NAME = /\b(code|otp|verification|passcode|cvc|cvv|csc)|\bpin\b|security.?code/i;
   const OPEN_CODE = /\b(zip|postal|promo|coupon|discount|voucher|gift|country|area)/i;
   function holdsCode(el, v) {
@@ -549,9 +470,7 @@
     if (el.getAttribute("aria-selected") === "true" || el.selected === true) s.push("selected");
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
       if (el.getRootNode().activeElement === el) s.push("focused");
-      // A typed field's kind tells the format it takes, and a value cut at
-      // 40 says how long it is: on 11-16 agents read .value and .type with
-      // eval 12 times to check a date or a typed essay.
+      // A typed field's kind tells the format it takes, and a value cut at 40 says how long it is.
       if (/^(date|time|datetime-local|month|week|number)$/.test(el.type)) s.push(`type=${el.type}`);
       const v = /^(submit|reset|button|image)$/.test(el.type) ? "" : el.value; // a button's value is its name
       if (v) s.push(secretField(el) || holdsCode(el, v) ? "filled" : `value="${v.length > 40 ? `${v.slice(0, 40)}…" (${v.length} chars)` : `${v}"`}`);
@@ -627,8 +546,6 @@
   }
 
   // Link targets cost most of a snapshot's bytes, mostly tracking queries.
-  // Same-site links show their path, long queries collapse to "?…", and
-  // links to this same page are omitted. The ref still clicks the full URL.
   function shortUrl(href) {
     let u;
     try { u = new URL(href, location.href); } catch { return null; }
@@ -641,11 +558,7 @@
   }
 
   // ---------- shadow roots ----------
-  // Web components draw into shadow roots, which querySelector, innerText,
-  // and a MutationObserver on the document never enter (CVS's insurance
-  // forms live there). Open ones are read as part of the page, as drawn: a
-  // host shows its shadow root, and a <slot> the host's children assigned to
-  // it. A closed root stays unreadable.
+  // Web components draw into shadow roots, which querySelector, innerText, and a MutationObserver on the document never enter.
   function drawnChildren(el) {
     const shadow = el.shadowRoot;
     if (shadow) return shadow.childNodes;
@@ -726,21 +639,13 @@
   }
 
   // ---------- fingerprints ----------
-  // A framework that draws the page anew replaces the elements a snapshot
-  // gave refs, and the agent's next action would miss. Each ref keeps a
-  // fingerprint of its element (daemon/fingerprint.ts says what one
-  // holds), and a ref whose element is gone heals to the one element on
-  // the page that matches it; the reply says so (healed: { ref, now }).
-  // A playbook keeps the same fingerprint of each step's target, for a
-  // replay to find the target again.
+  // A framework that draws the page anew replaces the elements a snapshot gave refs, and the agent's next action would miss.
   const fingerprints = new Map(handed?.fingerprints); // ref -> fingerprint, kept after its element leaves
   const FINGERPRINTS_MAX = 5000;
   let healedNow = null; // the heal the running request made
   let carried = null; // the fingerprints the running request brought (adopt)
   let acting = false; // whether the running request acts on its target (ACTS)
-  // Whether the running request reads for the action the daemon sends next
-  // (formDraft before a click): a heal it finds is left for that action to
-  // make and report.
+  // Whether the running request reads for the action the daemon sends next (formDraft before a click)
   let peeking = false;
   let changedNow = null; // the changed control the running request met (changedSince)
   // How much of an element's surroundings a fingerprint keeps: enough to
@@ -755,9 +660,7 @@
     return el.parentElement ?? el.parentNode?.host ?? null;
   }
 
-  // The opening text in box outside el, read from its text nodes: reading
-  // a whole large box, or laying it out for innerText, would cost every
-  // ref a snapshot gives.
+  // The opening text in box outside el, read from its text nodes.
   function textAround(box, el, record = false) {
     const walker = (box.ownerDocument ?? document).createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => n === el || NO_TEXT.has(n.nodeName) ||
@@ -805,13 +708,7 @@
     };
   }
 
-  // The page's elements by tag, and each one's place among its lookalikes,
-  // for one read (withCensus): a snapshot fingerprints hundreds of elements
-  // with one. The read holds it, not the microtask queue: in Safari, WebKit
-  // runs that queue each time it calls back into this script during a
-  // request (textAround's filter does, node by node), and a census kept
-  // until the next microtask was taken anew for each ref, 342 times in one
-  // read of Wikipedia's Europa page (10-21).
+  // The page's elements by tag, and each one's place among its lookalikes, for one read (withCensus)
   let census = null;
   function withCensus(read, names) {
     if (census) return read();
@@ -888,10 +785,7 @@
   }
   // ---- shared with daemon/fingerprint.ts: end ----
 
-  // The element a gone ref's fingerprint names (this page's own, or one the
-  // request brought from before the page loaded: adopt), now with a ref of
-  // its own; null when no one element matches (none, or lookalikes it
-  // cannot tell apart), and the action fails as a stale ref.
+  // The element a gone ref's fingerprint names.
   function heal(ref) {
     const fp = fingerprints.get(ref) ?? carried?.[ref];
     if (!fp) return null;
@@ -921,12 +815,7 @@
     return recordOf(el) === fp?.record;
   }
 
-  // A page can draw another control into the element a ref names, and the
-  // ref stays on it: a row's "Save draft" redrawn as "Delete account". An
-  // action checks the element's role and name against the ref's
-  // fingerprint before any event. A count in the name ("Cart (2)", "3
-  // unread", "1 item") may change, appear or vanish; any other number (a
-  // time, a price, a page) must match.
+  // A page can draw another control into the element a ref names, and the ref stays on it.
   const COUNTS = /\b\d+ (?:items?|unread|new|notifications?|messages?)\b/g;
   function changedSince(ref, el, fp = fingerprints.get(ref)) {
     if (!el.isConnected || !sameRecord(el, fp)) return true;
@@ -940,9 +829,7 @@
     return true;
   }
 
-  // The elements that look like a fingerprint's target (the same role,
-  // name, and tag), each with a ref, for a replay to choose among with the
-  // matcher (daemon/replay.ts).
+  // The elements that look like a fingerprint's target (the same role, name, and tag), each with a ref, for a replay to choose.
   function lookalikes(fp) {
     const want = lookalikeKey(fp);
     return withCensus(() => {
@@ -962,27 +849,14 @@
   }
 
   // ---------- refs across a load ----------
-  // A load starts the page's refs over, while the agent still holds the
-  // ones its snapshot gave: on 10-07 Akyl's audit agents ran goto on the
-  // page they were reading, then clicked a ref from their snapshot of it,
-  // and each click failed as a stale ref (partners, calendar, inbox). A
-  // snapshot answers with the fingerprints of the refs it printed and the
-  // last ref this page gave (outline); background.js keeps those of the
-  // tab's latest snapshot, and sends an action that met a stale ref again
-  // with that ref's (kept). At the address the snapshot read, its hash
-  // aside, the ref then heals as one the page drew anew does; at any other
-  // it stays stale, whatever there looks the same. Refs this page gives
-  // from then on count on from that last one, so none of them is a ref the
-  // agent holds for another element.
+  // A load starts the page's refs over, while the agent still holds the ones its snapshot gave.
   function adopt(kept) {
     carried = kept && samePage(kept.url) ? kept.fingerprints : null;
     if (carried) refSeq = Math.max(refSeq, kept.last);
   }
 
   // ---------- embedded frames ----------
-  // Only the routing label travels between frames. The separate document
-  // proof stays in the isolated world and verifies extension requests.
-  // The parent asks for labels from frames loaded before it.
+  // Only the routing label travels between frames.
   const FRAME_MARK = "@@frame:";
   const frameNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const frameToken = frameNonce();
@@ -1123,9 +997,7 @@
     return disabled ? { ...placed, disabled: true } : placed;
   }
 
-  // Safari runs no extension script in srcdoc and about:blank frames, so
-  // such a frame never reports. It shares this page's origin, so this copy
-  // reads its document directly, as part of the page.
+  // Safari runs no extension script in srcdoc and about:blank frames, so such a frame never reports.
   function inlineDoc(f) {
     if (childToken.has(f)) return null;
     try { return f.contentDocument?.body ? f.contentDocument : null; } catch { return null; }
@@ -1190,17 +1062,7 @@
     return () => nav?.removeEventListener("navigate", fn);
   }
 
-  // One walk over the page. What an agent can act on prints with a ref;
-  // headings, landmarks, and the page's own text print without one, each
-  // run of text once, where it sits. Names come from the text gathered on
-  // the way, so no element's text is read twice and nothing forces layout.
-  //   article
-  //     h3 [54] link "A Light in the Attic" /catalogue/a-light-in-the-attic_1000/index.html
-  //     £51.77 · In stock
-  //     [55] button "Add to basket"
-  // opts.query keeps only lines containing that text (case-insensitive), as
-  // a flat list, so an agent can find one element without reading the page;
-  // "a|b" keeps lines containing either.
+  // One walk over the page.
   const BREAK = 0; // a block edge: the text on each side prints on its own line
   const CELL = 1; // a table cell's edge: joined with " | "
 
@@ -1222,10 +1084,7 @@
     // Refs in an embedded frame print with its frame's prefix ("f3:12"), so
     // the extension knows which frame an action goes to.
     const prefix = opts.refPrefix || "";
-    // Frames printed without their token: a frame that loaded before this
-    // script listened may not have told it which frame it is. The walk says
-    // hello to each once, and the extension snapshots again after the
-    // answers, so their lines have a place.
+    // Frames printed without their token: a frame that loaded before this script listened may not have told it which frame it is.
     let unlinked = 0;
     let linked = false;
     // Whether the walk met words or a control a person sees (snapshot waits
@@ -1236,9 +1095,7 @@
     const fields = new Map();
     const names = walkOnly ? null : new WeakMap();
 
-    // Pass 1: the kept elements as a tree, with loose text and block edges
-    // in page order. `named` holds the ancestors naming themselves by their
-    // text; each gathers the text inside it.
+    // Pass 1: the kept elements as a tree, with loose text and block edges in page order.
     const top = { kids: [] };
     const walk = (el, parent, named, inItem, inHand, muted = false, afloat = false, parentVis = ROOT_VISUAL) => {
       // Never drawn, hidden or not: showHidden would print a page's script
@@ -1253,10 +1110,7 @@
         if (style.display === "none" || (clear && !standIn(el) && !labelDraws(el))) return;
         if (style.position === "fixed" && (el.getClientRects().length === 0 || putAway(el.getBoundingClientRect(), el.ownerDocument.defaultView || window))) return;
       }
-      // A child of a hidden element can show itself with visibility: visible
-      // (Slack's workspace chooser does), so a hidden element loses only its
-      // own line and words, and each child is judged by its own style. The
-      // words in a box no one sees (unseenBox) print nowhere.
+      // A child of a hidden element can show itself with visibility.
       const hidden = !opts.showHidden && style.visibility !== "visible";
       const boxed = muted || (!opts.showHidden && unseenBox(el, style));
       if ((hidden || boxed) && (el.tagName === "IFRAME" || el.tagName === "FRAME")) return;
@@ -1366,11 +1220,7 @@
       if (refLines) refLines[lines.length] = ref;
       return ref;
     };
-    // A link to an address a line above already gave reads "=[15]", that
-    // line's ref, not the address again: a news page gives an article's
-    // address on its picture, its title, and its comment count. A query's
-    // lines keep theirs, which the query may have matched, and so does a
-    // read for a file or a script (everyAddress), searched line by line.
+    // A link to an address a line above already gave reads "=[15]", that line's ref, not the address again.
     const gave = new Map();
     let attachedAlerts;
     const push = (depth, text, n, lead = "") => {
@@ -1397,10 +1247,7 @@
       const i = st.findIndex((s) => s.startsWith("url="));
       const url = i >= 0 ? st.splice(i, 1)[0].slice(4) : "";
       const first = url && gave.get(hrefOf(n));
-      // A checkbox's or radio's submitted value says nothing its name does
-      // not: the browser's default "on", or its label again. A name taken
-      // from the group's name attribute is no label: there the value is all
-      // that tells one radio from the next.
+      // A checkbox's or radio's submitted value says nothing its name does not: the browser's default "on", or its label again.
       const v = st.findIndex((s) => s.startsWith("value="));
       if (v >= 0 && /^(checkbox|radio)$/.test(n.el.type) && (n.el.value === "on" || (n.name !== n.el.getAttribute("name") && n.name?.toLowerCase().includes(n.el.value.toLowerCase())))) st.splice(v, 1);
       const name = n.name ? clip(protectedFieldName(n.el, n.name, st), TEXT_MAX) : "";
@@ -1441,11 +1288,7 @@
       return r;
     };
     const short = (t) => t.length <= 24 && !t.includes(" | ");
-    // A label whose field prints its own line under the same name: the
-    // field's line is the one to act on, as an accessibility tree gives a
-    // label no line of its own. Lever's application form printed 51 such
-    // pairs, a quarter of its snapshot (11-08). A label keeps its line
-    // where its field is hidden (a styled checkbox) or named otherwise.
+    // A label whose field prints its own line under the same name.
     const squash = (t) => t.replace(/[\s*]+$/, "").replace(/\s+/g, "").toLowerCase();
     const sameAsField = (n) => {
       const field = n.role === "label" && n.name ? fields.get(n.el.control) : undefined;
@@ -1519,35 +1362,12 @@
     return { url: location.href, title: document.title, nodes: lines.length, truncated, snapshot: lines.join("\n"), fingerprints: printed, ...(refLines && { refLines }), last: refSeq, ...(unlinked ? { unlinked } : {}), ...(query && !lines.length ? regexHint(opts.query) : {}), seen };
   }
 
-  // A page still drawing can show for a moment nothing a person sees: a
-  // sign-in page (Chase's) read as empty once, and the agent never looked
-  // again; Bank of America's hold just a skip link, parked in a one-pixel
-  // box, until their script draws the rest. A read that finds nothing a
-  // person sees (under its root; for a query, no line) on a page without
-  // it reads again after each change the page makes, and answers once it
-  // finds some, or after DRAW_WAIT_MS with what it has: queries of
-  // suedax's profile answered empty four times while it drew its settings
-  // (09-29). On a page a person sees already, a query or root that finds
-  // nothing answers at once. An embedded frame answers at once: an ad's
-  // frame may never draw.
-  // A page still blank then says so: Turnitin's and Duolingo's read as
-  // nothing right after goto, and drew a moment later (09-29).
-  //
-  // Flutter draws its page on a canvas, and builds the controls a screen
-  // reader reads, the only ones a read sees, once its "Enable
-  // accessibility" placeholder is clicked: GEICO's sign-in read as that
-  // button alone (09-29). A read clicks it, and waits the same way for the
-  // controls, which come a frame later. A hidden tab draws no frames unless
-  // the harness opened it, so in the user's own they come once he shows
-  // it, and the read says so.
+  // A page still drawing can show for a moment nothing a person sees.
   const DRAW_WAIT_MS = 2000;
   const FLUTTER_UNDRAWN = "Flutter builds this page's controls only while its tab draws, and a hidden tab you did not open does not: show it for a moment (wait with front: true and ms: 1000), then snapshot again";
   // a Safari prompt over the tab keeps a page blank too (PROMPT in tools.ts)
   const UNDRAWN_PAGE = "the page has drawn nothing yet: wait for text you expect (wait with text), then snapshot again; if a Safari prompt is over the tab (camera, microphone, location), only the user can answer it: handoff";
-  // A page that hit an error may draw nothing however long a wait looks for
-  // its text: on 10-09 an agent waited 25 s on one whose script had thrown,
-  // then read an empty console (S99PartB). A blank read names the errors
-  // the page kept since it began (dialogs.js), failed script loads among them.
+  // A page that hit an error may draw nothing however long a wait looks for its text.
   function undrawnHint() {
     const errors = hear(0)?.errors ?? [];
     if (errors.length === 0) return UNDRAWN_PAGE;
@@ -1607,14 +1427,7 @@
     });
   }
 
-  // A page with no body yet: its script took the body away to build it
-  // again, or the read came before the parser put one in. On 10-23 map read
-  // 23 such pages as "no content root", and open said nothing matched root
-  // "undefined" (K2, SR-4). A read waits for one as it waits for a page to
-  // draw; an XML or SVG file never has one. A page still coming in is read
-  // once the parser has all of it: on 11-27 verde-ceramics.com's catalog,
-  // loaded again by its bot check's script, read as its header's menu,
-  // before any of its products had come (PARSE_WAIT_MS).
+  // A page with no body yet: its script took the body away to build it again, or the read came before the parser put one in.
   const PARSE_WAIT_MS = 5000;
   const webDocument = () => !document.documentElement || document.documentElement.namespaceURI === "http://www.w3.org/1999/xhtml";
   async function hasBody() {
@@ -1632,25 +1445,15 @@
     ? "the page had not put its document in place yet (no body after 2 s): read it again"
     : "this is not a web page but an XML or SVG file, which has no body to read: read its source with fetch {url}");
 
-  // Safari shows a PDF served inline in its own viewer, a document with
-  // only an embed in its body: extract read none of its text and said the
-  // page showed no text yet (K3, SR-7; its contentType checked in Safari
-  // on 10-24).
+  // Safari shows a PDF served inline in its own viewer, a document with only an embed in its body.
   const shownPdf = () => window === window.top && document.contentType === "application/pdf";
   const shownPdfText = () => `this is a PDF in Safari's viewer, which page reads do not reach: read its text with pdf {do: "read", url: "${location.href}"}`;
 
   // ---------- actions ----------
 
-  // A target is a ref from the latest snapshot ("12"), a CSS selector
-  // ("#email"), or an element's visible text or label ("Sign in"), so an
-  // action can run without a snapshot first. A bare word is tried as text
-  // before CSS: "Menu" should reach the button, not the <menu> element.
-  // text= is visible text alone, as Playwright writes it: "15" is a ref,
-  // text=15 the day 15 in a date picker.
+  // A target is a ref from the latest snapshot ("12"), a CSS selector ("#email"), or an element's visible text or label.
   const CSS_HINT = /[#.[\]:>*=~^$|+()]/;
-  // "<target> >> nth=<i>", as Playwright's locator.nth(i) writes it: the
-  // target's match at i in matchesOf's order, counted from the end when i
-  // is negative.
+  // "<target> >> nth=<i>", as Playwright's locator.nth(i) writes it.
   const NTH = /^(.*\S)\s*>>\s*nth=(-?\d+)$/s;
   let ambiguousText = false;
   function resolve(target, keepLabel = false) {
@@ -1669,12 +1472,7 @@
     return matched ?? (ambiguousText ? null : bySelector(key));
   }
 
-  // Every element a target names, in page order, for a locator's count,
-  // nth, and all: a selector's matches, shown or not, as Playwright counts
-  // them; for text, the shown controls of that very name, else the one
-  // element resolve finds. In the two weeks of logs before 10-19, scripts
-  // took the fourth "See out-the-door price" button, the third radio
-  // button, and a gallery's nth thumbnail so, and locators had no nth.
+  // Every element a target names, in page order, for a locator's count, nth, and all.
   function matchesOf(key, keepLabel = false) {
     const nth = NTH.exec(key);
     if (nth) {
@@ -1693,14 +1491,7 @@
     return one ? [one] : [];
   }
 
-  // A label stands for its field. A label's ref (the snapshot prints one
-  // when its field is hidden or named otherwise) or a label found by its
-  // text means the field: typing into it or picking an option on it. A
-  // label no field takes as its own (no for, nothing
-  // inside) may still name one through aria-labelledby: on 10-07
-  // Robinhood's "Sell in" label named its combobox so, and getByLabel('Sell
-  // in').selectOption answered that the label was no <select> or combobox.
-  // Its list names the label too, so the field is the one that takes input.
+  // A label stands for its field.
   function fieldOf(el) {
     if (!el || el.tagName !== "LABEL") return el;
     if (el.control) return el.control;
@@ -1708,9 +1499,7 @@
     return named.find((n) => n.matches("select, input, textarea") || ["combobox", "textbox"].includes(getExplicitRole(n))) ?? el;
   }
 
-  // isVisible alone passes the children of a display:none parent, because
-  // the snapshot never walks into one; a target found by search must also
-  // have a box on the page.
+  // isVisible alone passes the children of a display:none parent, because the snapshot never walks into one.
   function shown(el) {
     return el.getClientRects().length > 0 && isVisible(el);
   }
@@ -1721,17 +1510,7 @@
     return shown(el) && [...el.getClientRects()].some((r) => r.width >= 1 && r.height >= 1);
   }
 
-  // The box that draws a checkbox or radio no one sees and takes its click:
-  // LinkedIn's notification settings keep each switch's input transparent
-  // and 0 by 0, its label empty, and toggle it from the 52-by-32 box that
-  // holds them. On 11-16 its snapshots printed 25 empty labels and no
-  // switch, and a click on a label found no box. The first ancestor with a
-  // box counts when the hand starts there (not a row's hand it inherits),
-  // it holds no words (a row's title), and it holds no other control. An
-  // input refused for any reason but being unseen (disabled, inert) has
-  // none, so its refusal stands. One a label draws (labelDraws) has that
-  // label, when the label holds no other control: a click on the radio's
-  // ref the snapshot prints is the label's click, not a refusal naming it.
+  // The box that draws a checkbox or radio no one sees and takes its click.
   const STAND_IN_CONTROLS = "input, select, textarea, button, a[href], [role=button], [role=link], [role=switch], [role=checkbox], [role=radio]";
   function standIn(el) {
     if (labelDraws(el)) {
@@ -1747,13 +1526,7 @@
     return null;
   }
 
-  // A checkbox or radio drawn transparent inside a label a person sees: the
-  // label draws it and takes its click, and the snapshot prints it under
-  // the label with its state, as it does one cut to a pixel. On 11-17 Bank
-  // of America's Zelle contact choice printed three labels and no radio,
-  // and which one was checked took an eval over input. One laid over a
-  // label outside it (Wikipedia's menu checkbox) stays unprinted: the
-  // label's line is the one to click.
+  // A checkbox or radio drawn transparent inside a label a person sees.
   function labelDraws(el) {
     const label = el.parentElement?.closest("label");
     return /^(checkbox|radio)$/.test(getExplicitRole(el)) && el.tagName === "INPUT" && label?.control === el && hittable(label);
@@ -1764,10 +1537,7 @@
     return deepQueryAll(DIALOG_BOXES).filter(shown).at(-1) ?? null;
   }
 
-  // A selector's first shown match, one in the open dialog first: SUECU's
-  // sign-in typed into the page's own email field, behind the dialog that
-  // asked for it (09-29). A selector that matches nothing is tried once more
-  // with its links matched by where they go.
+  // A selector's first shown match, one in the open dialog first.
   function bySelector(selector) {
     let all;
     try { all = deepQueryAll(selector); } catch { return null; }
@@ -1776,10 +1546,7 @@
     return (box && all.find((el) => box.contains(el) && shown(el))) ?? all.find(shown) ?? all[0] ?? null;
   }
 
-  // The selector's matches with each [href=V] widened to the href attributes
-  // on the page that resolve to V's address. CSS compares the attribute as
-  // written: Slate writes href="frm?…", the snapshot shows /apply/frm?…, and
-  // a[href="/apply/frm?…"] copied from it matched nothing (09-30).
+  // The selector's matches with each [href=V] widened to the href attributes on the page that resolve to V's address.
   const HREF_EQUALS = /\[\s*href\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s\]"']+))\s*\]/g;
   function byHref(selector) {
     const resolved = (href) => {
@@ -1796,16 +1563,7 @@
     try { return deepQueryAll(widened); } catch { return []; }
   }
 
-  // A read's root or selector. "dialog" is the dialog open over the page, and
-  // the name an action's answer gives one (dialog "Parent/Guardian Details
-  // 2027") is that dialog, found as the answer found it: Slate's popups are
-  // divs, so the CSS "dialog" matched nothing and the name was not CSS
-  // (09-30). A ref from the latest snapshot, bracketed as it prints or not,
-  // is its element: root "[23]" failed as CSS (01a10ea8, 10-05). Any other
-  // selector is CSS, but the CSS for a dialog ([role=dialog], dialog[open],
-  // [aria-modal=true]) is the dialog open over the page too: on 11-17 root
-  // "[role=dialog]" read a plan dialog left in the page, not the one a
-  // click had just opened.
+  // A read's root or selector.
   const DIALOG_CSS = /^(?:dialog(?:\[open\])?|\[(?:role=["']?(?:alert)?dialog["']?|aria-modal=["']?true["']?)\])$/;
   function rootFor(selector) {
     const want = selector.trim();
@@ -1816,11 +1574,7 @@
     return deepQueryAll(DIALOG_BOXES).filter(shown).findLast((box) => named(box) === want) ?? null;
   }
 
-  // Controls whose name is the text win, then any element whose own text it
-  // is (the innermost), then controls whose name contains it, then the
-  // innermost element whose text holds it, as Playwright's getByText finds
-  // one: on 10-02 a wait for a sentence that began a longer paragraph ran
-  // out its 30 s. A label stands for its field.
+  // Controls whose name is the text win, then any element whose own text it is (the innermost), then controls whose name contains.
   function byText(text, keepLabel = false) {
     const want = text.replace(/\s+/g, " ").trim().toLowerCase();
     if (!want) return null;
@@ -1859,12 +1613,7 @@
     return keepLabel ? found : fieldOf(found);
   }
 
-  // A ref or text that names nothing sent nothing, as keptFor in
-  // background.js relies on, so its answer says so (failures.ts). A lookup
-  // of a mark after real input went (typeField, sendButton, pressDone)
-  // drops that: the input was sent. An empty target is named as one: in
-  // the 11-16 sessions agents grepped refs out of snapshots 126 times,
-  // and a grep that found nothing sent "".
+  // A ref or text that names nothing sent nothing, as keptFor in background.js relies on, so its answer says so (failures.ts).
   const EMPTY_TARGET = "the target is empty (a grep for its ref found nothing?): pass the control's visible text or a CSS selector, as a ref";
   function missing(target) {
     const key = String(target).trim();
@@ -1993,10 +1742,7 @@
     return opensTab(target) ? "tab" : "load";
   }
 
-  // A form type filled whose submit stays disabled did not take the
-  // typing: Reddit's password reset enables its button only on keys a
-  // person presses, and type there answered kept (09-29). A form with a
-  // field still empty may be waiting on that field instead.
+  // A form type filled whose submit stays disabled did not take the typing.
   const TYPING_UNTAKEN = "that control is still disabled after type filled its form: the page did not take scripted typing; type into its fields with real_input type and ref, then click again";
   function typedForm(el) {
     const form = el.form;
@@ -2038,9 +1784,7 @@
     return clickElement(standIn(el) ?? el, null, checked);
   }
 
-  // Only a refusal before the first event may be tried again. Scroll-driven
-  // layout and a foreground fade can settle without changing the DOM, so the
-  // final check also runs at the end of the existing short wait.
+  // Only a refusal before the first event may be tried again.
   const wrongRouteOrigin = { error: "the tab changed origin before input; read it again", failure: UNSENT };
   const onRouteOrigin = (origin) => origin === undefined || window !== window.top || URL.parse(location.href)?.origin === origin;
   const expiredClick = { error: "the frame click expired before sending input", failure: { code: "timeout", effect: "none" } };
@@ -2076,15 +1820,7 @@
     return whenPage(() => !clickPoint(el, false).error, UNSEEN_MS).then(retry);
   }
 
-  // dismiss: a click a cover refuses clicks the close control of the
-  // dialog, or the fixed or sticky box, holding the cover (closeControls
-  // with auto: "Close", "No thanks", "Not now", "×" only; never "Skip",
-  // "Cancel", or a choice such as "Decline"), waits for the cover to go,
-  // and clicks the target again. On 11-17 Bank of America's "Welcome to
-  // Online Banking" dialog over Pay & Transfer cost three calls: the
-  // refused click, a click on its "No thanks", and the click again. Once
-  // the close control took its click the page has changed, so a later
-  // refusal is no longer one with no effect.
+  // dismiss: a click a cover refuses clicks the close control of the dialog, or the fixed or sticky box, holding the cover.
   const DISMISS_MS = 2000;
   const DISMISSED = { code: "effect_unknown", effect: "possibly_effected", retryable: false, next: "the cover's close control was clicked: snapshot the page before clicking again" };
   // { target, hit }: the cover clickPoint last refused a click for
@@ -2166,9 +1902,7 @@
     return false;
   }
 
-  // A label's own control laid over the label is no cover: Wikipedia lays
-  // each menu's checkbox, transparent, over its "Main menu" label, and a
-  // click there does what the label's click does.
+  // A label's own control laid over the label is no cover.
   function ownControl(el, hit) {
     if (el.localName === "label") return !!el.control && insideTarget(el.control, hit);
     if (!el.matches("input[type=checkbox], input[type=radio]")) return false;
@@ -2213,9 +1947,6 @@
   }
 
   // A cover named with its way out (closeControls).
-  // A cover with no close control and no name was "div" alone: in the
-  // sessions from 11-28 to 11-30 agents took a median of 3 more turns to
-  // learn what a cover was. Its box's words and position say what it is.
   function coveredBy(hit, target, again = "") {
     const ways = closeControls(hit, target).map((el) => `[${ensureRef(el)}] ${named(el)}`);
     if (!ways.length) return `${accessibleName(hit) ? named(hit) : unnamedCover(hit, target)}; dismiss the cover before clicking${again}`;
@@ -2295,9 +2026,7 @@
       let positioned = targetStyle.position === "fixed" || targetStyle.position === "absolute" ? el : null;
       for (let node = el.assignedSlot ?? parentOf(el); node; node = node.assignedSlot ?? parentOf(node)) {
         const style = (node.ownerDocument.defaultView || window).getComputedStyle(node);
-        // Out-of-flow boxes escape overflow between themselves and their
-        // actual containing block. Safari also reports transformed fixed
-        // containing blocks through offsetParent.
+        // Out-of-flow boxes escape overflow between themselves and their actual containing block.
         if (positioned && node !== positioned.offsetParent) continue;
         if (style.display === "contents") continue;
         // offsetParent uses a static body as a fallback even when the
@@ -2316,9 +2045,7 @@
           && rootStyle.contain === "none" && style.contain === "none")) continue;
         if (style.overflowX === "visible" && style.overflowY === "visible") continue;
         const clip = node.getBoundingClientRect();
-        // Client dimensions are untransformed; bring them into viewport
-        // coordinates, including scale inherited from an outer ancestor.
-        // These are candidate bounds, never a substitute for hit-testing.
+        // Client dimensions are untransformed; bring them into viewport coordinates, including scale inherited from an outer ancestor.
         const sx = node.offsetWidth ? clip.width / node.offsetWidth : 1;
         const sy = node.offsetHeight ? clip.height / node.offsetHeight : 1;
         if (style.overflowX !== "visible") {
@@ -2497,9 +2224,7 @@
     return { ok: true };
   }
 
-  // The option a choice names among a list's { label, value } options: its
-  // label or value in any case, else the first whose label holds it. A
-  // <select>'s options and a combobox's are matched alike.
+  // The option a choice names among a list's { label, value } options.
   function optionNamed(options, choice) {
     const want = String(choice).trim().toLowerCase();
     return options.find((o) => o.label.trim().toLowerCase() === want) ??
@@ -2623,11 +2348,7 @@
     return settled;
   }
 
-  // select takes a <select>, a label of one, or a combobox, resolved before
-  // the first await (answer). A null choice lists the options.
-  // A refusal before the click point is checked, or by it, sent nothing:
-  // on 11-16 a select a cover refused held its identical retry as "may
-  // already have happened", and the agent set the list with eval instead.
+  // select takes a <select>, a label of one, or a combobox, resolved before the first await (answer).
   function selectIn(ref, choice, opts) {
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
@@ -2643,9 +2364,7 @@
     return comboOption(el, choice, opts);
   }
 
-  // files: [{ name, type, data (base64) }]. File inputs are usually hidden
-  // behind a styled button, so the ref may be that button's container; with
-  // no ref, the page's only file input is used.
+  // files: [{ name, type, data (base64) }].
   function upload(ref, files) {
     let input;
     if (ref !== null && ref !== undefined) {
@@ -2681,13 +2400,7 @@
   }
 
   // ---------- dialogs ----------
-  // dialogs.js runs in the page's own world and, once armed, answers
-  // alert, confirm, prompt, and print itself instead of showing them, and
-  // keeps beforeunload from holding a navigation. A tab the harness opened
-  // is armed for good, and kept running while hidden; any other tab only
-  // while an action runs, so a dialog the user meets later still shows.
-  // Each dialog is reported to this world and returned with the action
-  // that raised it.
+  // dialogs.js runs in the page's own world and, once armed, answers alert, confirm, prompt, and print itself instead of showing.
   const dialogLog = [];
   let dialogSeen = 0;
   let dialogPolicy = null; // { accept, text } once the extension armed this tab
@@ -2724,10 +2437,7 @@
     return { dialogs: dialogLog.slice(-20), answer: dialogPolicy && dialogPolicy.accept ? "accept" : "dismiss" };
   }
 
-  // An owned tab takes the extension's ticks (see dialogs.js) over a port of
-  // its own: a message per tick, 20 a second, leaves Safari answering the
-  // harness's requests to the tab with nothing. A page restored from the
-  // back-forward cache lost its port and connects again.
+  // An owned tab takes the extension's ticks (see dialogs.js) over a port of its own.
   let tickPort = null;
   function takeTicks() {
     if (tickPort) return;
@@ -2851,10 +2561,7 @@
     return { name: name || nameFrom(res.headers.get("content-disposition"), res.url), type: blob.type, size: blob.size, data: await base64Of(blob) };
   }
 
-  // A download the page makes from script (a blob or data link it clicks,
-  // or a window it opens) is caught in the page's own world (dialogs.js)
-  // and handed here; the page's own save is cancelled so Safari does not
-  // save a second copy. The daemon owns the time limit (downloadStop).
+  // A download the page makes from script (a blob or data link it clicks, or a window it opens) is caught in the page's own world.
   let pendingDownload = null;
   document.addEventListener("__sh_download_seen", (e) => {
     if (pendingDownload === null || typeof e.detail !== "string") return;
@@ -2872,9 +2579,7 @@
     api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
   };
   document.addEventListener("__sh_popup", (e) => announceTab(typeof e.detail === "string" ? e.detail : undefined), { signal: life.signal });
-  // A click on a link that opens another tab says so too, a real one
-  // included: on 10-24 real_input's answer named no tab its link opened.
-  // Read once the click is done, when the page has had its say.
+  // A click on a link that opens another tab says so too, a real one included.
   addEventListener("click", (e) => {
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     if (link) setTimeout(() => { if (linkOutcome(e, link) === "tab") announceTab(link.href); });
@@ -2883,10 +2588,7 @@
     document.dispatchEvent(new CustomEvent("__sh_download_catch", { detail: on ? "1" : "0" }));
   }
 
-  // A link to this page itself ("#", or no address of its own) is a button
-  // the page's script runs: fetched, it saved the page's HTML under the
-  // site's name, once per document (GEICO's documents list, 09-29). It is
-  // clicked like one.
+  // A link to this page itself ("#", or no address of its own) is a button the page's script runs.
   function samePage(url) {
     try {
       const to = new URL(url);
@@ -2898,9 +2600,7 @@
     }
   }
 
-  // A web page is not the file a ref downloads: a link to a document
-  // viewer, or a window a click opens on one. One the site named for
-  // saving (a download attribute) stays a file.
+  // A web page is not the file a ref downloads: a link to a document viewer, or a window a click opens on one.
   function notPage(file, named) {
     if (named || !/^text\/html\b/i.test(file.type ?? "")) return file;
     return { error: "the ref opens a web page, not a file: click it, then call download with only the tab it opens to save the file that tab shows" };
@@ -3038,11 +2738,7 @@
         if (!masking && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) scrolls.push({ el, x: el.scrollLeft, y: el.scrollTop });
         if (el.shadowRoot) inspect(el.shadowRoot, context);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
-          // A choice holds the value the page set, never one typed, and
-          // shows none: a donation banner's credit card radio button
-          // (Wikipedia, 11-29) read as a card number, and its value "cc",
-          // cut from every word holding it, blacked out a third of
-          // Wikipedia's shots. A button shows its value, so it is checked.
+          // A choice holds the value the page set, never one typed, and shows none.
           const chosen = el.tagName === "INPUT" && /^(checkbox|radio)$/.test(el.type);
           const token = cardToken(el);
           const sensitive = !chosen && (secretField(el) || holdsCode(el, el.value) || (token.token?.startsWith("cc-") && !token.weak) || /\b(password|passphrase)\b/i.test(accessibleName(el)) ||
@@ -3174,10 +2870,7 @@
     return { ok: true };
   }
 
-  // A full shot's seam (screenshot in background.js): with y, an element at
-  // the page's row y is held, and its top in the page answered; without, the
-  // held one's top now. One fixed or sticky moves with the view, and one
-  // taller than half the view may hold a move inside it, so neither is held.
+  // A full shot's seam (screenshot in background.js)
   let seamHeld = null;
   function seamAt(y) {
     if (y !== undefined) {
@@ -3199,11 +2892,7 @@
     return { top: seamHeld?.isConnected ? seamHeld.getBoundingClientRect().top + scrollY : null };
   }
 
-  // A shot of a page with a playing video or an endless animation can fail
-  // its privacy check, which finds the page changed between masking and
-  // capture (SR-6). background.js pauses them for one more try, then plays
-  // what it paused again. A later screen of a full shot pauses what began
-  // playing since, and only what this paused plays again.
+  // A shot of a page with a playing video or an endless animation can fail its privacy check, which finds the page changed between.
   let stilled = null;
   function stillPage(on) {
     if (!on) {
@@ -3292,11 +2981,7 @@
 
   addEventListener("pagehide", () => { if (privateCapture) restorePrivateCapture(privateCapture.mark); }, { signal: life.signal });
 
-  // The native setter, so framework value trackers (React) see a real edit,
-  // and a keyup last, as a person's typing ends: jQuery-era forms validate
-  // on keyup (USC's date of birth stayed "Please check this again!" and its
-  // Next sent nothing, 10-19). Its key names no character, so no handler
-  // takes it for Enter.
+  // The native setter, so framework value trackers (React) see a real edit, and a keyup last, as a person's typing ends.
   function setValue(el, value, data) {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
@@ -3305,11 +2990,7 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  // A field a saved login, password, or code fills is left as a person
-  // leaves it: an Angular form that updates on blur (ShopGoodwill's sign-in
-  // and reset, 10-13) takes the value only then, and in a tab in the back
-  // focus() on the next field fires no blur on this one. A Flutter field is
-  // not left: its blur would end the read of what was set.
+  // A field a saved login, password, or code fills is left as a person leaves it.
   function fillValue(el, value) {
     setValue(el, value, value);
     if (el.closest("flt-semantics")) return;
@@ -3317,16 +2998,7 @@
     el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
   }
 
-  // Flutter's text fields (GEICO's sign-in) read what is typed only while
-  // the page holds the field, from a frame after it gains focus until it
-  // loses focus. Taking it, Flutter writes the text its own model holds
-  // over the field's, so a value set sooner is lost: GEICO's model stayed
-  // empty under a filled username (09-29). A field it holds already takes
-  // text at once: a focus again makes Flutter do nothing, and a second
-  // type into DartPad's field waited out the limit for a take (09-29). The
-  // page hears of focus from the focus event alone, which focus() fires
-  // neither on a field that has focus nor in a window in the back.
-  // Resolves whether the page holds the field.
+  // Flutter's text fields (GEICO's sign-in) read what is typed only while the page holds the field, from a frame after it gains.
   function focusField(el) {
     if (!el.closest("flt-semantics")) {
       el.focus();
@@ -3342,18 +3014,11 @@
     if (!focused) el.dispatchEvent(new FocusEvent("focus"));
     return taken;
   }
-  // Flutter cancels a mouse move on the field it holds, so the browser
-  // leaves the selection to it, and on no other field: the page's one sign
-  // that it holds a field (DartPad, 09-29).
+  // Flutter cancels a mouse move on the field it holds, so the browser leaves the selection to it, and on no other field.
   const flutterHolds = (el) => !el.dispatchEvent(new MouseEvent("mousemove", { cancelable: true }));
   const untaken = (field) => ({ error: `the page did not take ${field}, so it would not read text put there: Flutter takes a field only while its tab draws, and a hidden tab you did not open does not; activate the tab, then try again` });
 
-  // A rich editor (ProseMirror, Lexical, Draft.js, Slate) keeps its own
-  // model of the text and redraws the element from it, so an edit reaches it
-  // only as input events: clearing the element's text behind its back left
-  // the old text in the model. execCommand edits as typing does. Where it
-  // does nothing, the edit is offered as a beforeinput the editor may take
-  // over, and made by hand only if it does not.
+  // A rich editor (ProseMirror, Lexical, Draft.js, Slate) keeps its own model of the text and redraws the element from it, so an.
   function replaceEditable(el, text, append) {
     if (append && !text) return;
     const doc = el.ownerDocument;
@@ -3393,10 +3058,7 @@
     return expected !== null && figures(value) === expected;
   };
 
-  // What the page says is wrong with a field a moment after text went in:
-  // the message its aria-invalid points to, or an alert it raised. GEICO's
-  // card field took a number, then said "Invalid card number" (09-29).
-  // Words that repeat the text are not passed on: type never echoes it.
+  // What the page says is wrong with a field a moment after text went in.
   function complaint(el, alerts, text) {
     let words = null;
     if (el.getAttribute("aria-invalid") === "true") {
@@ -3455,9 +3117,7 @@
     lookBeforeTyping(opts.secret ? null : text);
     const before = opts.append ? textIn(el) : "";
     const alerts = new Map(deepQueryAll("[role=alert]").map((a) => [a, textOf(a, 160)]));
-    // A code typed into a box of a row of code boxes (PayPal's, Delta's)
-    // goes one character to a box, as a person types it, and the whole
-    // row then holds a secret.
+    // A code typed into a box of a row of code boxes (PayPal's, Delta's) goes one character to a box, as a person types it, and the.
     const row = origin === undefined && opts.secret && text.length > 1 ? codeBoxes() : [];
     const boxes = row.includes(el) ? row.slice(row.indexOf(el), row.indexOf(el) + text.length) : [];
     const spread = boxes.length > 0 && boxes.length === text.length;
@@ -3474,10 +3134,7 @@
       setValue(el, (opts.append ? before : "") + text, text);
     }
     if (opts.secret) keepSecret(row.includes(el) ? row : [el], text);
-    // Whether the field holds the text once the page has had a moment with
-    // it (at once, with noWaitAfter): a page may reformat it (a phone field
-    // adds dashes) or cut it (a length limit). The text itself never comes
-    // back: type once echoed a one-time code into the transcript.
+    // Whether the field holds the text once the page has had a moment with it (at once, with noWaitAfter)
     if (!opts.noWaitAfter) await whenPage(null, RECEIPT_SPAN.min);
     const kept = el.isConnected && (spread ? boxes.every((box) => box.isConnected) && boxes.map((b) => b.value).join("") === text
       : el.isContentEditable ? norm(textIn(el)) === norm(before + text)
@@ -3488,22 +3145,7 @@
 
   // ---------- real typing ----------
 
-  // real_input's type (daemon/input.ts) sets a field's text through
-  // Safari's accessibility tree where it can, as pressMark's press clicks:
-  // the helper finds the field by a class of its own and sets its value
-  // (setvalue in scripts/input.swift). The page hears trusted beforeinput
-  // and input events, as from typing; nothing comes to the front, and
-  // macOS does not autocorrect the words. WebKit takes the value only into
-  // the element the page has focused, so the field gets focus here. Where
-  // real keys type instead, autocorrect="off" keeps macOS from changing the
-  // words: in a Philips support chat "resham" went out as "gresham" (10-07).
-  // The look before typing keeps the agent's own lines out of a changed
-  // wait. Answers the mark, its window's size, how many boxes the field
-  // begins of a row of code boxes, which takes a character a box (each box
-  // marked as the mark and its place, _0 on), whether it takes line breaks
-  // (multiline), and whether it holds plain text that more can be set
-  // after (plain); field: false where ref, or with no ref the focused
-  // element, holds no text to check.
+  // real_input's type (daemon/input.ts) marks and verifies the target field.
   const textIn = (el) => (el.isContentEditable ? el.innerText ?? "" : String(el.value ?? ""));
   // mark -> { el, before, boxes }: a code row's boxes are typed each under
   // its own mark while the row's is still to be checked
@@ -3550,12 +3192,7 @@
       plain: !el.isContentEditable, focused: wasFocused && document.hasFocus() && focusedNow() === el };
   }
 
-  // Takes the mark off and answers whether the field holds text (after
-  // what it held, with append), as type's kept reckons it, once the page
-  // has had a moment with it, and whether it has the page's focus. sent,
-  // after a Return: whether the page took the text out of the field, as a
-  // chat does once it has sent it, given a second to. A mark this frame
-  // does not hold is another frame's, which relayOp then asks.
+  // Takes the mark off and answers whether the field holds text (after what it held, with append), as type's kept reckons it, once.
   async function typeField(ref, mark, text, sent, focusOnly) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
@@ -3596,13 +3233,7 @@
   // What a field says it is for: its name, id, label, and placeholder.
   const fieldWords = (el) => [el.name, el.id, el.getAttribute("aria-label"), el.placeholder, el.labels?.[0]?.textContent].filter(Boolean).join(" ");
 
-  // The sign-in fields on this page: the current-password field and the
-  // username field before it. A new-password field is a sign-up's, and so
-  // is one that says it repeats or sets a password, marked or not:
-  // Monkeytype's sign-up form, first on its page, calls its repeat
-  // passwordVerify (09-29). Of the rest, one alone in its form comes
-  // first. A username-first page (Google, Apple) has only the latter,
-  // which must then say it is a username or email field.
+  // The sign-in fields on this page: the current-password field and the username field before it.
   function loginFields() {
     const usable = (el) => !el.disabled && !el.readOnly && shown(el);
     const passwords = deepQueryAll("input[type=password]")
@@ -3617,9 +3248,7 @@
     return { username: username ?? null, password };
   }
 
-  // Which frame's form a login goes into is the extension's to find: it asks
-  // every frame at once (probeFrames in background.js), and each says what
-  // it holds and which site it is on. The reply never carries what was typed.
+  // Which frame's form a login goes into is the extension's to find.
   function loginForm() {
     const f = loginFields();
     return { origin: location.origin, document: frameToken, username: f.username !== null, password: f.password !== null };
@@ -3646,20 +3275,13 @@
   // Inputs a verification code goes in.
   const CODE_INPUTS = "input:not([type]), input[type=text], input[type=tel], input[type=number], input[type=password]";
 
-  // A row of 4 to 8 code boxes, a character each: limited to one (PayPal's)
-  // or named "Digit N of 6" (Delta's, with no limit, whose digits a
-  // snapshot then showed, 09-29). None when the page has no such row.
+  // A row of 4 to 8 code boxes, a character each.
   function codeBoxes() {
     const boxes = deepQueryAll(CODE_INPUTS).filter((el) => !el.disabled && !el.readOnly && shown(el) && (el.maxLength === 1 || /\b\d+\s*of\s*[4-8]\b/i.test(accessibleName(el))));
     return boxes.length >= 4 && boxes.length <= 8 ? boxes : [];
   }
 
-  // A verification-code field: the one marked one-time-code, a row of code
-  // boxes (one digit each), or one named like a code. Last, a marked one
-  // drawn transparent with a box of its own: SoFi's code step (11-17) draws
-  // six boxes under one unnamed input at opacity 0, and code answered that
-  // no field was there. A shown field wins over it, so a faded panel left
-  // in the page is never filled in place of the one shown.
+  // A verification-code field: the one marked one-time-code, a row of code boxes (one digit each), or one named like a code.
   function codeFields() {
     const usable = (el) => !el.disabled && !el.readOnly && shown(el);
     const all = deepQueryAll(CODE_INPUTS);
@@ -3674,9 +3296,7 @@
     return drawnOver ? [drawnOver] : [];
   }
 
-  // The ways a sign-in offers to send its code, when it asks for one before
-  // it shows a field: Instagram's chooser offered an authentication app or
-  // a text message, and code answered only that no field was there.
+  // The ways a sign-in offers to send its code, when it asks for one before it shows a field.
   const CODE_METHOD = /authenticat|text message|\bsms\b|whatsapp|security key|backup code|recovery code|\be-?mail\b|\bcall\b|another way|other (?:options|ways)|verification method/i;
   function codeMethods() {
     const named = deepQueryAll("button, a[href], label, input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=menuitemradio]")
@@ -3690,16 +3310,7 @@
     return { origin: location.origin, document: frameToken, found, ...(methods.length ? { methods } : {}) };
   }
 
-  // A change-password (or sign-up) form: the new-password fields, marked
-  // new-password or named like one (lichess's newPasswd1 and newPasswd2),
-  // and the current-password field beside them. A field showing its
-  // password as text counts when marked or named as one: mail.ru's reset
-  // shows the password it suggests, and names its repeat field only. A
-  // repeat field with no new one marked (Quest's and Covered California's
-  // password and confirmedPassword) takes its new one from the unmarked
-  // field before it. A field says what it is for by its name, id, label,
-  // or placeholder: Paradox's reset field is a new one only by its
-  // placeholder (09-29).
+  // A change-password (or sign-up) form: the new-password fields, marked new-password or named like one.
   function changeFields() {
     const secret = (el) => el.type === "password" || (el.getAttribute("autocomplete") ?? "").endsWith("-password") || /passw|pwd/i.test(fieldWords(el));
     const usable = (el) => !el.disabled && !el.readOnly && shown(el) && secret(el);
@@ -3725,9 +3336,7 @@
     return outcome;
   }
 
-  // What the daemon needs to make a password this form takes: how many new
-  // fields, the shortest length they allow, their passwordrules, and
-  // whether the current password is still to be typed. Never a value.
+  // What the daemon needs to make a password this form takes.
   function changeForm() {
     const { fresh, current } = changeFields();
     const limits = fresh.map((el) => el.maxLength).filter((n) => n > 0);
@@ -3763,11 +3372,7 @@
     return { ok: true, filled };
   }
 
-  // What a bot check leaves in this frame (challenge.ts in the daemon names
-  // the check): the frame's address and title, its text when that is short,
-  // which of the markers show (a script or an iframe counts by being there),
-  // which answer fields hold a token, and the addresses of the frames it
-  // shows on the page.
+  // What a bot check leaves in this frame (challenge.ts in the daemon names the check)
   function challengeFacts({ markers, answers, textMax, identifyDocument }) {
     const roots = [document, ...shadowRoots()];
     const all = (selector) => roots.flatMap((r) => [...r.querySelectorAll(selector)]);
@@ -3787,10 +3392,7 @@
     };
   }
 
-  // The frame's text as drawn when it is at most max characters, else "": a
-  // wall says what it is in a few lines. Text nodes are counted first, which
-  // needs no layout and stops past max, so a long page costs no more than a
-  // short one.
+  // The frame's text as drawn when it is at most max characters, else "": a wall says what it is in a few lines.
   function shortText(max) {
     const body = document.body;
     if (!body) return "";
@@ -3834,12 +3436,7 @@
 
   // ---------- form drafts ----------
 
-  // What a form held when a click or an Enter sent it on (Submit, Next,
-  // Continue), for the daemon to keep and refill to put back when the page
-  // answers with an error, the form emptied by its check, or a sign-in
-  // (daemon/drafts.ts). A draft holds nothing the page keeps back: no
-  // password, card, or code field, no field the harness typed a secret
-  // into, no value holding one.
+  // What a form held when a click or an Enter sent it on (Submit, Next, Continue), for the daemon to keep and refill to put back.
   const STEP_WORDS = /^\W*(?:next|continue|proceed|review|go on|save (?:and|&) (?:continue|next))\b/i;
   const SEND_WORDS = /^\W*(?:submit|send|finish|complete|confirm|apply|register|sign ?up|create|save|update|place|pay|book|reserve|purchase|buy|check ?out|request|post|enroll)\b/i;
   const NOT_SENT_ON = /\b(?:search|filter|sort)\b/i;
@@ -3850,9 +3447,7 @@
   const DRAFT_FIELDS_MAX = 200;
   const DRAFT_VALUE_MAX = 5000;
 
-  // What a draft keeps of a field: its text, its choice, or whether it is
-  // checked; of a file, a password, a hidden or search field, or a slider,
-  // nothing.
+  // What a draft keeps of a field: its text, its choice, or whether it is checked.
   function draftKind(el) {
     if (el.localName === "select") return "select";
     if (el.localName === "textarea") return "text";
@@ -3889,10 +3484,7 @@
     el.getAttribute("aria-readonly") !== "true" && draftShown(el) && !secretField(el) && secretKind(el) === null;
   const stepIn = (scope, form, final) => (scope && !scope.closest("[role=search]") ? { scope, form, final } : null);
 
-  // Whether a click on el sends a form on: a form's submit button, or a
-  // control whose words say it sends or moves a form on, and not one that
-  // searches, filters, or sorts, nor a link elsewhere. Answers the fields'
-  // scope, the form, and whether it is the last step (final), or null.
+  // Whether a click on el sends a form on: a form's submit button, or a control whose words say it sends or moves a form on, and.
   function clickStep(el) {
     const control = el.closest(STEP_CONTROLS) ?? (el.matches("input, select, textarea, label, option") ? null : el);
     if (!control || (control.localName === "a" && !control.matches("[role=button]") && !/^(?:#|javascript:)/i.test(control.getAttribute("href")))) return null;
@@ -3964,9 +3556,7 @@
     return scopes;
   }
 
-  // Which page a draft is of: its path and query, and a route in its hash
-  // (#/apply). On a job board every company's application shares the site
-  // and the fields' names: a draft goes back only to its own page.
+  // Which page a draft is of: its path and query, and a route in its hash (#/apply).
   const draftPage = () => location.pathname + location.search + (/^#!?\//.test(location.hash) ? location.hash : "");
 
   // What a draft keeps of a field as it stands, or null for nothing: a
@@ -3982,11 +3572,7 @@
     return value && value.length <= DRAFT_VALUE_MAX && !holdsCode(el, value) && unsecret(value) === value ? { value } : null;
   }
 
-  // The fields a click on ref, or an Enter in it (how "Enter"; no ref: the
-  // focused field), sends on with their form: { final, form, page, origin,
-  // fields }, each field with what fieldFacts says of it and what a draft
-  // keeps of it; null when it sends no form on. A field disabled,
-  // read-only, not on show, or empty is left out.
+  // The fields a click on ref, or an Enter in it (how "Enter"; no ref: the focused field), sends on with their form.
   const draftTarget = (ref, enter) => ref == null ? focusedNow() : enter ? fieldOf(resolve(ref)) : resolve(ref, true);
 
   function formDraft(ref, how) {
@@ -4043,11 +3629,7 @@
     return { draftOffer: { token, draft } };
   }
 
-  // How this frame stands after a click sent a draft's form on (the
-  // daemon's look, drafts.ts): its page, how many of the draft's fields
-  // (keys) it shows and how many of those are empty now, whether it asks to
-  // sign in, and in the top page its address, title, what its alerts and
-  // status lines on show say, and its opening text. Never a field's value.
+  // How this frame stands after a click sent a draft's form on (the daemon's look, drafts.ts)
   function draftFrame(request) {
     if (Array.isArray(request)) return null;
     const want = new Set(Array.isArray(request?.keys) ? request.keys : []);
@@ -4072,13 +3654,7 @@
   const asLoaded = (el) => !el.value || [...el.selectedOptions].every((o) => o.defaultSelected) || (el.selectedIndex === 0 && ![...el.options].some((o) => o.defaultSelected));
   const choiceOf = (el) => [...el.selectedOptions].map((o) => o.value).join("\n");
 
-  // Puts back a draft the daemon kept for this frame's page: of the drafts
-  // given, the one whose fields the page holds most. Each of its fields
-  // still empty, or a list still at the page's own choice, gets its text or
-  // choice, and each checkbox and radio is set as it was. A field holding
-  // other text is left as it is, and one the page keeps back now gets
-  // nothing. Nothing is sent. The answer counts the fields that hold their
-  // draft's value now and names by label those that do not, never a value.
+  // Puts back a draft the daemon kept for this frame's page: of the drafts given, the one whose fields the page holds most.
   async function refill(drafts, page) {
     if (page !== draftPage()) return { error: "the page moved since refill looked at it; nothing was refilled" };
     const scopes = draftScopes();
@@ -4158,12 +3734,7 @@
 
   // ---------- card fill ----------
 
-  // What a card field wants: the last word of its autocomplete ("billing
-  // cc-number"), else what its name, id, label, or placeholder says, which
-  // is never a gift card's, a bank account's, or a birth date's. A list
-  // under one expiry label is its month or its year by what it offers. A
-  // weak word (a bare "Month", a "security code") is a card's only in the
-  // frame that holds the card's number.
+  // What a card field wants: the last word of its autocomplete ("billing cc-number"), else what its name, id, label, or.
   const CARD_TOKENS = ["cc-number", "cc-exp", "cc-exp-month", "cc-exp-year", "cc-csc", "cc-name", "cc-given-name", "cc-family-name", "postal-code"];
   const CARD_HINTS = [
     ["cc-csc", /cvv|cvc|csc|\bcid\b|card.?(code|verification)|verification.?(number|value)/i],
@@ -4196,9 +3767,7 @@
     return n.some((v) => v > 12) ? "cc-exp-year" : "cc-exp-month";
   }
 
-  // This frame's card fields, the first of each kind. A ZIP is the card's
-  // where its autocomplete says billing, else the first after the card's
-  // number in its form that is no shipping or delivery ZIP.
+  // This frame's card fields, the first of each kind.
   function paymentFields() {
     const found = new Map();
     const weak = [];
@@ -4269,15 +3838,7 @@
     return undefined;
   }
 
-  // Fills this frame's card fields: the number, the expiry in the field's
-  // own shape, the security code, the name, and the billing ZIP. The daemon
-  // sends the card only to a frame on a site it trusts with it (cards.ts),
-  // and a frame that has moved elsewhere since gets nothing. The number and
-  // code stay secrets of this page (keepSecret). The reply names the fields,
-  // never what went in them. A text field the page did not keep a moment
-  // later comes back with its ref, for the keys a person presses
-  // (real_input, cards.ts): a card processor's frame may take nothing else.
-  // A list with no option for the card's month or year comes back without.
+  // Fills this frame's card fields: the number, the expiry in the field's own shape, the security code, the name, and the billing ZIP.
   async function fillCard(host, card, secrets = []) {
     if (location.hostname !== host || (host && location.protocol !== "https:")) return { error: `the page moved to ${location.host}; nothing was filled` };
     const fields = paymentFields();
@@ -4353,8 +3914,6 @@
     watchTarget(el, key === " " || key === "Space");
     const enter = key === "Enter" && !Object.keys(flags).length;
     // Pages still read Enter by its legacy keyCode, and take it on keypress.
-    // That keypress has no charCode, as in Firefox: with charCode 13 WebKit
-    // submits the form itself (a second submit) and clicks a focused button.
     const common = { bubbles: true, cancelable: true, key, code: keyCode(key), ...flags, ...(key === "Enter" ? { keyCode: 13, which: 13 } : {}) };
     const sent = el.dispatchEvent(new KeyboardEvent("keydown", common)) && (!enter || el.dispatchEvent(new KeyboardEvent("keypress", common)));
     el.dispatchEvent(new KeyboardEvent("keyup", common));
@@ -4368,12 +3927,7 @@
     return key === "Enter" ? { ok: true, key, ...flags, expect: "script" } : { ok: true, key, ...flags };
   }
 
-  // innerText, minus the words no one sees: boxes of at most one pixel,
-  // clear boxes, boxes no scroll shows (unseenBox), and an element's own
-  // words drawn without ink (faintText). Pages hide decoys that way (ebay
-  // interleaves random letters into item labels and parks them
-  // off-screen), and text addressed to AI agents; innerText keeps them
-  // because they do render.
+  // innerText, minus the words no one sees: boxes of at most one pixel, clear boxes, boxes no scroll shows (unseenBox), and an.
   function visibleText(root, skipSelect = false) {
     const hidden = new Set();
     const rebuild = new Set();
@@ -4454,10 +4008,7 @@
     return text;
   }
 
-  // innerText stops at a shadow root and reads a filled <slot> as empty. The
-  // path from root down to each open shadow host and each filled slot is
-  // read node by node, as drawn; each subtree off that path is read whole
-  // by leaf (innerText, or visibleText).
+  // innerText stops at a shadow root and reads a filled <slot> as empty.
   function readText(root, leaf) {
     const up = (n) => n.assignedSlot ?? (n.parentNode instanceof ShadowRoot ? n.parentNode.host : n.parentNode);
     const path = new Set();
@@ -4479,25 +4030,11 @@
     return read(root);
   }
 
-  // A line of only invisible characters (zero-width ones, a soft hyphen) is
-  // a loading skeleton's: HackerOne's and PayPal's pages held lines of
-  // U+200C where their text would come (09-29). A line of only word joiners
-  // (U+2060) or U+FEFF is not: a loaded Wikipedia article held three lines
-  // of a lone U+2060 (10-20), and every open of it waited 5 s. Such lines
-  // are left out of the text all the same. A line that only says the page
-  // is loading stands in for text too: USCIS's case pages read "The page is
-  // loading. Please wait and do not refresh the page." between their real
-  // lines while the rest came (09-30). Invisible characters are read as
-  // spaces here, using the matching rules' one list (INVISIBLE).
+  // A line of only invisible characters (zero-width ones, a soft hyphen) is a loading skeleton's.
   const FILLER = /^(?: +|(?:the page is )?loading[.…]*(?: please wait\b.*)?|please wait[.…]*)$/i;
 
   // ---------- sections a click opens ----------
-  // A closed <details> or the panel an aria-expanded="false" control names
-  // in aria-controls: page text a person reads with one click. On 11-08
-  // rate tables in such sections stayed out of reads of top search
-  // results. They are read after their control's line, without the click,
-  // which may change the site's state. A menu, list box, dialog, or popover,
-  // and the page's navigation, header, or footer, is no such section.
+  // A closed <details> or the panel an aria-expanded="false" control names in aria-controls: page text a person reads with one click.
   const CHROME = "nav, aside, [role=banner], [role=navigation], [role=contentinfo], [role=complementary], [role=search]";
   const chrome = (el) => el.matches(CHROME) || (el.matches("header, footer") && !el.parentElement?.closest("article, aside, main, nav, section, [role=main]"));
   const inChrome = (el) => {
@@ -4507,9 +4044,7 @@
   const NO_SECTION = "dialog, [role=dialog], [role=alertdialog], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=grid], [role=tooltip], select, datalist";
   const POPUP = "[role=combobox], [role=menuitem], [aria-haspopup]:not([aria-haspopup=false])";
 
-  // Whether el sits where a person sees it: drawn, and in no box
-  // visibleText cuts (clear, of a pixel, clipped, or put off the page).
-  // A control hidden that way opens nothing anyone reads.
+  // Whether el sits where a person sees it: drawn, and in no box visibleText cuts (clear, of a pixel, clipped, or put off the page).
   function inView(el) {
     if (!el.getClientRects().length) return false;
     for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
@@ -4520,10 +4055,7 @@
     return getComputedStyle(el).visibility === "visible";
   }
 
-  // The sections under root a click would open, outermost first in page
-  // order, each with its control and the nodes it holds. What opens
-  // floating over the page is a popover: on 11-11 Stack Overflow's share
-  // sheets read as 26 "Copy link" sections.
+  // The sections under root a click would open, outermost first in page order, each with its control and the nodes it holds.
   function collapsedIn(root) {
     const found = new Map();
     const floating = (nodes) => {
@@ -4562,9 +4094,7 @@
     return clipShut(style.clip) || (parseFloat(style.width) <= 1 && parseFloat(style.height) <= 1 && style.overflowX !== "visible");
   }
 
-  // A closed section's text as innerText would read it open. What hides
-  // inside it on its own stays out, as on the page; the sections in panels
-  // read as open, and a panel hidden by visibility passes it to its words.
+  // A closed section's text as innerText would read it open.
   function sectionText(nodes, panels) {
     const read = (n, veiled, parentVis) => {
       if (n.nodeType === Node.TEXT_NODE) {
@@ -4598,10 +4128,7 @@
     return false;
   }
 
-  // text with each closed section under root put in after the line of its
-  // control: the next line that is its name, else the next holding it, in
-  // page order; at the end when none does (a control named by an icon);
-  // and how many.
+  // text with each closed section under root put in after the line of its control.
   function withSections(root, text) {
     const { all, outer } = collapsedIn(root);
     const lines = text.split("\n");
@@ -4628,9 +4155,7 @@
     return { text: [read, ...tail].join("\n"), sections };
   }
 
-  // An element's text as extract returns it: spaces and blank lines run
-  // together, skeleton and loading lines left out, and whether there were
-  // any; with opened, closed sections read in (withSections), and how many.
+  // An element's text as extract returns it: spaces and blank lines run together, skeleton and loading lines left out, and whether.
   function tidyText(root, opened = false) {
     const drawn = readText(root, visibleText);
     const { text: raw, sections } = opened ? withSections(root, drawn) : { text: drawn, sections: 0 };
@@ -4644,13 +4169,7 @@
   // A page that marks its main region or body aria-busy is still filling in.
   const ariaBusy = () => !!document.querySelector("body[aria-busy='true'], main[aria-busy='true'], [role='main'][aria-busy='true']");
 
-  // A read that holds only a page's chrome: no top heading, and under
-  // SHELL_CHARS characters, spaces aside, outside its navigation, header,
-  // and footer. A page its script draws shows these first: on 11-08
-  // Apple's developer docs read as their navigation and footer, and Zoom's
-  // API docs as "Search ⌃ L Powered by Scalar". Such a read waits, up to
-  // SHELL_WAIT_MS, while the page fetches from its own site (fetching) or
-  // changes; a page quiet for QUIET_SPAN.quiet with nothing out answers.
+  // A read that holds only a page's chrome: no top heading, and under SHELL_CHARS characters, spaces aside, outside its.
   const SHELL_CHARS = 200;
   const SHELL_WAIT_MS = 5000;
   function shellOnly(root, text) {
@@ -4664,11 +4183,7 @@
     return left < SHELL_CHARS;
   }
 
-  // Whether the page waits on a request to its own site it sent within
-  // SHELL_WAIT_MS, where its script fetches what it draws; null when its
-  // world cannot say. One out longer is a long poll, not content. Images
-  // and sockets carry no text, and a lazy image in a hidden tab may never
-  // load.
+  // Whether the page waits on a request to its own site it sent within SHELL_WAIT_MS, where its script fetches what it draws.
   function fetching() {
     const heard = hear(Date.now() - SHELL_WAIT_MS);
     if (!heard?.pending) return null;
@@ -4677,12 +4192,7 @@
 
   const discordSplash = (text) => location.hostname.endsWith("discord.com") && /^did you know\b/i.test(text) && text.length < 300 && !document.querySelector('[data-list-id="chat-messages"]');
 
-  // Whether the page says it is still loading: skeleton or loading lines in
-  // what extract reads, or aria-busy. On 10-05 Cvent's sign-on page showed
-  // only a spinner, then a page saying "Signing In", before sending the
-  // tab to AWS. Those count too, but only with no other visible text in
-  // the whole page: a progress widget or a heading beside real content
-  // must not hold an open.
+  // Whether the page says it is still loading: skeleton or loading lines in what extract reads, or aria-busy.
   function stillLoading() {
     if (!document.body) return webDocument();
     if (ariaBusy()) return true;
@@ -4704,19 +4214,7 @@
     });
   }
 
-  // What extract reads by default: a dialog open over the page (claude.ai's
-  // Settings read as the chat behind it, 09-29), or one that shows only an
-  // embedded frame (SheerID's form on Adorama, 10-19); else the page's main
-  // region, or its only article, unless that holds little of the page's
-  // text (Amazon's Prime page put only the account's name in it, 09-29);
-  // else the whole body (the first of many articles is a card, not the
-  // content). A root other than the main region comes with a note. A
-  // consent prompt is no content: a map read of a savings site (11-17)
-  // returned only its "Web tracking consent preferences" dialog, so it is
-  // read past, and the note names it. A prompt asks to accept or decline:
-  // a dialog of switches the agent opened (privacy settings), one with a
-  // field to fill (a sign-in that links its cookie policy), or one that
-  // only names a cookie (a cart's) is read as any dialog is.
+  // What extract reads by default: a dialog open over the page (claude.ai's Settings read as the chat behind it, 09-29), or one.
   const CONSENT = /\bcookie|\bconsent\b|privacy (?:choices|preferences|settings)/i;
   const CONSENT_ANSWER = /^(?:accept|reject|decline|allow|deny|agree|i agree|got it|ok(?:ay)?|dismiss|close|continue|understood|i understand)\b/i;
   const consentPrompt = (box) => CONSENT.test(`${accessibleName(box)} ${norm(box.innerText ?? "").slice(0, 300)}`)
@@ -4750,9 +4248,7 @@
     return { root: main, ...(behind ? { note: behind } : {}) };
   }
 
-  // The embedded frames shown in root that have a copy of this script of
-  // their own (another site's, which this copy cannot read): background.js
-  // reads each and adds its text after this frame's (extractFrames).
+  // The embedded frames shown in root that have a copy of this script of their own (another site's, which this copy cannot read)
   function framesIn(root) {
     return deepQueryAll("iframe, frame", root).filter((f) => childToken.has(f) && !inlineDoc(f) && shown(f)).map((f) => ({ token: childToken.get(f), name: named(f) }));
   }
@@ -4763,12 +4259,7 @@
     return /^H[1-6]$/.test(el.tagName) ? Number(el.tagName[1]) : Number(el.getAttribute("aria-level")) || 2;
   }
 
-  // The section an address's #fragment names, read alone: the element with
-  // that id (or the anchor with that name) when it holds text and no
-  // heading names it; else from its heading, or the heading after an empty
-  // anchor, as far as the next heading of that level or above. On 10-23 an
-  // agent read all of NVIDIA's PTX guide 54 times, once for each #section
-  // it wanted (K14). A fragment naming nothing shown reads the page.
+  // The section an address's #fragment names, read alone.
   function fragmentSection() {
     let id;
     try { id = decodeURIComponent(location.hash.slice(1)); } catch { return null; }
@@ -4792,10 +4283,7 @@
     return text ? { root: unit.parentElement, units, read: { text, filler: reads.some((r) => r.filler), sections: reads.reduce((n, r) => n + r.sections, 0) }, note } : null;
   }
 
-  // query keeps the lines containing it, searched across the whole body. A
-  // default read that finds no text, skeleton or loading lines, or a busy
-  // page waits for the page to draw, as snapshot does, and says when it was
-  // still loading at the limit.
+  // query keeps the lines containing it, searched across the whole body.
   async function extract(opts = {}) {
     const by = Date.now() + (Number(opts.ms) || 0);
     if (!(await hasBody())) return { error: noBody() };
@@ -4821,9 +4309,7 @@
       at = opts.selector ? { root: rootFor(opts.selector) } : fragmentSection() ?? (opts.query ? { root: document.body } : contentRoot());
     }
     if (!at.root) return opts.selector ? noMatch("selector", opts.selector) : { error: noBody() };
-    // pace: ms per character of the read a gather starts from, which it
-    // holds back for the read after it. A near-empty root reads within a
-    // clock tick, which per character would hold back seconds.
+    // pace: ms per character of the read a gather starts from, which it holds back for the read after it.
     let pace = 0;
     const opened = opts.strict_selector !== true;
     const readAt = () => {
@@ -4859,9 +4345,7 @@
     if (read.sections) notes.push(`${read.sections} collapsed section${read.sections === 1 ? " is" : "s are"} read in where ${read.sections === 1 ? "it sits" : "they sit"}, though closed on the page`);
     if (opts.query) {
       text = text.split("\n").filter(queryMatch(opts.query)).join("\n");
-      // A selector or section that leaves the lines out: on 10-23 a
-      // podcast's transcript sat outside its main region, and three reads
-      // of selector "main" said no line on the page held the words (SR-9).
+      // A selector or section that leaves the lines out.
       const elsewhere = !text && at.root !== document.body ? tidyText(document.body, opened).text.split("\n").filter(queryMatch(opts.query)).length : 0;
       if (elsewhere) notes.push(`no line in ${opts.selector ? `selector "${opts.selector}"` : "this section"} contains "${opts.query}", but ${elsewhere} line${elsewhere === 1 ? "" : "s"} elsewhere on the page do${elsewhere === 1 ? "es" : ""}: ${opts.selector ? "leave selector out" : 'extract with selector "body"'}`);
       else if (!text) notes.push(`no line on the page contains "${opts.query}" (the page has ${read.text.length} characters of text)`);
@@ -4897,34 +4381,20 @@
   }
 
   // ---------- whole lists ----------
-  // A read takes what the page has drawn, and on 10-29 three reads said
-  // they were whole that were not: a GitHub issue of 498 comments read as
-  // 2.6% of them (its "Load more" held 694 items back), a virtualized list
-  // of 1,000 rows as 16 (react-virtualized draws the rows near its view in
-  // 50,000 px), and an X profile as 2 posts (X keeps 5 to 13 at a time).
-  // A read says what it leaves (incomplete); expand and scroll get it.
+  // A read takes what the page has drawn, and on 10-29 three reads said they were whole that were not.
 
-  // How long a click, then the list's end, has to bring more; and the most
-  // text expand and scroll gather, save's ceiling. Their time is the
-  // call's ms (tools.ts), the read after them included.
+  // How long a click, then the list's end, has to bring more; and the most text expand and scroll gather, save's ceiling.
   const MORE_MS = 5000;
   const END_MS = 3000;
   const GATHER_CHARS = 2000000;
 
-  // gatherStop counts up, and each gather begun before it stops between
-  // its clicks and scroll steps: the task's pause, Take over, inspect-only
-  // or stop asked it to (withGather in mission.ts).
+  // gatherStop counts up, and each gather begun before it stops between its clicks and scroll steps.
   let gatherStops = 0;
 
-  // A control that adds more of the list it is in, by its name: "Load
-  // more", "Show 5 more replies", "View older messages", "12 more
-  // comments"; never "More" alone, a menu's name.
+  // A control that adds more of the list it is in, by its name.
   const EXPANDS = /^(?:(?:load|show|view|see)\s+(?:\d[\d,.]*\s+)?(?:more|older|earlier|previous|hidden|remaining)\b(?:\s+[\w()-]+){0,2}|\d[\d,.]*\s+more(?:\s+[\w()-]+){1,2})\s*[.…]*$/i;
 
-  // The controls under root that add more of its list, drawn, in page
-  // order. A link counts only when it goes nowhere ("#", javascript:), a
-  // button only when it submits no form, and neither when it opens a menu
-  // or dialog or is open already.
+  // The controls under root that add more of its list, drawn, in page order.
   function expanders(root, spent) {
     return deepQueryAll("button, [role=button], summary, input[type=button], a", root).filter((el) => !spent?.has(el)
       && !(el.tagName === "A" && el.hasAttribute("href") && !/^\s*(?:#|javascript:)/i.test(el.getAttribute("href")))
@@ -4948,12 +4418,7 @@
     return held ?? "";
   }
 
-  // A list under root drawn in part: one that declares more rows than it
-  // has (aria-rowcount, aria-setsize; -1 is a length still unknown, as a
-  // feed says), or a box five views tall or more, its own or the page's,
-  // that draws only the items near its view (sparse). Answers the items'
-  // parent, the box that scrolls them (null: the window), the size it
-  // declares, and why.
+  // A list under root drawn in part: one that declares more rows than it has.
   function partList(root) {
     for (const grid of root.querySelectorAll("[aria-rowcount]")) {
       const size = Number(grid.getAttribute("aria-rowcount"));
@@ -4977,11 +4442,7 @@
     return part && root.contains(part.list) ? { ...part, box: null } : null;
   }
 
-  // Whether a box of height draws only the part of its list near its view:
-  // going down through the child that holds the list (the only one with
-  // anything in it, or one nearly as tall), its items span under three
-  // quarters of the height. A virtualized list stands empty space in for
-  // the rest, and an empty box (its spacer) is not an item.
+  // Whether a box of height draws only the part of its list near its view.
   function sparse(box, height) {
     for (let el = box; ;) {
       const kids = [...el.children].filter((k) => k.textContent.trim() || k.querySelector("img, video, canvas, svg"));
@@ -5006,10 +4467,7 @@
     return null;
   }
 
-  // The list under root a scroll gathers when none says it is drawn in
-  // part: the element whose children alike (keyOf), three or more holding
-  // text, hold the most of it. A count picked X's profile header, six
-  // lines, over its timeline of as many posts (10-29).
+  // The list under root a scroll gathers when none says it is drawn in part.
   function listIn(root) {
     let best = null;
     let most = 0;
@@ -5027,10 +4485,7 @@
     return best;
   }
 
-  // What makes an item the same one when the list draws it again: the
-  // link or text of key (CSS) in it, an index or key the list gave it, or
-  // its permalink (the link around its time: X's posts, GitHub's
-  // comments); else null, and its text tells it apart.
+  // What makes an item the same one when the list draws it again.
   function itemKey(el, key) {
     if (key) {
       const at = el.matches(key) ? el : el.querySelector(key);
@@ -5043,9 +4498,7 @@
     return el.querySelector("a[href] time, a[href] relative-time")?.closest("a").href ?? null;
   }
 
-  // The read's text with the list's drawn items, first to last, put back
-  // as every item gathered, the text around the list kept; the items
-  // alone when the read does not hold the drawn ones.
+  // The read's text with the list's drawn items, first to last, put back as every item gathered, the text around the list kept.
   function spliced(text, first, items) {
     const body = items.join("\n\n");
     const head = first[0]?.split("\n")[0];
@@ -5061,9 +4514,7 @@
     for (const end = Date.now() + limit; Date.now() < end;) if (!(await whenPage(() => true, Math.min(ms, end - Date.now())))) return;
   }
 
-  // Runs a click that must leave the page where it is: a link, form or
-  // script that would load another page, or another path of this one, is
-  // stopped, and the answer says so (left), as it says a popup opened.
+  // Runs a click that must leave the page where it is.
   function inPlace(act) {
     let left = false;
     const path = location.pathname;
@@ -5090,20 +4541,7 @@
     }
   }
 
-  // expand clicks root's "Load more" controls one at a time, each once it
-  // is ready, until none is left; scroll scrolls the box that holds its
-  // list, or the window, most of a view at a time, and takes each item it
-  // draws once (itemKey), until the list's end brings nothing for END_MS.
-  // Both stop at the call's time, the text ceiling, max items, or a
-  // gatherStop, and a click that would leave the page stops them. The view
-  // stays where they leave it, so a call that ran out of time goes on from
-  // there. collect: take the items after an expand alone too. by: when the
-  // call answers. On 10-30 an X profile's scroll in a background tab
-  // answered after 37 s, and under heavier load not within the 40 s
-  // extract waited, losing all it had gathered: a click or step begins
-  // only while the slowest so far still fits before the read after it,
-  // which takes pace ms for each character root holds, as the read before
-  // it did.
+  // expand clicks root's "Load more" controls one at a time, each once it is ready, until none is left.
   async function gather(root, opts, collect, by, pace) {
     let until = by;
     const left = () => Math.max(0, until - Date.now());
@@ -5148,11 +4586,7 @@
         items.set(key ?? text, key ? { key, text } : { text });
       }
     };
-    // A list drawn after the gather began: X draws a profile's timeline
-    // seconds after its sidebar's links in a background tab, and a scroll
-    // begun before took the links to their end (10-30). Once the list
-    // brings nothing new, one holding more text than all it gave is
-    // gathered in its place, around the page's text as it is then.
+    // A list drawn after the gather began: X draws a profile's timeline seconds after its sidebar's links in a background tab, and a.
     const relisted = () => {
       if (opts.item) return false;
       const next = partList(root);
@@ -5168,10 +4602,7 @@
       around = tidyText(root).text;
       return true;
     };
-    // One click and the wait for what it adds, its toggle to open, or the
-    // control to go: "clicked", "waited" (none was ready), "" (none is
-    // left), or "left". refused: why the last control it gave up on was
-    // not clicked.
+    // One click and the wait for what it adds, its toggle to open, or the control to go.
     const expand = async () => {
       const all = expanders(root, spent);
       const el = all.find((c) => !clickBlocked(c));
@@ -5295,11 +4726,7 @@
     return `${els.length === 1 ? `a ${name} ${kind}` : `${els.length} ${kind}s such as ${name}`}${held ? ` (${held})` : ""}`;
   }
 
-  // What a read of root leaves out, and what reads it; after expand or
-  // scroll, what they did, and what they left: the controls still on the
-  // page unless expand clicked them all (with why it could not click the
-  // last it gave up on), a form's Load more, which expand never submits,
-  // and a list scrolled to its end that declares more items than it gave.
+  // What a read of root leaves out, and what reads it; after expand or scroll, what they did, and what they left.
   function unread(root, g) {
     const left = [];
     const ended = g?.scroll && g.stopped === "nothing new";
@@ -5307,10 +4734,7 @@
     if (part && (!ended || part.size > g.items.length)) left.push([part.reason, "extract with scroll: true scrolls it, gathering every item"]);
     const more = g?.expand && g.stopped === "none left" ? [] : expanders(root);
     if (more.length) left.push([`${controlsLeft(more, "control")}${g?.refused ? `, which expand could not click (${g.refused})` : ""}`, `extract with expand: true clicks ${more.length === 1 ? "it" : "them"} until none is left`]);
-    // A form's "Load more" that says what it holds back: GitHub's pull
-    // request timeline hides items behind one ("72 hidden items", "Load
-    // more…") whose submit its script takes over (10-30). expand submits
-    // no form, so a read names it, for the agent to click.
+    // A form's "Load more" that says what it holds back.
     const forms = deepQueryAll("button", root).filter((el) => el.form && el.type === "submit" && EXPANDS.test(norm(accessibleName(el))) && shown(el) && heldBack(el));
     if (forms.length) left.push([`${controlsLeft(forms, "form button")}, which expand will not submit`, `click ${forms.length === 1 ? "it" : "them"}, then extract again`]);
     return {
@@ -5325,10 +4749,7 @@
     return { g, read: { text: opts.scroll && g.items.length ? spliced(g.around ?? read.text, g.first, g.items.map((item) => item.text)) : tidyText(root).text, filler: false } };
   }
 
-  // repl harvest(page, options): the list's items themselves, each once,
-  // gathered as extract's expand and scroll gather them (scroll unless
-  // expand alone is asked for). item and key are CSS: the items, and the
-  // element in each whose link or text tells it from the rest.
+  // repl harvest(page, options): the list's items themselves, each once, gathered as extract's expand and scroll gather them.
   async function harvestList(opts = {}) {
     const by = Date.now() + (Number(opts.ms) || 0);
     if (!(await hasBody())) return { error: noBody() };
@@ -5340,14 +4761,7 @@
   }
 
   // ---------- images ----------
-  // extract with as: "images" lists the pictures under the root (the
-  // selector's, else what extract reads), each once at its largest
-  // address: a link around it to an image file, a zoom's or lazy loader's
-  // data- attribute, a srcset's widest candidate, else what it shows; and
-  // a box's CSS background. Icons (no side ICON_PX or more) are left out,
-  // and without a selector the page's og:image and JSON-LD images follow.
-  // On 10-23 agents wrote 51 scripts reading currentSrc, srcset, and
-  // background-image to collect listing photos (SR-3).
+  // extract with as: "images" lists the pictures under the root (the selector's, else what extract reads), each once at its.
   const ICON_PX = 100;
   const FULL_SRC = ["data-zoom-image", "data-zoom-src", "data-large-image", "data-large", "data-full-src", "data-full"];
   const LAZY_SRC = ["data-src", "data-lazy-src", "data-original", "data-lazy"];
@@ -5369,9 +4783,7 @@
     }).filter((c) => c.url);
   }
 
-  // The sides an image service's address asks for, w and h (or width and
-  // height), when it names both: a lazy picture not yet drawn has no other
-  // size. On 10-24 Unsplash's 32 px avatars were listed as pictures.
+  // The sides an image service's address asks for, w and h (or width and height), when it names both.
   function askedSides(src) {
     const q = new URL(src).searchParams;
     const sides = [Number(q.get("w") ?? q.get("width")), Number(q.get("h") ?? q.get("height"))];
@@ -5473,18 +4885,12 @@
     };
   }
 
-  // A query that matched nothing and reads as a regex ("^Send",
-  // "(?i)credit|balance|\$\d"): agents took the empty answer for the
-  // page's (09-29).
+  // A query that matched nothing and reads as a regex ("^Send", "(?i)credit|balance|\$\d")
   const regexHint = (query) => (/\\|\^|\(\?|\.\*|\[.*\]|\$$/.test(query) ? { hint: 'the query is plain text, not a regex: "a|b" keeps lines containing a or b, case aside' } : {});
 
 
   // ---------- tables as rows ----------
-  // extract with as: "table" reads the page's data as rows instead of text:
-  // each table (a <table>, or an element with the ARIA table or grid role),
-  // and each run of 3 or more cards of the same kind among siblings (a
-  // product grid, search results). The rules are fixed, so the same page
-  // always reads the same.
+  // extract with as: "table" reads the page's data as rows instead of text.
 
   const TABLE_ROLES = "[role=table],[role=grid],[role=treegrid]";
   const CELL_ROLES = "[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]";
@@ -5514,13 +4920,7 @@
     return { url: location.href, title: document.title, ...withinLimit(found, opts), ...judgedSample(opts) };
   }
 
-  // A read of rows or pictures has no text, so the page's own start goes
-  // with it for the daemon to judge (page-state.ts), which drops it before
-  // the agent sees the answer: a sign-in page's provider buttons read as a
-  // list of three cards. A selector's or query's read says nothing of the
-  // whole page.
-  // Past page-state.ts's 3,000 characters a page is too long to be a wall;
-  // a cut at 2,000 made a long listing's cookie banner read as one.
+  // A read of rows or pictures has no text, so the page's own start goes with it for the daemon to judge (page-state.ts), which.
   const JUDGED_CHARS = 4000;
   function judgedSample(opts) {
     return opts.selector || opts.query ? {} : { judgedText: tidyText(contentRoot().root ?? document.body).text.slice(0, JUDGED_CHARS) };
@@ -5589,9 +4989,7 @@
     return grid;
   }
 
-  // Header rows join by column: "Price" over "USD" reads "Price / USD"; a
-  // table without them has none. Rows are padded to one width; empty ones
-  // are dropped.
+  // Header rows join by column: "Price" over "USD" reads "Price / USD"; a table without them has none.
   function asTable(caption, grid, head) {
     const width = grid.reduce((w, row) => Math.max(w, row.length), 0);
     const pad = (row) => Array.from({ length: width }, (_, c) => row[c] ?? "");
@@ -5600,9 +4998,7 @@
     return rows.length ? { kind: "table", ...(caption ? { caption } : {}), headers, rows } : null;
   }
 
-  // The card lists among el's children: 3 or more drawn children with the
-  // same tag and first class, each with 2 or more text fields (a menu of
-  // bare links is not data). hints keeps what each field says it is.
+  // The card lists among el's children: 3 or more drawn children with the same tag and first class, each with 2 or more text.
   function cardsOf(el, hints) {
     if (el.children.length < 3 || el.closest(`table,select,svg,${TABLE_ROLES}`)) return [];
     const lists = [];
@@ -5615,11 +5011,7 @@
     return lists;
   }
 
-  // One list for cards whose fields differ (one with an extra badge): its
-  // headers are every field any card has, in page order, and a card without
-  // a field has "" there. A key a card repeats is numbered ("span.spec",
-  // "span.spec 2"), so each value keeps a column. A column's hint is the
-  // first its cards give.
+  // One list for cards whose fields differ (one with an extra badge)
   function cardList(cards) {
     const said = new Map();
     const keyed = cards.map((fields) => {
@@ -5647,12 +5039,7 @@
     }) };
   }
 
-  // A card's fields in page order: the own text of each drawn element
-  // (React's "$<!-- -->9" reads "$9"), keyed by its tag and first class
-  // after its parent's (a price and a mileage in one class of span keep
-  // apart), and each link's address after its text. null when it has too
-  // many. With hints each field also keeps what the page says it is
-  // (fieldHint), for extract's fields.
+  // A card's fields in page order: the own text of each drawn element (React's "$<!-- -->9" reads "$9"), keyed by its tag and.
   function cardFields(card, hints) {
     const fields = [];
     let label = "";
@@ -5673,10 +5060,7 @@
     return fields;
   }
 
-  // What a field says it is, as words: its itemprop, data-testid,
-  // aria-label and title (each short, and not its own text), the "Label:"
-  // drawn before it or opening its text, and "struck" when it is drawn
-  // crossed out (a price before a sale).
+  // What a field says it is, as words: its itemprop, data-testid, aria-label and title (each short, and not its own text), the.
   function fieldHint(el, own, label) {
     const short = (v) => (v && v.length <= 40 && v !== own ? v : "");
     const opening = /^([A-Za-z][\w ]{0,24}):\s/.exec(own)?.[1] ?? "";
@@ -5696,42 +5080,15 @@
   }
 
   // ---------- action receipts ----------
-  // After a click, a key, or an option, the page is watched until it
-  // settles, and the action answers with what changed: its receipt, which
-  // receipt.ts in the daemon makes the action's effect. A click the page
-  // ignored then says so in its own answer, instead of in a snapshot a turn
-  // later. An action that loads another page or opens a tab is not
-  // watched: the extension reports where it led, as before.
-  //
+  // After a click, a key, or an option, the page is watched until it settles, and the action answers with what changed.
   // ---- tested with daemon/receipt.test.ts: begin ----
-  // A page that reacts gets the usual 300 ms minimum, 150 ms quiet, and
-  // 800 ms bound. With no reaction, keep watching for a first change for
-  // 2 s. On 10-05 AWS's Forgot password answered none at 300 ms after a
-  // redirect, but its security check was there in the next snapshot 2 s
-  // later. A redirect can leave no dialogs.js request log; a lazy script
-  // or a timer may also leave no pending request to hold the watch open.
-  // Since 11-09 a page whose world says nothing the action started is
-  // still out (no request to any site, no timer due within those 2 s, no
-  // script, style sheet, image, or frame it put in still loading, no
-  // WebSocket message without its answer) ends the watch 450 ms from the
-  // action, or 150 ms after the last such thing it was seen running: on a
-  // Lever form a click that changed nothing cost 2 s each time. A page that
-  // cannot say (no dialogs.js, or an older copy) keeps the 2 s. A native
-  // import() and an image never put in the page and given its address
-  // through setAttribute stay unseen.
-  // A request to its own site the action started holds the watch until it
-  // comes back, 3 s from the action at most, asked after every 100 ms. In
-  // the two weeks of logs before 10-19, 191 of 955 clicks, keys, and options
-  // answered at 800 ms with one still out, and 69 were followed by a call
-  // to wait for it.
+  // A page that reacts gets the usual 300 ms minimum, 150 ms quiet, and 800 ms bound.
   const RECEIPT_SPAN = { min: 300, quiet: 150, max: 800, patience: 2000, idle: 450, busy: 3000, poll: 100 };
   // the most lines new since an action a receipt carries
   const SAID_MAX = 20;
   // wait's quiet: no change for 500 ms, for as long as the wait lasts
   const QUIET_SPAN = { min: 0, quiet: 500, max: Infinity };
-  // Parts of a page that change by themselves (a clock, a progress bar, a
-  // playing video) and tags that draw nothing: changes there are no sign of
-  // an action.
+  // Parts of a page that change by themselves (a clock, a progress bar, a playing video) and tags that draw nothing.
   const RESTLESS = "[role=timer], [role=marquee], [role=progressbar], progress, video, audio, canvas";
   const UNDRAWN = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
   // what the page puts in that loads before it can draw what it brought
@@ -5739,9 +5096,7 @@
   const DIALOG_BOXES = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal="true"]';
   let watched = null; // [{ el, before }] while an action is watched
 
-  // site, keepRequest, and urlMatch have the same bodies in
-  // daemon/receipt.ts, which reports requests and checks a wait's url with
-  // them; receipt.test.ts runs this block, and those, on its tables.
+  // site, keepRequest, and urlMatch have the same bodies in daemon/receipt.ts, which reports requests and checks a wait's url with.
   function site(host) {
     if (/^[\d.]+$/.test(host) || host.includes(":")) return host;
     const labels = host.split(".");
@@ -5764,19 +5119,7 @@
     return re ? new RegExp(re[1], re[2]).test(href) : pattern.split("|").some((part) => part !== "" && href.includes(part));
   }
 
-  // Once a page reacts, wait at least span.min from the action and
-  // span.quiet from its last change, bounded by span.max. first is null
-  // while waiting for a first reaction, and start for an ordinary watch
-  // (including wait's quiet). A late first reaction shifts only the bound:
-  // it gets the same max - min settling room as a reaction at the minimum,
-  // without paying the minimum again. Further changes cannot move that
-  // bound. A request the action started that is still out (busy) holds the
-  // watch span.busy from the action, and one seen back at back counts as a
-  // late reaction: the page gets that settling room to draw what it
-  // brought. While waiting for a first reaction, stirred is when the page
-  // last had something the action started still out (start if never), or
-  // null when the page cannot say: then the watch takes all of
-  // span.patience.
+  // Once a page reacts, wait at least span.min from the action and span.quiet from its last change, bounded by span.max. first is.
   function settleAt(start, last, busy, span, first = start, back = null, stirred = null) {
     const reacted = back === null ? first : Math.max(first ?? back, back);
     if (reacted === null && !busy && span.patience !== undefined) {
@@ -5883,11 +5226,7 @@
   // dialog to its last button.
   const RECENT_MS = 120_000;
 
-  // The control an action is about to use, and those whose state it
-  // drives: the one around it that says whether it is expanded, the field a
-  // label clicks, and whatever these control (aria-controls). Their states
-  // now, to set beside their states once the page settles. A click that
-  // download makes is not watched.
+  // The control an action is about to use, and those whose state it drives.
   function toggleKind(el) {
     if (el.matches('input[type="checkbox"], [role="checkbox"]')) return "checkbox";
     if (el.matches('[role="switch"]')) return "switch";
@@ -5918,11 +5257,7 @@
     }
   }
 
-  // Runs an action (withOutcome's) and answers once the page settles, with
-  // its receipt. Safari stops a content script's timers in a hidden tab: a
-  // tab the harness owns wakes the watch on its ticks (takeTicks), and any
-  // other hidden tab on a loop of messages, which Safari does not slow; the
-  // loop lasts only as long as the watch.
+  // Runs an action (withOutcome's) and answers once the page settles, with its receipt.
   function withReceipt(run) {
     const start = Date.now();
     const url = location.href;
@@ -5935,9 +5270,7 @@
     let removed = 0;
     const changed = new Set();
     let last = start;
-    // Start with the ordinary watch; null only after its first look has
-    // found no reaction. This keeps focus and native control changes fast,
-    // even when they make no mutation for the observer to see.
+    // Start with the ordinary watch; null only after its first look has found no reaction.
     let first = start;
     // whether a request the action started is out, as the page's request
     // log said when last asked; back, when one the watch held for came back
@@ -6103,10 +5436,7 @@
   const pendingWaits = new Map();
   let actLook = null; // { token, lines }, the run's look before its action
 
-  // The text of the page and of the frames in it that share its origin. A
-  // Flutter page's words are its semantics nodes' labels, which hold no
-  // text: GEICO's choice "Get an Email" was only a radio's label, and a
-  // wait for it never met (09-29).
+  // The text of the page and of the frames in it that share its origin.
   function pageText(bodies = inlineBodies()) {
     const text = [document.body, ...bodies].map((b) => (b ? readText(b, (el) => el.innerText ?? "") : "")).join("\n");
     const labels = document.querySelector("flutter-view, flt-glass-pane") ? deepQueryAll("flt-semantics[aria-label], flt-semantics [aria-label]").map((el) => el.getAttribute("aria-label")) : [];
@@ -6119,15 +5449,7 @@
     return window === window.top ? `${document.title.replace(INVISIBLE, "")}\n${page}` : page;
   }
 
-  // wait {changed}: lines new to the page (or to the selector's element)
-  // since the last look. A person's reply in a support chat comes when it
-  // comes: in Robinhood's chats an agent spent about 53 turns and 15
-  // minutes of sleeps waiting on guessed clock times and made-up words
-  // (09-29). The last look stays in the page between calls, so a reply that
-  // lands between two waits still counts. It is the text as the last
-  // changed wait found it, or as the last type, scripted or real, began,
-  // or else as this wait begins. Lines the agent typed, typing notes, and
-  // read receipts and times alone are not a reply.
+  // wait {changed}: lines new to the page (or to the selector's element) since the last look.
   const lastLook = new Map(); // region: "" for the page, else a selector -> its lines
   const typedLines = [];
   const linesOf = (text) => String(text ?? "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
@@ -6172,15 +5494,7 @@
     return out;
   }
 
-  // extract with as: "chat" reads a chat's thread as messages in order,
-  // each with who wrote it, for an agent that lost track of a long support
-  // chat and for the user reading it after: "you" for a message holding a
-  // line the agent typed here, or drawn on the right, where a chat draws
-  // your own; "page" for one drawn across the middle (a join notice, a
-  // date); "them" for the rest. The thread is the selector's element, else
-  // the page's chat log: role=log, else the live region holding the most
-  // text. A log of one wrapper is read through to its rows. The latest
-  // messages are kept, up to maxBytes of text; earlier counts the rest.
+  // extract with as: "chat" reads a chat's thread as messages in order, each with who wrote it, for an agent that lost track of a.
   function chatView(opts) {
     const logs = opts.selector
       ? [rootFor(opts.selector)].filter(Boolean)
@@ -6256,21 +5570,10 @@
     return lines.length ? lines.slice(0, 3) : ["the page did not change"];
   }
 
-  // A request out longer than this is a long poll (Gmail keeps its /sync/
-  // and /cloudsearch/request ones open), not a page still loading: wait's
-  // quiet counts only younger ones. Gmail's quiet waits answered found
-  // false, with a long poll still out (09-29).
+  // A request out longer than this is a long poll (Gmail keeps its /sync/ and /cloudsearch/request ones open), not a page still.
   const PENDING_MS = 2000;
 
-  // spec (wait in tools.ts), all of whose parts must hold:
-  //   text   the page shows it         any   it shows one of these (which)
-  //   gone   it no longer shows it     url   the address has this part, or
-  //   quiet  the page made no change          matches this /regex/
-  //          for 500 ms (QUIET_SPAN), with no request to its own site out
-  //   changed  lines new since the last look (added; see lastLook), in the
-  //          selector's element when there is one
-  // The top document owns URL and quiet. Embedded frames report their
-  // local evidence to the same wait without deciding top-page conditions.
+  // spec (wait in tools.ts), all of whose parts must hold.
   function waitFor(selector, spec, id = null, monitor = null) {
     if (monitor && monitor.token !== frameToken) return { found: false };
     pendingWaits.get(id)?.done(false);
@@ -6288,9 +5591,7 @@
     let last = start;
     const region = selector ?? "";
     if (want.changed && !lastLook.has(region)) lastLook.set(region, linesOf(regionText(region)));
-    // Text "a|b" is met by either part, split as a query's is, and the
-    // answer says which: a wait on "a|b" as a query reads it never met
-    // (09-29).
+    // Text "a|b" is met by either part, split as a query's is, and the answer says which: a wait on "a|b" as a query reads it never met.
     const texts = want.text == null ? null : alternatives(want.text);
     const words = (body) => {
       if (texts === null && (want.gone == null || monitor) && want.any == null) return { found: true };
@@ -6330,9 +5631,7 @@
     const read = (bodies) => texts !== null || want.gone != null || want.any != null ? pageText(bodies) : "";
     const target = () => want.visible == null ? null : resolve(want.visible);
     const met = () => gate() ? local(read(), target()) : null;
-    // A wait met as it begins says so: Visible's text to go answered found
-    // in 2 ms, though it had never shown (09-29). New lines found at once
-    // came before the wait began, as a chat's reply may: that is no miss.
+    // A wait met as it begins says so: Visible's text to go answered found in 2 ms, though it had never shown (09-29).
     const now = monitor ? null : met();
     if (now && want.changed) return now;
     if (now) return { ...now, already: true, ...(want.gone != null ? { hint: `"${want.gone}" was not on the page as the wait began: it went before, or never showed; to know the next page is up, wait for text it shows` } : {}) };
@@ -6427,11 +5726,7 @@
     });
   }
 
-  // One fact about the element a target names (ref, selector, or text, as
-  // actions take them), for the REPL's locators. count and visible answer
-  // for a target that matches nothing, and texts and innerTexts with every
-  // match's text, as allTextContents and allInnerTexts read them; the rest
-  // report it missing.
+  // One fact about the element a target names (ref, selector, or text, as actions take them), for the REPL's locators. count and.
   function elementInfo(target, what, name) {
     const key = String(target).trim();
     if (what === "count") return { value: matchesOf(key).length };
@@ -6475,11 +5770,7 @@
   }
 
   // ---------- eval's helpers ----------
-  // eval's code finds these as sh, in the extension's world only (page: true
-  // runs it in the page's, which has no sh): q and qa query into shadow
-  // roots, text reads what the user sees of an element or selector, jsonld
-  // reads the page's JSON-LD, scripts searches the page's own code, and wait
-  // sleeps.
+  // eval's code finds these as sh, in the extension's world only (page: true runs it in the page's, which has no sh)
   const SH = Object.freeze({
     q: deepQuery,
     qa: deepQueryAll,
@@ -6494,11 +5785,7 @@
     wait: sleep,
   });
 
-  // sh.scripts(pattern, {around, max}): the page's script files and inline
-  // scripts searched for a string or regex, for the API path, the error
-  // text, or the flag a site's code holds. Each match comes with around
-  // characters each side; max matches in all. A file the page's origin may
-  // not fetch is listed in unread, so a miss there proves nothing.
+  // sh.scripts(pattern, {around, max}): the page's script files and inline scripts searched for a string or regex, for the API.
   async function searchScripts(pattern, { around = 200, max = 20 } = {}) {
     const re = pattern instanceof RegExp ? new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`) : new RegExp(String(pattern).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
     const files = [...new Set([...document.scripts].map((s) => s.src).concat(performance.getEntriesByType("resource").filter((e) => e.initiatorType === "script" || /\.m?js(?:[?#]|$)/.test(e.name)).map((e) => e.name)).filter(Boolean))];
@@ -6540,9 +5827,7 @@
     });
   }
 
-  // A page whose security policy forbids eval refuses to build the code. The
-  // daemon then runs it in the page's own world (evaluate in tools.ts),
-  // where it may be allowed, and says this if it is refused there too.
+  // A page whose security policy forbids eval refuses to build the code.
   const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 
   // ---------- form fields ----------
@@ -6660,12 +5945,7 @@
       return { ok: true };
     },
     tabInfo,
-    // Safari fails a fetch that got no answer with only "Load failed",
-    // which says not which: on 11-17 an eval fetching a page's script
-    // bundles failed whole so, one cross-origin bundle refused. The code's
-    // fetch notes the address of each such error, and the error that failed
-    // the eval is named by its own; one the harness did not see is left as
-    // it is.
+    // Safari fails a fetch that got no answer with only "Load failed", which says not which.
     eval: (src, _mapSource, observeSource) => {
       if (slackHost.test(location.hostname) && slackCode(src)) return slackRefused();
       let run;
@@ -6687,17 +5967,7 @@
         }
         throw e;
       });
-      // Code that sends the page elsewhere (location.reload(), a new
-      // location.href) answers expect "load", as an action does, so act in
-      // background.js waits for that page and reports it as navigated: in
-      // the 11-16 work sessions 9 shots right after such an eval failed, the
-      // page reloading under them. WebKit fires no navigate event for
-      // location.reload(), and none before the code returns (bench,
-      // 11-17), so code that calls it is read as leaving; act waits 3 s at
-      // most for a load that does not come. Only a call before any
-      // function in the code counts: one in a handler (onclick = () =>
-      // location.reload()) runs later, if ever. An embedded frame's load
-      // is no load of the tab act watches, so a frame's eval never says so.
+      // Code that sends the page elsewhere (location.reload(), a new location.href) answers expect "load", as an action does, so act.
       const observed = observeSource === true ? { evalSource: { url: location.href, title: document.title } } : {};
       const top = window === window.top;
       const reload = src.search(/\blocation\s*\.\s*reload\s*\(/);
@@ -6749,10 +6019,7 @@
       return { loaded: lazy.filter((img) => img.complete).length, of: lazy.length };
     },
     seam: seamAt,
-    // Waits, up to ms, until the page's height holds for three frames: a
-    // page lays itself out anew as it is shown or scrolled (screenshot in
-    // background.js). A frame not drawn in 50 ms (a covered window) counts
-    // as one.
+    // Waits, up to ms, until the page's height holds for three frames.
     steady: async (ms) => {
       const until = Date.now() + ms;
       const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0);
@@ -6769,9 +6036,7 @@
       }
       return { steady: same >= 3 };
     },
-    // Finishes the page's running finite animations and transitions, and
-    // those they start, for up to ms, before a screenshot (screenshot in
-    // background.js); endless ones (spinners) run on.
+    // Finishes the page's running finite animations and transitions, and those they start, for up to ms, before a screenshot.
     settle: async (ms) => {
       const until = Date.now() + ms;
       let finished = 0;
@@ -6824,9 +6089,7 @@
   // Ops that may raise a dialog, and extract when it gathers (expand,
   // scroll): the page's dialogs are armed while they run.
   const DIALOG_OPS = new Set(["click", "clickAt", "type", "press", "select", "hover", "upload", "history", "download", "harvest", "refill"]);
-  // Ops that act on the element a ref names, and locate when a real click
-  // follows it (the daemon's locate, for real_input): a ref whose control
-  // changed is refused before any event (changedSince).
+  // Ops that act on the element a ref names, and locate when a real click follows it (the daemon's locate, for real_input)
   const ACTS = new Set(["click", "clickProbe", "type", "typeMark", "press", "select", "hover", "upload", "download"]);
 
   // Runs an op with dialogs armed, and returns the dialogs it raised with
@@ -6909,10 +6172,7 @@
     });
   }
 
-  // Safari hands every reply to its native side as JSON, and a NaN or
-  // Infinity anywhere in it aborts the whole browser (Foundation throws in
-  // _writeJSONNumber), so replies go out as plain JSON: a non-finite number
-  // on its own becomes its name, and one inside an object becomes null.
+  // Safari hands every reply to its native side as JSON, and a NaN or Infinity anywhere in it aborts the whole browser.
   function safeClone(v) {
     if (v === undefined) return null;
     if (typeof v === "number" && !Number.isFinite(v)) return String(v);
@@ -6937,9 +6197,7 @@
       error: unsecret(String(err && err.message || err)),
       ...(draftVerb === null ? {} : { failure: { code: "effect_unknown", effect: "possibly_effected" } }),
     });
-    // Handlers report expected failures (stale ref, no such option) as
-    // { error }; send those as errors so callers never mistake them for success.
-    // Neither carries a secret the harness typed on this page (unsecret).
+    // Handlers report expected failures (stale ref, no such option) as { error }.
     const settle = (value) => value && typeof value === "object" && typeof value.error === "string"
       ? { id: msg.id, error: unsecret(value.error), ...(value.failure ? { failure: value.failure } : {}) }
       : { id: msg.id, value: msg.op === "capturePrivacy" ? safeClone(value) : unsecret(safeClone(withHeal(value, healed))), ...(msg.frameToken && { frameToken }) };
@@ -6968,17 +6226,9 @@
     }
     return Promise.resolve(settle(out));
   }
-  // A page open since before the extension reloaded keeps this copy bound
-  // to the old load's messaging, which reaches no one: the extension asks
-  // through executeScript then (sendUntilNavigation in background.js).
+  // A page open since before the extension reloaded keeps this copy bound to the old load's messaging, which reaches no one.
   window.__safariHarnessRun = (msg) => (window.__safariHarnessInjected === claim ? answer(msg) : null);
-  // A newer copy taking over ends this one: its page listeners come off,
-  // and a wait or a download it still holds ends, as no one would ever
-  // stop them. Its tick port closed with the load that opened it. A watch
-  // after an action and a sleep in eval end by themselves within seconds;
-  // ending the sleep early would run the rest of the old eval sooner. A
-  // copy from before this hook stays. The newer copy takes the refs this
-  // one gave (see the claim at the top) and the secrets it was given.
+  // A newer copy taking over ends this one: its page listeners come off, and a wait or a download it still holds ends, as no one.
   window.__safariHarnessRetire = () => {
     if (privateCapture) restorePrivateCapture(privateCapture.mark);
     life.abort();
@@ -6994,11 +6244,7 @@
     return answer(msg);
   });
 
-  // Tell the extension this document can take requests; this lands well
-  // before the tab's "complete", which also waits on ads and trackers. A tab
-  // the harness owns gets back how to answer its dialogs.
-  // It also keeps its tab's and window's ids, for the extension to map
-  // after it reloads (adopt in background.js).
+  // Tell the extension this document can take requests.
   api.runtime.sendMessage({ __safariHarnessReady: 1, token: frameToken }).then((r) => r, () => null).then((r) => {
     // A print the page raised as it loaded waits on this word (dialogs.js):
     // in a tab not the harness's, or with no extension to answer, it shows.

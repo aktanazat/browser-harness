@@ -1,9 +1,4 @@
-// Bing Search for the REPL and web search: the organic results of a query,
-// read off the results page the daemon loads in its own tab for Bing
-// (search-tabs.ts), as google-search.ts reads Google's. On 11-08 Bing gave
-// a useful result on 18 of 20 real agent queries (Google 16) with no bot
-// check in 51 loads, so web-search.ts sends a search here when Google's
-// turn is far off or Google asks for its human check.
+// Bing Search for the REPL and web search: the organic results of a query, read off the results page the daemon loads in its own.
 
 import type { Busy } from "../search-tabs.ts";
 import type { SiteKit } from "./kit.ts";
@@ -28,13 +23,7 @@ type Collected = { url: string; captcha: boolean; results: SearchResult[] };
 
 const QUIET_MS = 400;
 
-// Runs in the results page (search-tabs.ts). Bing streams its organic
-// results in after the page is readable: the read waits for the pager (the
-// list's end), or for the count to hold steady. Result links go
-// through Bing's /ck/a redirect, whose u parameter is "a1" and the address
-// in base64url. Bing reloaded a results page as itself with rdr=1 in
-// Ladybird (11-29), never in Safari's engine, which both browsers the
-// harness drives use now.
+// Runs in the results page (search-tabs.ts).
 export const COLLECT = `(async () => {
   const challenge = "#b_captcha, .b_captcha";
   const until = Date.now() + 6000;
@@ -74,14 +63,7 @@ export const COLLECT = `(async () => {
   return out;
 })()`;
 
-// Bing's news, image and video results pages, read the way COLLECT reads its
-// web results: wait for the cards to stop arriving, up to 5 s,
-// then take each card's own data. Measured on 11-30 in Harness Browser:
-// news cards carry data-url, data-title and data-author, their age in a
-// span's aria-label ("9 days ago"); image tiles a JSON m attribute (purl
-// the page, murl the image, turl Bing's thumbnail, t the title); video
-// cards a JSON mmeta (pgurl, turl) with the title, views, age, platform
-// and channel as the lines of .mc_vtvc_meta.
+// Bing's news, image and video results pages, read the way COLLECT reads its web results.
 const settle = (cards: string) => `
   const challenge = "#b_captcha, .b_captcha";
   const until = Date.now() + 5000;
@@ -146,46 +128,32 @@ export const VIDEOS_COLLECT = `(async () => {${settle("div.mc_vtvc")}
 
 export type Vertical = "news" | "images" | "videos";
 export const VERTICAL_PATHS: Record<Vertical, string> = { news: "/news/search", images: "/images/search", videos: "/videos/search" };
-export const VERTICAL_COLLECT: Record<Vertical, string> = { news: NEWS_COLLECT, images: IMAGES_COLLECT, videos: VIDEOS_COLLECT };
+
+async function runBingQuery(
+  kit: SiteKit,
+  query: string,
+  path: string,
+  extra: string,
+  opts: { limit?: number; maxWait?: number } = {},
+): Promise<SearchPage> {
+  const asked = query.trim();
+  if (!asked) throw new Error("search needs a query");
+  const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
+  const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
+  const url = `${ORIGIN}${path}?q=${encodeURIComponent(q)}&setlang=en-US${extra}`;
+  const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
+  if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
+  if (got.captcha) throw new Error(`bing search is asking for a human check at ${got.url}`);
+  const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
+  return { query: asked, start: 0, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
+}
 
 export function bingSearch(kit: SiteKit) {
   return {
-    // One page of organic results for query; limit caps the results kept.
-    // With maxWait, a load that could not start within maxWait ms throws
-    // SearchBusy (search-tabs.ts).
-    async search(query: string, opts: { limit?: number; maxWait?: number } = {}): Promise<SearchPage> {
-      const asked = query.trim();
-      if (!asked) throw new Error("search needs a query");
-      // Bing in Safari answers any site: query with unrelated pages (11-08:
-      // dictionary and Microsoft account pages for site:github.com), so the
-      // host goes in as words and the results are kept to the site here.
-      const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
-      const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
-      // Bing keeps the language the last setlang chose in a cookie every
-      // tab shares. After another task's searches set setlang=ru on 11-28,
-      // English searches came back with Russian snippets.
-      const url = `${ORIGIN}/search?q=${encodeURIComponent(q)}&setlang=en-US`;
-      const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
-      if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
-      if (got.captcha) throw new Error(`bing search is asking for a human check at ${got.url}`);
-      const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
-      return { query: asked, start: 0, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
-    },
-    // One page of news, image or video results, from the same tab and turn
-    // as web results. A site: query keeps only that site's results.
-    async vertical(query: string, kind: Vertical, opts: { limit?: number; maxWait?: number } = {}): Promise<SearchPage> {
-      const asked = query.trim();
-      if (!asked) throw new Error("search needs a query");
-      const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
-      const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
-      // The images page rewrites its address to add first=1 as it loads,
-      // which ends a read in progress (11-30); asked with it, it stays put.
-      const url = `${ORIGIN}${VERTICAL_PATHS[kind]}?q=${encodeURIComponent(q)}&setlang=en-US${kind === "images" ? "&first=1" : ""}`;
-      const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
-      if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
-      if (got.captcha) throw new Error(`bing search is asking for a human check at ${got.url}`);
-      const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
-      return { query: asked, start: 0, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
-    },
+    // Organic results up to limit; throws SearchBusy if the load stalls past maxWait.
+    search: (query: string, opts?: { limit?: number; maxWait?: number }) => runBingQuery(kit, query, "/search", "", opts),
+    // News, image, or video results using the same Bing tab; images need first=1 to prevent redirect.
+    vertical: (query: string, kind: Vertical, opts?: { limit?: number; maxWait?: number }) =>
+      runBingQuery(kit, query, VERTICAL_PATHS[kind], kind === "images" ? "&first=1" : "", opts),
   };
 }

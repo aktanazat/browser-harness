@@ -53,10 +53,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
 import { answered, fencedAnswer, formatResearch, formatResults, read as webRead, research, search as webSearch, searchType, type Hit } from "./web-api.ts";
 
-// front: the active tab of the window the user had in front last; shown: the
-// active tab of the window Safari shows in front, agent windows included;
-// partial: the step of the listing Safari's windows did not finish within
-// 2.5 s (background.js), when no tab says front or shown
+// front: the active tab of the window the user had in front last; shown.
 export type TabInfo = { id: number; url?: string; title?: string; active?: boolean; windowId?: number; front?: boolean; shown?: boolean; partial?: string; file?: "pdf" | "download"; fileType?: string; fileBytes?: number };
 
 type Relay = (tabId: number, op: string, args?: unknown[], timeoutMs?: number) => Promise<unknown>;
@@ -83,9 +80,7 @@ function str(v: unknown, name: string): string {
   return v;
 }
 
-// Safari's tabs as last listed, with the count of the harness's own changes
-// to them (tabChanges) when the list was asked for: one asked before a
-// change is no list of the tabs after it.
+// Safari's tabs as last listed, with the count of the harness's own changes to them (tabChanges) when the list was asked for.
 let lastListed: { at: number; tabs: TabInfo[]; changes: number } | undefined;
 let tabChanges = 0;
 
@@ -98,22 +93,12 @@ export async function listTabs(options: RequestOptions = {}): Promise<TabInfo[]>
   return tabs;
 }
 
-// A list no older than maxAgeMs, for what only shows the tabs (mission.ts):
-// each agent window's page asked Safari for every tab every 2 s it showed.
-// A call to a harness tab, and a tab the harness opens or closes, makes the
-// next one fresh, so only what the user did himself shows late.
+// A list no older than maxAgeMs, for what only shows the tabs (mission.ts)
 export function recentTabs(maxAgeMs: number, options: RequestOptions = {}): Promise<TabInfo[]> {
   return lastListed?.changes === tabChanges && Date.now() - lastListed.at < maxAgeMs ? Promise.resolve(lastListed.tabs) : listTabs(options);
 }
 
-// One tab's address, as Safari has it, for a guard that reads only its
-// host: the Slack send guard (slackSend), an uncertain site-wide
-// action's site (mission.ts siteOf) and real_site. Each listed every tab for it, a
-// tabs.list for every click, key, text, and eval, Safari's slowest call,
-// which grows with the user's tabs (11-23). An answer is as fresh as the
-// list those guards shared (recentTabs): the guards of one eval ask three
-// times. An extension from before the op (a deploy under way) still
-// answers the list.
+// One tab's address, as Safari has it, for a guard that reads only its host.
 const lastUrls = new Map<number, { at: number; url: string | undefined; changes: number }>();
 export async function tabUrl(tab: number, fresh = false): Promise<string | undefined> {
   const had = lastUrls.get(tab);
@@ -183,14 +168,7 @@ function learningAdmission(requested: number, owner = tabInventory().owner, task
 
 const newLearningReceipt = (): LearnableTab => ({ openedAt: Date.now(), token: randomUUID() });
 
-// A page tool's tab: the id open returned, "front", the tab the user has
-// in front, named on purpose, or "latest", the calling agent's tab it
-// opened or named last (used), as run's description words its default:
-// on 11-16 shot, eval and wait with tab "latest" failed 3 times in one
-// session (WorkMining). A call without one is an error, never a read of
-// his front tab: on 09-28 an agent that left it out read his MyChart
-// page. Tools that run in the caller ask the daemon (resolve_tab), which
-// alone knows the agent's tabs.
+// A page tool's tab: the id open returned, "front", the tab the user has in front, named on purpose, or "latest", the calling.
 export async function resolveTab(tab: unknown, tabs: () => Promise<TabInfo[]> = listTabs): Promise<number> {
   if (tab === undefined || tab === null) throw new HarnessError("invalid_argument", 'tab is required: the id open returned (CLI --tab <id>), "latest" for the tab you opened or named last, or "front" for the tab the user has in front (CLI --tab front)');
   let id: number;
@@ -247,11 +225,7 @@ function latestTab(resuming: boolean): number {
   throw new HarnessError("invalid_argument", 'tab "latest" names your tab opened or named last, and you have none open: open one first');
 }
 
-// An address the browser shows as a page the harness can read. A tab
-// opened on text that is no address stays blank: 01a0f14c's JSON args,
-// passed as the address, opened as if they worked. Harness Browser opens a
-// local file as any page (the bridge's scripts run in every document): the
-// user asked for local pages on 11-25, not a server an agent has to start.
+// An address the browser shows as a page the harness can read.
 function webAddress(url: unknown): string {
   const s = str(url, "url");
   const protocol = URL.parse(s)?.protocol;
@@ -267,9 +241,7 @@ function withoutHash(url: string): string {
   return u.href;
 }
 
-// Every tab opens in a window of the calling agent's own (spaces.ts). The
-// extension answers an owned tab's dialogs, keeps it running while hidden,
-// and lets the daemon close it (background.js).
+// Every tab opens in a window of the calling agent's own (spaces.ts).
 export async function openTab(url: string, background = false, group?: string, owned = background, isolated = false): Promise<TabInfo> {
   const address = webAddress(url);
   return openIn(group, await spaceWindow(group, undefined, isolated), address, background, owned, isolated);
@@ -278,9 +250,7 @@ export async function openTab(url: string, background = false, group?: string, o
 // The daemon's own window that search tabs open in.
 const SEARCH_GROUP = "web search";
 
-// A tab the daemon holds for a web search engine (search-tabs.ts), opened
-// at url in its own window: no agent's turn end or exit closes it, only
-// idle cleanup (IDLE_MS, sweepOnce).
+// A tab the daemon holds for a web search engine (search-tabs.ts), opened at url in its own window.
 export async function openSearchTab(url: string): Promise<number> {
   return runAs(undefined, async () => {
     const t = await openTab(url, true, SEARCH_GROUP);
@@ -289,10 +259,7 @@ export async function openSearchTab(url: string): Promise<number> {
   });
 }
 
-// The id now of a tab openSearchTab gave, while the harness holds it as
-// one, listed or made on the extension's current connection: a Safari that
-// started again may give the old id to another tab, even one of the
-// user's (sighted), and a close, unlike one at idle, takes any tab.
+// The id now of a tab openSearchTab gave, while the harness holds it as one, listed or made on the extension's current connection.
 export function heldSearchTab(tab: number): number | undefined {
   const now = followTab(tab);
   const t = harnessTabs.get(now);
@@ -311,22 +278,13 @@ export function holdDaemonTab(tab: number, until: Promise<void>): void {
   });
 }
 
-// The daemon's own pages (mission.ts): an agent's open of one goes in its
-// window when it has one: on 10-23 each open of /agents from an agent made
-// it a window of its own. One with none gets its window as any open does,
-// as no tab opens in a window of the user's (background.js).
+// The daemon's own pages (mission.ts): an agent's open of one goes in its window when it has one.
 function daemonPage(address: string): boolean {
   const u = URL.parse(address);
   return u !== null && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === String(httpPort()) && /^\/(agents|space|memory)(\/|$)/.test(u.pathname);
 }
 
-// A window that closed since its space last found it fails the open: from
-// 10-12 to 10-16 opens failed "Invalid call to tabs.create(). Window not
-// found." after the agent's window closed, 8.7 s each (S99PartC). The space
-// is found again, in a new window when its own is gone, and the open tried
-// once more. A window the extension does not hold as an agent's (a Safari
-// that started again restored it under a new id, which its page then gave
-// the space) ends, and the open goes to a new one.
+// A window that closed since its space last found it fails the open.
 async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false): Promise<TabInfo> {
   let t: TabInfo;
   try {
@@ -340,13 +298,7 @@ async function openIn(group: string | undefined, space: Space, address: string, 
   return t;
 }
 
-// The calling agent's other tabs on the site of the address it just opened
-// in tab, as a hint to go on in one of them. From 09-26 to 10-05, 194 of
-// 729 opens went to a site the same agent had opened earlier in its turn;
-// on 10-05 one agent had tirerack.com open in two of the 14 tabs of its
-// tire research. Safari is asked for the list only while the agent holds
-// another tab. A model's open goes to such a tab itself (reuseTab), so only
-// a script's open hears this.
+// The calling agent's other tabs on the site of the address it just opened in tab, as a hint to go on in one of them.
 async function alsoOn(tab: number, url: string): Promise<string | undefined> {
   const owner = currentOwner();
   const host = pageHost(webAddress(url));
@@ -358,19 +310,7 @@ async function alsoOn(tab: number, url: string): Promise<string | undefined> {
   return `you already had ${had.length === 1 ? "tab" : "tabs"} ${had.join(", ")} on ${host}: next time goto a tab you have rather than open another, and close one you are done with`;
 }
 
-// A model's open on a site where its agent has a tab loads in that tab, in
-// place of its page, unless it asks for new: true: the hint above did not
-// stop one agent's tire research of 10-05 from holding tirerack.com in two
-// of its 17 tabs. Only a tab the agent alone works in, in the window the
-// open goes to, is taken: never one kept for the user, a site global's,
-// one he has in front, or one an action changed since it loaded (a form in
-// progress). Of several, the one used longest ago goes. A tab an open is
-// loading is no other open's until that open has read it: on 10-23 two
-// opens at once on github.com took one tab, and the second answered with
-// the first's page. Scripts, map, and playbooks call as no model (repl.ts,
-// map.ts, replay.ts): each of their opens gets a tab of its own, but for a
-// script's open of an address its session opened in an earlier call,
-// which may take a tab named in again.
+// A model's open on a site where its agent has a tab loads in that tab, in place of its page, unless it asks for new: true.
 const loading = new Set<number>();
 
 function availableTab(tab: HarnessTab | undefined): boolean {
@@ -414,14 +354,7 @@ async function reuseTab(address: string, space: Space, among?: Set<number>, lear
   }
 }
 
-// A native sheet on the tab (a sign-in or permission prompt) or an
-// off-screen window can keep Safari from closing it; the extension tries
-// for 15 s and says so. This limit is only for an extension that never
-// answers. A tab the harness held or closed that Safari no longer has is
-// closed already, and the answer says how: on 10-16 `browser close 5203`
-// failed "that tab is gone" after the repl had closed it (HuntsUsage). A
-// listing first finds one a Safari that started again holds under a new id
-// (sighted).
+// A native sheet on the tab (a sign-in or permission prompt) or an off-screen window can keep Safari from closing it.
 export async function closeTab(tab: number, why = "by a close call", only?: "idle", options: RequestOptions = {}): Promise<unknown> {
   let id = followTab(num(tab, "tab"));
   let res: unknown;
@@ -459,27 +392,10 @@ export async function closeTab(tab: number, why = "by a close call", only?: "idl
   return res;
 }
 
-// acted: an action has changed the page since it loaded (revived). site: a
-// repl site global's own tab (sites/kit.ts), whose page its calls need: an
-// agent is never sent to go on in it. url: the page it showed when the
-// daemon last listed, opened, or loaded it; seen: the extension connection
-// it was last listed or made on (bridge.extensionInfo), for a Safari that
-// started again (restored). done: cleanup was explicitly admitted for it.
-// failed: its last close by a sweep did not close it; retry: how many of
-// those closes in a row failed or were refused, and when the next may go
-// (sweepOnce); stuck: the last was Safari's own failure to close it, which
-// its agent's calls and turn ends do not end (closeLater). search: the
-// daemon's own tab for a web search engine's results (search-tabs.ts).
-// untouched: no action seen since the tab was opened, not just on this URL.
+// acted: an action has changed the page since it loaded (revived). site.
 type HarnessTab = { owner?: number; task?: string; used: number; calls?: Set<Promise<void>>; orphan?: true; done?: true; closing?: true; acted?: true; untouched?: true; site?: true; ephemeral?: true; handoff?: true; unsafe?: true; ambiguousRestore?: true; failed?: true; retry?: { tries: number; at: number; stuck?: true }; url?: string; seen?: number; search?: true; learning?: LearnableTab };
 const harnessTabs = new Map<number, HarnessTab>();
-// Each agent task's tab it opened or named last (taskKey), which tab
-// "latest" names (resolveTab) even once the harness closed it, so its
-// reopen or the note on why it is gone applies: a look at the open tabs
-// alone fell back to an older one, as a form tab an idle close had left,
-// and a click went there (review, 11-17). A close call forgets it.
-// A kept tab is the user's, and leaves it too. Kept as closedTabs is, the
-// newest CLOSED_KEPT.
+// Each agent task's tab it opened or named last (taskKey), which tab "latest" names (resolveTab) even once the harness closed.
 const lastNamed = new Map<number | string, number>();
 function nameLatest(key: number | string, tab: number): void {
   lastNamed.delete(key);
@@ -503,22 +419,11 @@ const endingTurns = new Map<number | string, { task: string | null | undefined; 
 let sweepingTabs: Promise<void> | undefined;
 let sweepAgain = false;
 
-// Each tab the harness closed of late, with why, when, and what it showed,
-// for a later call that names it (goneWhy). Late in September a chat tab
-// closed while its agent waited 50 minutes on a subagent, and "that tab is
-// gone" alone sent it after an extension restart: 10 turns to recover.
-// agent: the owner whose admitted cleanup released the tab; only that
-// owner's later call can reopen its safe address (reopen). found: Safari
-// had closed it already when the harness looked, so at is when the harness
-// found it gone (lost).
+// Each tab the harness closed of late, with why, when, and what it showed, for a later call that names it (goneWhy).
 type Closed = { why: string; at: number; url?: string; title?: string; agent?: number; to?: number; found?: true };
 const closedTabs = new Map<number, Closed>();
 const CLOSED_KEPT = 500;
-// The user may reopen a closed page from /agents for RECOVERY_MS, and only
-// for that long is its address on disk. Its agent's own call reopens it for
-// REOPEN_MS, from memory: until 11-29 that was five minutes too, and agents
-// that named a tab again a turn later, as to reload a preview after a
-// deploy, got "that tab is gone" (3 calls, 11-28).
+// The user may reopen a closed page from /agents for RECOVERY_MS, and only for that long is its address on disk.
 const RECOVERY_MS = 5 * 60_000;
 const REOPEN_MS = 2 * 60 * 60_000;
 let closedExpiry: Timer | undefined;
@@ -611,28 +516,19 @@ export function windowPageClosed(tab: number, why: string, agent?: number): void
   save();
 }
 
-// Whether the extension connected again since Safari last listed a tab the
-// harness holds: a reload of the extension, or a Safari that started again,
-// ends its connection (bridge.extensionInfo). The user's own closes, a
-// window's, and a page's come on the same connection.
+// Whether the extension connected again since Safari last listed a tab the harness holds.
 function reconnectedSince(t: HarnessTab): boolean {
   return t.seen !== bridge.extensionInfo?.connectedAt;
 }
 const LOST_RECONNECTED = "as the extension connected again (an extension reload, or Safari starting again after a crash or an update)";
 const LOST_OUTSIDE = "outside the harness (by the user, its window closing, or the page itself)";
 
-// Whether the extension's connection a request went out on (link, its
-// connectedAt) has ended since: a request it took down with it was never
-// answered, and goes again on the next one (sweepOnce here and in
-// spaces.ts).
+// Whether the extension's connection a request went out on (link, its connectedAt) has ended since.
 export function linkDropped(link: number | undefined): boolean {
   return !bridge.connected || bridge.extensionInfo?.connectedAt !== link;
 }
 
-// A tab the harness holds that Safari says is gone is recorded as found
-// so, with the page it showed, and let go: on 10-16 eight such tabs stayed
-// their agents' until a sweep 20 minutes on (HuntsUsage). reopens: its
-// agent's next call that names it opens it again (reopen).
+// A tab the harness holds that Safari says is gone is recorded as found so, with the page it showed, and let go.
 function lost(tab: number, reopens: boolean): void {
   const t = harnessTabs.get(tab);
   if (!t) return;
@@ -643,25 +539,12 @@ function lost(tab: number, reopens: boolean): void {
   note("tab gone", { tab, owner: t.owner ?? null });
 }
 
-// Whether what the harness holds and Safari does not list now may still be
-// found under a new id: the extension's page started (a reload, or Safari
-// starting again) less than RECOVERY_MS ago, and a late page's id may
-// still come (lateMark in background.js), or Safari may still be restoring
-// its windows (restored, and located in spaces.ts). On 11-16 Safari quit
-// 7 s after a reload and started again; the sweep listed its tabs 40 ms
-// after it connected, before it had restored any window, and let 45
-// agents' tabs go, open for good. A socket that only dropped keeps its
-// page, and its tab ids.
+// Whether what the harness holds and Safari does not list now may still be found under a new id.
 export function stillFinding(): boolean {
   return Date.now() - (bridge.extensionInfo?.started ?? 0) < RECOVERY_MS;
 }
 
-// What closed a tab Safari says is gone, for a call that named it as: on
-// 10-16 Safari lost every hunt tab as it restored its windows after a
-// crash, and six agents were told their turns had ended or the tabs sat
-// unused (HuntsUsage). A tab the harness closed says why, when, and what it
-// showed; one it holds, how it was lost. The harness records every close
-// of its own, so of any other tab it knows it did not close it.
+// What closed a tab Safari says is gone, for a call that named it as.
 function goneCause(tab: number, as: unknown): string {
   if (pruneClosed()) save();
   const closed = closedTabs.get(tab);
@@ -675,12 +558,7 @@ function goneCause(tab: number, as: unknown): string {
   return `the harness did not close tab ${as}: the user, its window closing, or a Safari restart or crash did, or no tab had that id`;
 }
 
-// Only an ordinary address is a durable resume point. Fragments, userinfo,
-// and an address that carries a secret (a token, a code, a signature:
-// redact.ts) may hold credentials or submitted form values; keeping the
-// live page is safer than guessing. A query string without one is a
-// search: on 10-16 no eBay, Depop, or Grailed search could open again
-// after Safari lost its tab (HuntsUsage).
+// Only an ordinary address is a durable resume point.
 function resumeAddress(url: string | undefined): string | undefined {
   if (url === undefined) return undefined;
   const parsed = URL.parse(url);
@@ -719,10 +597,7 @@ export function loadTabs(path: string): void {
   save();
 }
 
-// Each agent session keeps at most AGENT_TAB_CAP of its own tabs open: a
-// new one closes its least recently used idle tabs past the cap (11-16:
-// 37 windows and 133 tabs left open stalled Safari's tab opens, and the
-// extension reload that followed did not come back).
+// Each agent session keeps at most AGENT_TAB_CAP of its own tabs open.
 const AGENT_TAB_CAP = 4;
 
 function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning" | "ephemeral">) {
@@ -779,12 +654,7 @@ function orphan(owner: number) {
   void sweep().catch(() => {});
 }
 
-// A tab its agent handed to the user (handoff_wait) and had not taken back
-// is his once that agent exits: no one is left to give it back to, and a
-// close would take it from under him. It leaves the harness as a kept one
-// does (keepTab). On 10-29 four such tabs, 13 to 137 hours old, held their
-// exited agents' cleanup open, which the journal noted failing 510 times
-// in 18 hours.
+// A tab its agent handed to the user (handoff_wait) and had not taken back is his once that agent exits.
 function exited(owner: number) {
   watches.delete(owner);
   for (const key of lastNamed.keys()) if (key === owner || (typeof key === "string" && key.startsWith(`[${owner},`))) lastNamed.delete(key);
@@ -945,10 +815,7 @@ export function endTurn(owner: number, prepared?: TurnPreparation, task?: string
   return withCallerSignal(ending, signal);
 }
 
-// An absent runtime task is unknown, not proof that its durable tabs can
-// close without the extension's idle protections. An agent whose tabs all
-// wait on a close already admitted is not ended again: each end swept
-// Safari's tabs twice more, at every window sweep.
+// An absent runtime task is unknown, not proof that its durable tabs can close without the extension's idle protections.
 export function endUntrackedTurns(tracked: (owner: number) => boolean | undefined): void {
   const owners = new Set<number>();
   for (const { owner, done } of harnessTabs.values()) {
@@ -960,10 +827,7 @@ export function endUntrackedTurns(tracked: (owner: number) => boolean | undefine
   }
 }
 
-// A tab the user is to see or answer outlives its agent's turn and its
-// exit, as one opened with keep does. The extension still answers its
-// dialogs, so the agent can go on in it once he has answered, and the
-// agent hears of the popups it opens (keepers).
+// A tab the user is to see or answer outlives its agent's turn and its exit, as one opened with keep does.
 async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: string }> {
   const id = followTab(tab);
   move ||= WEBKIT;
@@ -984,10 +848,7 @@ async function keepTab(tab: number, move = true): Promise<{ ok: true; note?: str
   return move && !handOver.has(target) ? { ok: true, note: "The tab stays open, but the browser could not verify it for a move to the user's window." } : { ok: true };
 }
 
-// A kept page is for the user to see, and an agent window is one he does
-// not look at: at the end of its keeper's turn, or its exit, a kept tab
-// still in an agent window goes to his own (background.js tabs.toHis).
-// Until then the agent may go on in it, as in any tab of its own.
+// A kept page is for the user to see, and an agent window is one he does not look at.
 type KeptMove = { owner?: number; task?: string; proof: string; due?: true; settled?: true };
 const handOver = new Map<number, KeptMove>();
 
@@ -1063,8 +924,6 @@ async function moveKeptTabs(shown: Map<number, TabInfo>, partial: boolean): Prom
 }
 
 // The agent that kept each tab, and each popup those open, until it exits.
-// Before, a popup a kept tab opened was reported to no one, the agent that
-// kept it included; on 10-02 one kept a TikTok sign-up for the user.
 const keepers = new Map<number, number>();
 const keeperWatches = new Map<number, () => void>();
 
@@ -1080,9 +939,7 @@ function keptBy(tab: number, keeper: number) {
   }));
 }
 
-// A timer or an event starts a sweep and goes on, catching what it throws:
-// a rejection no one caught, from the extension's link dropping under a
-// sweep, ended the daemon at 10-29 03:44Z.
+// A timer or an event starts a sweep and goes on, catching what it throws.
 function sweep(): Promise<void> {
   if (sweepingTabs) {
     sweepAgain = true;
@@ -1097,23 +954,11 @@ function sweep(): Promise<void> {
   return sweepingTabs;
 }
 
-// A close a sweep asked for that failed (a native sheet held the tab past
-// its 15 s, or the extension did not answer) or that the extension refused
-// (the tab held a form, a page it could not read, or was not its own) goes
-// again 1, 2, then 4 minutes on, then every 15, as a window's page does
-// (closeRetryMs in spaces.ts), until it closes or Safari no longer shows
-// it: on 10-13 the daemon logged 69 failed closes in 5.7 minutes, every
-// sweep asking again, about 55 of them of tabs already gone (DaemonLogs),
-// and on 10-29 the extension had answered 19,614 closes and opened 626
-// tabs in 14 hours (/health), a refusal setting no wait. A close the
-// extension's link took down goes again on the next connection.
+// A close a sweep asked for that failed (a native sheet held the tab past its 15 s, or the extension did not answer) or that the.
 export const IDLE_MS = 2 * 60_000;
 
 async function sweepOnce() {
-  // Timer work never starts Safari: once the user quits it, only a caller's
-  // own call may (socket in bridge.ts). The next sweep tries again. Each
-  // sweep lists the tabs, which notes what they show and finds those a
-  // Safari that started again restored (sighted).
+  // Timer work never starts Safari: once the user quits it, only a caller's own call may (socket in bridge.ts).
   if (!bridge.connected) return;
   if (!harnessTabs.size && !keptMovePending(true)) return;
   const known = [...harnessTabs];
@@ -1170,9 +1015,7 @@ function busyFree(tab: number, t: HarnessTab, now: number): boolean {
   return !(t.handoff || (handoff && !handoff.done && handoff.error === undefined));
 }
 
-// Whether an idle close or the tab limit may take tab: as busyFree, none
-// of its agent's calls names it, and its page is one a later call can open
-// again (no site-global tab, no address that cannot be kept).
+// Whether an idle close or the tab limit may take tab.
 function idleClosable(tab: number, t: HarnessTab, now: number): boolean {
   return busyFree(tab, t, now) && !(t.owner !== undefined && callNamesTab(t.owner, tab)) && (t.search === true || (!t.site && !t.unsafe && (t.url === undefined || resumeAddress(t.url) !== undefined)));
 }
@@ -1182,14 +1025,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
   t.closing = true;
   const link = bridge.extensionInfo?.connectedAt;
   try {
-    // A search tab holds no one's work, but the extension cannot read a
-    // frame of Google's or Bing's pages for unsent forms, so an idle close
-    // of one is refused (11-11; on 11-18 seven such tabs, Bing's and
-    // Google's robot check among them, held the daemon's search window on
-    // the Agents display for 7 hours). One the list shows on its engine's
-    // site, and not in front, closes as a finished tab does; the extension
-    // checks any other as it does an idle one, a tab whose front it cannot
-    // tell counting as the user's (inFront in background.js).
+    // A search tab holds no one's work, but the extension cannot read a frame of Google's or Bing's pages for unsent forms, so an.
     const unread = t.search === true && shown !== undefined && shown.partial === undefined && !shown.front && !shown.shown && onSearchEngine(shown.url);
     const completed = t.done || (t.orphan && t.owner !== undefined && !alive(t.owner)) || unread;
     const close = completed ? [tab] : t.untouched ? [tab, "idle", false] : [tab, "idle"];
@@ -1224,11 +1060,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
   }
 }
 
-// A close Safari itself did not make (a native sheet, a window off screen
-// holds the tab) keeps its wait while the agent works: before, each call
-// and turn end of the agent began the wait again at a minute, and tabs
-// 916381 and 916584 failed to close 76 and 75 times in 11 hours (11-03).
-// Only a close, or the tab seen gone, ends it.
+// A close Safari itself did not make (a native sheet, a window off screen holds the tab) keeps its wait while the agent works.
 function closeLater(tab: number, t: HarnessTab, why: string): void {
   const tries = (t.retry?.tries ?? 0) + 1;
   const wait = closeRetryMs(tries);
@@ -1280,11 +1112,7 @@ function writeTabs(file: string) {
 }
 
 // ---------- tabs that change id, and popups (continuity.ts) ----------
-// What the daemon keeps per tab follows a tab Safari swapped for another,
-// and every tab once a reloaded extension says their new ids. A popup an
-// agent's tab opened on its own is that agent's, as a tab its click opens
-// is (action); one the user's own tabs open stays his. So does one a tab
-// kept for him opens, and the agent that kept it hears of it (keepers).
+// What the daemon keeps per tab follows a tab Safari swapped for another, and every tab once a reloaded extension says their new.
 bridge.onTab = (e) => {
   tabChanges++;
   if (e.kind === "replaced") {
@@ -1333,15 +1161,7 @@ bridge.onLateOpen = (op, args, value, context) => {
   void closeTrackedTab(tab, t).catch((e: unknown) => note("late open not closed", { op, tab, error: e instanceof Error ? e.message : String(e) }));
 };
 
-// Old tab ids and their tabs' ids now: what the daemon keeps per tab, and
-// the ids agents hold, follow the tabs (continuity.ts). A reloaded
-// extension, or a Safari that started again, no longer knows which tabs
-// the harness owns (it lists them in session storage, which Safari
-// empties), so it would refuse admitted cleanup, answer none of their dialogs, log none of their
-// requests, and leave their popups the user's. Telling it how to answer a
-// tab's dialogs owns the tab again (background.js), with the answer a tab
-// opens with. A tab reported again, as the extension connects again, has
-// moved here already and keeps what its agent has set since.
+// Old tab ids and their tabs' ids now: what the daemon keeps per tab, and the ids agents hold, follow the tabs (continuity.ts).
 function renumber(tabs: Map<number, number>, kind: "renumbered" | "restored"): void {
   recordRenumbered(tabs);
   let owned = false;
@@ -1359,12 +1179,7 @@ function renumber(tabs: Map<number, number>, kind: "renumbered" | "restored"): v
   note(kind, { tabs: tabs.size, ...(owned ? { owned: Object.fromEntries([...tabs].filter(([, to]) => harnessTabs.has(to) || keepers.has(to))) } : {}) });
 }
 
-// What each harness tab shows, from a list of Safari's tabs. A tab the
-// list lacks, last seen on an earlier connection of the extension, was
-// lost to a Safari that started again; so was one whose id the list gives
-// a tab showing another page, or in a window not its own (a search tab's
-// is the daemon's search window), as Safari may hand an old id to another
-// tab.
+// What each harness tab shows, from a list of Safari's tabs.
 function sighted(tabs: TabInfo[]): void {
   const now = bridge.extensionInfo?.connectedAt;
   const listed = new Map(tabs.map((t) => [t.id, t]));
@@ -1505,21 +1320,14 @@ export async function activateTab(tab: number): Promise<unknown> {
   return bridge.request("tabs.activate", [num(tab, "tab")]);
 }
 
-// The tab shows in its window. In Safari, which holds only the user's own
-// tabs, Safari comes to the front too: he sees his tab. Harness Browser
-// shows him a tab only for a handoff (his order of 11-30: nothing an agent
-// does shows on his screen), so there it becomes its window's tab in front,
-// which its pages need no more than that.
+// The tab shows in its window.
 async function showTab(tab: number): Promise<unknown> {
   await activateTab(tab);
   if (!WEBKIT) await raiseSafari();
   return { ok: true };
 }
 
-// snapshot says when the tab shows a bot check (challenge.ts), as open,
-// goto, and a missed wait do: the agent hands it to the user with handoff.
-// A result still coming has its probe sent beside it. A block it shows is
-// learned for the site (checks.ts).
+// snapshot says when the tab shows a bot check (challenge.ts), as open, goto, and a missed wait do.
 async function withChallenge<T extends { url?: string; documentId?: string }>(result: Promise<T>, tab: number, identifyDocument: boolean) {
   const [read, observed] = await Promise.all([result, observeChallenge(tab, identifyDocument)]);
   seenLater(tab, read.url, observed === undefined ? null : observed.found);
@@ -1528,11 +1336,7 @@ async function withChallenge<T extends { url?: string; documentId?: string }>(re
   return read;
 }
 
-// open and goto wait out a Cloudflare check that lets the browser through
-// (settledChallenge), as long as the site's learned check says it takes
-// (checks.ts), and then answer with the page behind it. The task
-// remembers a check that stays, and forgets it once a page of its site
-// loads with none (reads.ts). visit is the visit's pacing (paced).
+// open and goto wait out a Cloudflare check that lets the browser through (settledChallenge), as long as the site's learned.
 async function afterWall(t: TabInfo, tab: number, visit: { gap?: number; note?: string } = {}): Promise<object> {
   const { challenge, top, note } = await settledVisit(tab, t.url ?? "", visit.gap, harnessTabs.has(tab));
   const { title: _, ...rest } = t;
@@ -1550,13 +1354,7 @@ function unwalled(url: string, fresh: unknown): void {
   if (wall) throw new HarnessError("blocked", wall.error, { next: wall.error });
 }
 
-// open, goto, and snapshot also carry what agents have learned about the
-// site: on the first result on it for each agent (notes.ts), and again on a
-// page not found, which a note may explain. The first result on a host
-// with a bundled guide names it (site-guides.ts). On 09-29 an agent cut an
-// open of Robinhood at 400 bytes (head -c) and lost its note that the Gold
-// Card is app-only, then opened three pages not found that did not repeat
-// it.
+// open, goto, and snapshot also carry what agents have learned about the site.
 const NOT_FOUND = /\bnot found\b|\b404\b/i;
 function withNotes(result: object): object {
   const title = "title" in result && typeof result.title === "string" ? result.title : "";
@@ -1567,10 +1365,7 @@ function withNotes(result: object): object {
   return { ...result, ...(slug === undefined ? {} : { guide: `browser guide ${slug}` }), ...(notes === undefined ? {} : { notes }) };
 }
 
-// A page a site guide names as the site's error page (error-titles) is not
-// the page asked for: on 10-16 a hunt's eBay searches answered "Error Page
-// | eBay", which open and goto returned as a page like any other, and an
-// agent read its empty rows as no listings (HuntsUsage). The tab stays.
+// A page a site guide names as the site's error page (error-titles) is not the page asked for.
 function flagged(result: object): object {
   const title = "title" in result && typeof result.title === "string" ? result.title : "";
   const url = "url" in result && typeof result.url === "string" ? result.url : "";
@@ -1589,10 +1384,7 @@ function forgetSnapshots(tab: number): void {
   lastReads.forget(tab);
 }
 type SnapshotOptions = SnapshotView & { tab?: number; diff?: boolean; updates?: boolean; since?: string; full?: boolean };
-// A whole read of a page its agent read in the last 2 minutes answers with
-// only the changed lines. In omp's logs from 10-25 to 11-08, 406 of 449
-// repeat MCP reads of a page came within 2 minutes of the one before, and 17
-// of the other 43 came after the agent's context was compacted.
+// A whole read of a page its agent read in the last 2 minutes answers with only the changed lines.
 const CHANGES_MS = 120_000;
 
 function checkSnapshotSince(value: unknown): void {
@@ -1609,18 +1401,11 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   const updates = opts.updates === true || opts.since !== undefined;
   if (updates && opts.diff) throw new HarnessError("invalid_argument", "use diff for readable changed lines or updates/since for recoverable changes, not both");
   const tab = await resolveTab(opts.tab);
-  // The bot-check probe goes out with the snapshot request: sent after its
-  // answer, it added 5 of the 14 ms a snapshot of cnn.com took. A page still
-  // drawing is read once: its own snapshot waits for it (snapshot in
-  // content.js), and a second wait here doubled the time a blank page took
-  // to answer.
+  // The bot-check probe goes out with the snapshot request: sent after its answer, it added 5 of the 14 ms a snapshot of cnn.com took.
   const identifyDocument = updates || (opts.root === undefined && opts.query === undefined && opts.interactive !== true);
   const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes, interactive: opts.interactive, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
   const { page, missed } = await narrowed("root", opts.root, (root) => read(root));
-  // A query that matches no line answers with the whole page (under its
-  // root): in the logs to 11-30, 98 snapshots kept no line, 40 of them for
-  // several words read as one phrase, and 44 were followed by a snapshot of
-  // the whole page, one more model turn each.
+  // A query that matches no line answers with the whole page (under its root)
   const unmatched = !updates && opts.query !== undefined && !missed && page.nodes === 0;
   const shielded = shieldSnapshot(unmatched ? await read(opts.root, true) : page);
   // interactive keeps the lines with refs, a view of the page as a root or
@@ -1631,17 +1416,11 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   const task = currentTask();
   const reader = owner === undefined || task === undefined ? undefined : [owner, task] as const;
   const view = { ...opts, fallback: missed !== undefined };
-  // Only an agent's own whole read whose answer reaches it as given (an MCP
-  // tool call the omp extension marks as the model's; the CLI's may go
-  // through a pipe, and the harness's own reads never reach it) answers with
-  // changes, and only from its last snapshot of the tab, read the same way:
-  // any other snapshot of the tab ends that base.
+  // Only an agent's own whole read whose answer reaches it as given.
   const changing = reader !== undefined && verbatimCall() && fromModel() && opts.full !== true && !updates && !opts.diff
     && Boolean(snap.documentId) && !missed && opts.root === undefined && opts.query === undefined && opts.interactive !== true && opts.everyAddress !== true;
   if (reader) lastReads.release(tab, reader, changing ? view : undefined);
-  // An answer of "(0 nodes)" and nothing more was taken for an empty page:
-  // in the logs to 11-16 agents gave an action's snapshot the placeholder
-  // "words" 15 times (LOCK#1893, BERK#6).
+  // An answer of "(0 nodes)" and nothing more was taken for an empty page.
   if (unmatched) return { ...snap, ...("hint" in page ? { hint: page.hint } : {}), note: `no line of the page holds "${opts.query}" (a query keeps the lines holding that exact text; "a|b" keeps lines holding a or b), so this is the whole page` };
   if (!updates && (missed || opts.root !== undefined || opts.query !== undefined || opts.interactive === true)) return missed ? { ...snap, note: missed } : snap;
   const observed = snapshotHistory.observe(snap, tab, owner, view, opts.since);
@@ -1664,9 +1443,7 @@ function snapshotDiff(before: string, after: string): string {
   return lineDiff(before.split("\n"), after.split("\n"));
 }
 
-// A root or selector that matches nothing in any frame reads the whole
-// page instead, and says so: on 10-04 three reads named a root or selector
-// "main" a page did not have, and two next calls read it without one.
+// A root or selector that matches nothing in any frame reads the whole page instead, and says so.
 async function narrowed<T>(option: "root" | "selector", value: string | undefined, read: (value: string | undefined) => Promise<T>): Promise<{ page: T; missed?: string }> {
   try {
     return { page: await read(value) };
@@ -1676,14 +1453,7 @@ async function narrowed<T>(option: "root" | "selector", value: string | undefine
   }
 }
 
-// The lines only in `a` ("- ") and only in `b` ("+ "), in page order, from
-// a longest common subsequence; between two shared lines, the removed
-// before the added. A link that reads "=[15]" is compared
-// and shown with the address line [15] gives: removing the first link to
-// an address changes no other line, and no line shown points at one that
-// is not. A line both share that read "=[15]" and now reads otherwise,
-// while [15] is still a link, comes again ("+ ") with its address: the
-// reader holds that "=[15]", and [15] may now give another address.
+// The lines only in `a` ("- ") and only in `b` ("+ "), in page order, from a longest common subsequence.
 export function lineDiff(before: string[], after: string[]): string {
   const gives = new Map<string, string>();
   const a = addressed(before);
@@ -1704,17 +1474,7 @@ export function lineDiff(before: string[], after: string[]): string {
   return out.join("\n");
 }
 
-// Which lines of `a` and of `b` lie outside a longest common subsequence,
-// chosen by a walk from the start: a shared line first, then a removed
-// one, then an added one, whichever still leads to a longest subsequence.
-// A table of every pair of lines told the walk which: it took 128 MB for
-// two 8,000-line snapshots with one line changed (audit, 11-09), so only
-// pages whose table fits in 2 MiB still use it. Larger ones judge each
-// step by how many edits from the end it leaves, which Myers's search
-// finds level by level, the same walk in memory linear in the lines.
-// Past a budget of levels, any longest subsequence: Myers's linear-space
-// search (GNU diff's compareseq, without its heuristics) changes as few
-// lines, perhaps paired otherwise among repeated ones.
+// Which lines of `a` and of `b` lie outside a longest common subsequence, chosen by a walk from the start.
 function unshared(a: string[], b: string[]): { removed: Uint8Array; added: Uint8Array } {
   const ids = new Map<string, number>();
   const id = (line: string) => {
@@ -1837,10 +1597,7 @@ function unshared(a: string[], b: string[]): { removed: Uint8Array; added: Uint8
   return { removed, added };
 }
 
-// A link's address ends its line, before its states ('[3] link "2 hours
-// ago" /item?id=1 {expanded}'), and a later link to it reads "=[3]" there
-// (content.js). The lines with each such link given the address again;
-// `gave` ends with the address each ref's link gives.
+// A link's address ends its line, before its states ('[3] link "2 hours ago" /item?id=1 {expanded}'), and a later link to it.
 const LINK_END = / (\S+)((?: \{[a-z, ]+\})?)$/;
 const POINTER = /^=\[((?:f\d+:)?\d+)\]$/;
 function addressed(lines: string[], gave = new Map<string, string>()): string[] {
@@ -1862,17 +1619,12 @@ function pointsAt(line: string): string | undefined {
   return end === null ? undefined : POINTER.exec(end[1])?.[1];
 }
 
-// A snapshot's lines that carry a ref ("[12] button ...", "h2 [3] link
-// ..."), unindented: what the page offers to act on. The repl's snapshot
-// takes interactive so, and from 10-07 to 10-12 agents gave it to the
-// snapshot tool or command seven times, each a failed call.
+// A snapshot's lines that carry a ref ("[12] button ...", "h2 [3] link ..."), unindented: what the page offers to act on.
 export function refLines(lines: string[]): string[] {
   return lines.filter((l) => /\[(?:f\d+:)?\d+\]/.test(l)).map((l) => l.trimStart());
 }
 
-// A click that sends a form on (Submit, Next, Continue) keeps what the form
-// holds first, and looks at the page it led to after (drafts.ts). dismiss
-// closes a cover the click meets by its close control first (content.js).
+// A click that sends a form on (Submit, Next, Continue) keeps what the form holds first, and looks at the page it led to after.
 export async function click(opts: { tab?: number; ref?: number | string; x?: number; y?: number; noWaitAfter?: boolean; dismiss?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const ref = opts.ref;
@@ -1904,10 +1656,7 @@ async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?:
   }
 }
 
-// The page's answer says whether the field kept the text, never the text:
-// an agent's own typing, or a code the caller filled in (secret.ts), stays
-// out of the transcript. An extension Safari has not reloaded since still
-// sends the value, so it is dropped here too.
+// The page's answer says whether the field kept the text, never the text.
 export async function type(opts: { tab?: number; ref: number | string; text: string; append?: boolean; secret?: unknown; noWaitAfter?: boolean; approvedOrigin?: unknown }) {
   const tab = await resolveTab(opts.tab);
   const text = str(opts.text, "text");
@@ -1937,9 +1686,7 @@ export async function press(opts: { tab?: number; ref?: number | string; key: st
   ], undefined, resume?.frame), opts.noWaitAfter !== true);
 }
 
-// With no option, select lists the options and picks none: on 10-07 an
-// agent asked Robinhood's "From" and "Sell in" boxes for "__list__" and
-// "zz-list-options" three times, to read the list a miss answers with.
+// With no option, select lists the options and picks none.
 export async function select(opts: { tab?: number; ref: number | string; option?: string; noWaitAfter?: boolean }) {
   const tab = await resolveTab(opts.tab);
   if (opts.option === undefined) return relay(tab, "selectOptions", [opts.ref]);
@@ -1952,11 +1699,7 @@ export async function hover(opts: { tab?: number; ref: number | string }) {
   return relay(tab, "hover", [opts.ref]);
 }
 
-// find looks for the file in his own folders (finder.ts) and attaches
-// nothing; the agent calls again with the path it picked. A ref that holds
-// no file input, on a page with only one, gives the files to that one: on
-// 09-29 an agent named the upload area and was told to call again without
-// the ref. On a page with none or several, the error says both.
+// find looks for the file in his own folders (finder.ts) and attaches nothing; the agent calls again with the path it picked.
 export async function upload(opts: { tab?: number; ref?: number | string; paths?: string[]; find?: string }) {
   const tab = await resolveTab(opts.tab);
   if (opts.find !== undefined) return findFiles(str(opts.find, "find"));
@@ -1979,10 +1722,7 @@ export async function upload(opts: { tab?: number; ref?: number | string; paths?
   });
 }
 
-// The extension answers the names the file input holds after its change
-// event. Slack's and Hugging Face's uploads take the files out of the input
-// on that event: on 11-11 and 11-16 three uploads answered files: [] while
-// the page showed the file (LOCK#862, #872, #1898).
+// The extension answers the names the file input holds after its change event.
 function emptiedInput(result: unknown, names: string[]): unknown {
   if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true || !("files" in result) || !Array.isArray(result.files) || result.files.length > 0) return result;
   return beside(result, "note", `the file input reads empty after the change, as it does when the page takes the files out of it; check that the page shows ${names.join(", ")}`);
@@ -1996,25 +1736,11 @@ export async function history(opts: { tab?: number; do: string }) {
   return relay(tab, "history", [opts.do]);
 }
 
-// Statements work too, and a top-level await: statements.ts makes them one
-// expression that returns the last one's value. A leading "f3:", the prefix
-// of an embedded frame's refs, runs it in that frame. page: true runs it in
-// the page's own world, where its script variables are. A page that demands
-// Trusted Types still runs it. A page whose security policy forbids eval
-// refuses it in the extension's world before any of it runs (content.js),
-// so it runs in the page's world instead, once; where that refuses too, the
-// error says to read the page another way. A page that refuses only its own
-// world still runs eval without page: on 10-07 two agents' page: true on
-// Robinhood were refused and told only to use snapshot, extract, or data,
-// where the extension's world, which read its localStorage and fetched its
-// API for another agent that night, would have done.
+// Statements work too, and a top-level await: statements.ts makes them one expression that returns the last one's value.
 const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own world (page: true). Without page, eval runs in the extension's world, which this page allows: it sees the DOM, localStorage, and fetch with the page's cookies, not the page's script variables. net lists the page's own requests with their bodies";
 
-// eval's code has 30 s, or timeoutMs, 5 minutes at most: on 10-09 an
-// agent's fetch-timing evals ran 25 to 30 s, and with no longer limit to
-// ask for it parked a promise on window and polled it across calls
-// (S99PartB).
+// eval's code has 30 s, or timeoutMs, 5 minutes at most.
 const EVAL_MS = 30000;
 const EVAL_MAX_MS = 300000;
 
@@ -2024,9 +1750,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
   if (limit < 1 || limit > EVAL_MAX_MS) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${EVAL_MAX_MS} (5 minutes); split longer work across calls`);
   const [, frame = "0", source] = /^(?:f(\d+):)?([\s\S]*)$/.exec(str(opts.expression, "expression"))!;
   const code = asExpression(source);
-  // Code that does not compile never runs: it fails here, as the page would
-  // fail it (content.js and pageEval compile the same "return (code)"),
-  // before any request, so nothing can have happened (MineSessionC-6).
+  // Code that does not compile never runs: it fails here, as the page would fail it.
   try {
     // eslint-disable-next-line no-new-func
     new Function("sh", `return (${code})`);
@@ -2045,10 +1769,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
     if (/\bsh\s*(?:\??\.|\[)/.test(code)) throw new HarnessError("eval_compile_refused", "this page's security policy blocked eval before it ran; the page's world does not have sh", { next: "use snapshot or extract" });
     return inPage(EVAL_BLOCKED);
   });
-  // eval's own world gets no animation frame while its tab is hidden: the
-  // ticks that keep a harness tab's page running drive only the page's
-  // callbacks (dialogs.js). On 10-04 an eval that awaited one ran its full
-  // 30 s (01a104d2), and one did on 09-27 (01a0e20a).
+  // eval's own world gets no animation frame while its tab is hidden.
   return answer.catch(async (e: unknown) => {
     if (e instanceof Error && e.message.startsWith("your code ran past")) {
       const hint = !opts.page && code.includes("requestAnimationFrame")
@@ -2079,10 +1800,7 @@ async function runReader(tab: number | undefined, name: string, timeoutMs?: numb
   return evaluate({ tab: id, expression: reader.expression, page: reader.page, timeoutMs, source, observeSource });
 }
 
-// extract's expand and scroll, and harvest, answer within ms of the relay
-// sending them, the read after them included (gather in content.js; toTab
-// in background.js takes what a tab still loading held them off the
-// page's ms). The relay waits GATHER_TRIP_MS more, for the trip.
+// extract's expand and scroll, and harvest, answer within ms of the relay sending them, the read after them included.
 const GATHER_MS = 25_000;
 const GATHER_TRIP_MS = 15_000;
 
@@ -2111,11 +1829,7 @@ function withReader<T extends { url: string; incomplete?: Incomplete }>(page: T)
   return reader && page.incomplete ? { ...page, incomplete: { ...page.incomplete, hint: `${page.incomplete.hint}; ${reader}` } } : page;
 }
 
-// as: "table" reads the page's tables and repeated card lists as rows,
-// as: "chat" a chat's messages, each with who wrote it, and as: "images"
-// the addresses of its pictures. Text past maxBytes is read whole, up to
-// SAVED_CHARS, for the saved folder (fit); a secret's source and a read
-// with save: false keep only what the reply shows.
+// as: "table" reads the page's tables and repeated card lists as rows, as.
 export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown; site_reader?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const strict = "strict_selector" in opts && opts.strict_selector === true;
@@ -2137,9 +1851,7 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
   const read = (selector: string | undefined) => researchRead(tab, () => ask(selector));
   // a secret's source must match exactly, never the whole page
   const { page, missed } = strict ? { page: await read(opts.selector) } : await narrowed("selector", opts.selector, read);
-  // GitHub's file page draws its code where extract does not read, so it
-  // read as its line numbers: on 10-23 eight of 64 file pages kept under
-  // 15% of the file (K7). Its raw file is read in its place.
+  // GitHub's file page draws its code where extract does not read, so it read as its line numbers.
   if ("text" in page && opts.selector === undefined && opts.query === undefined && (as ?? "text") === "text") {
     const file = GITHUB_FILE.exec(page.url);
     if (file) {
@@ -2183,9 +1895,7 @@ function readerHasData(data: unknown): boolean {
   return false;
 }
 
-// JSON with each field of an object, and each item of its lists, on a line
-// of its own: a line is one row to mark and cut by. On 11-29 eBay's 60
-// search rows took 30,329 characters indented and 25,936 so.
+// JSON with each field of an object, and each item of its lists, on a line of its own: a line is one row to mark and cut by.
 function rowsJson(data: unknown): string {
   const list = (items: unknown[]) => `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]`;
   if (Array.isArray(data)) return list(data);
@@ -2218,9 +1928,7 @@ const FEED_DEPS: FeedDeps = {
   save: saveAnswer,
 };
 
-// A model's table or list read whose rows the page got as JSON says so,
-// and names the net call that reads the pages after them. A hint that
-// fails to form leaves the read as it was.
+// A model's table or list read whose rows the page got as JSON says so, and names the net call that reads the pages after them.
 async function withFeedHint<T extends object>(tab: number, read: T, rows: unknown): Promise<T> {
   if (!fromModel()) return read;
   const texts = new Set<string>();
@@ -2237,11 +1945,7 @@ async function withFeedHint<T extends object>(tab: number, read: T, rows: unknow
   return { ...read, next: `${own}${next}` };
 }
 
-// Text read past the reply's limit: the reply keeps its first limit
-// characters and the whole text's length, and the saved folder the text;
-// a raw file whose read stopped at whole (rawFile) has no known length.
-// On 10-29 default reads kept 3.8 to 21.7% of long pages, and said only
-// truncated: true.
+// Text read past the reply's limit: the reply keeps its first limit characters and the whole text's length, and the saved folder.
 async function fit(page: Extract, limit: number, whole: number | undefined): Promise<Extract> {
   if (whole === undefined || page.text.length <= limit) return page;
   return { ...page, text: page.text.slice(0, limit), truncated: true, total: page.total ?? (page.truncated ? undefined : page.text.length), saved: await saveAnswer(page.text, page.url) };
@@ -2267,9 +1971,7 @@ export async function tabInfo(opts: { tab?: number } = {}) {
   return relay(tab, "tabInfo");
 }
 
-// What the page answers a wait with (waitFor in content.js): already, that
-// what it waited for held as it began; added, the lines new since the last
-// look of a changed wait; meanwhile, what changed during a missed wait.
+// What the page answers a wait with (waitFor in content.js): already, that what it waited for held as it began.
 type Seen = { found: boolean; which?: string; already?: boolean; added?: string[]; hint?: string; meanwhile?: string[] };
 
 // A text wait the page never met. Late in September agents waited on words
@@ -2280,38 +1982,20 @@ const NEVER_SHOWN = "the page never showed those words; open and goto already wa
 // the next call still catches a reply that comes in between.
 const NOTHING_NEW = "no new lines yet; call wait with changed again, and a reply that comes in between still counts";
 
-// A wait the page gave no answer by its end says nothing of what the page
-// shows: on 10-16, with Safari taking 4 to 13 s a call after a deploy, a
-// wait for "Example Domain" on example.com, which showed it all along,
-// answered after 11 s that the page never showed those words.
+// A wait the page gave no answer by its end says nothing of what the page shows.
 const UNANSWERED = "the page gave no answer in time (Safari or the page is slow), so this says nothing of what it shows: wait again, or look with snapshot";
 
-// Let a stopped page send its change summary, without letting a page held
-// by navigation or a dialog hold the caller indefinitely (USCIS, 09-30). A
-// wait on the page answers by its ms and STOPPED_MS more, what a miss reads
-// of the tab included: on 10-16 a 3 s wait failed "extension request
-// tabs.list timed out after 5000ms" as it read where the tab was.
+// Let a stopped page send its change summary, without letting a page held by navigation or a dialog hold the caller indefinitely.
 const STOPPED_MS = 1000;
 
 // The longest a tab a page said it was opening takes to be reported: 3 s
 // for its page to report in, and its taking (adoptPopup in background.js).
 const POPUP_REPORT_MS = 4000;
 
-// The longest wait. An MCP client set up as README.md says gives up on a
-// call at 130 s (handoff.ts keeps the same margin). At 30 s, a Philips
-// support chat took 160 waits, 33 minutes of them, each a turn (10-07).
+// The longest wait.
 export const WAIT_MAX_MS = 110000;
 
-// A page gone quiet that shows nothing has not drawn yet: in a 99point
-// session a wait for quiet ended on an app's empty page, and the snapshot
-// after it read "(0 nodes)" (S99PartC). Such a wait goes on until the page
-// shows text, a picture, a canvas, a video, or a frame, ms at most; a page
-// blank still is a miss. A page whose policy refuses eval counts as drawn.
-// A Safari prompt over the tab (camera, microphone, location) keeps a page
-// that waits on its answer blank, and no read of the page can see it: on
-// 11-16 a Meet tab under a camera and microphone prompt read empty and 8
-// text waits ran out, 3.5 minutes, before the agent found the prompt. A
-// miss on a blank page names that cause too.
+// A page gone quiet that shows nothing has not drawn yet.
 const PROMPT = "if a Safari prompt is over the tab (camera, microphone, location), only the user can answer it: handoff";
 const BLANK = `the page went quiet but shows nothing yet: no text, picture, or frame; wait on words it should show; ${PROMPT}`;
 const SHOWS_NOTHING = `the page shows nothing: no text, picture, or frame; ${PROMPT}`;
@@ -2341,11 +2025,7 @@ async function drawnBy(tab: number, deadline: number, end: number): Promise<bool
   }
 }
 
-// A page that hit an error may draw nothing however long a wait looks for
-// its text, as a blank read says (undrawnHint in content.js): a wait that
-// ends on a blank page names the errors the page kept since it began, the
-// latest 3, in the same words. A page whose errors cannot be read in 2 s,
-// or by the wait's end, gets BLANK.
+// A page that hit an error may draw nothing however long a wait looks for its text, as a blank read says.
 async function blankHint(tab: number, end: number): Promise<string> {
   const read = (await by(relay(tab, "consoleRead", [], 2000), end)) as { entries?: { text: string; uncaught?: boolean }[] } | undefined;
   const errors = (read?.entries ?? []).filter((e) => e.uncaught === true).map((e) => e.text);
@@ -2354,28 +2034,9 @@ async function blankHint(tab: number, end: number): Promise<string> {
   return `the page went quiet but shows nothing, and it hit ${count}: ${errors.slice(-3).join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload)`;
 }
 
-// Waits until the page shows what the wait asks for (ms is then the
-// timeout, at most WAIT_MAX_MS): a selector or text, the first of several
-// texts (any; which says which), text gone, an address (url: a part of it,
-// parts split by "|", or /regex/), or a page that made no change for 500 ms
-// with no request to its own site still out (quiet). Text matches case and
-// spacing aside. The page reports the moment it sees it (waitFor in
-// content.js); the time limit is kept here, because Safari stops a content
-// script's timers in a hidden tab. At the limit the page gets at most a
-// second to report what changed.
-// A miss also says where the tab is: often a redirect (signed out, sent
-// to the home page). A wait with only ms ends once the page is quiet, ms at
-// most: it slept all of it, and in the car and insurance searches of late
-// September such sleeps held agents about 9 minutes. A page that cannot be
-// watched still gets its ms, as a sleep did. On screen (front), it holds
-// the tab there all of ms: what it waits on is an animation, which a quiet
-// page does not rule out. A bare wait is a quiet wait of the default ms,
-// as its description says: `browser open X && browser wait` failed on
-// "wait needs ms ..." in the work sessions of 11-16.
+// Waits until the page shows what the wait asks for (ms is then the timeout, at most WAIT_MAX_MS)
 export async function wait(opts: { tab?: number; ms?: number; selector?: string; text?: string; any?: string[]; gone?: string; url?: string; quiet?: boolean; changed?: boolean; ready?: boolean; visible?: string; front?: boolean; look?: string; after?: string; requireLook?: boolean; [MAP_WAIT_CHECK]?: MapWaitCheck }) {
-  // The wait's time runs from the call, finding the user's front tab in it:
-  // a list Safari was slow to give held a 3 s wait on --tab front 5 s more
-  // (smoke run after the 10-16 deploy).
+  // The wait's time runs from the call, finding the user's front tab in it.
   const start = Date.now();
   if (opts.look !== undefined) return relay(await resolveTab(opts.tab), "wait", [null, { look: opts.look }]);
   const named = waitsOnPage(opts);
@@ -2478,28 +2139,7 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   }
 }
 
-// Hands the tab to the user for a step only they can take: a passkey or
-// Touch ID prompt. This is the daemon's half of handoff; the
-// caller's (handoff.ts) texts the user's phone when they are away. A tab has
-// one handoff at a time, watched here once a second: the first call brings
-// the tab to the front and posts a notification that says why, and a later
-// call joins it with no second notice, so the wait can outlast one tool call
-// (about 2 minutes). The user is done when the check is gone or, with no
-// check seen, the page has moved on: from a sign-in page, only to an
-// address that no longer asks for the credential, since a passkey moves
-// between such steps (on 11-19 Google's went from its passkey page to its
-// error page, then to its list of other ways in, and each move ended the
-// handoff and took the window from under him). Given until, once the page
-// shows that text instead, for a step that leaves the address as it was
-// (on 09-29 a GEICO card form and a Touch ID prompt each held a handoff to
-// its 110 s).
-// Text the page shows already is refused, since it would end the handoff at
-// once. If they are still on the tab, they get back the tab and app they had
-// in front. A block ends a handoff (no one can clear it), and so does
-// idleMs with no call waiting: 5 minutes, or 30 for one a background call
-// started, whose agent checks back between its other steps. Once over, it
-// answers only the calls that carry its id (the caller's own later slices,
-// and a background call's check), so they do not start another.
+// Hands the tab to the user for a step only they can take: a passkey or Touch ID prompt.
 type Handoff = {
   id: number;
   // what the user is to do, as the call that started it said: a later call
@@ -2543,9 +2183,7 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
     if (found?.where === "block") throw new Error(blocked(found));
     if (before) throw new Error(`the page already shows "${until}": give until text it shows only once the user is done`);
     let initial = found;
-    // Cloudflare's wall often lets Safari through by itself (challenge.ts),
-    // so the user hears only of one still up PASS_MS later, or of the check
-    // that takes its place.
+    // Cloudflare's wall often lets Safari through by itself (challenge.ts), so the user hears only of one still up PASS_MS later, or.
     const prewait = until === undefined && passesByItself(initial) && !waitsInVain(first.url);
     if (prewait) {
       const { challenge } = await settledChallenge(tab, PASS_MS);
@@ -2625,11 +2263,7 @@ function dropWhenIdle(tab: number, h: Handoff): void {
   else setTimeout(() => dropWhenIdle(tab, h), Math.max(left, 1000)).unref();
 }
 
-// Starts or joins the tab's handoff and waits up to ms for it to end. The
-// first call that finds the user away (as the caller measured) is told to
-// alert them (alert: true) and returns at once; it reports how that went as
-// alerted, so no other call sends one. background, on the call that starts
-// it, keeps it watched BACKGROUND_IDLE_MS with no call waiting.
+// Starts or joins the tab's handoff and waits up to ms for it to end.
 async function handoffWait(tab: number, why: string | undefined, o: { ms: number; away: boolean; alerted?: string; id?: number; until?: string; background?: true }) {
   let h = handoffs.get(tab);
   if (h && (h.done || h.error !== undefined) && h.id !== o.id) h = undefined;
@@ -2717,11 +2351,7 @@ export async function cookies(opts: { tab?: number; url?: string } = {}) {
   return bridge.request("cookies", [opts.url ?? info.url ?? ""]);
 }
 
-// Sets one cookie for the tab's site (or url). Safari will not set an
-// HttpOnly cookie from an extension. Its cookie API stores a cookie at once
-// but hands it to the open page late or not until a later load (5 of 6
-// tries unseen by the page after 1.5 s), so a cookie for the tab's own site
-// goes in through the page, the way the site's own script sets one.
+// Sets one cookie for the tab's site (or url).
 export async function setCookie(opts: { tab?: number; url?: string; name: string; value: string; domain?: string; path?: string; expires?: number }) {
   const tab = await resolveTab(opts.tab);
   const page = URL.parse(((await relay(tab, "tabInfo")) as { url?: string }).url ?? "");
@@ -2851,10 +2481,7 @@ export async function pageFetch(opts: { tab?: number; url: string; method?: stri
     .catch(async (e: unknown) => {
       const why = await unanswered(e, url);
       if (opts.pageOnly) throw why;
-      // The page's rules (CORS, its security policy) refuse some requests
-      // outright, which a plain GET asks again from the extension, outside
-      // them: on 10-23 every fetch of raw.githubusercontent.com failed so,
-      // 54 pages in 12 maps (K1).
+      // The page's rules (CORS, its security policy) refuse some requests outright, which a plain GET asks again from the extension.
       if (why === e || (opts.method ?? "GET").toUpperCase() !== "GET" || opts.body !== undefined || opts.headers !== undefined) throw why;
       return extensionFetch(url, opts, why);
     });
@@ -2898,11 +2525,7 @@ async function scratchFile(prefix: string, name: string): Promise<string> {
   return join(await mkdtemp(join(tmpdir(), prefix)), name);
 }
 
-// out as an absolute path, or undefined when not given. A relative one is
-// refused, not written against the daemon's own folder: from 10-04 a
-// 99point agent's `--out ui-evidence/...` shots went there while its own
-// folder stayed empty (S99PartB). The CLI makes a relative one absolute
-// against its own folder.
+// out as an absolute path, or undefined when not given.
 function absoluteOut(out: unknown): string | undefined {
   if (out === undefined) return undefined;
   const path = str(out, "out");
@@ -2910,9 +2533,7 @@ function absoluteOut(out: unknown): string | undefined {
   return path;
 }
 
-// Code a call names by file: script pasted into JSON arguments broke 41
-// calls in the 10-15 to 10-28 logs (repl 18, map 12) on its quotes and
-// backslashes.
+// Code a call names by file: script pasted into JSON arguments broke 41 calls in the 10-15 to 10-28 logs (repl 18, map 12) on.
 export async function codeFrom(file: unknown): Promise<string> {
   const path = str(file, "file");
   if (!isAbsolute(path)) throw new HarnessError("invalid_argument", `file must be an absolute path, not ${path}`);
@@ -2948,21 +2569,7 @@ async function shotOnce(tab: number, opts: ShotOpts): Promise<Capture> {
 
 const UNPAINTED = "screenshot privacy: the protected page did not paint";
 
-// What the tab shows, as base64 PNG (Safari's own capture: no window
-// chrome, no screen-recording permission). ref crops to one element;
-// annotate draws the snapshot's refs on the page for the capture; fullPage
-// scrolls and stitches (sticky headers repeat). The extension ends the
-// page's finite animations first, up to 1 s, so a shot shows where they
-// land; live leaves them running. Safari does not paint a fully covered
-// window, and no window moves for a shot; Harness Browser's always paint.
-// A page that reloads during a shot takes its protection with it: the
-// new page's script holds no capture (content.js capturePrivacy), or its
-// document differs (background.js). In the 11-16 work sessions 9 shots
-// right after an eval that reloaded the page failed so, and a retry 3-7 s
-// later worked each time. Such a shot waits for the page to go quiet and
-// is taken once more. The same words also come when the protection's
-// 15 s timer ended first, so a second failure says the page changed or
-// reloaded, not which.
+// What the tab shows, as base64 PNG.
 const RELOADED = new Set([
   "screenshot privacy: the protected page is no longer available",
   "screenshot privacy: a page document changed during capture",
@@ -3011,13 +2618,7 @@ export async function screenshot(opts: ScreenshotOptions = {}): Promise<Conditio
   return conditionalCaptures.save(capture, { tab, caller: currentOwner() ?? "anonymous", settings: opts }, asked, opts.ifChanged === true && capture.document !== undefined);
 }
 
-// Each address at each width, in a tab of the harness's own that closes
-// after, so no agent's window changes size: the window takes each width
-// once, and each page loads at it and is shot once quiet. A 99point agent
-// took its before-and-after shots by hand, 45 shot calls and 47 resizes
-// for 14 pages at two widths, a sleep before each (S99PartA). The files are
-// named for each address and width; a pair that fails says why in its
-// place, and the rest go on.
+// Each address at each width, in a tab of the harness's own that closes after, so no agent's window changes size.
 const SHOTS_QUIET_MS = 3000;
 
 export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unknown; fullPage?: boolean; tiles?: boolean; tileHeight?: number }) {
@@ -3071,9 +2672,7 @@ export async function shots(opts: { urls?: unknown; widths?: unknown; out?: unkn
   return files.some((f) => "error" in f) ? { ok: false, files } : { files };
 }
 
-// A file name stem for each address: its host without www and its path, in
-// lowercase letters, digits, and dashes; a second address with the same
-// stem gets -2, then -3.
+// A file name stem for each address: its host without www and its path, in lowercase letters, digits, and dashes.
 function stemsOf(urls: string[]): Map<string, string> {
   const stems = new Map<string, string>();
   const taken = new Set<string>();
@@ -3093,10 +2692,7 @@ type FilePayload = { name: string; type: string; size: number; data: string; dis
 
 const DOWNLOADS = join(homedir(), "Downloads");
 
-// A saved file's name: the one the link or server gave, else the last part
-// of its address. A web page without .html is named for its title, and a
-// PDF without .pdf gets it: on 09-29 GEICO's page was saved as
-// "edgecustomer.geico.com" and a PDF as "download".
+// A saved file's name: the one the link or server gave, else the last part of its address.
 function nameOf(f: FilePayload, fallbackUrl: string): string {
   let plain = "", encoded = "";
   if (!f.name && f.disposition) {
@@ -3147,9 +2743,7 @@ async function writeUnique(dir: string, name: string, data: Buffer): Promise<str
   }
 }
 
-// Extensions that name a file, never a web page. A page's address can end
-// like a file name (whois/example.com; .in, .au and .md are countries), so
-// only these count.
+// Extensions that name a file, never a web page.
 const FILE_EXTENSIONS: Record<string, true> = {
   png: true, jpg: true, jpeg: true, gif: true, webp: true, heic: true, heif: true, avif: true, tif: true, tiff: true, bmp: true, svg: true, ico: true,
   pdf: true, doc: true, docx: true, xls: true, xlsx: true, ppt: true, pptx: true, key: true, pages: true, numbers: true, odt: true, ods: true, odp: true, rtf: true, epub: true,
@@ -3170,17 +2764,7 @@ function askedExtension(out: string | undefined, url: string): string | undefine
   return Object.hasOwn(FILE_EXTENSIONS, ext) ? ext : undefined;
 }
 
-// A web page in place of a file asked for by its extension is refused:
-// on 10-07 a Slack image fetched without a signed-in tab came back as
-// Slack's sign-in page, saved as a .png, with exit 0. An out ending in
-// .html keeps the page. JSON in place of another kind of file is most
-// often the site's error: on 10-12 an Apple key saved as a .p8 was
-// application/json (AkylUsage). It is kept as it came, and the answer is
-// not ok and quotes its start. Any extension out ends with asks for its
-// kind of file. A bot check in place of the file is named as one: on 11-15
-// hal.science and econstor.eu each answered Anubis's "Making sure you're
-// not a bot!" for a PDF, and the error blamed a sign-in page (RSI#1113,
-// #1218).
+// A web page in place of a file asked for by its extension is refused.
 async function saveFile(f: FilePayload, url: string, out: string | undefined, folder: string, prefix?: string) {
   // out may name a folder: the file goes in it under its own name. On
   // 11-05 and 11-14 a download into a folder failed EISDIR.
@@ -3221,9 +2805,6 @@ async function botCheck(f: FilePayload, url: string): Promise<boolean> {
 const isFile = (f: unknown): f is FilePayload => !!f && typeof f === "object" && "data" in f && typeof f.data === "string";
 
 // A click that took the page elsewhere answers where it went, not a file.
-// Safari shows some files itself (a PDF, an image), so that address may be
-// the file; a page there means the click opened a page, or began a download
-// of the site's own, which Safari saves in ~/Downloads.
 async function fileAfterClick(res: unknown): Promise<FilePayload> {
   const to = navigatedOf(res);
   if (!to) throw new Error("the page answered no file");
@@ -3232,13 +2813,7 @@ async function fileAfterClick(res: unknown): Promise<FilePayload> {
   return f;
 }
 
-// A file by url, fetched with the page's cookies (the extension's own
-// fetch when the page may not read that site, or when no tab is given), the
-// file a ref's link or button downloads, or with only a tab, the file the
-// tab shows (a PDF in Safari's viewer). Saved in folder (~/Downloads, where
-// Safari saves too) unless out says where. An out that is a folder, or ends
-// in /, takes the file under its own name, as urls' out does: on 11-14
-// download {url, out} of a PDF into a folder failed EISDIR (RSI#933).
+// A file by url, fetched with the page's cookies.
 export async function download(opts: { tab?: number; ref?: string; url?: string; out?: string; prefix?: string }, folder = DOWNLOADS): Promise<{ ok?: false; path: string; name: string; size: number; type: string; warning?: string; note?: string }> {
   const asked = absoluteOut(opts.out);
   const into = asked !== undefined && (asked.endsWith("/") || (await stat(asked).catch(() => undefined))?.isDirectory() === true);
@@ -3252,13 +2827,7 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
     if ("via" in f) return { ...(await saveFile(f.file, url, out, saveIn, opts.prefix)), note: f.note };
     const signIn = signInOrigin(f, url, out);
     if (signIn === undefined) return saveFile(f, url, out, saveIn, opts.prefix);
-    // The extension's own fetch carries no sign-in, and a tab opened on the
-    // site the sign-in page answered from carries Safari's: on 10-07 a
-    // Slack image came back as the sign-in page of 99-point.slack.com,
-    // whose tab lands in Slack's app, and a tab there fetched the image. The
-    // tab stays the agent's, so the next file from that site comes through
-    // it (agentTabOn), not through another sign-in page: Akyl's burst of six
-    // signed-out fetches drew Slack's 429.
+    // The extension's own fetch carries no sign-in, and a tab opened on the site the sign-in page answered from carries Safari's.
     const opened = (await TOOLS.open.run({ url: `${signIn}/`, background: true })) as { id: number; url?: string };
     const saved = await download({ ...opts, tab: opened.id }, folder);
     return { ...saved, note: `the site answered with ${(await botCheck(f, url)) ? "a bot check" : "its sign-in page"}, so the file came through your tab ${opened.id} on ${pageHost(opened.url ?? signIn)}, opened for it; later files from that site come through it too` };
@@ -3290,13 +2859,7 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
         next: "Check the listed candidates, or download by URL to get a confirmed file. Do not repeat the click without checking what happened.",
       });
     }
-    // A fetch of the link that got no answer is made again once, by url, as
-    // its agent did by hand: on 10-12 a download by ref failed "Load
-    // failed" alone in 0.7 s, and its agent found the address in the page's
-    // resource timings and fetched it by url (AkylUsage). A url's fetch
-    // falls back to the extension's own, which the page's rules (CORS) do
-    // not hold. One that fails again says why, as fetch's does, and where
-    // the link goes. unanswered() explains Load failed alone.
+    // A fetch of the link that got no answer is made again once, by url, as its agent did by hand.
     const link = await linkOf(tab, ref);
     if (link === undefined || (await unanswered(e)) === e) throw await unanswered(e, link);
     try {
@@ -3311,14 +2874,7 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
   }
 }
 
-// The extension's own fetch carries none of a site's cookies in Safari, so
-// a site behind a bot check refuses it: ft.dk's Cloudflare answered 403 to
-// 5 of 5 of a PDF Safari itself showed (11-13), and passed 5 of 5 fetched
-// from a page of ft.dk. The file comes from a page of its site in another
-// of the agent's tabs (not skip, which could not fetch it), or the site's
-// front page in a tab opened for it, which stays for the next file. A fetch
-// that got no answer says whether its host exists (unanswered): on 11-14 a
-// pdf read failed "Load failed" and nothing more (RSI#742).
+// The extension's own fetch carries none of a site's cookies in Safari, so a site behind a bot check refuses it.
 async function fetchedOnSite(url: string, refused: unknown, skip?: number): Promise<{ via: number; file: FilePayload; note: string }> {
   const origin = URL.parse(url)?.origin;
   if (!(refused instanceof Error) || !/^download failed: HTTP 40[13]$/.test(refused.message) || !origin) throw await unanswered(refused, url);
@@ -3339,12 +2895,7 @@ async function fetchedOnSite(url: string, refused: unknown, skip?: number): Prom
   return { via: opened.id, file: f, note: `the site refused the extension's own fetch, so the file came through your tab ${opened.id} on ${pageHost(url)}, opened for it; later files from that site come through it too` };
 }
 
-// Several files by url into the folder out names (~/Downloads unless it
-// does), each named NN-<its own name>, or "NN-a (1).jpg" beside a file
-// already there, which is never replaced. The first goes alone, so a site that
-// answers its sign-in page opens one tab for the rest (download); then four
-// at a time. A file that fails is reported in its place: on 10-22 an agent
-// fetched ten product images through ten map calls in nine minutes.
+// Several files by url into the folder out names (~/Downloads unless it does), each named NN-<its own name>, or "NN-a (1).jpg".
 async function downloadAll(opts: { tab?: number; urls: unknown; ref?: string; url?: string; out?: string }) {
   if (opts.ref !== undefined || opts.url !== undefined) throw new HarnessError("invalid_argument", "give urls alone, or one url or ref", { effect: "none" });
   const urls = [opts.urls].flat().map((u) => str(u, "urls"));
@@ -3383,11 +2934,7 @@ function signInOrigin(f: FilePayload, url: string, out: string | undefined): str
   return URL.parse(f.url || url)?.origin;
 }
 
-// What a failed download's status means for the next try. A 404 is an
-// address the site does not know: on 10-07 Akyl built six Slack file
-// addresses from file ids and a made-up name, and each answered 404 until
-// it read the addresses from Slack's API. A 429 is a site turning away
-// requests that come too fast; that burst drew one.
+// What a failed download's status means for the next try.
 const DOWNLOAD_HINTS: Record<string, string> = {
   "404": "nothing is at that address; take a file's address from its page (a ref's link) or the site's API rather than building it",
   "429": "the site turned away requests coming this fast; wait a few seconds, then fetch one file at a time",
@@ -3399,10 +2946,7 @@ function downloadHint(e: unknown): never {
   throw e;
 }
 
-// The calling agent's own tab on url's site, through which a file by url
-// alone comes with the cookies that site's pages send: the extension's own
-// fetch lacks some. On 10-07 a Slack image fetched with no tab came back as
-// Slack's sign-in page while its agent had a tab signed in to Slack open.
+// The calling agent's own tab on url's site, through which a file by url alone comes with the cookies that site's pages send.
 async function agentTabsOn(url: string): Promise<number[]> {
   const owner = currentOwner();
   const host = URL.parse(url)?.hostname;
@@ -3416,16 +2960,7 @@ async function agentTabsOn(url: string): Promise<number[]> {
 const agentTabOn = async (url: string) => (await agentTabsOn(url))[0];
 
 // ---------- Files an address opens ----------
-// An address Safari saves as a file shows no page: a tab open made stays
-// blank, and goto's keeps the page it had (background.js openedOrFile).
-// open and goto read the file in the same call: a PDF's text through pdf,
-// a text file's own text (one past FILE_TEXT_MAX cut, and saved whole to
-// ~/Downloads), any other saved there by its path; the blank tab closes.
-// The extension's fetch is the one that found the file (fileAt), so it
-// fetches it here, unless it is past FILE_READ_MAX bytes, or of unknown
-// size and neither a PDF nor text: the link carries it whole, as base64.
-// In the logs through 10-29 agents met that blank tab 56 times in 41
-// sessions, each a call more (friction).
+// An address Safari saves as a file shows no page.
 const FILE_TEXT_MAX = 50_000;
 const FILE_READ_MAX = 50 * 2 ** 20;
 const TEXT_TYPE = /^(?:text\/|application\/(?:json|xml|javascript|x-ndjson|[\w.+-]+\+(?:json|xml))\b)/i;
@@ -3466,15 +3001,11 @@ async function fileRead(kind: TabInfo["file"], url: string): Promise<object> {
 }
 
 // ---------- PDF ----------
-// save prints the page (its current HTML, against its own address) to a
-// PDF; read gives a PDF's text: a local path, a web address, or the PDF the
-// tab shows.
+// save prints the page (its current HTML, against its own address) to a PDF; read gives a PDF's text.
 export async function pdf(opts: { tab?: number; do?: string; path?: string; url?: string; out?: string; maxBytes?: number }) {
   if (opts.do === "read") {
     if (opts.path !== undefined) return pdfRead(str(opts.path, "path"), opts.maxBytes);
-    // An address Safari downloads opens no page to read it from (K13,
-    // SR-7): it comes through download, which refuses a sign-in page in
-    // its place or fetches it again through a signed-in tab.
+    // An address Safari downloads opens no page to read it from (K13, SR-7)
     const tab = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
     const url = tab === undefined ? str(opts.url, "url") : (await tabDetails(tab))?.url ?? "";
     const asked = absoluteOut(opts.out);
@@ -3513,18 +3044,13 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
   const { html, url, title } = page;
   const out = asked ?? await scratchFile("safari-pdf-", `${(title || "page").replace(/[/\\:\0]/g, "_").slice(0, 80)}.pdf`);
   await mkdir(dirname(out), { recursive: true });
-  // Its first line says what the PDF shows: on 09-29 GEICO's page printed
-  // twice as its notice that the browser was too old, and the answer, a
-  // path and a page count, did not say so.
+  // Its first line says what the PDF shows: on 09-29 GEICO's page printed twice as its notice that the browser was too old, and.
   const saved = await renderPdf(html, url, out);
   const firstLine = (await pdfText(saved.path, 2000)).text.split("\n").map((l) => l.trim()).find((l) => l !== "");
   return firstLine === undefined ? saved : { ...saved, firstLine: firstLine.slice(0, 200) };
 }
 
-// A PDF whose pages are pictures (a scan) has no text layer, and its text
-// read as blank lines and page breaks alone: on 11-14 and 11-15 four reads
-// of 3 to 160 pages answered only those, and nothing said why (RSI#926,
-// #1169, #1296, #1307).
+// A PDF whose pages are pictures (a scan) has no text layer, and its text read as blank lines and page breaks alone.
 async function pdfRead(path: string, maxBytes: number | undefined, note?: string): Promise<Awaited<ReturnType<typeof pdfText>> & { note?: string }> {
   const read = await pdfText(path, maxBytes);
   if (read.truncated || read.text.trim() !== "") return note === undefined ? read : { note, ...read };
@@ -3570,17 +3096,7 @@ export async function viewport(opts: { tab: number; width: number; height: numbe
   return resizeViewport(followTab(num(opts.tab, "tab")), num(opts.width, "width"), num(opts.height, "height"));
 }
 
-// window's width and height are the window's points, not the page's CSS
-// px, which differ by Safari's page zoom and the window's edges: on 11-11
-// width 390 gave a page 455 px wide at zoom 0.85 (LOCK#595). cssWidth reads
-// the page's innerWidth after each resize (tabInfo, which runs no eval) and
-// moves the window by what it missed, CSS_ROUNDS resizes at most. A miss
-// keeps the reached sizes because the native resize may have happened.
-//
-// The window's page is laid out as it is drawn: in Safari, which draws no
-// page in a window others cover whole, on 11-16 390, 1200 and 1440 each gave
-// 1038 (BERK#121 to #155). A page whose width does not change after the
-// first resize is not resized again.
+// window's width and height are the window's points, not the page's CSS px, which differ by Safari's page zoom and the window's.
 const CSS_ROUNDS = 3;
 async function cssViewport(tab: number, cssWidth: number, height: number, start = cssWidth) {
   const id = followTab(tab);
@@ -3661,36 +3177,19 @@ const FRESH: Param = { type: "boolean", description: "load a site that showed a 
 // A site kit's request that only reads, so asking it twice is asking once:
 // it takes no lane, and a lost answer holds no retry (lanes.ts).
 const READ: Param = { type: "boolean", description: "the request only reads; it may run twice" };
-// The same for eval's code, which an agent marks itself. A script that
-// threw counts as one that may have acted, and holds the site against a
-// repeat (mission.ts): on 11-13 and 11-15 two maps of measuring scripts
-// failed every page after the first one threw (LOCK#1331, BERK#65), with
-// read unlisted.
+// The same for eval's code, which an agent marks itself.
 const READ_CODE: Param = { type: "boolean", description: "code only reads or measures: a failure holds nothing; never if it clicks, types, or submits" };
 export const REF: Param = { description: "snapshot ref, CSS, visible text" };
 // A point of the tab's viewport in CSS px, as the page's clientX and
 // clientY count it: click's x and y, and real_input's (input.ts).
 export const X: Param = { type: "number", description: "page x, without ref" };
 export const Y: Param = { type: "number", description: "page y, without ref" };
-// An action's snapshot: true answers with the page it led to; words, with
-// only the lines that have them, as snapshot's query keeps; {query, root,
-// diff}, as snapshot takes them. In the logs from 09-28 to 10-19 agents
-// read the page with snapshot in the turn after 373 actions on its tab:
-// snapshot: true could have given 92 of those reads, and the rest were a
-// query, a region, a diff, or a read after a wait.
+// An action's snapshot: true answers with the page it led to; words, with only the lines that have them, as snapshot's query keeps.
 const PAGE: Param = { description: "also read: true, query, {query,root,diff,updates,since}", validate: pageRead };
 const SAVE: Param = { description: "true or absolute path; returns path,size,500-char start" };
 const FIELDS: Param = { description: 'row keys: ["price","date"]; {"price":"span.price"} picks a column' };
 
-// With snapshot an action also returns the page it led to, read as
-// snapshot reads it (with its bot-check probe; a whole page is the tab's
-// last snapshot for diff), saving the agent a separate read. A read that
-// finds nothing is asked again once the page goes quiet (SETTLE_MS at
-// most): on 11-08 open and click on a billing app each answered 0 nodes
-// while it drew, and a snapshot a moment later had the whole page. An
-// action whose own request is still out (STILL_LOADING) is read once the
-// page goes quiet, SETTLE_MS at most, and then no longer says to wait: in
-// the 11-16 sessions 99 actions were followed by a shell sleep and a read.
+// With snapshot an action also returns the page it led to, read as snapshot reads it.
 const SETTLE_MS = 3000;
 async function withPage(result: unknown, tab: number, want: unknown): Promise<unknown> {
   const read = pageRead(want);
@@ -3728,9 +3227,7 @@ function snapshotRoot(value: unknown): string {
   throw new HarnessError("invalid_argument", "snapshot root needs a selector or a ref");
 }
 
-// An action's snapshot as a PageRead, or undefined for no read; the CLI
-// may pass true and false as words. A tool reads it before it acts, so a
-// bad one fails before the page is touched.
+// An action's snapshot as a PageRead, or undefined for no read; the CLI may pass true and false as words.
 export function pageRead(want: unknown): PageRead | undefined {
   if (want === undefined || want === false || want === "false") return undefined;
   if (want === true || want === "true") return {};
@@ -3766,9 +3263,7 @@ function action(run: (a: Record<string, unknown> & { tab: number }) => Promise<u
   };
 }
 
-// Refuses an action that would send a Slack message from Slack's own page
-// (slack-send.ts): the element's data-qa is read only on a Slack tab, for a
-// click, Return, or text with a line break.
+// Refuses an action that would send a Slack message from Slack's own page (slack-send.ts)
 async function slackSend(tab: number, act: SlackAct, a: Record<string, unknown>): Promise<void> {
   const host = URL.parse(await tabUrl(tab) ?? "")?.hostname;
   await refuseSlackSend(host, act, async () => {
@@ -3782,10 +3277,7 @@ async function slackSend(tab: number, act: SlackAct, a: Record<string, unknown>)
   });
 }
 
-// save on a read writes its whole output to a file and answers with the
-// file's path, the page's address, and the output's size and first 500
-// characters (save.ts). The target is checked first, so a bad one sends the
-// page no request.
+// save on a read writes its whole output to a file and answers with the file's path, the page's address, and the output's size.
 function saving(kind: SaveKind, run: (a: Record<string, unknown>) => Promise<unknown>) {
   return async (a: Record<string, unknown>) => {
     if (a.save === undefined || a.save === false) return run(a);
@@ -3803,9 +3295,7 @@ function capture(ops: Record<string, CapturePage>, a: Record<string, unknown>): 
   return ops[key]({ tab: a.tab as number | undefined });
 }
 
-// passwords: status takes no tab; logins, fill, code, change, and
-// setup-code act on the tab's own site, and logins and change also on a
-// site named. All of them read and write the vault alone (passwords.ts).
+// passwords: status takes no tab; logins, fill, code, change, and setup-code act on the tab's own site, and logins and change.
 async function applePasswords(a: Record<string, unknown>): Promise<unknown> {
   switch (a.do) {
     case "status":
@@ -3838,9 +3328,7 @@ async function applePasswords(a: Record<string, unknown>): Promise<unknown> {
   }
 }
 
-// What of a card is cut from a tab's answers once it is filled in: its
-// number as sent and as pages group it (4-4-4-4, American Express's
-// 4-6-5), and its security code.
+// What of a card is cut from a tab's answers once it is filled in.
 function cardSecrets(card: Record<string, unknown>): string[] {
   const number = typeof card.number === "string" ? card.number : "";
   const groups = number.length === 15 ? [number.slice(0, 4), number.slice(4, 10), number.slice(10)] : (number.match(/.{1,4}/g) ?? []);
@@ -3857,11 +3345,7 @@ function judgedEval(result: unknown): unknown {
   return pageState.kind === "content" || pageState.kind === "unjudged" ? value : { ...value, url, pageState };
 }
 
-// A model's third read of one kind of page in a task (scrapes.ts) is
-// offered, once, a faster way to the same data, beside a read of the page's
-// text: a snapshot, an extract, or the pages of a map: the readers of its
-// site, or how to save one. Its wording holds no value, path, or field
-// name from the page, and the read keeps its answer if making it fails.
+// A model's third read of one kind of page in a task (scrapes.ts) is offered, once, a faster way to the same data, beside a read.
 async function scrapeOffer(tool: string, a: Record<string, unknown>, page: unknown): Promise<unknown> {
   const owner = currentOwner();
   if ((tool !== "snapshot" && tool !== "extract") || !fromModel() || owner === undefined || a.save || a.interactive || a.diff || a.updates || a.since !== undefined
@@ -3895,9 +3379,7 @@ function readerRoute(url: string, kind: string): string {
     : `save a script that reads one as a reader, learn {site: "${host}", reader: "<name>", expression, source: "<a page it reads>"}; name it in map {urls, what: "eval", reader: "<name>"} to use it across pages`;
 }
 
-// map reads its pages in tabs it closes: a kind read through it is offered
-// only the site's readers. Every page of the answer counts, and a kind
-// beside the one offered keeps its offer for a later read.
+// map reads its pages in tabs it closes: a kind read through it is offered only the site's readers.
 function mapOffer(a: Record<string, unknown>, answer: MapAnswer): unknown {
   const owner = currentOwner();
   if (!fromModel() || owner === undefined || a.save || (a.what !== undefined && a.what !== "extract" && a.what !== "snapshot") || (a.as !== undefined && a.as !== "text")) return answer;
@@ -3920,6 +3402,9 @@ function mapOffer(a: Record<string, unknown>, answer: MapAnswer): unknown {
   }
   return hint === undefined ? answer : beside(answer, "hint", hint);
 }
+
+const hiddenTool = (desc: string, params: Record<string, Param>, required: string[] | undefined, run: Tool["run"]): Tool =>
+  ({ desc, params, ...(required ? { required } : {}), hidden: true, run });
 
 export const TOOLS: Record<string, Tool> = {
   get real_input() { return webKitInputTool(); },
@@ -4057,10 +3542,7 @@ export const TOOLS: Record<string, Tool> = {
       }
     },
   },
-  // Sessions whose omp hook or repl host loaded a release from before 11-30
-  // still ask, at each turn end and close, for the print sheets agent
-  // windows held (sheets.ts, gone with Safari's agent windows): nothing to
-  // look at. Retire once those sessions have restarted.
+  // Sessions whose omp hook or repl host loaded a release from before 11-30 still ask, at each turn end and close, for the print.
   space: {
     desc: "Nothing: agent windows hold no print sheet to look at.",
     params: { op: { type: "string", description: "sheets, looked, or windows" } },
@@ -4068,14 +3550,7 @@ export const TOOLS: Record<string, Tool> = {
     hidden: true,
     run: (a) => (a.op === "looked" ? { ok: false } : { windows: [] }),
   },
-  // held: close it only while the harness still holds it. A repl session
-  // closes the tabs it opened so as it ends (repl.ts): one kept for the user
-  // since is his. On 10-02 a session that ended after 30 minutes unused
-  // closed the sign-up its agent had kept. ended: the session is over for
-  // good (ended on request, or the tab is a site global's own), and the tab
-  // closes as at a turn's end, a handoff still pending alone staying: on
-  // 10-29 browser repl --close left open the tabs of all 3 sessions tried,
-  // the x reader's own among them, each changed by the calls made in it.
+  // held: close it only while the harness still holds it.
   close: {
     desc: "Close a tab you opened.",
     params: { tab: OWN_TAB, window: { type: "number", description: "an ended agent's window" }, confirm: { type: "boolean", description: "the user said yes" } },
@@ -4089,10 +3564,7 @@ export const TOOLS: Record<string, Tool> = {
       return closeTab(tab, "by a close call", a.held === true && a.ended !== true ? "idle" : undefined);
     },
   },
-  // A tab Safari no longer has is refused, as activate refuses it: on 11-16
-  // keep answered ok for tab 2275611, gone for 32 hours, and the activate
-  // right after it failed (LOCK#1915). A listing Safari did not finish
-  // (partial) does not say a tab is gone.
+  // A tab Safari no longer has is refused, as activate refuses it.
   keep: {
     desc: "Leave a tab you opened open for the user when your turn ends: a page he asked to see, or a form waiting on his answer. Your other tabs close then.",
     params: { tab: OWN_TAB },
@@ -4109,9 +3581,7 @@ export const TOOLS: Record<string, Tool> = {
       return keepTab(tab);
     },
   },
-  // A goto that changes only the #part of the address leaves the page as
-  // it was: on 11-14 a goto to the page's own address with #starter added
-  // answered the old page, read as if it had loaded again (RSI#653).
+  // A goto that changes only the #part of the address leaves the page as it was.
   goto: {
     desc: "Load a URL in a tab and wait until it is readable.",
     params: { tab: TAB, url: { type: "string", description: "address to load" }, snapshot: PAGE, fresh: FRESH },
@@ -4334,9 +3804,7 @@ export const TOOLS: Record<string, Tool> = {
       after: { type: "string", description: "match words new since the run's look" },
       requireLook: { type: "boolean", description: "refuse a match if the current document no longer holds the earlier look" },
     },
-    // wait finds the tab in its own time; one kept on screen needs it
-    // first. A page that gave the wait no answer is not read after it: it
-    // would hold the read too.
+    // wait finds the tab in its own time; one kept on screen needs it first.
     run: async (a) => {
       const o = a as Parameters<typeof wait>[0] & { front?: boolean };
       const tab = o.front ? await resolveTab(o.tab) : undefined;
@@ -4346,11 +3814,7 @@ export const TOOLS: Record<string, Tool> = {
       return withPage(result, tab ?? (await resolveTab(o.tab)), a.snapshot);
     },
   },
-  // The daemon's half of handoff (handoff.ts runs in the caller). away says
-  // the caller found the user away; alerted reports how its alert went; id
-  // names the handoff the caller's earlier call started or joined; until
-  // and background, from the call that starts it, are the text that shows
-  // once they are done and a handoff watched with no call waiting.
+  // The daemon's half of handoff (handoff.ts runs in the caller). away says the caller found the user away.
   handoff_wait: {
     desc: "Start or join the tab's handoff and wait up to ms for the user.",
     params: {
@@ -4490,38 +3954,32 @@ export const TOOLS: Record<string, Tool> = {
     hidden: true,
     run: (a) => searchPage(str(a.url, "url"), a.maxWait === undefined ? undefined : num(a.maxWait, "maxWait")),
   },
-  // Harness Browser's real input (input.ts, webkit/host/Input.swift): the
-  // daemon hands it to the tab's bridge, so the caller needs no
-  // Accessibility permission and nothing comes in front.
-  native_input: {
-    desc: "Real input into a Harness Browser tab, off screen.",
-    hidden: true,
-    params: { tab: TAB, action: { type: "string" }, params: { type: "object" }, ms: { type: "number" } },
-    required: ["tab", "action"],
-    run: async (a) => bridge.request("native.input", [await resolveTab(a.tab), str(a.action, "action"), a.params ?? {}], a.ms === undefined ? 10000 : num(a.ms, "ms")),
-  },
+  // Harness Browser's real input (input.ts, webkit/host/Input.swift): routed via native bridge off screen.
+  native_input: hiddenTool(
+    "Real input into a Harness Browser tab, off screen.",
+    { tab: TAB, action: { type: "string" }, params: { type: "object" }, ms: { type: "number" } },
+    ["tab", "action"],
+    async (a) => bridge.request("native.input", [await resolveTab(a.tab), str(a.action, "action"), a.params ?? {}], a.ms === undefined ? 10000 : num(a.ms, "ms")),
+  ),
   // The caller reads Safari's files; only the receiving browser changes its store.
-  cookies_import: {
-    desc: "Take Safari cookies into Harness Browser.",
-    hidden: true,
-    params: { cookies: { type: "array" }, stamp: { type: "string", description: "Safari cookie source generation" } },
-    required: ["cookies", "stamp"],
-    run: async (a) => {
+  cookies_import: hiddenTool(
+    "Take Safari cookies into Harness Browser.",
+    { cookies: { type: "array" }, stamp: { type: "string", description: "Safari cookie source generation" } },
+    ["cookies", "stamp"],
+    async (a) => {
       const result = await bridge.request("cookies.import", [a.cookies, str(a.stamp, "stamp")], 60000);
       if (!result || typeof result !== "object" || !("store" in result) || typeof result.store !== "string") throw new Error("Harness Browser did not identify its cookie store");
       cookieStoreAt(httpPort(), result.store);
       const { store: _store, ...receipt } = result;
       return receipt;
     },
-  },
-  // For real_input's real mouse (input.ts): a point comes back as a box of
-  // no size, with the top viewport's size as an element's box has it.
+  ),
+  // A tab's box in viewport coords, scrolled into view, with viewport size.
   locate: {
     desc: "An element's box in the top page's viewport, scrolled into view, or a point of it; with the viewport's size.",
     params: { tab: TAB, ref: REF, x: X, y: Y },
     hidden: true,
-    // A tab just brought to the front may not have drawn yet; a real click
-    // before it has lands on the tab shown before.
+    // Wait for initial paint so real clicks don't land on a stale frame.
     run: async (a) => {
       const tab = await resolveTab(a.tab);
       await relay(tab, "painted", [], 3000).catch(() => {});
@@ -4530,59 +3988,48 @@ export const TOOLS: Record<string, Tool> = {
       return { x: num(a.x, "x"), y: num(a.y, "y"), width: 0, height: 0, innerWidth: viewport?.w, innerHeight: viewport?.h };
     },
   },
-  // The id a tab has now, for the tools that run in the caller (input.ts):
-  // the daemon alone hears the new id a deploy gave a tab the agent still
-  // calls by its old one (continuity.ts), and the answer then carries
-  // replaced.
-  resolve_tab: {
-    desc: `The id a tab has now, for an id from before ${BROWSER_NAME} gave it a new one, or "front".`,
-    params: { tab: TAB, routeOrigin: { type: "string", description: "require this referral origin without substituting tabs" } },
-    required: ["tab"],
-    hidden: true,
-    run: async (a) => {
+  // Current tab id for caller-side tools (continuity.ts may remap ids after deploy).
+  resolve_tab: hiddenTool(
+    `The id a tab has now, for an id from before ${BROWSER_NAME} gave it a new one, or "front".`,
+    { tab: TAB, routeOrigin: { type: "string", description: "require this referral origin without substituting tabs" } },
+    ["tab"],
+    async (a) => {
       const tab = await resolveTab(a.tab);
       if (a.routeOrigin === undefined) return { tab };
       await requireInputOrigin(a.tab, tab, a.routeOrigin);
       return { tab, originChecked: true };
     },
-  },
-  tab_host: {
-    desc: "Host of a tab, or null if it is gone or has no host.",
-    params: { tab: TAB },
-    required: ["tab"],
-    hidden: true,
-    run: async (a) => URL.parse(await tabUrl(await resolveTab(a.tab)) ?? "")?.hostname || null,
-  },
-  // The site marked for real input (learn {site, real: true}; notes.ts)
-  // that a tab's page is on, or null: the caller asks before it sends a
-  // model's click or type on a ref (call.ts). The tabs are listed only once
-  // a site is marked.
-  real_site: {
-    desc: "The site marked for real input that a tab's page is on, or null.",
-    params: { tab: TAB },
-    required: ["tab"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  tab_host: hiddenTool(
+    "Host of a tab, or null if it is gone or has no host.",
+    { tab: TAB },
+    ["tab"],
+    async (a) => URL.parse(await tabUrl(await resolveTab(a.tab)) ?? "")?.hostname || null,
+  ),
+  // The site marked for real input (notes.ts) that a tab's page is on, or null.
+  real_site: hiddenTool(
+    "The site marked for real input that a tab's page is on, or null.",
+    { tab: TAB },
+    ["tab"],
+    async (a) => {
       const marked = realInputSites();
       if (marked.size === 0) return null;
       const tab = await resolveTab(a.tab);
       return realInputSite(await tabUrl(tab), marked) ?? null;
     },
-  },
-  // Nothing but the caller's news of its tabs (withTabNews adds it to this
-  // empty answer), for a call that ran in the caller (call.ts).
-  news: {
-    desc: "The caller's news of its tabs: a new id for the tab it named, and a tab its page opened.",
-    params: { tab: TAB },
-    hidden: true,
-    run: async () => ({}),
-  },
-  popup_wait: {
-    desc: "Wait for a popup reported from the specified opener.",
-    params: { tab: TAB, since: { type: "number", description: "when the popup wait began, in epoch milliseconds" }, ms: { type: "number", description: "how long to wait in milliseconds" }, waitId: { type: "string" } },
-    required: ["tab", "since", "ms"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  // Empty answer carrying withTabNews metadata for caller-executed calls (call.ts).
+  news: hiddenTool(
+    "The caller's news of its tabs: a new id for the tab it named, and a tab its page opened.",
+    { tab: TAB },
+    undefined,
+    async () => ({}),
+  ),
+  popup_wait: hiddenTool(
+    "Wait for a popup reported from the specified opener.",
+    { tab: TAB, since: { type: "number", description: "when the popup wait began, in epoch milliseconds" }, ms: { type: "number", description: "how long to wait in milliseconds" }, waitId: { type: "string" } },
+    ["tab", "since", "ms"],
+    async (a) => {
       const owner = currentOwner();
       if (owner === undefined) return [];
       const since = num(a.since, "since");
@@ -4593,102 +4040,84 @@ export const TOOLS: Record<string, Tool> = {
       const popup = await waitForPopupFrom(owner, num(a.tab, "tab"), since, left, currentTask(), id);
       return popup ? [popup] : [];
     },
-  },
-  popup_cancel: {
-    desc: "Stop this task's wait for a popup.",
-    params: { tab: TAB, waitId: { type: "string" }, until: { type: "number" } },
-    required: ["tab", "waitId", "until"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  popup_cancel: hiddenTool(
+    "Stop this task's wait for a popup.",
+    { tab: TAB, waitId: { type: "string" }, until: { type: "number" } },
+    ["tab", "waitId", "until"],
+    async (a) => {
       const owner = currentOwner();
       if (owner !== undefined) cancelPopupWait(owner, currentTask(), num(a.tab, "tab"), str(a.waitId, "waitId"), Math.min(num(a.until, "until"), Date.now() + WAIT_MAX_MS));
       return {};
     },
-  },
-  popup_intent: {
-    desc: "Wait for a tab a native click's page said it opened.",
-    params: { tab: TAB, since: { type: "number" } },
-    required: ["tab", "since"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  popup_intent: hiddenTool(
+    "Wait for a tab a native click's page said it opened.",
+    { tab: TAB, since: { type: "number" } },
+    ["tab", "since"],
+    async (a) => {
       const said = await bridge.tab(await resolveTab(a.tab), "tabIntent", [num(a.since, "since")], 3000);
       const owner = currentOwner();
       if (said === true && owner !== undefined) await popupWaiting(owner, POPUP_REPORT_MS);
       return { tab: said === true };
     },
-  },
-  // The field marked for the helper's setvalue, focused, with its window's
-  // size (typeMark in content.js).
-  type_mark: {
-    desc: "Mark a field for real typing: focus it, turn autocorrect off, and take the look before typing.",
-    params: { tab: TAB, ref: REF, text: { type: "string", description: "to type" }, append: { type: "boolean", description: "keep the field's text" },
+  ),
+  // The field marked for the helper's setvalue, focused (typeMark in content.js).
+  type_mark: hiddenTool(
+    "Mark a field for real typing: focus it, turn autocorrect off, and take the look before typing.",
+    { tab: TAB, ref: REF, text: { type: "string", description: "to type" }, append: { type: "boolean", description: "keep the field's text" },
       beforeSubmit: { type: "boolean", description: "verify the field independently of page reports before sending" } },
-    required: ["tab", "text"],
-    hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "typeMark", [a.ref === undefined ? null : String(a.ref), str(a.text, "text"), a.append === true, a.beforeSubmit === true]),
-  },
-  // Whether that field holds the text and has focus, or with sent, whether
-  // a Return took the text out of it (typeField in content.js).
-  type_field: {
-    desc: "Whether the field marked for real typing holds the text and has focus; with sent, whether a Return took it out.",
-    params: { tab: TAB, ref: REF, mark: { type: "string", description: "from type_mark" }, text: { type: "string", description: "typed" }, sent: { type: "boolean", description: "after a Return" }, focusOnly: { type: "boolean", description: "check whether the marked field still has focus" } },
-    required: ["tab", "mark", "text"],
-    hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "typeField", [a.ref === undefined ? null : String(a.ref), str(a.mark, "mark"), str(a.text, "text"), a.sent === true, a.focusOnly === true], 3000),
-  },
-  // One fact about an element (text, inner HTML, value, attribute, box,
-  // count), or every match's text, for the REPL's locators.
-  element: {
-    desc: "One fact about the element a ref, selector, or text names.",
-    params: { tab: TAB, ref: REF, what: { type: "string", enum: ["text", "innerText", "texts", "innerTexts", "html", "value", "checked", "attr", "box", "count", "visible"], description: "which fact" }, name: { type: "string", description: "attribute name, for attr" } },
-    required: ["ref", "what"],
-    hidden: true,
-    run: async (a) => {
+    ["tab", "text"],
+    async (a) => relay(await resolveTab(a.tab), "typeMark", [a.ref === undefined ? null : String(a.ref), str(a.text, "text"), a.append === true, a.beforeSubmit === true]),
+  ),
+  // Whether the marked field still holds text and focus (typeField in content.js).
+  type_field: hiddenTool(
+    "Whether the field marked for real typing holds the text and has focus; with sent, whether a Return took it out.",
+    { tab: TAB, ref: REF, mark: { type: "string", description: "from type_mark" }, text: { type: "string", description: "typed" }, sent: { type: "boolean", description: "after a Return" }, focusOnly: { type: "boolean", description: "check whether the marked field still has focus" } },
+    ["tab", "mark", "text"],
+    async (a) => relay(await resolveTab(a.tab), "typeField", [a.ref === undefined ? null : String(a.ref), str(a.mark, "mark"), str(a.text, "text"), a.sent === true, a.focusOnly === true], 3000),
+  ),
+  // One fact about an element (or every match's text) for REPL locators.
+  element: hiddenTool(
+    "One fact about the element a ref, selector, or text names.",
+    { tab: TAB, ref: REF, what: { type: "string", enum: ["text", "innerText", "texts", "innerTexts", "html", "value", "checked", "attr", "box", "count", "visible"], description: "which fact" }, name: { type: "string", description: "attribute name, for attr" } },
+    ["ref", "what"],
+    async (a) => {
       const tab = await resolveTab(a.tab);
       const res = (await relay(tab, "element", [str(String(a.ref), "ref"), str(a.what, "what"), a.name ?? null])) as { value: unknown };
       return res.value;
     },
-  },
-  // Where a login goes: the frame holding the tab's sign-in form and that
-  // frame's own site. A watch reads it, and so does a live check.
-  login_form: {
-    desc: "The frame holding the tab's sign-in form, and that frame's site.",
-    params: { tab: TAB },
-    required: ["tab"],
-    hidden: true,
-    run: (a) => loginForm(num(a.tab, "tab")),
-  },
-  // Where a card goes: each frame of the tab holding card fields, with its
-  // origin and which fields it holds, never a value (cardForm in
-  // content.js). The caller sends a card only to a frame on a site it
-  // trusts with one (cards.ts).
-  card_form: {
-    desc: "The tab's frames holding card fields, each with its origin and fields.",
-    params: { tab: TAB },
-    required: ["tab"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  // The frame holding the tab's sign-in form and its site (watched by live checks).
+  login_form: hiddenTool(
+    "The frame holding the tab's sign-in form, and that frame's site.",
+    { tab: TAB },
+    ["tab"],
+    (a) => loginForm(num(a.tab, "tab")),
+  ),
+  // Frames holding card fields, never values (cards.ts enforces trusted processors).
+  card_form: hiddenTool(
+    "The tab's frames holding card fields, each with its origin and fields.",
+    { tab: TAB },
+    ["tab"],
+    async (a) => {
       const frames = await bridge.request("probe", [num(a.tab, "tab"), "card"]);
       return Array.isArray(frames) ? frames : [];
     },
-  },
-  // A card the caller read from the card vault (cards.ts), filled
-  // into one frame card_form named, only while that frame is on site. Its
-  // number and security code are cut from the tab's answers from then on.
-  // It answers which fields took it, and the refs of those that did not.
-  card_fill: {
-    desc: "Fill a card into a frame's card fields, only while the frame is on site.",
-    params: { tab: TAB, frame: { type: "number", description: "frame from card_form" }, site: { type: "string", description: "hostname" }, card: { description: "number, month, year, csc, name, zip" } },
-    required: ["tab", "site", "card"],
-    hidden: true,
-    run: async (a) => {
+  ),
+  // Fills a card into a frame returned by card_form, redacting secrets on that tab.
+  card_fill: hiddenTool(
+    "Fill a card into a frame's card fields, only while the frame is on site.",
+    { tab: TAB, frame: { type: "number", description: "frame from card_form" }, site: { type: "string", description: "hostname" }, card: { description: "number, month, year, csc, name, zip" } },
+    ["tab", "site", "card"],
+    async (a) => {
       const tab = num(a.tab, "tab");
       const card = a.card && typeof a.card === "object" ? Object.fromEntries(Object.entries(a.card)) : {};
       const secrets = cardSecrets(card);
       keepSecret(tab, ...secrets);
       return bridge.tab(tab, "fillCard", [str(a.site, "site"), card, secrets], 30000, a.frame === undefined ? 0 : num(a.frame, "frame"));
     },
-  },
+  ),
   passwords: {
     desc: "Never reveal or ask for secrets. Logins lists usernames; fill and code use saved logins. Change stages and fills a password. Confirm or discard checks the site's result in the original task and tab. Setup-code saves a QR code's key. Cards lists, card-fill fills, card-save saves. Status checks the vault.",
     params: { do: { type: "string", enum: ["status", "logins", "fill", "code", "change", "confirm", "discard", "setup-code", "cards", "card-save", "card-fill", "card-rm"] }, tab: TAB, proposal: { type: "string", description: "confirm or discard: the proposal returned by change" }, username: { type: "string", description: "which login, if several" }, site: { type: "string", description: "logins: saved host; change: login host on an authorized reset form" }, shared: { type: "boolean", description: "change: one account on several sites" }, replace: { type: "boolean", description: "setup-code: replace a kept key" }, card: { type: "string", description: "label or last 4" } },
@@ -4716,28 +4145,24 @@ export const TOOLS: Record<string, Tool> = {
     required: ["site"],
     run: learn,
   },
-  // The elements that look like a playbook step's target, each with a ref.
-  lookalikes: {
-    desc: "Elements that look like a fingerprint's target, with refs.",
-    params: { tab: TAB, target: { description: "fingerprint" } },
-    required: ["tab", "target"],
-    hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "lookalikes", [a.target]),
-  },
-  // What the caller typed into the tab as a secret, as the code it fills in
-  // for {{code}} (secret.ts), or with the real keyboard: the tab's answers
-  // have it cut (redact.ts).
-  keep_secret: {
-    desc: "Cut texts typed as secrets from the tab's answers.",
-    params: { tab: TAB, texts: { type: "array", items: { type: "string" }, description: "the secrets" } },
-    required: ["tab", "texts"],
-    hidden: true,
-    run: async (a) => {
+  // Elements that look like a playbook step's target, each with a ref.
+  lookalikes: hiddenTool(
+    "Elements that look like a fingerprint's target, with refs.",
+    { tab: TAB, target: { description: "fingerprint" } },
+    ["tab", "target"],
+    async (a) => relay(await resolveTab(a.tab), "lookalikes", [a.target]),
+  ),
+  // Secrets typed into the tab (secret.ts or real keyboard) are redacted from replies (redact.ts).
+  keep_secret: hiddenTool(
+    "Cut texts typed as secrets from the tab's answers.",
+    { tab: TAB, texts: { type: "array", items: { type: "string" }, description: "the secrets" } },
+    ["tab", "texts"],
+    async (a) => {
       if (!Array.isArray(a.texts)) throw new Error("texts must be a list");
       keepSecret(await resolveTab(a.tab), ...a.texts);
       return { ok: true };
     },
-  },
+  ),
 };
 
 export function inputSchema(tool: Tool) {
@@ -4775,18 +4200,13 @@ function receiptLine(value: object): string {
   return "memoryReceipt" in value && value.memoryReceipt && typeof value.memoryReceipt === "object" && "id" in value.memoryReceipt ? `\nmemoryReceipt: ${String(value.memoryReceipt.id)}` : "";
 }
 
-// What open, goto, and info say of a tab, on one line, without a page
-// state that judges nothing. Printed whole, 27 opens of 11-04 to 11-08
-// took 104 tokens at the median.
+// What open, goto, and info say of a tab, on one line, without a page state that judges nothing.
 function tabLine(value: object): string {
   const { pageState, ...rest } = value as { pageState?: unknown };
   return JSON.stringify({ ...rest, ...(pageState === undefined || plainState(value) ? {} : { pageState }) });
 }
 
-// One text form for every consumer (CLI, MCP): trees and page
-// text stay readable instead of arriving as escaped JSON strings. max: the
-// characters a reply keeps (REPLY_CHARS), which a map's answer is fitted
-// to page by page.
+// One text form for every consumer (CLI, MCP): trees and page text stay readable instead of arriving as escaped JSON strings. max.
 export function formatResult(value: unknown, max = Infinity): string {
   return renderResult(value, max);
 }
@@ -4875,10 +4295,7 @@ function renderResult(value: unknown, max: number, budget?: { hasMap: boolean })
       const lines = v.images.map((i) => [i.src, ...(i.width ? [`${i.width}x${i.height ?? "?"}`] : []), ...(i.from ? [`(${i.from})`] : []), ...(i.alt ? [JSON.stringify(i.alt)] : [])].join(" "));
       return `${head}\n${warn}\n${lines.length ? fence(lines.join("\n")) : "no pictures found"}${note}`;
     }
-    // extract as chat: a message a line, after who wrote it. A Messages
-    // history has no page: it heads with its chat, and each line keeps the
-    // time and the rowid since takes (11-17: five answers headed "#
-    // undefined — undefined").
+    // extract as chat: a message a line, after who wrote it.
     if (Array.isArray(v.messages)) {
       const earlier = v.earlier ? `(${v.earlier} earlier message${v.earlier === 1 ? "" : "s"} left out)\n` : "";
       if (typeof v.url === "string") return `${head}\n${warn}${earlier}\n${fence(v.messages.map((m) => `${m.from}: ${m.text.replaceAll("\n", "\n  ")}`).join("\n"))}`;
@@ -4905,11 +4322,7 @@ async function saveTruncatedValue(value: unknown): Promise<unknown> {
   return saveTruncatedPages(obj as MapAnswer, (x) => formatResult(x), REPLY_CHARS);
 }
 
-// A reply (MCP) keeps an answer's first
-// 30 000 characters; a longer answer is saved whole, and the reply says
-// where. The cut was 100 000 characters and said nothing; on 10-01 and
-// 10-02, 82 answers past 10 000 made up half of the 3 M characters ten
-// sessions read. A map's answer is fitted page by page (formatResult's max).
+// A reply (MCP) keeps an answer's first 30 000 characters; a longer answer is saved whole, and the reply says where.
 export const REPLY_CHARS = 30_000;
 export async function replyText(value: unknown): Promise<string> {
   const budget = { hasMap: false };
@@ -4922,11 +4335,7 @@ export async function replyText(value: unknown): Promise<string> {
   return `${kept}\n…cut at ${kept.length} of ${full.length} characters; the whole answer is in ${path}: read the part you need from it, or narrow the read (query, root, selector)`;
 }
 
-// A model's call (its own, or a step of its run) is checked and watched
-// (guard.ts); an acting call waits its turn on the tab (lanes.ts). Every
-// answer has the secrets in its addresses cut (redact.ts). A call with news
-// false leaves its caller's news (continuity.ts) to a later call, as
-// real_input's steps do (input.ts).
+// A model's call (its own, or a step of its run) is checked and watched (guard.ts)
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
   const signal = signalOfMap(args);
   mapAdmission(signal);
@@ -5061,14 +4470,7 @@ async function invokeTool(checked: Checked, model: boolean, news: boolean, signa
   }
 }
 
-// A tab its agent held that Safari lost as the extension connected again
-// (Safari starting again after a crash or an update) opens again on its
-// safe address for that agent's call, as one closed at its turn's end does
-// (reopen): on 10-16 Safari lost every hunt tab as it restored its windows
-// after a crash, and six agents spent about 14 calls finding and opening
-// them again (HuntsUsage). One lost on the same connection may be the
-// user's close, which stays closed. A listing first finds one Safari
-// restored under a new id (sighted), and the call goes again on it.
+// A tab its agent held that Safari lost as the extension connected again (Safari starting again after a crash or an update)
 async function lostReopened(e: unknown, tool: string, args: Record<string, unknown>): Promise<{ note?: string } | undefined> {
   if (!(e instanceof Error) || !e.message.startsWith("that tab is gone") || args.tab === undefined || args.tab === "front") return undefined;
   const id = followTab(Number(args.tab));
@@ -5082,19 +4484,7 @@ async function lostReopened(e: unknown, tool: string, args: Record<string, unkno
   return note === undefined ? undefined : { note };
 }
 
-// A tab released after its owner's admitted cleanup opens again on its
-// safe address once that owner names it. The old id goes on naming it
-// (continuity.ts). On 10-07 Akyl's tabs closed as its turn ended three
-// times while the user typed his next ask, and each cost a failed read, an
-// open, and a wait to find the page again; from 10-02 to 10-05 six tabs a
-// 99point agent kept by id in files closed after 20 minutes unused, and
-// each failed its next call. A read runs on the fresh page, and so does an
-// eval of a saved reader, which reads by what learn saves it as. An action
-// does not, since what earlier ones entered there is gone (a form in
-// progress, a checkout): it says so, and the agent looks first. A tab the
-// agent or the user closed stays closed, another agent's never opens, and
-// neither does one a caller's own steps name (hidden tools: real_input's in
-// input.ts).
+// A tab released after its owner's admitted cleanup opens again on its safe address once that owner names it.
 const FRESH_ACTIONS: Record<string, true> = { goto: true };
 
 async function reopen(tool: string, args: Record<string, unknown>): Promise<string | undefined> {
@@ -5131,11 +4521,7 @@ async function reopen(tool: string, args: Record<string, unknown>): Promise<stri
   return was;
 }
 
-// The extension says what closed a tab, from Safari's word (background.js);
-// of a close the harness made itself, its own record says more: at a
-// turn's end, by a cookies clear, or by a close call, and what it showed.
-// The new text keeps the answer's failure: one gone before it was asked
-// says nothing ran (MineSessionC-6).
+// The extension says what closed a tab, from Safari's word (background.js)
 function goneWhy(e: unknown, tab: unknown): unknown {
   if (!(e instanceof Error) || !e.message.startsWith("that tab is gone") || tab === undefined || tab === "front") return e;
   const id = followTab(Number(tab));
@@ -5145,13 +4531,7 @@ function goneWhy(e: unknown, tab: unknown): unknown {
   return e instanceof HarnessError ? new HarnessError(e.code, message, { effect: e.effect, retryable: e.retryable, next: e.next }) : new Error(message);
 }
 
-// A page an agent opened that stops answering (a dialog holds it, or it is
-// stuck loading) is loaded again as goto loads it, a check that lets the
-// browser through waited out (afterWall), and the read asked once more, as
-// the error tells the agent to do: in the car and insurance searches of late
-// September, agents spent 31 turns doing it by hand. Only a page unchanged
-// since load can be reloaded safely. Arbitrary eval is an action: it may
-// change script state or submit, even if it times out.
+// A page an agent opened that stops answering (a dialog holds it, or it is stuck loading) is loaded again as goto loads it, a.
 const ASKED_AGAIN: Record<string, true> = { snapshot: true, extract: true, info: true, wait: true, fetch: true };
 const HELD = /did not answer.*; reload it with goto and retry$/;
 
@@ -5198,26 +4578,10 @@ function stepOf(step: unknown): { tool: string; args: Record<string, unknown> } 
   return { tool: step.tool, args: args as Record<string, unknown> };
 }
 
-// close and keep steps look after the run's tabs, so they still run after a
-// failure: a failed run must not leave its tab behind, nor close one the
-// user is to keep (on 09-29 a close that failed skipped the keep after it).
+// close and keep steps look after the run's tabs, so they still run after a failure.
 const TIDY: Record<string, true> = { close: true, keep: true };
 
-// run: several tools in one call, so an agent can open, act, read, and close
-// without a model turn between steps. A step without tab uses the tab the
-// run's latest open made, else the last tab a step named, else the run's
-// own tab, if the run has not closed it: on 09-29 an eval after a goto
-// failed for want of one, and on 10-04 three runs that named their tab
-// once, beside steps, failed on their first step for want of it. A step
-// that names a tab the run did not open says so: a run opened CarMax as tab
-// 723049, read tab 718331 (his Gmail), and the agent reported Gmail's text
-// as CarMax's, three times. A step that names a tab the run closed fails
-// with the step that closed it. Later steps usually depend on earlier ones,
-// so the first error stops the run, but for close and keep. call runs one
-// step: here, the daemon's own tools; in a caller (call.ts), any tool,
-// wherever it runs, but for repl, which runs in its own session
-// (mcp-tools.ts, browser repl): on 09-29 an agent put repl in a run twice and
-// was offered replay.
+// run: several tools in one call, so an agent can open, act, read, and close without a model turn between steps.
 export async function runSteps(steps: unknown, call: (tool: string, args: Record<string, unknown>) => Promise<unknown> = callTool, check: (tool: string, args: Record<string, unknown>) => Checked = (t, a) => checkStep(TOOLS, t, a), tab?: unknown): Promise<Steps> {
   if (!Array.isArray(steps) || steps.length === 0) throw new HarnessError("invalid_argument", 'run needs steps: [{"tool": "open", "args": {"url": "…"}}, …]', { effect: "none" });
   // Catch a bad later step before an earlier one submits a form (09-30).

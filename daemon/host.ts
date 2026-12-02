@@ -1,10 +1,4 @@
-// browser host: drive another Mac's Safari from this one. That Mac's daemon
-// listens only on its own 127.0.0.1, so the way in is an ssh tunnel: a
-// free port here forwards to the other Mac's 127.0.0.1:37334, and every
-// tool call goes through it as if the daemon were local. Nothing new
-// listens on the network; ssh keys and the other Mac's sshd decide who may
-// connect. The tools that run in the caller's own process (Messages,
-// browsing history, real input) run on that Mac over ssh.
+// browser host: drive another Mac's Safari from this one.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -34,9 +28,7 @@ async function saveHostConfig(cfg: HostConfig): Promise<void> {
   await writeFile(HOST_FILE, `${JSON.stringify(cfg, null, 2)}\n`);
 }
 
-// Bun.listen, not node:net: every MCP server imports this file, and
-// node:net with node:crypto (codehash.ts) held 1 MB of each one that
-// made no call (10-21).
+// Bun.listen, not node:net: every MCP server imports this file, and node:net with node:crypto (codehash.ts) held 1 MB of each.
 function freePort(): number {
   const srv = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const { port } = srv;
@@ -46,9 +38,7 @@ function freePort(): number {
 
 export type Tunnel = { url: string; close: () => void };
 
-// ssh -L from a free local port to the host's daemon. The remote side runs
-// `cat`, which ends when this process's end of the pipe closes, so the
-// tunnel cannot outlive this process even if it is killed outright.
+// ssh -L from a free local port to the host's daemon.
 export async function openTunnel(host: string): Promise<Tunnel> {
   if (!/^[A-Za-z0-9_.@-]+$/.test(host)) throw new Error(`not an ssh host name: ${host}`);
   const port = freePort();
@@ -74,10 +64,7 @@ export async function openTunnel(host: string): Promise<Tunnel> {
   throw new Error(`no browser daemon answered on ${host}'s 127.0.0.1:${DAEMON_PORT}; on that Mac run: browser daemon install`);
 }
 
-// Points this process at a host: the --host flag, else an address already
-// in BROWSER_HARNESS_HTTP, else the saved default, else this Mac. For
-// another Mac, tool calls go through a tunnel to its daemon, and the tools
-// that run in the caller run there over ssh. Returns the host's name.
+// Points this process at a host: the --host flag, else an address already in BROWSER_HARNESS_HTTP, else the saved default, else.
 export async function connectHost(flag?: string): Promise<string> {
   const host = flag ?? (process.env.BROWSER_HARNESS_HTTP ? "local" : (await readHostConfig()).default ?? "local");
   if (host === "local") return host;
@@ -91,9 +78,7 @@ function shellQuote(s: string): string {
   return `'${s.replaceAll("'", "'\\''")}'`;
 }
 
-// One of the tools that must run on the Mac itself (Messages, history,
-// real input), run there by its own CLI over ssh, for the owner lease
-// this process's calls work for (lease.ts), if any.
+// One of the tools that must run on the Mac itself (Messages, history, real input), run there by its own CLI over ssh, for the.
 export async function remoteCall(host: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
   if (!/^[a-z_]+$/.test(tool)) throw new Error(`unknown tool ${tool}`);
   const command = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_BROWSER;
@@ -127,10 +112,7 @@ export async function remoteCall(host: string, tool: string, args: Record<string
   }
 }
 
-// The pid of the owner lease key names on that Mac (lease.ts), which its
-// own CLI starts or renews there, or ends with end (undefined when none
-// ran): the daemon there sees only its own processes. The key is plain
-// (ownerKey), so it needs no quoting.
+// The pid of the owner lease key names on that Mac (lease.ts), which its own CLI starts or renews there, or ends with end.
 export async function remoteLease(host: string, key: string, end = false): Promise<number | undefined> {
   const command = (await readHostConfig()).hosts?.[host]?.safari ?? REMOTE_BROWSER;
   const proc = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, `${command} owner --owner ${key}${end ? " --end" : ""} --json --host local`], { stdout: "pipe", stderr: "pipe" });

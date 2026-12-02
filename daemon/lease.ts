@@ -1,22 +1,4 @@
-// Owner leases. A call works for the agent above its process (owner.ts),
-// and its tabs close once that agent exits. A command run over ssh, or by
-// a script one process at a time, has no agent above it that lasts: the
-// daemon found the ssh session, which ended with the command, and closed
-// the tab it had opened. From 11-10 to 11-16 that happened 27 times in 16
-// sessions ("closed once its agent exited"), and agents built three runner
-// queues to keep one process alive (LocalMining, 11-17). BROWSER_OWNER=<key>
-// (CLI --owner) names a lease instead: a small process of its own, started
-// by the first call that names the key and found again by the next through
-// a unix socket only this user can open. Calls with the key work for it, as
-// a named REPL session's do (ownCalls in rpc.ts), so the daemon's tab limit,
-// idle close, handoffs and kept tabs work as for any agent. The lease ends
-// after IDLE_MS without a call, or on request (browser owner --end), never
-// as a calling process exits; its tabs close then as an exited agent's do.
-//
-// A key is a name, not a secret: any process of this user that names it
-// works for its lease, as any of them could already send the daemon a pid
-// (own in main.ts). It reaches only the lease's own tabs, never an agent's,
-// for the lease is a process apart that no agent's call names.
+// Owner leases.
 //
 //   bun daemon/lease.ts <key>   serve the lease (callers start this)
 
@@ -76,10 +58,7 @@ async function start(key: string): Promise<number> {
 
 const held = new Map<string, { pid: number; at: number }>();
 
-// The lease key names, started if none runs, and renewed. Through --host,
-// the lease runs on that Mac, beside the daemon that watches it. A local
-// lease that ended (owner --end, or unused) is asked for again at once,
-// not sent as a dead pid until the next ask.
+// The lease key names, started if none runs, and renewed.
 export async function holdLease(key: string): Promise<number> {
   const known = held.get(key);
   const remote = process.env.BROWSER_HARNESS_REMOTE;
@@ -108,11 +87,7 @@ function ours(path: string, ino: number): boolean {
   }
 }
 
-// One start at a time per key holds key.lock: it was a look, then a
-// listen, and in 8 of 15 tries four first calls at once left two or three
-// leases running, one serving the socket and the others deleting it once
-// they ended unused (review, 11-17). A lock left by a start that died
-// goes after LOCK_STALE_MS.
+// One start at a time per key holds key.lock.
 const LOCK_STALE_MS = 10_000;
 
 async function locked<T>(key: string, fn: () => Promise<T>): Promise<T> {

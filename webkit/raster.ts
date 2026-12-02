@@ -1,7 +1,4 @@
-// The image calls background.js makes for a screenshot, which a Safari
-// background page has and Bun does not: createImageBitmap of a PNG,
-// OffscreenCanvas with unscaled drawImage and a solid fillRect (the
-// privacy masks), convertToBlob to PNG, and FileReader.readAsDataURL.
+// The image calls background.js makes for a screenshot, which a Safari background page has and Bun does not.
 
 import { endianness } from "node:os";
 import { promisify } from "node:util";

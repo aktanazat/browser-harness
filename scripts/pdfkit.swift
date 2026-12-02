@@ -1,16 +1,4 @@
-// PDF and image helper for the daemon, which runs headless under launchd.
-//   pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280]
-//     Lays the HTML out in an offscreen WKWebView, its own scripts off, and
-//     prints it to a paginated US Letter PDF, like Safari's File > Export as
-//     PDF. Prints {"path","pages","bytes"}.
-//   pdfkit text PDF [--max-bytes 200000]
-//     Extracts text up to the byte limit; page boundaries are "\n\f\n".
-//     Prints {"pages","text","truncated"}.
-//   pdfkit qr < PNG
-//     The text of every QR code in the image on stdin: {"found": [...]}. The
-//     daemon reads an authenticator key this way, so the image never lands
-//     on disk.
-// None needs any privacy permission.
+// PDF and image helper for the daemon, which runs headless under launchd. pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280].
 import AppKit
 import CoreImage
 import PDFKit
@@ -101,10 +89,7 @@ final class Renderer: NSObject {
     init(width: CGFloat, out: URL) {
         self.out = out
         let frame = NSRect(x: 0, y: 0, width: width, height: 1000)
-        // The HTML is the page as its tab showed it, and its own scripts, run
-        // again here, may redraw it: on 09-29 GEICO's printed as its notice
-        // that the browser was too old. Scripts this helper runs (settledJS)
-        // still work.
+        // The HTML is the page as its tab showed it, and its own scripts, run again here, may redraw it.
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         web = WKWebView(frame: frame, configuration: config)

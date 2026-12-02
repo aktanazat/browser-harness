@@ -1,10 +1,6 @@
 import Foundation
 
-// One JSON object a line on stdin and stdout, shaped as WebDriver BiDi's
-// messages: a command {id, method, params}, its answer {id, type:
-// "success", result} or {id, type: "error", error, message}, and an event
-// {type: "event", method, params}. The bridge (webkit/bridge.ts) starts this
-// app as its child, so nothing else can reach it: there is no port.
+// One JSON object a line on stdin and stdout, shaped as WebDriver BiDi's messages.
 
 typealias JSON = [String: Any]
 

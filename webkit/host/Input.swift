@@ -1,12 +1,7 @@
 import AppKit
 import WebKit
 
-// Real input into one tab: AppKit events handed to its window, which WebKit
-// takes as a person's (event.isTrusted), with no pointer moving and no app
-// coming in front. Points are the page's viewport in CSS px at zoom 1, as
-// clientX and clientY count them. Each action ends with a press of F20, a
-// key no Mac keyboard has, which the page counts (daemon/input.ts waits for
-// it), as scripts/input's do.
+// Real input into one tab: AppKit events handed to its window, which WebKit takes as a person's (event.isTrusted), with no.
 
 private let modifierKeys: [String: (flag: NSEvent.ModifierFlags, code: UInt16)] = [
   "cmd": (.command, 55), "command": (.command, 55), "meta": (.command, 55),
@@ -168,10 +163,7 @@ extension Host {
     if type == .keyDown && flags.contains(.command) { _ = tab.web.performKeyEquivalent(with: e) } else { tab.window.sendEvent(e) }
   }
 
-  // A key pressed and released with modifiers held: the modifiers go down
-  // first and come up last, as on a keyboard, for pages that watch them.
-  // A Command shortcut the page lets through does what Safari's Edit menu
-  // does with it.
+  // A key pressed and released with modifiers held.
   private func press(_ tab: Tab, code: UInt16, mods: [(flag: NSEvent.ModifierFlags, code: UInt16)], chars: String, plain: String? = nil,
                      _ next: @escaping () -> Void) {
     var flags: NSEvent.ModifierFlags = []
@@ -219,9 +211,7 @@ extension Host {
     key(tab, .keyUp, code: 90, flags: [], chars: f20)
   }
 
-  // "Enter", "/", "A", "cmd+shift+z", "Cmd+K": inside a combo a letter names
-  // its key in either case; alone, "A" types a capital. A trailing "+" is
-  // the plus key.
+  // "Enter", "/", "A", "cmd+shift+z", "Cmd+K": inside a combo a letter names its key in either case; alone, "A" types a capital.
   private func combo(_ tab: Tab, _ spec: String, _ next: @escaping () -> Void) throws {
     guard !spec.isEmpty else { throw CommandError("key needs a key") }
     let plus = spec.hasSuffix("+")

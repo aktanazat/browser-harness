@@ -1,10 +1,4 @@
-// Who a call works for: the agent process behind it. The calling side
-// (rpc.ts) sends its own pid with every call; the daemon finds the agent
-// above it (ownerOf), or takes that pid itself from a process that owns
-// its calls (a named REPL session), and runs the call inside runAs, so any
-// code under it can ask currentOwner(), and work a call leaves behind (a
-// background tab, an unlocked password vault) can end when that agent
-// exits (watchOwner).
+// Who a call works for: the agent process behind it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -13,18 +7,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // A shell that ran one command ends with it; a script or a terminal's login
 // session lasts as long as the work does.
 const SHELLS: Record<string, true> = { sh: true, bash: true, zsh: true, dash: true, fish: true, ksh: true, tcsh: true, csh: true };
-// An agent harness. Everything under it works for it: its eval kernel, its
-// MCP server, and what its shells run, scripts included. On 10-07 omp's
-// Python kernel counted as an agent apart from its omp, and the user saw
-// one agent's tabs in two windows.
+// An agent harness.
 const HARNESSES: Record<string, true> = { omp: true, claude: true, codex: true };
 
-// proc_pidinfo(PROC_PIDT_SHORTBSDINFO) fills struct proc_bsdshortinfo
-// (sys/proc_info.h): the parent pid at byte 4, the executable's name
-// (NUL-padded, 16 bytes) at 16. It answers for any user's process, so a
-// walk passes through a terminal's root-owned login, and it spawns
-// nothing (ps took a millisecond per ancestor). bun:ffi loads on first
-// use: the CLI imports this file on every command and seldom needs it.
+// proc_pidinfo(PROC_PIDT_SHORTBSDINFO) fills struct proc_bsdshortinfo (sys/proc_info.h)
 const SHORT_BSD_INFO = 13;
 const INFO_BYTES = 64;
 type Kernel = { read: (pid: number, into: Uint8Array) => boolean; executable: (pid: number, into: Uint8Array) => number };
@@ -133,14 +119,7 @@ export function taskFamily(task: string | undefined): string | undefined {
   return parts ? JSON.stringify([parts[2] ?? parts[0], "Main"]) : task;
 }
 
-// What a turn end reaches (endTurn in tools.ts): a task's own tabs, and
-// for a lead's task (omp's [session, agent], which names no lead of its
-// own) also those its process opened under no task, which only the lead
-// answers for. null reaches those alone: a release that names no task.
-// undefined reaches every tab of the process, as its exit does. Before
-// 11-06 a lead's release named no task and so reached its running
-// helpers' tabs: on 11-03 a helper's tab closed between two of its clicks
-// as the user's message interrupted its lead (AuditSafariHarness-1).
+// What a turn end reaches (endTurn in tools.ts)
 export function inTurn(record: { owner?: number; task?: string }, owner: number | undefined, task: string | null | undefined): boolean {
   if (record.owner !== owner) return false;
   if (task === undefined || record.task === task) return true;

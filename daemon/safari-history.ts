@@ -1,9 +1,4 @@
-// Safari browsing history: search ~/Library/Safari/History.db (read-only) by
-// title or address. The file sits under Full Disk Access, so this tool runs in
-// the caller (terminal, MCP server) rather than in the launchd daemon, which
-// macOS denies. Safari keeps the database open in WAL mode; a read-only open
-// still sees the newest visits, which live in the -wal file until checkpoint.
-// The visits agents made are left out, and counted (loads.ts).
+// Safari browsing history: search ~/Library/Safari/History.db (read-only) by title or address.
 
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -21,9 +16,7 @@ const SAFARI_HISTORY_DB = join(HOME, "Library", "Safari", "History.db");
 // visit_time is seconds since 2001-01-01 UTC.
 const APPLE_EPOCH_S = Date.UTC(2001, 0, 1) / 1000;
 
-// A visit is a load's when the load went through its address within SLACK_MS
-// of the visit: Safari may write the visit just before or after its tab
-// update reaches the extension.
+// A visit is a load's when the load went through its address within SLACK_MS of the visit.
 const SLACK_MS = 10_000;
 
 type Visit = { id: number; time: number; url: string; next: number | null };
@@ -35,11 +28,7 @@ const VISITS = `
   FROM history_visits v JOIN history_items i ON i.id = v.history_item
   WHERE v.visit_time > ?1`;
 
-// One row per address, the user's newest visit first, with how many of its
-// visits were his and how many agents' (the ids in ?3, a JSON list), whose
-// title or address holds one of the texts in ?2 (a JSON list; none, every
-// address). Redirect hops are left out; the title is the latest non-empty
-// one the address had.
+// One row per address, the user's newest visit first, with how many of its visits were his and how many agents'.
 const SEARCH = `
   SELECT i.url url, SUM(NOT v.agent) visits, SUM(v.agent) agents, MAX(CASE WHEN NOT v.agent THEN v.visit_time END) last,
     (SELECT t.title FROM history_visits t WHERE t.history_item = i.id AND t.title <> '' ORDER BY t.visit_time DESC LIMIT 1) title
@@ -50,10 +39,7 @@ const SEARCH = `
   HAVING json_array_length(?2) = 0 OR EXISTS (SELECT 1 FROM json_each(?2) w WHERE instr(lower(i.url), w.value) > 0 OR instr(lower(COALESCE(title, '')), w.value) > 0)
   ORDER BY last DESC`;
 
-// The visits agents made: each one an agent's load went through, the rest
-// of the redirect chain it started (a load has the address asked for and
-// the one the tab ended on, not the hops between), and every visit to the
-// daemon's own pages, one of which each agent window opens on.
+// The visits agents made: each one an agent's load went through, the rest of the redirect chain it started.
 function agentVisits(visits: Visit[], loads: Load[], own = `${new URL(daemonHttp()).origin}/`): number[] {
   const byUrl = new Map<string, Load[]>();
   for (const load of loads) {
@@ -129,12 +115,7 @@ export function safariStorageHosts(files = { history: SAFARI_HISTORY_DB, loads: 
   });
 }
 
-// files: Safari's history, and the loads Safari's daemon noted (loads.ts),
-// whichever browser this process drives: the history is the user's, and
-// Harness Browser keeps none. A test passes its own. any: several texts in
-// one call, each address with the one it holds and up to limit for each,
-// and those none held: on 10-22 an agent looked up eight drug names one
-// call at a time.
+// files: Safari's history, and the loads Safari's daemon noted (loads.ts), whichever browser this process drives.
 export function browsingHistory(opts: { text?: string; any?: string[]; days?: number; limit?: number }, files = { history: SAFARI_HISTORY_DB, loads: loadsFile(DAEMONS.safari.http) }) {
   const days = Math.max(1, opts.days ?? 30);
   const limit = Math.min(Math.max(1, opts.limit ?? 30), 200);

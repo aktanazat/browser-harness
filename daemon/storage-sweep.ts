@@ -15,17 +15,10 @@ const DATA = [
 ];
 const STAMP = join(homedir(), ".local/share/browser-harness/storage-sweep");
 const WEEK_MS = 7 * 86_400_000;
-// An origin used this recently may still have a page open, whose files
-// WebKit holds, or be a site he signed in to in an agent's tab (a
-// handoff), whose loads count as the agent's. The loads the daemon keeps
-// (loads.ts) reach back twice this, so a weekly sweep sees every origin
-// left this long.
+// An origin used this recently may still have a page open, whose files WebKit holds, or be a site he signed in to in an agent's.
 const IDLE_MS = WEEK_MS;
 
-// The host of an origin folder's top origin. WebKit writes a ClientOrigin
-// as the top origin, then the client origin, each a protocol and a host as
-// a 32-bit length and an 8-bit flag (1 for Latin-1, 0 for UTF-16), then an
-// optional port.
+// The host of an origin folder's top origin.
 export function topHost(file: Buffer): string | undefined {
   let at = 0;
   const text = () => {

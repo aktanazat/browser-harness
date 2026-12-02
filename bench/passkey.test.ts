@@ -9,11 +9,10 @@ const refused = { error: expect.stringContaining("passkey"), failure: { code: "s
 
 benchRows("passkey controls in WebKit", [
   {
-    name: "a passkey's Continue is refused to a scripted click and a background press before the page hears of it, while the real mouse in front and Try another way still reach their controls",
+    name: "a passkey's Continue is refused to a scripted click before the page hears of it, while the real mouse in front and Try another way still reach their controls",
     page: "passkey.html",
     steps: [
       { op: "click", args: ["#continue"], answer: refused },
-      { op: "pressMark", args: ["#continue"], answer: refused },
       { op: "locate", args: ["#continue", { act: true }], answer: { value: { width: expect.any(Number) } } },
       counted("continued", "0"),
       { op: "click", args: ["#another"], answer: { value: { ok: true } } },

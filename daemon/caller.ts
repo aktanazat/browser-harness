@@ -1,9 +1,4 @@
-// Tools that run in the calling process (the MCP server or the CLI), not in
-// the daemon. The daemon runs under launchd without the terminal's
-// permissions; the caller inherits them: Full Disk Access for Messages,
-// Contacts, and Safari history, Accessibility for real mouse and keyboard
-// input, and the environment a Bitwarden vault is unlocked in. handoff's
-// caller half and ask run here too.
+// Tools that run in the calling process (the MCP server or the CLI), not in the daemon.
 
 import type { Tool } from "./tools.ts";
 import { IMESSAGE_TOOLS } from "./imessage.ts";

@@ -1,34 +1,4 @@
-// The tab each web search engine's results load in (sites/web-search.ts,
-// and the REPL's googleSearch): one per engine for every agent, the
-// daemon's own, in a window of its own. Before, each agent task's kit
-// opened a tab, often in a new window, and the task's turn end closed it:
-// from the 11-09 deploy to 11-11, 111 of 186 results pages loaded in a new
-// tab, Google's at 1.1 s median against 0.7 s in a tab already open, and on
-// 11-02..08 opening or moving tabs and windows failed 159 searches. A load
-// whose answer was lost no longer holds back the next search's load of the
-// same page either: this reads, so the repeat-action guard (mission.ts) has
-// nothing to refuse.
-//
-// Searches of one engine take its tab in turn. A tab gone, one whose page
-// stopped answering, and one cut off as the extension restarted are put
-// aside and the search asked once more in a new tab: reading a results
-// page changes nothing, so it can run twice. One last seen before the
-// extension connected again is put aside unclosed (heldSearchTab in
-// tools.ts). A new tab opens at the results asked for, never the engine's
-// home page first: on 11-08 Google's home page was 1,732 of 10,654 loads in
-// 6 days, each one no search needed. The tab closes once no search has
-// used it for IDLE_MS (sweepOnce in tools.ts).
-//
-// Each load takes the engine's turn in the pacer (pace.ts) as it starts,
-// so loads stay SEARCH_GAP_MS apart however long the line before them
-// stood still. Turns used to be taken as each search was asked, so on
-// 11-18, after Safari answered nothing for 3.6 minutes, the searches whose
-// turns came due meanwhile loaded back to back, 40 Google results pages
-// under 2.5 s apart, and Google showed its check two minutes later. A
-// search that can go elsewhere (web search) gives maxWait: one that would
-// start later than that, or wait behind a load Safari is not answering, is
-// told when to ask again instead (busy). On 11-18 32 agents' searches
-// waited up to 7.7 minutes in line, 174 of 235 over a minute.
+// The tab each web search engine's results load in (sites/web-search.ts, and the REPL's googleSearch)
 
 import { challengeOf } from "./challenge.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
@@ -37,10 +7,7 @@ import { met } from "./reads.ts";
 import { requireAgentBrowser } from "./spaces.ts";
 import { closeTab, evaluate, heldSearchTab, navigate, openSearchTab, resolveTab } from "./tools.ts";
 
-// Each results page a search loads, by host and path, and the read that
-// collects it, loaded as the engine is first searched: every CLI call and
-// MCP server loads this file, and the site modules are the repl's
-// (startup.test.ts). An engine's pages share its tab and its turns.
+// Each results page a search loads, by host and path, and the read that collects it, loaded as the engine is first searched.
 const bing = () => import("./sites/bing-search.ts");
 const READS: Record<string, () => Promise<{ COLLECT: string }>> = {
   "www.google.com/search": () => import("./sites/google-search.ts"),
@@ -51,40 +18,29 @@ const READS: Record<string, () => Promise<{ COLLECT: string }>> = {
 };
 const ENGINES = new Set(Object.keys(READS).map((page) => page.slice(0, page.indexOf("/"))));
 
-// Whether url is a page a search loads on its engine's site: its results,
-// or its robot check. Another page there (Google's travel or shopping
-// pages) may hold a form the user typed in.
+// Whether url is a page a search loads on its engine's site: its results, or its robot check.
 export function onSearchEngine(url: string | undefined): boolean {
   const u = url === undefined ? null : URL.parse(url);
   return u !== null && ENGINES.has(u.hostname) && (Object.hasOwn(READS, `${u.hostname}${u.pathname}`) || u.pathname.startsWith("/sorry/"));
 }
 
-// A failure of the tab, not of the search: the tab is gone, its page
-// stopped answering (background.js), or the extension's link went down
-// mid-call (bridge.ts).
+// A failure of the tab, not of the search: the tab is gone, its page stopped answering (background.js), or the extension's link.
 const SPENT = /^that tab is gone|did not answer.*; reload it with goto and retry$|^the Safari extension (?:disconnected|restarted) before it answered/;
 
 // A failure of Safari, not of the page: the extension answered nothing in
 // time (bridge.ts).
 const UNANSWERED = /^extension request \S+ timed out after|^extension stuck:/;
-// The results page moved on while it was read: Bing reloads a results
-// page as itself with rdr=1 after it loads. On 11-28, in Ladybird, that
-// failed searches with "the page navigated while eval was running" and
-// with "The realm was destroyed while awaiting the promise".
+// The results page moved on while it was read: Bing reloads a results page as itself with rdr=1 after it loads.
 const MOVED = /navigated while eval was running|realm was destroyed while awaiting/i;
 // A results page loads in about a second; one still loading this long
 // means Safari is not answering it. On 11-18 each load gave up after 52 s.
 const STALL_MS = 15_000;
 // When a search turned away by a stall is told to come back.
 const STALL_RETRY_MS = 60_000;
-// A load this long may have been held by Safari and sent only as it
-// answered. Of 2,179 results pages loaded 11-14..18 the slowest took
-// 2.4 s; a load slowed short of this keeps the engine's pace.
+// A load this long may have been held by Safari and sent only as it answered.
 const HELD_MS = 2 * SEARCH_GAP_MS;
 
-// waiting: searches queued and not yet loading; loading: since when the
-// current load runs; stalled: since when Safari answered none of this
-// engine's loads, and when that was found.
+// waiting: searches queued and not yet loading; loading: since when the current load runs; stalled.
 type Engine = { tab?: number; queue: Promise<unknown>; waiting: number; loading?: number; stalled?: { since: number; found: number } };
 const engines = new Map<string, Engine>();
 
@@ -98,11 +54,7 @@ function stalledSince(engine: Engine, now: number): number | undefined {
   return engine.stalled?.since ?? (engine.loading !== undefined && now - engine.loading > STALL_MS ? engine.loading : undefined);
 }
 
-// What the engine's read collected from url, a results page of Google or
-// Bing, loaded in that engine's tab. With maxWait, busy instead when its
-// load has not started maxWait ms after it was asked, would not, or would
-// wait behind a load Safari is not answering; with a stall, one search at
-// a time is let through to learn whether Safari answers again.
+// What the engine's read collected from url, a results page of Google or Bing, loaded in that engine's tab.
 export async function searchPage(url: string, maxWait?: number): Promise<unknown> {
   const u = URL.parse(url);
   const read = u && u.protocol === "https:" && u.port === "" && !u.username && !u.password && Object.hasOwn(READS, `${u.hostname}${u.pathname}`) ? READS[`${u.hostname}${u.pathname}`] : undefined;

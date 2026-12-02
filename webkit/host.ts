@@ -1,8 +1,4 @@
-// Harness Browser (webkit/host), the agents' own browser, as the bridge
-// drives it: this process starts the app as its child and talks to it over
-// its stdin and stdout, one JSON message a line, in WebDriver BiDi's shape.
-// No port is open, so no other process can drive the browser or read its
-// cookies.
+// Harness Browser (webkit/host), the agents' own browser, as the bridge drives it.
 
 import { join } from "node:path";
 import { spawn, type Subprocess } from "bun";

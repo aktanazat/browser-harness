@@ -1,8 +1,6 @@
 import WebKit
 
 // WebKit calls Safari and WebKit's own tests use that the public API lacks.
-// Each is looked up by name at startup, so a WebKit without one stops the
-// app with its name instead of misbehaving.
 
 enum Private {
   private static func require(_ object: AnyObject, _ name: String) -> Selector {

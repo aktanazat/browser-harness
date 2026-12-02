@@ -1,18 +1,11 @@
-// The daemon's journal: what happened to it and when, for whoever asks why
-// a call failed or the extension went away. A bounded list of timestamped
-// events (start and stop, extension connects and disconnects, requests the
-// extension never answered, pages it had to re-inject); /health shows the
-// latest, so `browser status` does. The daemon keeps it in a file beside its
-// log, so it survives restarts; anywhere else (tests) it stays in memory.
+// The daemon's journal: what happened to it and when, for whoever asks why a call failed or the extension went away.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type JournalEvent = { t: string; kind: string } & Record<string, unknown>;
 
-// 200 held three minutes of a storm, which notes about one event a second,
-// and storms ran 5 to 29 minutes (10-08 to 10-16): their starts were gone
-// by the time anyone looked.
+// 200 held three minutes of a storm, which notes about one event a second, and storms ran 5 to 29 minutes.
 const MAX = 2000;
 let events: JournalEvent[] = [];
 let file: string | undefined;
@@ -22,18 +15,13 @@ function isEvent(v: unknown): v is JournalEvent {
   return !!v && typeof v === "object" && "t" in v && typeof v.t === "string" && "kind" in v && typeof v.kind === "string";
 }
 
-// The file holds the latest MAX events and fewer than MAX more: it starts
-// over from the latest MAX when a daemon opens it and after every MAX
-// appends, so it stays bounded however often the daemon restarts.
+// The file holds the latest MAX events and fewer than MAX more.
 function rewrite(path: string) {
   writeFileSync(path, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
   appended = 0;
 }
 
-// A storm notes about one event a second, nearly all one timeout again and
-// again (DaemonLogs): an event alike to the one before it (its kind and
-// fields, times and count aside) joins it, n counting them, since when the
-// first came, t when the latest did.
+// A storm notes about one event a second, nearly all one timeout again and again (DaemonLogs)
 function alike(a: JournalEvent, b: JournalEvent): boolean {
   const fields = (e: JournalEvent) => JSON.stringify(Object.entries(e).filter(([k]) => k !== "t" && k !== "n" && k !== "since"));
   return fields(a) === fields(b);
@@ -98,10 +86,7 @@ export function recent(n = 20): JournalEvent[] {
   return events.slice(-n);
 }
 
-// Keeps a log's last max lines. It is rewritten in place: launchd holds the
-// daemon's log open for appending, so the daemon's next line lands after
-// them, where a copy renamed over it would leave the daemon writing to a
-// file no longer there.
+// Keeps a log's last max lines.
 export function trimLog(path: string, max: number): void {
   let lines: string[];
   try {

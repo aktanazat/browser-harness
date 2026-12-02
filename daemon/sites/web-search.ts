@@ -1,23 +1,4 @@
-// An agent's web search: Bing through the browser first, Google when
-// Bing's line is long or it cannot answer, and the local page store
-// (page-store.ts) for a repeat of a recent query and for pages agents
-// already read. A site: search asks Google first, as Bing answers those
-// with unrelated pages. Never solves a bot check itself: once Google shows
-// its "unusual traffic" page, every search on the Mac skips Google for
-// GOOGLE_REST_MS; an agent can solve it in the search tab and so bring
-// Google back sooner, and the owner is asked only when no engine answers.
-//
-// Bing comes first because its links carry the page's address. On 11-30
-// Harness Browser's Google links were sealed /goto links; resolving ten
-// at once made Google answer "Verifying your request" for 35-46 s to every
-// later link, in the browser too.
-//
-// On 11-02..08, 1,874 searches took 12.0 s median and 59.7 s at p90, with
-// 30.4% failing: every search on the Mac waits for one Google turn 3 s
-// after the last, and 54% arrived less than 3 s apart. On 11-18 32 agents
-// asked 4 to 6 searches at a time, about 40 a minute fit through both
-// engines, and searches waited up to 7.7 minutes: a search that would wait
-// past MAX_WAIT_MS on both is now told at once when to search again.
+// An agent's web search: Bing through the browser first, Google when Bing's line is long or it cannot answer, and the local page.
 
 import { HarnessError } from "../failures.ts";
 import { SEARCH_GAP_MS } from "../pace.ts";
@@ -41,14 +22,7 @@ const REPEAT_MS = 10 * 60_000;
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
 export type WebSearch = { engine: "google" | "bing" | "stored" | "library" | SignedIn; results: SearchResult[]; notes: string[]; read: PageHit[]; signedIn?: true };
-// The owner's own accounts: Slack, Notion and his X bookmarks through his
-// signed-in browser (sites/slack.ts, sites/notion.ts, sites/x.ts), GitHub
-// through his gh login, Gmail, Google Drive and his Google Calendar through
-// his gws login, and his texts from
-// Messages on this Mac (imessage.ts). Their results are his private mail,
-// messages, files and code: an agent's tool and his own search watches
-// (watch.ts, alerts to his phone) may search them, the search API for
-// other apps (web-api.ts) may not, and none goes into the page store.
+// The owner's own accounts: Slack, Notion and his X bookmarks through his signed-in browser.
 export type SignedIn = "gmail" | "slack" | "github" | "x" | "drive" | "calendar" | "notion" | "imessage";
 export const SIGNED_IN: readonly SignedIn[] = ["gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"];
 export type SearchType = "web" | Vertical | "library" | SignedIn;
@@ -149,10 +123,7 @@ export function accountDeadline(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-// One read of his personal Google account through the gws wrapper in
-// ~/.local/bin, which picks the account's own credentials; exit 2 is gws's
-// credentials failure.
-// body: a request body, for a write (a draft, an event) through gws.
+// One read of his personal Google account through the gws wrapper in ~/.local/bin, which picks the account's own credentials.
 export async function gws(what: string, command: string[], params: Record<string, unknown>, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const deadline = accountDeadline(signal);
   const bin = Bun.which("gws", { PATH: process.env.PATH ?? "" }) ?? `${process.env.HOME ?? ""}/.local/bin/gws`;
@@ -164,9 +135,7 @@ export async function gws(what: string, command: string[], params: Record<string
 
 const eventAt = (t: CalendarTime | undefined) => Date.parse(t?.dateTime ?? t?.date ?? "");
 
-// Texts live in Messages' database, which macOS lets only a program with
-// Full Disk Access read: omp's web_search searches in omp's own process,
-// but the browser daemon (launchd) has no such access.
+// Texts live in Messages' database, which macOS lets only a program with Full Disk Access read.
 async function texts(q: string, limit: number): Promise<SearchResult[]> {
   const { search, chatLinks } = await import("../imessage.ts");
   try {
@@ -274,9 +243,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     });
   }
   const gh = Bun.which("gh", { PATH: process.env.PATH ?? "" }) ?? "/opt/homebrew/bin/gh";
-  // The words go after --, one argument each, as typed in gh: a word
-  // starting with - stays a word (gh took --web as its flag and opened the
-  // owner's browser), and repo:owner/name stays a qualifier, not a phrase.
+  // The words go after --, one argument each, as typed in gh.
   const [out, err, code] = await runAccountCommand([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], signal);
   if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
   return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
@@ -286,9 +253,7 @@ const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "r
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// No engine could start the search within MAX_WAIT_MS: when the soonest one
-// may, and what to do meanwhile. Safari not loading results pages at all
-// is named apart from a long line.
+// No engine could start the search within MAX_WAIT_MS: when the soonest one may, and what to do meanwhile.
 function busyError(busy: SearchBusy[]): HarnessError {
   const resetAt = Math.min(...busy.map((b) => b.at));
   const s = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
@@ -326,12 +291,7 @@ export function webSearch(kit: SiteKit) {
   const google = googleSearch(kit);
   const bing = bingSearch(kit);
 
-  // The first engine (Bing; Google for a site: search) unless the other's
-  // load starts first, it cannot answer, or it finds nothing; Google drops
-  // out while it shows or rests after its human check. Results, the
-  // engine, and what to tell the agent; when neither engine starts it
-  // within MAX_WAIT_MS of the ask, a rate_limited error that says when to
-  // search again.
+  // The first engine (Bing; Google for a site: search) unless the other's load starts first, it cannot answer, or it finds nothing.
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
     const busy = new Map<"bing" | "google", SearchBusy>();
@@ -382,10 +342,7 @@ export function webSearch(kit: SiteKit) {
   }
 
   return {
-    // type: library answers from the pages agents already read, no browser;
-    // news, images or videos read Bing's page for that kind, never the store
-    // (it keeps web results) and never Google (its pages for these are not
-    // read yet).
+    // type: library answers from the pages agents already read, no browser.
     async search(query: string, opts: { limit?: number; type?: SearchType } = {}): Promise<WebSearch> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");

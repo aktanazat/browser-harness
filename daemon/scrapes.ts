@@ -1,8 +1,4 @@
-// A task's reads of each kind of page, for the offer of a faster way to the
-// same data (tools.ts). Of the 10,204 page loads logged from 11-06 to 11-11,
-// 320 were the Hacker News front page, 286 eBay listings, and 50 one GitHub
-// repo's home, each read whole again, while a saved reader reads such a
-// page in one call.
+// A task's reads of each kind of page, for the offer of a faster way to the same data (tools.ts).
 import { watchOwner } from "./owner.ts";
 
 const OFFER_AT = 3;
@@ -15,11 +11,7 @@ type Kind = { reads: number; offered: boolean };
 type Look = { page: bigint; document?: string; at: number };
 const owners = new Map<number, Map<string, { kinds: Map<string, Kind>; looks: Map<number, Look> }>>();
 
-// A page's kind: its origin and path, with each part of the path that names
-// one item (a part with a digit or a sign other than - . _ ~, or longer
-// than 40 characters) as *, and without its query: /o/r/pull/31 and
-// /o/r/pull/32 are one kind. A hint shows the kind, so no part of a page's
-// address but plain words reaches its wording.
+// A page's kind: its origin and path, with each part of the path that names one item.
 export function pageKind(url: string): string | undefined {
   const parsed = URL.parse(url);
   if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return undefined;
@@ -33,9 +25,7 @@ function kept<K, V>(map: Map<K, V>, key: K, value: V): V {
   return value;
 }
 
-// Counts a model's read of the page at url in task, in tab (none for a map
-// page). From the third read of one kind of page, answers its kind once; a
-// read that offers nothing gives it back (deferred).
+// Counts a model's read of the page at url in task, in tab (none for a map page).
 export function scraped(owner: number, task: string, tab: number | undefined, url: string, document?: string): { kind: string } | undefined {
   const kind = pageKind(url);
   if (kind === undefined) return undefined;

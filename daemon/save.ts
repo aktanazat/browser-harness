@@ -22,12 +22,7 @@ export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
 // host and the time.
 export type Target = { path: string } | { dir: string };
 
-// A saved read goes to a file, not into a model's context, so it is read
-// far past the limit a reply keeps to. One message between the extension
-// and the daemon carries it: an answer past MESSAGE_MAX (bridge.ts) fails
-// its call, and a character can take 3 bytes. A file is searched line by
-// line, so a saved snapshot's every link gives its address, never "=[15]"
-// (content.js).
+// A saved read goes to a file, not into a model's context, so it is read far past the limit a reply keeps to.
 export const SAVED_CHARS = 2_000_000;
 const LIMITS: Record<SaveKind, Record<string, number | boolean>> = {
   extract: { maxBytes: SAVED_CHARS },
@@ -43,10 +38,7 @@ export function withLimit(kind: SaveKind, args: Record<string, unknown>): Record
   return raised;
 }
 
-// save: true for the saved folder, or an absolute path: a relative one would
-// be taken from the daemon's folder, not the caller's. map takes a folder,
-// the other reads a file, or a new file in a folder that exists: eval
-// --save <folder> failed EISDIR on 11-28.
+// save: true for the saved folder, or an absolute path.
 export function targetOf(save: unknown, as: "file" | "folder"): Target {
   if (save === true) return { dir: SAVED_DIR };
   if (typeof save !== "string" || !isAbsolute(save)) throw new HarnessError("invalid_argument", `save must be true or an absolute ${as} path`);
@@ -158,23 +150,12 @@ export async function startSavedCleanup(): Promise<() => Promise<void>> {
   };
 }
 
-// Text longer than a reply keeps, whole, in the saved folder, named for
-// url's host: an answer (replyText in tools.ts, repl.ts) or a page's text
-// cut at extract's limit (fit in tools.ts). Returns its path. Agents read
-// these files, so secret-shaped values are cut as in a reply (redact.ts):
-// on 11-06 two saved Slack searches put a key and a password in transcripts.
+// Text longer than a reply keeps, whole, in the saved folder, named for url's host.
 export function saveAnswer(text: string, url = ""): Promise<string> {
   return write({ dir: SAVED_DIR }, url, { body: redactSecretText(text), ext: "txt" });
 }
 
-// The read's result, written to target. An error the page answered with is
-// no output: it comes back as it is, and nothing is written. A result cut
-// short even at the raised limit says so, and a bot-check note stays. The
-// answer says which page was read, as the read's own did: pageUrl gives the
-// address of a read whose result carries none (eval), and names its file.
-// It keeps the page's status, content type, and state (page-state.ts;
-// partial, a read of part of the page): on 10-23 saved reads of three pages
-// not found and of an API's rate limit answered like any other (K4).
+// The read's result, written to target.
 export async function saveOutput(kind: SaveKind, result: unknown, target: Target, pageUrl: () => Promise<string>, partial = false): Promise<unknown> {
   if (!result || typeof result !== "object" || Array.isArray(result)) return result;
   const r = result as Record<string, unknown>;
@@ -201,10 +182,7 @@ export async function saveOutput(kind: SaveKind, result: unknown, target: Target
   };
 }
 
-// A folder's manifest: each page a map saved there, or failed to, by
-// address; a later map's entry for an address takes the place of the
-// earlier. One map writes it at a time. A file there that map did not
-// write is the user's, and is left as it is.
+// A folder's manifest: each page a map saved there, or failed to, by address.
 export const MAP_INDEX = "index.manifest";
 type IndexEntry = { url: string; finalUrl?: string; title?: string; ok: boolean; status?: number; ms: number; saved?: string; error?: string };
 const INDEX_FIELDS: Record<keyof IndexEntry, true> = { url: true, finalUrl: true, title: true, ok: true, status: true, ms: true, saved: true, error: true };

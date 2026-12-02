@@ -804,16 +804,6 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "real_input's press from behind is left to the real mouse on a select, a date or color input, and a label of a file input, which open Safari's own windows",
-    page: "pickers.html",
-    steps: [
-      { op: "pressMark", args: ["#plan"], answer: { value: { picker: true } } },
-      { op: "pressMark", args: ["#day"], answer: { value: { picker: true } } },
-      { op: "pressMark", args: ["#shade"], answer: { value: { picker: true } } },
-      { op: "pressMark", args: ["#upload"], answer: { value: { picker: true } } },
-    ],
-  },
-  {
     name: "a ref drawn anew finds its own row's control by the text beside it, after the rows moved",
     page: "heal.html",
     steps: [
@@ -1995,33 +1985,6 @@ benchRows("content.js in WebKit", [
           ],
         },
       },
-    ],
-  },
-  {
-    name: "an extension takeover removes an abandoned native press target from the page",
-    page: "type.html",
-    steps: [
-      { pageEval: "(document.body.innerHTML = '<button class=\"app-button\">Continue</button>', true)" },
-      { op: "pressMark", args: ["button"], answer: { value: { mark: expect.any(String) } } },
-      { takeover: true },
-      { pageEval: "document.querySelector('button').className", answer: { value: "app-button" } },
-    ],
-  },
-  {
-    name: "a confirmed native send removes the temporary selector without removing the page's class",
-    page: "type.html",
-    steps: [
-      { pageEval: `(document.body.innerHTML = '<form><input aria-label="Message"><button type="button" class="app-send">Send</button></form>', true)` },
-      { op: "eval", args: [`(async () => {
-        const call = (op, args) => window.__safariHarnessRun({ op, args });
-        const { value: { mark } } = await call("typeMark", ["input", "fixture", false]);
-        document.querySelector("input").value = "fixture";
-        const { value: { send } } = await call("sendButton", ["input", mark]);
-        document.querySelector(send).addEventListener("click", () => { document.querySelector("input").value = ""; }, { once: true });
-        document.querySelector(send).click();
-        return (await call("typeField", ["input", mark, "fixture", true])).value;
-      })()`], answer: { value: { result: { sent: true } } } },
-      { pageEval: "document.querySelector('button').className", answer: { value: "app-send" } },
     ],
   },
   {

@@ -1,9 +1,4 @@
-// Google through the owner's Safari session: the accounts signed in, Gmail,
-// Google Docs, and Google Sheets. Gmail's list is read off Gmail's own page
-// in a background tab (Gmail has no plain JSON API for the browser session);
-// a thread comes from the print view, which does not mark it read. Docs and
-// Sheets come from their export endpoints. Composing opens a prefilled
-// window for the owner and never presses Send.
+// Google through the owner's Safari session: the accounts signed in, Gmail, Google Docs, and Google Sheets.
 
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -32,16 +27,10 @@ export function decodeEntities(s: string): string {
   });
 }
 
-// Characters that show as nothing, which mail templates put between words
-// and pad the preview line with: zero-width spaces and joiners, word
-// joiners, byte order marks, combining grapheme joiners, soft hyphens.
-// Figure spaces pad it too. Agents stripped them by hand in about 50
-// scripts.
+// Characters that show as nothing, which mail templates put between words and pad the preview line with.
 const FILLER = /[\u200b-\u200d\u2060\ufeff\u00ad]|\u034f/g;
 
-// Text as it reads: no filler, figure and no-break spaces as spaces, no
-// line that padding alone made, lines trimmed, and runs of blank lines
-// shrunk to one.
+// Text as it reads: no filler, figure and no-break spaces as spaces, no line that padding alone made, lines trimmed, and runs of.
 function tidy(text: string): string {
   return text
     .split("\n")
@@ -85,9 +74,7 @@ function unescapeJs(s: string): string {
 export type GoogleAccount = { index: number; email: string; name: string };
 export type GoogleAccounts = { list(): Promise<GoogleAccount[]>; invalidate(): void };
 
-// The signed-in accounts, from the account menu Google apps show (the
-// "widget" the avatar opens): the menu for index 0 names the account it is
-// for and lists the others with their authuser index.
+// The signed-in accounts, from the account menu Google apps show (the "widget" the avatar opens)
 export function googleAccounts(kit: SiteKit): GoogleAccounts {
   let accounts: Promise<GoogleAccount[]> | undefined;
 
@@ -169,11 +156,6 @@ type ListRow = GmailThreadSummary & { last: string };
 type ListPage = { counter: string | null; empty: boolean; rows: ListRow[]; possiblyCached?: true };
 
 // The thread list Gmail shows, once the view for the current hash is in.
-// Gmail keeps a div[role=main] per view it has rendered, hidden when
-// another is up, and brings one back for a hash it has seen; the view up
-// when a navigation starts is marked with that navigation's token, so a
-// list still carrying the token is the old one and an unmarked or older
-// one is the view that arrived.
 function readListExpression(token: string): string {
   return `(() => {
   const main = [...document.querySelectorAll('div[role="main"]')].find((m) => m.offsetParent !== null);
@@ -205,9 +187,7 @@ function readListExpression(token: string): string {
 })()`;
 }
 
-// The print view of one thread, fetched and parsed inside the tab so the
-// HTML never crosses the bridge whole: subject, and per message the header
-// cells, the recipient lines, the body's HTML, and the attachment links.
+// The print view of one thread, fetched and parsed inside the tab so the HTML never crosses the bridge whole.
 function readThreadExpression(url: string): string {
   return `(async () => {
   const res = await fetch(${JSON.stringify(url)}, { credentials: 'include' });
@@ -253,15 +233,7 @@ function isoDate(s: string): string {
   return Number.isNaN(t) ? s : new Date(t).toISOString();
 }
 
-// When a row's newest match came, as the earliest and the latest it can
-// be. The row shows that message's date to the minute, and carries the id
-// of its thread's newest message, whose time in ms sits above the id's low
-// 20 bits: a search for someone's mail shows their message's date though
-// the owner replied since (2026-09-30). An id time in the shown minute or
-// the one before is taken for the match's own, as the newest message never
-// comes before the newest match and Gmail dated one of 50 messages in the
-// minute after its id's time, 158 ms later (2026-09-30); a reply in the
-// match's own minute passes for a match.
+// When a row's newest match came, as the earliest and the latest it can be.
 function matchedAt(row: ListRow): [number, number] {
   const shown = Date.parse(row.date.replace(" at ", " "));
   const last = /^[0-9a-f]{12,20}$/i.test(row.last) ? Number(BigInt(`0x${row.last}`) >> 20n) : NaN;
@@ -301,9 +273,7 @@ const LOOK_MS = 2_000;
 
 export function gmail(kit: SiteKit) {
   const accounts = googleAccounts(kit);
-  // The tab Gmail last settled in and the account it landed on there, and
-  // Gmail's list page size once seen. A tab that takes the place of a gone
-  // one (kit.ts) has settled on nothing yet.
+  // The tab Gmail last settled in and the account it landed on there, and Gmail's list page size once seen.
   let shown: { tab: number; account: number } | undefined;
   let pageSize = 50;
   // Looks for new mail so far (waitForMail).
@@ -314,10 +284,7 @@ export function gmail(kit: SiteKit) {
     return (Array.isArray(result) ? (result as TabMetadata[])[0] : undefined) ?? { requested: tab, state: "unanswered" };
   }
 
-  // Where the tab is once Gmail has loaded. A Gmail load can bounce through
-  // accounts.google.com (a session refresh) before it lands, and the page
-  // answers nothing while it does, so the tab list, which the browser
-  // answers, is what to watch. A tab that rests off Gmail is signed out.
+  // Where the tab is once Gmail has loaded.
   async function settled(tab: number): Promise<string> {
     let url = "";
     let changed = Date.now();
@@ -343,9 +310,7 @@ export function gmail(kit: SiteKit) {
     throw new Error("Gmail did not finish loading in time");
   }
 
-  // The Gmail tab, on account. The tab of an earlier call can be gone
-  // since (closed, or 20 minutes unused): a new one takes its place at the
-  // account's inbox, and like any new tab it settles before it is read.
+  // The Gmail tab, on account.
   async function mailTab(account: number): Promise<number> {
     const home = `${MAIL}/mail/u/${account}/#inbox`;
     let tab = await kit.tab(MAIL, home);
@@ -384,9 +349,6 @@ export function gmail(kit: SiteKit) {
   }
 
   // Rows from offset on, across list pages (the view's hash with /p<n>).
-  // Gmail's counter reads "1–50 of 11,926" (exact) or "of many" (a search
-  // it has not counted to the end); a full page not at the end shows the
-  // page size, which the owner may have set to 25, 50, or 100.
   async function listFrom(account: number, view: string, offset: number, limit: number, discloseCache = false): Promise<GmailSearch> {
     const results: GmailThreadSummary[] = [];
     let at = offset;
@@ -651,9 +613,7 @@ export function gmail(kit: SiteKit) {
     }
   }
 
-  // Send pressed in tab, then Gmail's "Message sent" awaited. The tab stays
-  // open, as Gmail may still hold the message for its Undo window. A send
-  // it does not see confirmed is never pressed again: it may be in Sent.
+  // Send pressed in tab, then Gmail's "Message sent" awaited.
   async function pressSend(tab: number, verify: () => Promise<unknown>, ref = SEND): Promise<{ sent: true; tab: number }> {
     const look = crypto.randomUUID();
     const baseline = await kit.invoke("wait", { tab, look }) as { found?: boolean };
@@ -679,14 +639,7 @@ export function gmail(kit: SiteKit) {
       return listFrom(await accountIndex(accounts, account), `#search/${encodeURIComponent(q).replace(/%20/g, "+")}`, opts.offset ?? 0, opts.limit ?? 50, true);
     },
 
-    // Waits for new mail matching a Gmail search (from:apple.com), for an
-    // agent waiting on a code, a link, or a reply: the threads with a
-    // matching message after since (ms since 1970 or an ISO date; without
-    // it, the minute before the call, as a code often lands first), in the
-    // shape search returns, and the since to pass to the next wait. After
-    // ms (default 25 s, at most 30 s) with nothing new it times out with the
-    // since it had, so mail that lands between waits still counts. Agents
-    // polled Gmail by hand with guessed sleeps until then (2026-09-30).
+    // Waits for new mail matching a Gmail search (from:apple.com), for an agent waiting on a code, a link, or a reply.
     async waitForMail(account: number | string, query: string, opts: { since?: number | string; ms?: number } = {}): Promise<GmailWait> {
       const q = query.trim();
       if (!q) throw new Error("waitForMail needs a query, such as from:apple.com");
@@ -695,10 +648,7 @@ export function gmail(kit: SiteKit) {
       if (Number.isNaN(since)) throw new Error(`since is ms since 1970 or an ISO date, not ${JSON.stringify(opts.since)}`);
       const end = Date.now() + Math.min(Math.max(Number(opts.ms ?? 25_000), 0), 30_000);
       for (;;) {
-        // Gmail's after: cut falls up to a minute from the times its rows
-        // show (2026-09-30), so the search reaches five minutes back and the
-        // rows' own times decide. Gmail searches again only for a hash it
-        // does not show, so each look starts a second before the last.
+        // Gmail's after: cut falls up to a minute from the times its rows show (2026-09-30), so the search reaches five minutes back and.
         const after = Math.floor(since / 1000) - 300 - (looks++ % 60);
         const { rows } = await showList(n, `#search/${encodeURIComponent(`(${q}) after:${after}`).replace(/%20/g, "+")}`);
         const fresh = rows.filter((r) => matchedAt(r)[0] > since);
@@ -708,17 +658,12 @@ export function gmail(kit: SiteKit) {
       }
     },
 
-    // Every message of a thread, with the body as plain text (bodyHtml too
-    // with html: true) and its attachments, which the thread also lists all
-    // together. Read from Gmail's print view, which leaves the thread's
-    // unread state alone.
+    // Every message of a thread, with the body as plain text.
     async getThread(account: number | string, threadId: string, opts: { html?: boolean } = {}): Promise<GmailThread> {
       return thread(await accountIndex(accounts, account), legacyThreadId(threadId), !!opts.html);
     },
 
-    // Saves an attachment (its url from getThread, an inline image's src
-    // from bodyHtml, or {threadId, attachmentId}) into ~/Downloads under its
-    // own name, or at out; returns the saved file.
+    // Saves an attachment (its url from getThread, an inline image's src from bodyHtml, or {threadId, attachmentId}) into.
     async downloadAttachment(account: number | string, attachment: string | { threadId: string; attachmentId: string }, opts: { out?: string } = {}) {
       const n = await accountIndex(accounts, account);
       const tab = await mailTab(n);
@@ -732,9 +677,7 @@ export function gmail(kit: SiteKit) {
       return (await kit.invoke("download", { tab, url: url.href, ...(opts.out ? { out: opts.out } : {}) })) as { path: string; name: string; size: number; type: string };
     },
 
-    // A draft of a new message; approved, it opens Gmail's compose window
-    // prefilled with it, files attached, in a new tab for the owner, who
-    // alone presses Send.
+    // A draft of a new message; approved, it opens Gmail's compose window prefilled with it, files attached, in a new tab for the.
     async openComposer(opts: Compose & { account?: number | string; approved?: string | boolean }) {
       const actor = await sender(opts.account);
       return draftOrSend(kit, {
@@ -846,9 +789,7 @@ async function editorTab(kit: SiteKit, file: SelectedFile, kind: EditorKind, sit
   throw new NotSignedIn(site, "could not verify the requested Google account on the loaded file");
 }
 
-// A file at url saved through the extension's own request (the export
-// endpoints redirect to googleusercontent.com, which a page may not read)
-// and returned as text.
+// A file at url saved through the extension's own request.
 async function fetchExport(kit: SiteKit, file: SelectedFile, format: "txt" | "html"): Promise<string> {
   const site = "Google Docs";
   const tab = await editorTab(kit, file, "document", site);
@@ -955,9 +896,7 @@ export function googleSheets(kit: SiteKit) {
       return info(await sheetRef(idOrUrl, opts.account));
     },
 
-    // One sheet's cells as rows of strings, as shown (formatted values), the
-    // first sheet unless sheet (name) or gid says which; range narrows it
-    // ("A1:C20"). Trailing empty cells and rows are dropped.
+    // One sheet's cells as rows of strings, as shown (formatted values), the first sheet unless sheet (name) or gid says which.
     async readSheet(idOrUrl: string, opts: { sheet?: string; gid?: string | number; range?: string; account?: number | string } = {}): Promise<string[][]> {
       return rows(await sheetRef(idOrUrl, opts.account), opts);
     },

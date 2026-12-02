@@ -1,9 +1,4 @@
-//
-//  SafariWebExtensionHandler.swift
-//  Safari Harness Extension
-//
-//  Created by Aktan Azat on 9/25/26.
-//
+// SafariWebExtensionHandler.swift Safari Harness Extension Created by Aktan Azat on 9/25/26.
 
 import SafariServices
 

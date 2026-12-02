@@ -1,13 +1,4 @@
-// Action receipts: what a click, a key, or an option did to the page.
-//
-// content.js watches the page for a moment after each such action
-// (withReceipt) and answers with what it saw: a raw receipt of the nodes
-// added and removed, other changes, where the address and the focus went,
-// the states of the control and of what it controls, a dialog, the requests
-// the page made, and the errors it threw. effectOf turns that into the
-// action's effect, or into "none" with what to try next: an agent whose
-// click the page ignored learns it from the click's own answer, instead of
-// from a snapshot a turn later.
+// Action receipts: what a click, a key, or an option did to the page. content.js watches the page for a moment after each such.
 
 import { redactUrl } from "./redact.ts";
 
@@ -38,9 +29,7 @@ export type RawReceipt = {
   requests: NetEntry[] | null;
   pending: NetEntry[] | null;
   errors: string[];
-  // the requests that failed and the errors the page threw in the
-  // RECENT_MS (content.js) before the action; a page whose dialogs.js
-  // predates them sends none
+  // the requests that failed and the errors the page threw in the RECENT_MS (content.js) before the action.
   earlier?: { requests: NetEntry[]; errors: string[] };
   unchangedToggle?: { kind: "checkbox" | "switch" | "radio"; who: string; state: "checked" | "unchecked" | "mixed" };
 };
@@ -58,26 +47,12 @@ export type Effect = {
   net?: string[];
 };
 
-// A page with nothing the action started still out is watched 450 ms
-// (since 11-09), and a page may react later than that with nothing to say
-// so (a native import(), a Worker, an animation's end); the next read sees
-// it.
+// A page with nothing the action started still out is watched 450 ms (since 11-09), and a page may react later than that with.
 export const NO_EFFECT = "the page did not react while watched: look again (snapshot, or wait with quiet) before repeating it, since a slow page may still react; then the control may need a real click (real_input) or a different target (a child or parent)";
-// An action that reacts at once settles within 800 ms (RECEIPT_SPAN in
-// content.js). Since 10-05 a page with a timer, a load, or a request the
-// action started still out gets 2 s for a first reaction, and a late one
-// gets at most 500 ms more to settle. Since 10-19 a request to its own
-// site the action started holds the watch until it comes back, 3 s at
-// most; one still out then may be what fills in the part the agent came
-// for.
+// An action that reacts at once settles within 800 ms (RECEIPT_SPAN in content.js).
 export const STILL_LOADING = "the page is still waiting, 3 s on, on a request this started (pending): wait with quiet, or with text you expect, before reading; a sleep only guesses";
 
-// A click that did nothing, or changed only an element or two in place (a
-// pressed button's own look), comes with what failed shortly before it:
-// on 11-17 a transfer dialog's Review button answered only changed: 1,
-// and ten more calls (a real click, keys, net, console) found no cause.
-// It showed only once the dialog was opened again: picking an account
-// had logged a 404 and the page error "Unsuccessful HTTP response".
+// A click that did nothing, or changed only an element or two in place (a pressed button's own look), comes with what failed.
 const SLIGHT_MAX = 2;
 const RECENT_LINES_MAX = 5;
 // With no word of what came before (a page script older than earlier),
@@ -92,11 +67,7 @@ function recentLines(raw: RawReceipt): string[] {
   return lines.length > RECENT_LINES_MAX ? [...lines.slice(0, RECENT_LINES_MAX), `and ${lines.length - RECENT_LINES_MAX} more`] : lines;
 }
 
-// A page that refused what an action started because Safari did not have
-// it in front, or because no real click started it: a passkey, Touch ID,
-// or security key request (navigator.credentials), the clipboard, playback.
-// WebKit refuses such a call with a NotAllowedError, and dialogs.js keeps
-// an unhandled rejection's message, which leaves the name out.
+// A page that refused what an action started because Safari did not have it in front, or because no real click started it.
 const REFUSED = /document is not focused|NotAllowedError|not allowed by the user agent or the platform in the current context/i;
 const NEEDS_FRONT = "the page refused because Safari was not in front or the click was not real: for a passkey or Touch ID request, take the site's password way in instead (Try another way, Use a password) and fill it with passwords (another press behind his windows fails it again, and the site counts each try; hand off only if no other way in exists); for anything else (the clipboard, playback), activate, then real_input";
 
@@ -107,23 +78,15 @@ const BACK_OFF = "the site limited this request (HTTP 429); honor its Retry-Afte
 // (a message); more are a new section, which added counts.
 const SAID_SHOWN = 3;
 
-// The page's errors as an action's answer carries them, their secret
-// parameters cut as addresses' are (redact.ts), and the next step when one
-// is such a refusal. click, press, and select answer with them here, and
-// so does real_input's press (input.ts).
+// The page's errors as an action's answer carries them, their secret parameters cut as addresses' are (redact.ts), and the next.
 export function pageErrorsOf(errors: string[]): { pageErrors?: string[]; next?: string } {
   if (!errors.length) return {};
   return { pageErrors: errors.map(redactUrl), next: errors.some((e) => REFUSED.test(e)) ? NEEDS_FRONT : CHECK_FIRST };
 }
 
-// content.js carries site, keepRequest, and urlMatch with these bodies,
-// between its "tested with daemon/receipt.test.ts" markers: the page tells
-// with them whether it is still waiting on a request and whether a wait's
-// address has come. receipt.test.ts runs both copies on one table.
+// content.js carries site, keepRequest, and urlMatch with these bodies, between its "tested with daemon/receipt.test.ts" markers.
 
-// The site a host belongs to: its last two labels, or three under a
-// two-letter country code whose second label is short (bbc.co.uk,
-// shop.com.au). An IP address stands for itself.
+// The site a host belongs to: its last two labels, or three under a two-letter country code whose second label is short.
 export function site(host: string): string {
   if (/^[\d.]+$/.test(host) || host.includes(":")) return host;
   const labels = host.split(".");
@@ -135,9 +98,7 @@ export function site(host: string): string {
 // them on every click, so they say nothing about this one.
 const BEACON = /^(collect|analytics|log|beacon|track|pixel)(\.\w+)?$/i;
 
-// Whether a request belongs in a receipt: one to the page's own site, less
-// its beacons. One that changes something (PUT, PATCH, DELETE) always
-// counts, whatever its path.
+// Whether a request belongs in a receipt: one to the page's own site, less its beacons.
 export function keepRequest(entry: { method: string; url: string }, page: string): boolean {
   const to = URL.parse(entry.url);
   const from = URL.parse(page);
@@ -146,10 +107,7 @@ export function keepRequest(entry: { method: string; url: string }, page: string
   return !to.pathname.split("/").some((segment) => BEACON.test(segment));
 }
 
-// A wait's url: /regex/ with its flags, or else a part of the address, or
-// parts split by "|", any one of which will do, as a wait's text is. On
-// 11-08 a wait on "billing|payment" never matched: it looked for the "|".
-// A bad regex throws, so wait refuses it before asking the page.
+// A wait's url: /regex/ with its flags, or else a part of the address, or parts split by "|", any one of which will do, as a.
 export function urlMatch(href: string, pattern: string): boolean {
   const re = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
   return re ? new RegExp(re[1], re[2]).test(href) : pattern.split("|").some((part) => part !== "" && href.includes(part));
@@ -158,11 +116,7 @@ export function urlMatch(href: string, pattern: string): boolean {
 // How many request lines a receipt lists; the rest are counted.
 const NET_LINES_MAX = 10;
 
-// The requests a receipt reports: failed ones first ("failed: POST
-// /api/cart 500"), then the rest, then those still out ("pending: GET
-// /api/list"). A path stands without its query, which can carry a token, and
-// with a token in it cut (redact.ts); a request to another host of the site
-// names that host.
+// The requests a receipt reports: failed ones first ("failed: POST /api/cart 500"), then the rest, then those still out.
 export function netLines(requests: NetEntry[], pending: NetEntry[], page: string): string[] {
   const host = URL.parse(page)?.host;
   const where = (e: NetEntry) => {
@@ -183,11 +137,7 @@ export function netLines(requests: NetEntry[], pending: NetEntry[], page: string
 // value="2" are both value, "3 options" is options, and a flag is itself.
 const stateKey = (s: string) => (/^\w+=/.test(s) ? s.slice(0, s.indexOf("=")) : / options$/.test(s) ? "options" : s);
 
-// One line per element whose states changed: what it is now, what it no
-// longer is, and a value's old and new. Focus is left out: the receipt
-// says where it went.
-//   button "Menu": now expanded
-//   combobox "Size": value="S" -> value="M"
+// One line per element whose states changed: what it is now, what it no longer is, and a value's old and new.
 export function stateLines(changes: StateChange[]): string[] {
   const byKey = (words: string[]) => new Map(words.filter((s) => s !== "focused").map((s) => [stateKey(s), s]));
   return changes.flatMap(({ who, before, after }) => {
@@ -205,13 +155,6 @@ export function stateLines(changes: StateChange[]): string[] {
 }
 
 // The effect a raw receipt shows, or "none" with the next thing to try.
-// The page's uncaught errors come beside it, since a handler that threw is
-// often why nothing happened; one that says the page refused for want of
-// focus or a real click sets the next step even beside an effect. An
-// effect of none, or of an element or two changed in place, also lists
-// what failed on the page shortly before (recent). Page text in it (a
-// name, a link's address, an error) has its secret parameters cut, as
-// addresses are (redact.ts).
 export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: string; pageErrors?: string[]; recent?: string[] } {
   const states = stateLines(raw.states).map(redactUrl);
   const said = (raw.said ?? []).map(redactUrl);
@@ -255,8 +198,6 @@ export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: str
 }
 
 // An action's answer with the page's raw receipt turned into its effect.
-// One that says where it led (another page, a new tab, a download) reports
-// that as before and nothing more: the page it left may well show nothing.
 export function withEffect(result: unknown): unknown {
   if (!result || typeof result !== "object" || !("receipt" in result)) return result;
   // content.js's answer: the receipt withReceipt built beside the action's own keys

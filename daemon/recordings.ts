@@ -1,6 +1,4 @@
-// Playbooks' recordings: the verified agent runs playbooks.ts learned,
-// saved for a replay to do again (replay.ts). The folder is 0700 and each
-// file 0600, and a run keeps its parameters, never their values.
+// Playbooks' recordings: the verified agent runs playbooks.ts learned, saved for a replay to do again (replay.ts).
 
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

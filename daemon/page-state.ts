@@ -35,11 +35,7 @@ const LOGIN_REQUIRED = /^(?:(?:please )?(?:sign[ -]?in|log[ -]?in) to (?:continu
 const LOGIN_ACTION = /^(?:(?:sign[ -]?in|log[ -]?in|continue)(?: with .+)?|next)\s*[.!]?$/i;
 const PAY = /^(?:(?:subscribe|become a (?:subscriber|member)) to (?:continue(?: reading)?|read (?:more|on|this (?:article|story)|the (?:full|rest of (?:this|the)) (?:article|story)))|(?:this (?:article|story|content) is (?:only |exclusively )?(?:for|available to) (?:our )?(?:subscribers|members))|(?:you(?:'ve| have) reached (?:your|the) (?:free |monthly )?(?:article|reading) limit)|(?:your free (?:article|reading) limit (?:has been|is) reached))\s*[.!]?$/i;
 const PAY_ACTION = /^(?:subscribe(?: now| today)?|start (?:your |a )?(?:free )?(?:trial|subscription)|become a (?:subscriber|member)|choose (?:a |your )?plan|unlock (?:this |the )?(?:article|story))\s*[.!]?$/i;
-// A journal's offer of the article it holds back, as Oxford Academic's
-// abstract page for an article with no abstract read on 11-14 (RSI#869):
-// "Purchase content", "The Transplant Effect - 24 Hours access", "Rental",
-// "You do not currently have access to this article." Two of them make a
-// paywall: "Get access" alone is a product's button too.
+// A journal's offer of the article it holds back, as Oxford Academic's abstract page for an article with no abstract read on.
 const ACCESS = /^(?:get access|purchase (?:access|content|this article|short-term access)|rent this article|rental|.+ - \d+ hours? access|you do not (?:currently )?have access to this (?:article|content|chapter|book))\s*[.!]?$/i;
 const REGION = /^(?:sorry[,!.]?\s*)?(?:(?:this|our) (?:site|website|service|content|video|page) (?:is )?(?:not available|unavailable|blocked|not accessible) (?:in|from) (?:your|this) (?:country|region|location)|(?:not available|unavailable) in your (?:country|region|location)|we (?:are unable to|cannot) (?:provide|offer) (?:this (?:service|content)|access) in your (?:country|region))\s*[.!]?$/i;
 const CONSENT = /^(?:before you continue(?: to .+)?|we value your privacy|your privacy choices|privacy (?:and|&) cookie preferences|cookie (?:consent|preferences)|consent required)\s*[.!]?$/i;
@@ -48,32 +44,14 @@ const CHOICE = /^(?:accept all(?: cookies)?|agree|i agree|manage (?:options|pref
 // ref; the harness never clicks it.
 const REJECT = /^(?:reject (?:all|optional)(?: cookies)?|i disagree|disagree|only necessary(?: cookies)?)\s*[.!]?$/i;
 const ERROR = /^(?:(?:error\s*)?(?:400|401|403|404|408|410|429|451|500|502|503|504)(?:\s*[-:–—]?\s*(?:bad request|unauthorized|forbidden|not found|request timeout|gone|too many requests|unavailable for legal reasons|internal server error|bad gateway|service unavailable|gateway timeout))?|(?:page|file) not found|something went wrong|access denied|forbidden|service unavailable|internal server error|bad gateway|failed to open page|error page)\s*[.!]?$/i;
-// A site that has stopped answering this browser for a while. On 11-13
-// UKG's docs answered "You’ve been rate limited … by our firewall!" to a
-// map's eval of each page after the first (LOCK#1363), and on 11-14
-// Harvard's repository "WEB FIREWALL · 429 / The service is under heavy
-// load" (RSI#747); both counted as read.
+// A site that has stopped answering this browser for a while.
 const RATE = /^(?:you(?:'ve| have) been rate[ -]limited|(?:you(?: are|'re) being )?rate[ -]limited|rate limit(?: exceeded| reached)|too many requests|(?:web )?firewall\s*[·:|–—-]\s*429|(?:error\s*)?429(?:\s*[-:–—]?\s*too many requests)?|the service is under heavy load)\s*[.!]?$/i;
 const RATE_LIMITED = "the site rate-limited this browser; wait a few minutes before reading it again, then read its pages one at a time.";
-// A title part that names the page missing. Safari gives a page read no
-// HTTP status (27.0.1's navigation timing has no responseStatus), so the
-// title is the page's own word for it: "Page not found · GitHub".
+// A title part that names the page missing.
 const NOT_FOUND = /^(?:(?:error )?404(?: error)?|(?:404 )?(?:page |file )?not found|this page could not be found)[.!]?$/i;
-// A page still on its way. On 11-13 ServiceNow's docs read "Loading
-// application..." (LOCK#1312), and on 11-11 a Slack link "Launching
-// <workspace> / You will be redirected in a few moments." (LOCK#563); both
-// were judged content and counted as read. "Loading" with words of its own
-// counts only with its trailing dots, and a redirect only when it says how
-// soon: "Loading Docker images faster" and "You will be redirected to a
-// third-party website" are a page's words.
+// A page still on its way.
 const LOADING = /^(?:loading(?: (?:content|page|results))?|loading(?: [\w-]+){1,2}(?=\s*(?:\.{3}|…)\s*$)|please wait|signing in|redirecting(?: to .+)?|you will be redirected in .+)\s*[.!…]*$/i;
-// The address of a sign-in page: its host, or the first step of its path,
-// as a docs page on signing in sits under its section (/guides/auth,
-// /reference/login). On 11-13 SAP's accounts.sap.com/oauth2/authorize
-// asked for "Email, User ID or Login Name", a field no rule knew, and was
-// read as content (LOCK#1284); on 11-15 and 11-16 billing pages led to
-// sign-in pages whose only actions were "Continue with Google" and the
-// like (LOCK#1865, #1875-1880).
+// The address of a sign-in page: its host, or the first step of its path, as a docs page on signing in sits under its section.
 const SIGN_IN_HOST = /^(?:accounts|auth|login|signin|sso)\./i;
 const SIGN_IN_PATH = /^\/(?:signin|sign-in|login|log-in|auth|sso|authorize|oauth2)(?:\/|$)/i;
 // A sign-in page by its address: a sign-in host, or a path with a step that
@@ -83,10 +61,7 @@ export function signInPage(url: string | undefined): boolean {
   const address = URL.parse(url ?? "");
   return address !== null && (SIGN_IN_HOST.test(address.hostname) || SIGN_IN_STEP.test(address.pathname) || SIGN_IN_CHECK.test(address.pathname));
 }
-// A step of sign-in that still asks for the credential, by its address. On
-// 11-19 Google's passkey sign-in went /v3/signin/challenge/pk/presend,
-// /challenge/pk/error, then /challenge/selection and /challenge/pwd, and
-// on to /signin/oauth/id, its app's own "Sign in" page, once he was in.
+// A step of sign-in that still asks for the credential, by its address.
 const SIGN_IN_CHECK = /\/(?:challenge|verify|mfa|2fa|two-factor|webauthn|passkey)(?:\/|$)/i;
 export function signInCheck(url: string | undefined): boolean {
   const address = URL.parse(url ?? "");
@@ -120,12 +95,7 @@ function notFound(title: string): boolean {
   return titleParts(title).some((part) => NOT_FOUND.test(part));
 }
 
-// Whether the page runs as prose, as an article does; a wall or a missing
-// page says one short thing. A cookie notice or a copyright line is not its
-// prose: on 10-24 MDN's not-found page read with "Portions of this content
-// are ©1998–2026 by individual mozilla.org contributors. Content …". Nor is
-// a line of JSON: on 11-16 Exa's sign-in page showed a sample answer beside
-// its buttons (LOCK#1875).
+// Whether the page runs as prose, as an article does; a wall or a missing page says one short thing.
 function proseHeavy(lines: Line[]): boolean {
   const prose = lines.filter((line) => line.role === "" && line.label.length >= 100 && !line.label.includes("©") && !/^"[^"]+"\s*:/.test(line.label)
     && !/^(?:we use (?:cookies|data)|by (?:clicking|continuing|signing)|cookies (?:and|are)|to (?:learn more|find out more)|our (?:privacy|cookie) policy)\b/i.test(line.label));
@@ -156,9 +126,7 @@ function wallKind(lines: Line[], title: string, url: string): PageKind | undefin
   if (address !== null && (SIGN_IN_HOST.test(address.hostname) || SIGN_IN_PATH.test(address.pathname))
     && (titleParts(title).some((part) => SIGN_IN_TITLE.test(part))
       || (action(SIGN_IN_WITH) && labels.some((label) => /\b(?:sign[ -]?in|log[ -]?in)\b/i.test(label))))) return "login_wall";
-  // A heading that gives a status code and its name is the server's own
-  // page whatever its title: on 11-14 a robots.txt answered "503 Service
-  // Unavailable" under the title "Site not available" (LOCK#1717).
+  // A heading that gives a status code and its name is the server's own page whatever its title.
   if (heading(ERROR) && (ERROR.test(titleHead) || labels.length <= 2 || (primary !== undefined && /^(?:error\s*)?\d{3}\s*[-:–—]?\s*[a-z]/i.test(primary.label)))) return "error";
   return undefined;
 }
@@ -173,11 +141,7 @@ function said(value: unknown): boolean {
   return value === true || (fields !== undefined && Object.keys(fields).length > 0);
 }
 
-// The error, sign-in, or loading state a JSON answer gives in its own
-// fields, which an HTTP 200 carries as often as not: {requiresLogin:
-// true}, {loading: true}, {error: "…"}. A GraphQL answer with data holds
-// what it could read beside the errors of the rest, so it is an answer;
-// {ok: false} that says no more is unjudged, as a "no" can be an answer.
+// The error, sign-in, or loading state a JSON answer gives in its own fields, which an HTTP 200 carries as often as not.
 export function jsonWall(parsed: unknown): "error" | "login_wall" | "loading" | "unjudged" | undefined {
   const envelope = record(parsed);
   if (!envelope) return undefined;
@@ -191,11 +155,7 @@ export function jsonWall(parsed: unknown): "error" | "login_wall" | "loading" | 
 // A pager's count beside a list: {items: [], total: 0, page: 1}.
 const PAGER = /^(?:total(?:_?(?:count|results|pages))?|count|page(?:_?(?:size|count|number))?|per_?page|offset|limit|size)$/i;
 
-// A JSON answer whose list holds nothing: [], or an object whose one list
-// is empty beside nothing but pager counts, flags and nulls ({items: [],
-// total: 0}); the same under the one record that wraps it ({data: {search:
-// {edges: []}}}). Words or a record beside the list ({tags: [], name: "x"})
-// are the answer.
+// A JSON answer whose list holds nothing: [], or an object whose one list is empty beside nothing but pager counts, flags and.
 function emptyJson(parsed: unknown): boolean {
   if (Array.isArray(parsed)) return parsed.length === 0;
   let body = record(parsed);
@@ -275,9 +235,7 @@ export function classifyPage(facts: PageFacts): PageState {
   for (const control of facts.controls ?? []) lines.push({ ...control, indent: 0 });
   if (lines.length === 0) return state("unjudged");
   if (lines.every((line) => LOADING.test(line.label))) return state("loading");
-  // A rate limit says so first, or in its title, and its next line may be
-  // a whole sentence ("Your requests have been rate limited by our
-  // firewall! This should almost never happen …"), which reads as prose.
+  // A rate limit says so first, or in its title, and its next line may be a whole sentence.
   if (text.length <= 600 && (RATE.test(lines[0].label) || titleParts(facts.title).some((part) => RATE.test(part)))) return { kind: "error", next: RATE_LIMITED };
   for (let index = 0; index < lines.length; index++) {
     if (lines[index].role !== "dialog" && lines[index].role !== "alertdialog") continue;
@@ -289,13 +247,9 @@ export function classifyPage(facts: PageFacts): PageState {
   }
   const wall = wallKind(lines, facts.title, facts.url);
   if (wall) return walled(wall, lines);
-  // A missing page may say so above paragraphs of help: on 11-29 the
-  // Financial Times' read "Not found" over two sentences of help and a
-  // support block, and counted as read.
+  // A missing page may say so above paragraphs of help.
   if (notFound(facts.title) && (!proseHeavy(lines) || lines.slice(0, 5).some((line) => NOT_FOUND.test(line.label)))) return state("error");
-  // A short page that says it is on its way, among a few menu lines: on
-  // 11-16 Type Network's font page read "Fonts Stories / Show filters /
-  // Loading styles... / About Type Network …" (BERK#185).
+  // A short page that says it is on its way, among a few menu lines.
   if (text.length <= 300 && lines.every((line) => line.label.length < 100)
     && lines.some((line) => line.role !== "button" && line.role !== "link" && LOADING.test(line.label))) return state("loading");
   if (lines.every((line) => LOGIN.test(line.label) || PAY_ACTION.test(line.label) || CONSENT.test(line.label) || ERROR.test(line.label)
@@ -323,9 +277,7 @@ function pageStateOf(value: unknown): PageState | undefined {
   return { kind: state.kind as PageKind, next: state.next };
 }
 
-// judgedText: a sample of the page's text that a read of rows or pictures
-// brings only to be judged (judgedSample in content.js); it goes no
-// further.
+// judgedText: a sample of the page's text that a read of rows or pictures brings only to be judged (judgedSample in content.js)
 function decorate(value: Record<string, unknown>, scope?: { partial?: boolean }): Record<string, unknown> {
   const { judgedText, ...rest } = value;
   if (pageStateOf(value.pageState) || typeof value.file === "string") return judgedText === undefined ? value : rest;
@@ -365,9 +317,7 @@ function mappedPage(value: unknown): unknown {
 
 const PAGE_TOOLS: Record<string, true> = { open: true, goto: true, snapshot: true, extract: true, fetch: true, info: true };
 
-// A read some of whose answers are of a page: net's body of one request
-// and pdf's read of an address, by their text; harvest's list, by its
-// items' words. An eval judges its own page (judgedEval in tools.ts).
+// A read some of whose answers are of a page: net's body of one request and pdf's read of an address, by their text.
 function pageReadOf(tool: string, value: Record<string, unknown>): Record<string, unknown> | undefined {
   if (Object.hasOwn(PAGE_TOOLS, tool)) return value;
   if (typeof value.url !== "string") return undefined;
@@ -379,10 +329,7 @@ function pageReadOf(tool: string, value: Record<string, unknown>): Record<string
 }
 const PAGE_WRAPPERS: Record<string, true> = { click: true, type: true, press: true, select: true, hover: true, upload: true, history: true, wait: true, real_input: true };
 
-// Whether a read's arguments take part of the page, which says nothing of
-// the whole page's state; so does an action's snapshot of words or of
-// {query, root, diff} (pageRead in tools.ts). On 11-08 open's snapshot of
-// words on a billing page found none yet and said the page was empty.
+// Whether a read's arguments take part of the page, which says nothing of the whole page's state.
 export function partialRead(args: Record<string, unknown>): boolean {
   const want = args.snapshot;
   const read = record(want);

@@ -21,10 +21,7 @@ type ExtensionApi = {
   logger?: { warn(message: string): void };
 };
 
-// omp runs each helper in a session of its own. A helper's task also names
-// its lead's session, fixed at the helper's first call, so the daemon keeps
-// a session's reads for its helpers too (daemon/reads.ts). By agent id, the
-// lead's session of that agent's latest call; by helper session, its lead's.
+// omp runs each helper in a session of its own.
 const leadOfAgent = new Map<string, string>();
 const leadOfHelper = new Map<string, string>();
 
@@ -39,12 +36,7 @@ function taskOf(ctx: Context): string | undefined {
   return JSON.stringify(lead === session ? [session, agent.id] : [session, agent.id, lead]);
 }
 
-// A lead's turn end releases its pages this long after its agent_end,
-// unless its session starts again first. omp ends a reply the user's
-// message interrupts with a final agent_end and starts the next run about
-// a second later: from 11-02 to 11-04, 19 tab closes came within the same
-// minute as such a steer, and each cost the agent a failed call and a
-// fresh load (AuditSafariHarness-2). A helper's end releases at once.
+// A lead's turn end releases its pages this long after its agent_end, unless its session starts again first. omp ends a reply.
 const RELEASE_DELAY_MS = 15_000;
 // By lead session, its release waiting out that pause.
 const releasing = new Map<string, { timer: Timer; controller: AbortController }>();
@@ -139,11 +131,7 @@ export default function safariTurnEnd(pi: ExtensionApi) {
 
 // ---------- safari output a shell command hides ----------
 
-// From 11-06 to 11-16, 383 of 492 distinct shell commands that ran the
-// browser CLI piped its output into head, tail, grep, sed or cut, or sent it
-// to /dev/null, against the card; on 11-11 and 11-16 a failed call went
-// with it (LOCK#691-692, BERK#168). Shell loops of goto, eval and window
-// ran a page at a time where one map or shots call reads them all.
+// From 11-06 to 11-16, 383 of 492 distinct shell commands that ran the browser CLI piped its output into head, tail, grep, sed.
 const CUTS: Record<string, true> = { head: true, tail: true, grep: true, sed: true, cut: true };
 const LOOPED: Record<string, true> = { map: true, eval: true, goto: true, open: true, shot: true, window: true, repl: true };
 const LOOPS: Record<string, true> = { for: true, while: true, until: true, select: true };
@@ -252,10 +240,7 @@ async function guardShell(input: Record<string, unknown>): Promise<ToolCallResul
     removedCuts += pipes.length;
   }
   if (found.size === 0) return undefined;
-  // A browser command alone whose output goes to /dev/null runs with -q
-  // instead, which is as silent when it works and says a miss: in the
-  // sessions from 11-28 to 11-30, 29 commands were refused for it, each
-  // a model turn to send again.
+  // A browser command alone whose output goes to /dev/null runs with -q instead, which is as silent when it works and says a miss.
   const quieted = silenced.flatMap(({ start, end, quiet }) => {
     const words = [...command.slice(start, end).matchAll(SILENCING)];
     return words.length === 0 ? [] : [{ start, end, text: `${command.slice(start, end).replace(SILENCING, "")}${quiet ? "" : " -q"}` }];
@@ -281,16 +266,10 @@ async function guardShell(input: Record<string, unknown>): Promise<ToolCallResul
   return { block: true, reason: `browser: refused before it ran. ${[...found.values()].join("\n")}` };
 }
 
-// How long one release waits on the daemon. It first drains the task's
-// calls in flight, and a lead interrupted mid-call may have one waiting on
-// a page or the user for minutes; its pages then close when unused for 20
-// minutes or as this process exits.
+// How long one release waits on the daemon.
 const RELEASE_MS = 30_000;
 
-// A release the daemon missed as it restarted (a deploy) goes again once
-// it answers: before 11-06 it was dropped, and the turn's pages stayed
-// until the idle close (AuditSafariHarness-10). It goes to each browser's
-// daemon, as an agent may have pages in both.
+// A release the daemon missed as it restarted (a deploy) goes again once it answers.
 async function release(pi: ExtensionApi, task?: string, signal?: AbortSignal): Promise<void> {
   const admission = { owner: process.pid, ...(task === undefined ? {} : { task }) };
   const warn = (e: unknown) => {

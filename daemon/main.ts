@@ -2,20 +2,7 @@
 // names (front.ts DAEMONS).
 //
 //   bun daemon/main.ts
-//
-// Endpoints:
-//   ws   :BROWSER_HARNESS_WS (default: its browser's, 37333 Safari, 37335 Ladybird)
-//     /              extension background worker connects here
-//   http :BROWSER_HARNESS_HTTP_PORT (default: 37334 Safari, 37336 Ladybird)
-//     /rpc           {tool,args,caller} -> {ok,value|error}   (CLI + MCP client)
-//     /health        bridge status, calls in flight, the code and directory
-//                    it runs, recent events
-//     /calls         the last 24 h of calls and the extension's drops (calls.ts)
-//     /turn-end/prepare {owner,task?} drain and identify exact owned resources
-//     /turn-end      {owner,task?,prepared} release after runtime authorization
-//     /shutdown      {reason} stop once the calls in flight finish
-//     /space         the live page an agent window opens on, with its state
-//                    and controls; /agents, every agent at work (mission.ts)
+// Endpoints: ws :BROWSER_HARNESS_WS.
 
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
@@ -135,10 +122,7 @@ function safeParse(s: string): Record<string, unknown> | null {
   }
 }
 
-// Web pages can reach localhost too: a plain http page's own script POSTed to
-// /rpc and opened a tab. Browsers put the page's Origin on every POST and every
-// WebSocket handshake. The CLI and MCP server send none.
-// An extension origin admits it to pairing, never to browser work by itself.
+// Web pages can reach localhost too: a plain http page's own script POSTed to /rpc and opened a tab.
 type Caller = "extension" | "local";
 function allowed(req: Request, url: URL, caller: Caller): boolean {
   const origin = req.headers.get("origin");
@@ -194,10 +178,7 @@ const server = Bun.serve<SocketState>({
     }
     return new Response("not found", { status: 404 });
   },
-  // Bun's 16 MB defaults failed what the extension's link carries
-  // (MESSAGE_MAX in bridge.ts): past maxPayloadLength it closed the socket,
-  // and with more than backpressureLimit waiting to go out it dropped a send
-  // (10-29, Bun 1.4.2: two of three 20 MB sends in a row).
+  // Bun's 16 MB defaults failed what the extension's link carries (MESSAGE_MAX in bridge.ts)
   websocket: {
     idleTimeout: 0,
     maxPayloadLength: MESSAGE_MAX,
@@ -240,26 +221,18 @@ const server = Bun.serve<SocketState>({
   },
 });
 
-// Calls in flight, and why the daemon is stopping once it is: it then
-// refuses new calls with 503 (rpc.ts waits for the next daemon and calls
-// again) and exits when the calls in flight have finished.
+// Calls in flight, and why the daemon is stopping once it is.
 let inFlight = 0;
 let stopping: string | null = null;
 const idle = new Set<() => void>();
 
 const processId = (value: unknown): number | undefined => typeof value === "number" && Number.isSafeInteger(value) && value > 1 && value <= 0x7fffffff ? value : undefined;
 const replDelegations = new Map<string, { caller: number; transport: number; owner: number; unwatch: () => void }>();
-// How long a stop waits for the calls in flight. launchd kills the daemon
-// 20 s after its SIGTERM (its default ExitTimeOut); a deploy asks by
-// /shutdown and can wait longer, for a call that waits on the user's
-// Touch ID.
+// How long a stop waits for the calls in flight. launchd kills the daemon 20 s after its SIGTERM (its default ExitTimeOut)
 const SIGNAL_DRAIN_MS = 15000;
 const SHUTDOWN_DRAIN_MS = 60000;
 
-// idleTimeout 0: Bun's default cut a request its handler had not answered
-// within 10 s, so browser extension reload, which waits up to 30 s for the
-// extension to connect again, failed as "daemon not reachable" (10-16,
-// 10-17). Every route bounds its own wait.
+// idleTimeout 0: Bun's default cut a request its handler had not answered within 10 s, so browser extension reload, which waits.
 const rpcServer = Bun.serve({
   hostname: "127.0.0.1",
   port: HTTP_PORT,
@@ -313,9 +286,7 @@ const rpcServer = Bun.serve({
         root: ROOT,
         inFlight,
         ...(stopping ? { stopping } : {}),
-        // connected, stuck, how long since it answered, each kind's timeouts
-        // in a row, its drops by why (bridge.ts); an older daemon sends null
-        // while not connected
+        // connected, stuck, how long since it answered, each kind's timeouts in a row, its drops by why (bridge.ts)
         extension: bridge.health(),
         ...(BRIDGE_CODE === undefined ? {} : { bridgeCode: BRIDGE_CODE }),
         bridgePairing: fixtureToken !== undefined ? "fixture" : bridge.connected ? "paired" : !pairKeyAvailable || pairRejected ? "mismatch" : "waiting",
@@ -380,9 +351,7 @@ const rpcServer = Bun.serve({
       const referral: { native?: { tab: number; site: string; origin: string; effect: "none" } } = {};
       let reply: ({ ok: true; value: unknown } & typeof referral) | { ok: false; error: string; failure: Failure };
       try {
-        // A call works for the agent above its caller, or for the caller
-        // itself when it owns its calls: a named REPL session (rpc.ts).
-        // news: false leaves the agent's news to a later call (rpc.ts).
+        // A call works for the agent above its caller, or for the caller itself when it owns its calls.
         const pid = processId(caller);
         if (tool === "cookies_import" && (pid === undefined || !await isCurrentUser(pid) || !ownsLocalSocket(pid, peerPort, srv.port ?? 0))) {
           throw new HarnessError("blocked", "Safari cookie import needs a verified local caller", { effect: "none" });
@@ -432,11 +401,7 @@ const rpcServer = Bun.serve({
       logCall({ t, ms: Date.now() - t, owner, task, selfTest: req.headers.get(SELF_TEST_HEADER) === "1", tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
       return new Response(text, { headers: { "content-type": "application/json;charset=utf-8" } });
     }
-    // The caller drains first, then releases the exact resources it was
-    // given; a newer call in between invalidates the preparation. A stopping
-    // daemon refuses both, as it does /rpc, and the extension asks the next
-    // one (omp/index.ts): before 11-06 one could start here and be cut as
-    // the daemon stopped (AuditSafariHarness-10).
+    // The caller drains first, then releases the exact resources it was given; a newer call in between invalidates the preparation.
     if ((url.pathname === "/turn-end/prepare" || url.pathname === "/turn-end") && req.method === "POST") {
       if (stopping) return Response.json({ ok: false, restarting: true, error: `the browser daemon is restarting (${stopping})` }, { status: 503 });
       const body = safeParse(await req.text());
@@ -456,9 +421,7 @@ const rpcServer = Bun.serve({
         return Response.json(await endTurn(Number(owner), prepared as TurnPreparation, task ?? null, req.signal));
       } catch (e) {
         if (req.signal.aborted) return Response.json({ ok: false, error: "turn completion was cancelled" }, { status: 409 });
-        // Its tabs are marked done by then, and a later sweep closes them
-        // (tools.ts): from 10-30 01:05Z to 01:50Z, while Safari left
-        // tabs.list unanswered, every turn end escaped here as Bun's 500.
+        // Its tabs are marked done by then, and a later sweep closes them (tools.ts)
         const error = e instanceof Error ? e.message : String(e);
         console.error(`[browser-harness] turn end for ${owner} failed: ${error}`);
         return Response.json({ ok: false, error }, { status: 503 });

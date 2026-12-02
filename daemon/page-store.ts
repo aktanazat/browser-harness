@@ -1,9 +1,4 @@
-// A local, searchable store of public pages agents have read and of the
-// result lists their web searches got, so a search can answer from pages
-// already read, with no browser, and still answer when every engine fails.
-// Only public text goes in: pages an agent fetched anonymously (omp's read
-// of a URL) and search result lists. Signed-in Safari reads stay in
-// browser memory (browser-memory.ts), which has its own consent and expiry.
+// A local, searchable store of public pages agents have read and of the result lists their web searches got, so a search can.
 
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
@@ -32,9 +27,6 @@ function scheduleRetryMaintenance(): void {
 // A page's text kept, at most; past it the page is cut.
 const TEXT_MAX = 200_000;
 // Pages kept, newest read first; older ones are dropped on the next put.
-// Replaying 2,628 searches of 11-01..08 against the pages read before each:
-// 20,000 pages (337 MB) gave 13.4% of them a page already read, 10,000
-// (177 MB) 12.8%, 5,000 (97 MB) 10.5%.
 const PAGES_MAX = 10_000;
 // Result lists kept, newest first.
 const SEARCHES_MAX = 5_000;
@@ -59,9 +51,7 @@ const IP_HOST = /^(?:\[.*\]|\d+\.\d+\.\d+\.\d+\.*)$/;
 // Query keys that carry a credential: a link with one is someone's access.
 const SECRET_KEY = /^(?:.*token|.*key|sig|signature|x-amz-.*|x-goog-.*|code|auth|session|password|secret)$/i;
 
-// The address a public page is kept under: no fragment, no tracking
-// parameters. Undefined for a page that is not public, so nothing private
-// reaches the store whoever calls it.
+// The address a public page is kept under: no fragment, no tracking parameters.
 function canonicalUrl(raw: string): string | undefined {
   const url = URL.parse(raw);
   if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || IP_HOST.test(url.hostname) || !publicHostname(url.hostname)) return undefined;
@@ -171,9 +161,7 @@ export class PageStore {
     return true;
   }
 
-  // Pages whose title or text has every word of query, best first, each
-  // with the part of its text around the words; with site:, only pages at
-  // that site.
+  // Pages whose title or text has every word of query, best first, each with the part of its text around the words.
   find(query: string, limit = 3): PageHit[] {
     const site = siteOf(query);
     const match = matchOf(query);

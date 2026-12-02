@@ -1,14 +1,4 @@
-// Site notes: short facts agents learn about a site (a flow's steps, a
-// control that loads late, which account owns which workspace), kept past
-// the session that learned them, which otherwise loses them at compaction.
-// One file per host in ~/.local/share/browser-harness/notes
-// (BROWSER_HARNESS_NOTES puts them elsewhere, for a test), one fact a line,
-// oldest first: "- <date> [<agent>] <fact>". Beside it, the site's readers:
-// scripts an agent worked out to read the site's data (a page variable, an
-// API the page calls), which the next agent runs by name with eval {reader}
-// instead of working them out again. The daemon writes both (the learn
-// tool) and hands them out (firstNotes, readerFor); `browser guide` reads
-// them.
+// Site notes: short facts agents learn about a site.
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
@@ -25,10 +15,7 @@ const MAX_CHARS = 300;
 const MAX_NOTES = 50;
 const MAX_HISTORY = 100;
 const MAX_HISTORY_BYTES = 1_048_576;
-// A site's notes come inline while they run to this many characters in
-// all, three notes at their longest; past it, their count. Every site noted
-// by 09-29 had one note of 124 to 289 characters, and a limit of 120 each
-// sent every agent to guide for one sentence.
+// A site's notes come inline while they run to this many characters in all, three notes at their longest; past it, their count.
 const INLINE_CHARS = 900;
 
 type Note = { date: string; agent: string; fact: string };
@@ -115,9 +102,7 @@ function notesFiles(): string[] {
   }
 }
 
-// A host's notes as `browser guide` prints them, numbered as forget takes
-// them, then its readers, its mark for real input, and its learned bot
-// check; null when it has none.
+// A host's notes as `browser guide` prints them, numbered as forget takes them, then its readers, its mark for real input, and.
 export function notesSection(host: string): string | null {
   const notes = readNotes(host);
   const readers = Object.entries(readersAt(host));
@@ -145,10 +130,7 @@ type Shipped = { expression: string; page: boolean; shipped: true; path?: RegExp
 
 const readersOf = (host: string) => join(notesDir(), `${host}${READERS}`);
 
-// Readers that ship with the harness, one file a reader:
-// sites/readers/<host>/<name>.js, or <name>.page.js to run in the page's
-// own world. A saved reader of the same name takes its place only for
-// explicit calls. A first line `// page: <regex>` also enables plain reads.
+// Readers that ship with the harness, one file a reader.
 const SHIPPED = new URL("./sites/readers/", import.meta.url);
 
 // They ship in the release, so a host's are read once.
@@ -216,9 +198,7 @@ export function readerFor(url: string, name: string): Reader | Shipped {
   throw new Error(`no reader ${name} saved for ${host}; ${saved.length ? `saved: ${saved.join(", ")}` : "save one with learn {site, reader, expression}"}`);
 }
 
-// The readers saved for the page at url's site and the sites above it,
-// nearest first, each name once, with the page a saved one was written
-// from: a model that reads many pages of one kind is offered them (tools.ts).
+// The readers saved for the page at url's site and the sites above it, nearest first, each name once, with the page a saved one.
 export function readersOn(url: string): { name: string; source?: string }[] {
   const names = new Set<string>();
   return sitesOf(siteHost(url)).flatMap((site) => Object.entries(readersAt(site)).flatMap(([name, reader]) => {
@@ -245,17 +225,7 @@ export function readerOfPage(url: string): (Shipped & { name: string }) | undefi
 
 // ---------- real input ----------
 
-// A site whose controls ignore scripted input: on 09-30 EOIR's Submit and
-// egov.uscis.gov's Check Status did nothing on a scripted click, and a field
-// on my.uscis.gov kept none of the scripted text, where real input worked
-// at once. learn {site, real: true} marks the site, and a model's click and
-// type with a ref on it then go as real input and only so (call.ts). It is
-// never a retry after a scripted try the page seemed to ignore: effect
-// "none" cannot see a request to another site or a handler slower than the
-// receipt (receipt.ts), so a retry could send a form twice. A guide with
-// `real-input: true` marks its hosts the same way (site-guides.ts), so the
-// mark ships with the harness: TikTok's sign-up refused every scripted Next
-// on 10-01 and 10-02.
+// A site whose controls ignore scripted input.
 const REAL_INPUT = ".real-input";
 const realOf = (host: string) => join(notesDir(), `${host}${REAL_INPUT}`);
 
@@ -320,14 +290,7 @@ export function realInputSite(url: unknown, marked: ReadonlySet<string>): string
 
 // ---------- bot checks ----------
 
-// What visits learned about a site's bot check (challenge.ts), written by
-// open and goto themselves (tools.ts) so the next visit, any agent's,
-// starts from it: the check and the signal that named it, how long it took
-// to let Safari through by itself, how often waiting did not clear it and
-// a person had to, and, for a site that turns the browser away when visits
-// come too close together (reflex-gate on 11-12 turned away visits 7 to
-// 30 s after the one before, none 40 s or more after), the longest gap between
-// visits still turned away and the shortest one past it that got through.
+// What visits learned about a site's bot check (challenge.ts), written by open and goto themselves (tools.ts) so the next visit.
 const CHECKS = ".checks.json";
 const checksOf = (host: string) => join(notesDir(), `${host}${CHECKS}`);
 
@@ -343,10 +306,7 @@ export type CheckLearned = {
   passedGapMs?: number;
 };
 
-// This Mac's own address is every local server's, whatever its port: a
-// check one of them showed (check-live's fixtures teach "cloudflare turned
-// the browser away") is not another's, so none is learned or applied there.
-// On 11-30 every page an agent opened on 127.0.0.1 carried that check.
+// This Mac's own address is every local server's, whatever its port.
 const LOCAL = new Set(["localhost", "127.0.0.1"]);
 
 function readCheck(host: string): CheckLearned | undefined {
@@ -395,9 +355,7 @@ function forgetCheck(host: string, agent: string, source?: string): string {
 
 // ---------- secrets ----------
 
-// The notes are plain files every agent reads, so a fact that looks like a
-// secret is refused. Each test errs toward refusing: an agent can reword a
-// fact, but not take back a password it wrote down.
+// The notes are plain files every agent reads, so a fact that looks like a secret is refused.
 
 // Words after "password is" that say where it is kept, not what it is.
 const KEPT: Record<string, true> = Object.fromEntries(["a", "an", "the", "in", "on", "at", "from", "under", "saved", "stored", "kept", "managed", "filled", "autofilled", "required", "needed", "asked", "not", "only", "never", "optional", "reset", "changed", "sent", "set", "field", "box", "step", "page", "prompt", "screen"].map((w) => [w, true]));
@@ -422,11 +380,7 @@ function card(s: string): boolean {
   return false;
 }
 
-// A run of letters and digits with two digits or more that switches
-// between upper case, lower case, and digits at 35% of its characters or
-// more reads as random: a random key switches at about 60%, hex at about
-// 47%, and a camelCase name with a year in it at about 25%. A name with no
-// digits (getElementsByClassName) never counts.
+// A run of letters and digits with two digits or more that switches between upper case, lower case, and digits at 35% of its.
 function random(run: string): boolean {
   if ((run.match(/\d/g) ?? []).length < 2) return false;
   const kind = (c: string) => (/\d/.test(c) ? 0 : c === c.toUpperCase() ? 1 : 2);
@@ -732,14 +686,7 @@ function forgetReader(host: string, name: string, agent: string, source?: string
   });
 }
 
-// learn {site, fact} saves a fact, {site, forget: n} removes note n, and
-// {site} alone lists the site's notes and readers. {site, reader,
-// expression} saves a reader (page: true runs it in the page's own world),
-// {site, reader} shows its code, and {site, forget: "<name>"} removes it.
-// {site, real: true} marks the site for real input, and real: false
-// unmarks it. {site, checks: false} forgets the bot check open and goto
-// learned there.
-// What is saved names the agent that learned it by its process name.
+// learn {site, fact} saves a fact, {site, forget.
 export async function learn(a: Record<string, unknown>): Promise<string> {
   if (typeof a.site !== "string") throw new HarnessError("invalid_argument", "site must be a string: a host like cvs.com, or an address");
   const host = siteHost(a.site);
@@ -783,19 +730,10 @@ async function agentName(): Promise<string> {
 
 // ---------- notes that come by themselves ----------
 
-// The sites each agent has been told about, so a site's notes and readers
-// come once per agent: with the first open, goto, or snapshot result on it
-// or on one of its subdomains. A page not found there brings them again
-// (again), since a note may say why the page is missing. Calls with no
-// agent known (another Mac's) share one list.
+// The sites each agent has been told about, so a site's notes and readers come once per agent.
 const told = new Map<number | undefined, Set<string>>();
 
-// The lines for a result on the page at url, for its host and each site
-// above it with notes or readers the agent has not had, or, with again,
-// has: the notes themselves up to INLINE_CHARS, else their count, and the
-// readers' names; and whether the host itself is new to the agent (first),
-// so its guide (site-guides.ts) comes once too. A file that cannot be read costs
-// its lines, not the result.
+// The lines for a result on the page at url, for its host and each site above it with notes or readers the agent has not had.
 export function firstNotes(url: unknown, again = false): { notes?: string; first: boolean } {
   const host = pageHost(url);
   if (host === undefined) return { first: false };
@@ -809,9 +747,7 @@ export function firstNotes(url: unknown, again = false): { notes?: string; first
   const first = again || !sites.has(host);
   const lines: string[] = [];
   for (const site of sitesOf(host)) {
-    // A site's bot check is told apart from its notes: it shows only on
-    // its own pages, so a subdomain's page that told the notes leaves it
-    // for the site's next page.
+    // A site's bot check is told apart from its notes.
     const notes = again || !sites.has(site);
     const check = (host === site || host === `www.${site}`) && (again || !sites.has(`check ${site}`));
     if (!notes && !check) continue;
@@ -826,12 +762,7 @@ export function firstNotes(url: unknown, again = false): { notes?: string; first
   return { ...(lines.length ? { notes: lines.join("\n") } : {}), first };
 }
 
-// Notes past INLINE_CHARS come as a count and the call that reads them,
-// learn with only site, which every agent has: on 09-29 an agent over MCP
-// called guide, a CLI command, and was told there is no such tool. A bot
-// check is the wall of the pages it was learned on, so it shows on its
-// site and that site's www only: on 11-17, 12 answers on Google Forms and
-// Meet pages said "bot check learned for google.com: recaptcha wall".
+// Notes past INLINE_CHARS come as a count and the call that reads them, learn with only site, which every agent has.
 function linesFor(site: string, withNotes: boolean, withCheck: boolean): string[] {
   const notes = withNotes ? readNotes(site) : [];
   const readers = withNotes ? Object.keys(readersAt(site)) : [];

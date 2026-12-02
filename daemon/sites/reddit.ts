@@ -1,12 +1,4 @@
 // Reddit (www.reddit.com) for browser repl: threads and search, read-only.
-// Reddit answers its .json addresses with 403 even from a browser tab
-// (11-27, Ladybird, signed out), so this reads what its own pages draw. A thread is read from
-// the page itself, loaded in the kit's background tab: a fetched copy of the
-// page has the post but no comments, and the comment fragment alone holds
-// only the first three top-level comments and no pager (11-27). Further
-// comments and search results come from the HTML fragments the page posts
-// for (/svc/shreddit/...), fetched and parsed in that tab. Requests go out
-// at least 1 s apart, across every session.
 
 import { rateLimited } from "../failures.ts";
 import { pagePoint, takeSitePage, type SiteKit } from "./kit.ts";
@@ -192,9 +184,7 @@ export function reddit(kit: SiteKit) {
     return id;
   }
 
-  // One read at a time: getThread moves the tab to its thread, which pulls
-  // the page out from under any other read in flight (11-27: three
-  // getThread calls at once each read another's page, or none).
+  // One read at a time: getThread moves the tab to its thread, which pulls the page out from under any other read in flight.
   let lane: Promise<unknown> = Promise.resolve();
   function inLane<T>(read: () => Promise<T>): Promise<T> {
     const run = lane.then(read);
@@ -265,10 +255,7 @@ export function reddit(kit: SiteKit) {
   }
 
   return {
-    // The post and its comments in Reddit's order for sort, up to limit:
-    // the page's own first comments, then the next top-level ones, then
-    // the replies Reddit folds behind "more replies". A reply loaded later
-    // comes after the comment it answers; parentId and depth place it.
+    // The post and its comments in Reddit's order for sort, up to limit.
     getThread: (postUrlOrId: string, opts: { sort?: CommentSort; limit?: number } = {}): Promise<Thread> => inLane(() => thread(postUrlOrId, opts)),
     // Posts for query in Reddit's order, up to limit; cursor (an answer's
     // nextCursor) reads on from where that answer stopped.

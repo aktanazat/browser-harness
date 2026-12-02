@@ -1,15 +1,4 @@
-// What open and goto learn of a site's bot check, kept with its site notes
-// (notes.ts), and how the next visit, any agent's, applies it by itself:
-// - a site whose own gate (not a vendor's firewall) turned the browser away
-//   for a visit too soon after the one before gets its next visit spaced
-//   out to the gap that got through, or twice the gap that did not, up to
-//   PACE_MS; a visit whose turn is further off than the pacer's WAIT_MS
-//   fails at once with it;
-// - a check that let Safari through by itself is waited on as long as it
-//   took, up to PASS_MS, and handoff calls the user at once on one that
-//   waiting never cleared.
-// The harness never solves a check itself: these only choose when to load a
-// page and how long to wait on one; solving is the agent's.
+// What open and goto learn of a site's bot check, kept with its site notes (notes.ts), and how the next visit, any agent's.
 
 import { PASS_MS, passesByItself, SETTLE_MS, settledChallenge, type Challenge } from "./challenge.ts";
 import { checkLearned, learnCheck, pageHost, type CheckLearned } from "./notes.ts";
@@ -44,10 +33,7 @@ export function waitsInVain(url: unknown): boolean {
   return c !== undefined && c.clearedMs === undefined && (c.waitFailed ?? 0) >= VAIN;
 }
 
-// Called as a visit to url starts: takes the site's next turn, the gap it
-// learned to need after the last visit, before waiting for it, so visits
-// asked for at once (a map, two agents) are spaced too. Answers the visit's
-// gap and a note when it waited; a turn more than WAIT_MS off is not taken.
+// Called as a visit to url starts: takes the site's next turn, the gap it learned to need after the last visit, before waiting.
 export async function paced(url: string): Promise<{ gap?: number; note?: string }> {
   const host = pageHost(url);
   if (host === undefined) return {};
@@ -66,11 +52,7 @@ export async function paced(url: string): Promise<{ gap?: number; note?: string 
 
 type Seen = { challenge: Challenge | null | undefined; signal?: string; waitedOn?: number };
 
-// What a visit gap ms after the one before showed. A block that came
-// PACE_MS or more after the last visit, or that a vendor's firewall served,
-// is not one of pacing: the site turns the browser away however far apart
-// its visits are, and stays a wall (reads.ts met). Any other answer is a
-// visit that got through.
+// What a visit gap ms after the one before showed.
 function learnt(url: string, gap: number | undefined, s: Seen): void {
   learnCheck(url, (was) => {
     const c = s.challenge;
@@ -92,9 +74,7 @@ function learnt(url: string, gap: number | undefined, s: Seen): void {
   });
 }
 
-// open and goto's wait on a check that lets the browser through
-// (settledChallenge), as long as the site learned it takes, then learning
-// what it showed. gap is the visit's, from paced.
+// open and goto's wait on a check that lets the browser through (settledChallenge), as long as the site learned it takes, then.
 export async function settledVisit(tab: number, url: string, gap: number | undefined, remember: boolean) {
   const host = pageHost(url);
   if (!remember || gap === undefined || host === undefined) gaps.delete(tab);
@@ -120,10 +100,7 @@ export function seenLater(tab: number, url: string | undefined, found: { challen
   learnt(url, visit?.address === Bun.hash(url).toString(16) ? visit.gap : undefined, found);
 }
 
-// How a handoff on a page of url went: the check let Safari through by
-// itself waitedMs into it, after open or goto had waited SETTLE_MS on it;
-// it stayed through handoff's PASS_MS wait; or someone cleared it in the
-// handoff (the user, or an agent solving it in the tab).
+// How a handoff on a page of url went: the check let Safari through by itself waitedMs into it, after open or goto had waited.
 export function handedOff(url: string, how: "itself" | "stayed" | "person", waitedMs: number): void {
   learnCheck(url, (was) => {
     if (was === undefined) return undefined;

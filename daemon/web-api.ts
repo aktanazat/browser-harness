@@ -1,10 +1,4 @@
-// The harness as a search API for any app on this Mac: web search through
-// the daemon's own Google and Bing tabs (sites/web-search.ts) and page
-// reads, in the request and answer shapes of the search APIs apps already
-// take a key for. Each provider's shape lives under its own prefix, so an
-// app's base-URL setting picks it: /brave, /tavily, /exa, /serpapi, /jina,
-// /firecrawl; /v1 is the harness's own. Every route needs the local key
-// (apiKey), sent the way that provider sends its key.
+// The harness as a search API for any app on this Mac.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -38,9 +32,7 @@ const TEXT_MS = 12_000;
 const THIN = 400;
 const SCRIPT_WALL = /enable javascript|javascript is (?:required|disabled)|please turn on javascript|requires javascript/i;
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15";
-// On every request the reader makes: the daemon refuses its own routes to
-// a request carrying it (main.ts), so no page can redirect, or rebind its
-// name, a read into the daemon's local data.
+// On every request the reader makes: the daemon refuses its own routes to a request carrying it (main.ts), so no page can.
 export const READER_HEADER = "x-browser-harness-reader";
 
 // The local key, made once, 0600, outside the repository.
@@ -143,9 +135,7 @@ async function searchAccountTabs(query: string, opts: SearchOptions) {
   }
 }
 
-// The types other apps may search: never the owner's own accounts
-// (sites/web-search.ts SIGNED_IN); an agent's web_search tool and the
-// owner's search page (search-page.ts, its tabs in this order) may.
+// The types other apps may search: never the owner's own accounts (sites/web-search.ts SIGNED_IN)
 const TYPES: Record<string, SearchType> = { web: "web", news: "news", images: "images", videos: "videos", library: "library" };
 export const AGENT_TYPES: Record<string, SearchType> = { ...TYPES, gmail: "gmail", slack: "slack", github: "github", x: "x", drive: "drive", calendar: "calendar", notion: "notion", imessage: "imessage" };
 
@@ -202,12 +192,7 @@ function decode(s: string): string {
   });
 }
 
-// The readable text of an HTML document: its title, then the main or
-// article region when it holds enough of the words, else the body, with
-// headings as markdown and list items as bullets; scripts, navigation, and
-// chrome out. Parts whose class names furniture (UNLIKELY) are left out
-// unless leaving them out takes most of the page, as when such a class
-// sits on a wrapper.
+// The readable text of an HTML document: its title, then the main or article region when it holds enough of the words, else the.
 export async function htmlText(html: string): Promise<{ title: string; text: string }> {
   let title = "";
   let titles = 0;
@@ -443,18 +428,14 @@ export async function read(
     }
     try {
       const got = await fetchPlain(u, signal);
-    // A sealed Google link (sites/google-search.ts) answers its address with
-    // a redirect, or with "Verifying your request" when Google is checking
-    // this Mac; the browser would only meet the same page.
+    // A sealed Google link (sites/google-search.ts) answers its address with a redirect, or with "Verifying your request" when.
     if (got.url.hostname === "www.google.com" && got.url.pathname === "/goto") throw new HarnessError("rate_limited", "Google is verifying link requests from this Mac, so this result's sealed Google link cannot be opened for about a minute; read another result, or search again for its title", { detail: { host: "www.google.com", resetAt: Date.now() + 60_000 } });
     const { plain, type } = got;
     if (plain !== undefined && /text\/html|application\/xhtml/.test(type)) {
       const page = await htmlText(plain);
       if (page.text && (mode === "public" || page.text.length >= THIN) && !SCRIPT_WALL.test(page.text.slice(0, 2000))) {
         const shown = shieldExtract({ title: page.title, ...cut(page.text, max) });
-        // A plain read sends no cookies, so its text is public: the library
-        // (page-store.ts) keeps it for later searches. A browser read may
-        // hold the owner's signed-in pages and is never kept.
+        // A plain read sends no cookies, so its text is public: the library (page-store.ts) keeps it for later searches.
         void callTool("pages", { do: "put", url: got.url.href, title: page.title, text: page.text, source: "web_fetch" }, false, false).catch(() => {});
         return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
       }
@@ -484,9 +465,7 @@ export async function read(
 const BACKFILL_EXTRA = 5;
 type TextReader = (url: string, max: number, browserOnly: boolean, signal?: AbortSignal) => Promise<Read>;
 
-// The top count readable results with their text, backfilling past failed
-// or bot-checked candidates up to count + BACKFILL_EXTRA; a page still
-// unread at TEXT_MS keeps its error and says so.
+// The top count readable results with their text, backfilling past failed or bot-checked candidates up to count + BACKFILL_EXTRA.
 export async function withText(
   found: Searched,
   count: number,
@@ -540,12 +519,7 @@ export async function withText(
   }
 }
 
-// ---- answers ----
-// A short answer with numbered citations, written by Claude Haiku from the
-// top results' text (owner's order of 11-30: Haiku, on the key of his
-// second Anthropic account). Haiku 5.5 costs $0.10 per million tokens in
-// and $0.50 out (platform.claude.com pricing, 11-30): about $0.002 an
-// answer over five pages.
+// ---- answers ---- A short answer with numbered citations, written by Claude Haiku from the top results' text.
 const ANSWER_MODEL = "claude-haiku-5-5";
 const ANSWER_KEY = "SEARCH_ANSWERS_ANTHROPIC_API_KEY";
 const PRICE_IN = 0.1 / 1e6;
@@ -554,9 +528,7 @@ const PRICE_OUT = 0.5 / 1e6;
 export const ANSWER_PAGES = 5;
 const ANSWER_PAGE_CHARS = 6000;
 const ANSWER_MS = 30_000;
-// Output is most of an answer's time: 465 tokens took 2.7 s with
-// thinking, 221 took 1.6 s without (11-30). 120 words are about 220
-// tokens with citations; the cap only stops a runaway.
+// Output is most of an answer's time: 465 tokens took 2.7 s with thinking, 221 took 1.6 s without (11-30).
 const ANSWER_TOKENS = 500;
 
 // addressedToAI: places in the pages it was written from with text
@@ -584,10 +556,7 @@ type Reply = { content?: { type: string; text?: string }[]; stop_reason?: string
 
 type Said = { text: string; inputTokens: number; outputTokens: number; costUsd: number };
 
-// One Haiku call without thinking: on 11-30 Haiku thought before answering
-// unless told not to, which doubled an answer's time.
-// Each call knows today's date: on 12-01 "when is my next dentist
-// appointment" was answered with one six weeks past.
+// One Haiku call without thinking: on 11-30 Haiku thought before answering unless told not to, which doubled an answer's time.
 type Block = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 
 async function haiku(system: string, user: string | Block[], maxTokens: number, signal?: AbortSignal): Promise<Said> {
@@ -619,9 +588,7 @@ async function haiku(system: string, user: string | Block[], maxTokens: number, 
   };
 }
 
-// Each source by number: its date and author when known and its snippet,
-// which for his own accounts hold what matters (a calendar event's time,
-// a mail's sender), then the page text when it was read.
+// Each source by number: its date and author when known and its snippet, which for his own accounts hold what matters.
 function shieldSource(s: ReadHit): ReadHit {
   const { title, text: snippet, addressedToAI } = shieldExtract({ title: s.title, text: s.snippet });
   const by = s.by === undefined ? undefined : markLines(s.by, false);
@@ -688,12 +655,7 @@ export function fencedAnswer(said: Answer): string {
   return [`answer (Claude Haiku, $${said.costUsd.toFixed(4)}; cites results by number; written from page text, so check what matters)${said.addressedToAI ? `; ${addressedNote(said.addressedToAI)}` : ""}:`, fence(said.answer)].join("\n");
 }
 
-// The results with the top read pages' text, and the answer when asked: an
-// answer reads ANSWER_PAGES pages, of which only the top read keep text.
-// A failed answer leaves the results, with why in unanswered.
-// Results his own accounts or messages found (Gmail, Calendar, Drive, iMessage)
-// carry what an answer needs in their snippets; their pages are local or want a
-// sign-in Harness Browser does not keep, so an answer does not wait on reading them.
+// The results with the top read pages' text, and the answer when asked.
 const SNIPPET_ONLY = new Set(["gmail", "calendar", "drive", "imessage"]);
 
 export async function answered(
@@ -729,10 +691,7 @@ export async function answered(
   }
 }
 
-// ---- research ----
-// A cited brief: Haiku plans searches from other sides of the question,
-// they run with the question itself, the top pages of each are read at
-// once, and Haiku writes the brief from them (owner's order of 11-30).
+// ---- research ---- A cited brief: Haiku plans searches from other sides of the question, they run with the question itself.
 const RESEARCH_PLANNED = 3;
 const RESEARCH_PER_QUERY = 7;
 const RESEARCH_PAGES = 15;
@@ -797,10 +756,7 @@ export async function research(question: string, signal?: AbortSignal): Promise<
   };
 }
 
-// ---- the owner's one way in (/v1/ask, his iPhone's "Ask Search") ----
-// His orders of 12-01: "have a router and a singular gateway for me i dont
-// want to think abt this", then follow-ups, his own accounts from the
-// phone, summaries of what he shares, answers Siri can read, and a history.
+// ---- the owner's one way in (/v1/ask, his iPhone's "Ask Search") ---- His orders of 12-01.
 
 const PHONE_KEY = "phone-key";
 const HISTORY = "ask-history.jsonl";
@@ -833,9 +789,7 @@ export type Plan =
   | { route: "calendar"; event: CalendarEvent };
 export type CalendarEvent = { summary: string; start: string; end?: string; location?: string; allDay?: boolean };
 
-// What to do with a question: a quick answer or a brief, the search that
-// answers it standing alone (a follow-up rewritten with what came before),
-// and where to search. A phone question stays private if planning fails.
+// What to do with a question: a quick answer or a brief, the search that answers it standing alone.
 export async function plan(question: string, earlier: Turn[], personal: boolean, facts: string[] = [], signal?: AbortSignal): Promise<Plan> {
   const kinds = { ...PUBLIC, ...(personal ? PERSONAL : {}) };
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -1079,9 +1033,7 @@ const NO = /^\s*(?:no|nope|cancel|don'?t|never ?mind)[\s.!]*$/i;
 const oneLine = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
 const MAILBOX = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 
-// The address he means by a name: the one that name most often goes with
-// in his mail.
-// undefined: none found; a list: more than one person it could be.
+// The address he means by a name: the one that name most often goes with in his mail. undefined: none found; a list.
 async function addressOf(to: string): Promise<{ name: string; email: string } | { name: string; email: string }[] | undefined> {
   const given = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(to);
   const direct = (given?.[2] ?? to).trim();
@@ -1166,10 +1118,7 @@ async function addEvent(e: CalendarEvent): Promise<void> {
 const URL_IN = /https?:\/\/[^\s<>"']+/i;
 const sourcesLine = (sources: Asked["sources"]) => sources.map((s, i) => `${i + 1} ${s.site || siteOf(s.url)}`).join(", ");
 
-// One question, answered. phone: it came with his phone's own key, so it
-// may search his accounts, read a page he shares, follow on from his
-// earlier questions, and go into his history; any other caller gets the
-// web and news only, and nothing of his.
+// One question, answered. phone: it came with his phone's own key, so it may search his accounts, read a page he shares, follow.
 export async function ask(question: string, phone: boolean, force: "answer" | "research" | undefined, keyFile = KEY_FILE, photo?: Photo, signal?: AbortSignal): Promise<Asked> {
   signal?.throwIfAborted();
   const t = Date.now();

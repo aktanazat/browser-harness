@@ -1,7 +1,4 @@
 // Safari Harness background page (MV3 non-persistent background script).
-// Maintains a WebSocket to the local daemon (ws://127.0.0.1:PORT) and
-// relays daemon requests to content scripts in the target tab.
-// Tab management (open/close/navigate/list) is handled here directly.
 
 const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
 
@@ -32,12 +29,7 @@ async function getPort() {
   }
 }
 
-// The daemon refuses the copy of this extension in a Safari that Apple's
-// safaridriver launched for WebDriver, with 4002 (automation.ts): that
-// copy sees none of the user's windows, so it stops trying for good. It
-// refuses the extension of the browser it does not drive with 4003, which
-// tries again every OTHER_BROWSER_MS, for `browser mode` to switch, not
-// every 2 s.
+// The daemon refuses the copy of this extension in a Safari that Apple's safaridriver launched for WebDriver, with 4002.
 let automationCopy = false;
 const OTHER_BROWSER_MS = 10_000;
 let reloadAsked = false;
@@ -65,11 +57,7 @@ async function answerPair(client, message) {
   return pairHex(new Uint8Array(await crypto.subtle.sign("HMAC", key, pairMessage("browser", client, message.nonce))));
 }
 
-// Each socket's handlers act on that socket alone. They once used the
-// latest one: an old socket closing after its replacement opened dropped
-// the new one and opened a third, and a request's answer went out on
-// whichever socket was newest. The daemon then saw each socket miss its
-// ping and swapped them every 1.5 s, failing every request (09-29).
+// Each socket's handlers act on that socket alone.
 function connect() {
   if (automationCopy || reconnectTimer) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -140,14 +128,7 @@ function connect() {
         pongs = msg.pong === true;
         return;
       }
-      // The daemon asks for this once the extension has answered nothing
-      // for a minute, or when browser extension reload asks (bridge.ts):
-      // Safari unloads it and loads it again, as turning it off and on in
-      // Safari Settings does, but asks for no password (10-13). Nothing
-      // answers it: this page goes with the reload. Once asked, a stalled
-      // Safari runs it when it is free; a second ask would unload the page
-      // that first reload brings up, mid-adopt (11-16: three asks in two
-      // minutes to one page).
+      // The daemon asks for this once the extension has answered nothing for a minute, or when browser extension reload asks (bridge.ts)
       if (msg.op === "reload") {
         if (reloadAsked) return;
         reloadAsked = true;
@@ -160,12 +141,7 @@ function connect() {
       }, async (err) => {
         if (msg.id === undefined) return;
         const text = String(err && err.message || err);
-        // An id Safari no longer knows that no reload maps (adopt): the
-        // answer says what closed its tab, as far as this page saw (goneText).
-        // A tab gone before the request came reached no page, so nothing
-        // ran (goneBefore): on 11-02 a click, a select and a goto on a tab
-        // closed long before were each answered as maybe done, and a
-        // snapshot there as not (MineSessionC-6).
+        // An id Safari no longer knows that no reload maps (adopt): the answer says what closed its tab, as far as this page saw (goneText).
         const lost = /Tab not found|Tab '(\d+)' was not found|No tab with id: (\d+)/.exec(text);
         const id = lost ? Number(lost[1] ?? lost[2] ?? msg.args?.[0]) : undefined;
         const failure = err?.failure ?? (lost && await goneBefore(id, asked) ? { code: "stale_view", effect: "none", retryable: false, next: "find the tab with tabs, or open it again" } : undefined);
@@ -196,9 +172,7 @@ function connect() {
   });
 }
 
-// The daemon comes back within seconds of a restart, and a request waits
-// for the extension only briefly (CONNECT_MS in bridge.ts), so retries stay
-// close together.
+// The daemon comes back within seconds of a restart, and a request waits for the extension only briefly.
 function scheduleReconnect(delay) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
@@ -212,10 +186,7 @@ function send(obj) {
   return ws ? sendOn(ws, obj) : false;
 }
 
-// A message over messageMax is not sent: the daemon closed the socket at
-// one, failing every request on it (bridge.ts, MESSAGE_MAX). The answer to
-// a request (asked) goes as an error for that request alone, saying how to
-// ask for less.
+// A message over messageMax is not sent: the daemon closed the socket at one, failing every request on it (bridge.ts, MESSAGE_MAX).
 function sendOn(sock, obj, asked) {
   if (pairedSocket !== sock || sock.readyState !== WebSocket.OPEN) return false;
   const text = JSON.stringify(obj);
@@ -233,9 +204,7 @@ function sendOn(sock, obj, asked) {
   }
 }
 
-// text's UTF-8 bytes if over messageMax, else 0. Counting walks the whole
-// text, so one too short to be over (3 bytes a character at most) is not
-// counted.
+// text's UTF-8 bytes if over messageMax, else 0.
 function overLimit(text) {
   if (text.length * 3 <= messageMax) return 0;
   let bytes = text.length;
@@ -284,52 +253,28 @@ function pingLoop() {
 
 function nextId() { nextId.n = (nextId.n || 0) + 1; return `r${nextId.n}`; }
 
-// Ops that only read the page. If the page navigates while one is pending
-// (a redirect, or a chain of them), it is asked again of each new page. Any
-// other op may act on the page, so a navigation while it is pending is what
-// it caused: act reports that instead of sending it again (never act twice).
+// Ops that only read the page.
 const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "redactNetBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
-// extract with expand or scroll, and harvest, click and scroll the page as
-// they read it. One whose page goes on is not asked again of the new page,
-// which it would gather too: it fails, naming where the page went.
+// extract with expand or scroll, and harvest, click and scroll the page as they read it.
 const gathers = (op, args) => op === "harvest" || (op === "extract" && (args?.[0]?.expand === true || args?.[0]?.scroll === true));
-// A gather's page answers within ms of taking the request, and the daemon
-// waits ms and a margin from sending it: the time it waited here first, up
-// to 15 s for a tab still loading, comes off the page's ms.
+// A gather's page answers within ms of taking the request, and the daemon waits ms and a margin from sending it.
 const budgeted = (op, args, msg, began) => (gathers(op, args) ? { ...msg, args: [{ ...args[0], ms: Math.max(0, (Number(args[0].ms) || 0) - (Date.now() - began)) }, ...args.slice(1)] } : msg);
 async function wentOn(tabId, deadline) {
   await waitReady(tabId, deadline - Date.now());
   const { url } = await api.tabs.get(tabId);
   return new Error(`the page went to ${url} while expand or scroll gathered it, which lost what they had gathered: read the new page, or go back and call again`);
 }
-// The actions that are a person's gesture on the page, as a click or a key
-// is: Harness Browser lets the popup one opens through (toTab's act). An
-// eval, even one that acts, is no gesture (review, 11-29).
+// The actions that are a person's gesture on the page, as a click or a key is.
 const GESTURES = new Set(["click", "clickAt", "press"]);
-// How long an action's predicted change may take to start (see withOutcome
-// in content.js): a load or tab it surely began, or a move the page's script
-// may make. Anything else returns at once.
+// How long an action's predicted change may take to start (see withOutcome in content.js)
 const START_MS = { load: 3000, tab: 3000, script: 400 };
-// How long a page gets to show its script is there. A page that answers
-// nothing (a dialog open on it, or one stuck loading) fails the request
-// then, not at the request's own limit; a heavy page starting up answers
-// well within it.
+// How long a page gets to show its script is there.
 const PING_MS = 5000;
-// A page silent to a ping stays so for a while: a dialog stays open, a load
-// stays stuck. Through 10-16 the daemon's log holds 807 silent pings, 62.6
-// minutes of requests each waiting out PING_MS, one tab silent 39 times.
-// For SILENT_MS after, a request to that frame asks it once, for QUICK_MS,
-// and fails then (unlessSilent); an answer, or a new document in the frame,
-// forgets it.
+// A page silent to a ping stays so for a while: a dialog stays open, a load stays stuck.
 const SILENT_MS = 30_000;
 const QUICK_MS = 1000;
 const silent = new Map(); // tabId -> Map of frameId -> { from, at }: silent since from, last seen so at
-// A Safari call that may never answer is given up at its deadline, with the
-// phase it was in (bounded), and one that takes SLOW_MS is noted. On 10-13
-// and 10-16 tab lists came in storms, each waiting out the daemon's limit,
-// and one Safari call that never answers holds a list as long. A list says
-// which window is in front within LIST_MS, adopt reads each page's mark
-// within MARK_MS, and a close reads a page's forms within FORM_MS.
+// A Safari call that may never answer is given up at its deadline, with the phase it was in (bounded), and one that takes.
 const SLOW_MS = 2000;
 const LIST_MS = 2500;
 const MARK_MS = 2000;
@@ -359,23 +304,13 @@ async function beforeDeadline(until, phase, start) {
   timeLeft(until);
   return bounded(start(), phase, until);
 }
-// Safari may give a window another size than it was asked, and still tell
-// windows.get the size asked: on 11-29 it opened a window at its display's
-// size, 2560 by 1410, and reported 1162 by 820. A size set once the window
-// is open stays, so the window is always set to the size asked.
+// Safari may give a window another size than it was asked, and still tell windows.get the size asked.
 function ownSize(id, asked) {
   return api.windows.update(id, asked);
 }
-// The page lays out at a window's new size a moment after Safari sizes it,
-// so the window tool reads the viewport again until it changes, for up to
-// VIEWPORT_MS: seven window calls in one slice answered the viewport from
-// before (390 asked, 1440 told), and their agent reloaded pages and
-// measured innerWidth to be sure (S99).
+// The page lays out at a window's new size a moment after Safari sizes it, so the window tool reads the viewport again until it.
 const VIEWPORT_MS = 1000;
-// This load of the extension. A reload leaves each open page's script world
-// in place, bound to the old load's messaging, which reaches no one: a copy
-// of the script this load puts in such a world is asked through
-// executeScript instead (window.__safariHarnessRun in content.js).
+// This load of the extension.
 const LOAD = crypto.randomUUID();
 
 function waitAddress(value) {
@@ -385,13 +320,7 @@ function waitAddress(value) {
   } catch { return null; }
 }
 
-// Asks the content script in the tab's frame to run op, and settles within
-// timeoutMs, whatever the page does: the daemon gives up 2 s later. kept
-// goes with an op sent again after a stale ref (see "refs across a load").
-// act: the message is a gesture an agent asked for (GESTURES), which
-// Ladybird's bridge delivers as a user's, so a popup it opens is not blocked
-// (11-29: claude.ai's "Continue with Google" opened nothing). Safari takes
-// no such mark; its content script ignores the field.
+// Asks the content script in the tab's frame to run op, and settles within timeoutMs, whatever the page does.
 async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, act = false, until, frameToken) {
   const began = Date.now();
   const deadline = until ?? began + timeoutMs;
@@ -402,9 +331,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
   const msg = { __safariHarness: 1, id: nextId(), op, args, ...(kept && { kept }), ...(act && { act: true }), ...(frameToken && { frameToken }) };
   let refused = false;
   if (op !== "memoryPage") keepAwake(tabId);
-  // A wait the page navigated under is sent again to the new page, whose
-  // meanwhile then starts there: on 11-08 a wait missed after a billing
-  // page moved to Stripe's checkout, and said the page did not change.
+  // A wait the page navigated under is sent again to the new page, whose meanwhile then starts there.
   const from = op === "wait" && frameId === 0 ? api.tabs.get(tabId).then((t) => waitAddress(t.url), () => null) : null;
   let moved = false;
   const withFrom = async (res) => {
@@ -418,9 +345,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
     let sent = false;
     try {
       await unlessSilent(tabId, frameId, until);
-      // A document known to answer takes the request at once: one trip, not
-      // a ping and then the request. One that takes nothing did not run it,
-      // and is asked as below.
+      // A document known to answer takes the request at once: one trip, not a ping and then the request.
       const known = knownWay(tabId, frameId, op);
       if (known) {
         sent = true;
@@ -432,13 +357,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       // Copies of the script going into the tab's frames (as an agent comes
       // to the tab, or a new page in it reports in) go in, or give up, first.
       await beforeDeadline(until, "frame script", () => entering.get(tabId));
-      // A page may hold no copy of the script that answers: one left behind
-      // when the extension reloaded answers nothing, and Safari skips
-      // injecting some pages (after a redirect). Put a fresh copy in. An
-      // embedded frame that took none is not given one again until the tab
-      // loads anew or the frame reports in: through 10-16, 3,599 of 3,603
-      // copies put in embedded frames (ads, trackers) answered nothing,
-      // each a line in the log.
+      // A page may hold no copy of the script that answers.
       let how = await reach(tabId, frameId, Math.min(PING_MS, left()), began, until);
       if (!how) {
         if (frameId === 0 && failedPage(await beforeDeadline(until, "tab details", () => api.tabs.get(tabId)))) break;
@@ -478,16 +397,9 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
   const t = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
   if (frameId !== 0 && !(await beforeDeadline(until, "frame discovery", () => hasFrame(tabId, frameId)))) throw new Error(`that ref's frame is gone; the tab is now at ${t.url}; snapshot again`);
   if (failedPage(t)) throw unopened(t.url);
-  // Safari puts no script in a blank tab, and a reload leaves it blank: a
-  // popup opened with no address was told to reload, and its agent read,
-  // reloaded, and tried to close it for a minute (01a0f14c, 09-30). An
-  // address that downloads a file leaves its tab blank too (K13).
+  // Safari puts no script in a blank tab, and a reload leaves it blank.
   if (frameId === 0 && (!t.url || t.url === "about:blank") && t.status === "complete") throw new Error("this tab is blank (a popup opened with no address, or an address that downloaded a file: save that with download {url}): there is nothing in it to read; goto an address in it, or close it");
   // Safari keeps the extension off a site the user has not allowed it on.
-  // Through 10-16 it refused 451 times, in 357 tabs, and each request was
-  // told to reload a page that reloading could not open to it. A tab still
-  // with no address has had no page commit to it: on 10-23 such tabs were
-  // told "Safari lets no extension into :" (K3, SR-7).
   if (refused && frameId === 0) {
     const host = /^https?:\/\/([^/?#]+)/.exec(t.url || "")?.[1];
     throw new Error(host
@@ -499,21 +411,13 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
   throw new Error(`the page at ${t.url || "about:blank"} did not answer in ${Math.round((Date.now() - began) / 1000)} s; reload it with goto and retry`);
 }
 
-// Safari's own page for a site that never answered takes no script: a
-// fresh copy will not help, and the address is what went wrong. Its title
-// is "Failed to open page", or, for a load that failed in place, its own
-// address: goto answered Paradox's reset link with the title
-// safari-resource:/ErrorPage.html, as if the page had opened (09-29).
+// Safari's own page for a site that never answered takes no script: a fresh copy will not help, and the address is what went wrong.
 function failedPage(t) {
   return t.title === "Failed to open page" || (t.title ?? "").startsWith("safari-resource:");
 }
 const unopened = (url) => new Error(`Safari could not open ${url}: the site did not answer`);
 
-// Safari refuses the extension a tab whose page it may not read, in words
-// that name neither the page nor a way on: on 10-23 an open with a
-// snapshot answered them raw, and the agent left the address unexplained
-// (SONA-13). It is most often Safari's own page for a site that did not
-// load, or a site the extension is not allowed on.
+// Safari refuses the extension a tab whose page it may not read, in words that name neither the page nor a way on.
 async function barredText(tabId) {
   const t = typeof tabId === "number" ? await api.tabs.get(tabId).catch(() => null) : null;
   if (t && failedPage(t)) return unopened(t.url).message;
@@ -521,14 +425,7 @@ async function barredText(tabId) {
   return `Safari would not let the extension into the tab${at}: it shows a page no extension may read, most often Safari's own page for a site that did not load (check that the address opens in Safari: a VPN or Tailscale off, a site down), else a site the extension is not allowed on (Safari Settings, Extensions, Safari Harness Bridge, Edit Websites). Nothing was done in the page`;
 }
 
-// An eval the page took but did not finish in time is the agent's code
-// running long: a page that answers nothing fails its ping first, in words
-// of its own. On 09-30 evals that scrolled and slept in a loop were told
-// the page did not answer (01a0f039, 01a0f031). What the code awaited
-// says why: a fetch or a promise that never settled (on 10-23 a map's
-// eval awaiting fetch() was told about video, HD-10), or, in a tab behind
-// another, a video's play() or an animation, which never settle there (on
-// 10-16 an eval that awaited play() ran out its 30 s, AkylUsage).
+// An eval the page took but did not finish in time is the agent's code running long.
 async function ranPast(tabId, ms, src = "") {
   const code = String(src);
   let why = "";
@@ -539,15 +436,7 @@ async function ranPast(tabId, ms, src = "") {
 }
 
 // ---------- files ----------
-// An address Safari does not show as a page: a file it downloads, its tab
-// left with no address. On 10-22 and 10-23 open answered such tabs, and
-// each read of one then waited 36 s to fail with "Safari lets no extension
-// into :" or "this tab is blank (a popup opened with no address)" (K3,
-// K13, SR-7). A tab that still shows no address FILE_WAIT_MS into an open
-// or goto has its address asked for once, headers only: a PDF is read with
-// pdf and any other file saved with download, and each read of the tab
-// says so at once. A PDF Safari shows inline is a page, which content.js
-// names.
+// An address Safari does not show as a page: a file it downloads, its tab left with no address.
 const FILE_WAIT_MS = 2000;
 const FILE_PROBE_MS = 5000;
 const files = new Map();
@@ -574,15 +463,7 @@ async function fileAt(url, unanswered = null) {
   }
 }
 
-// An address whose path names an installer, archive or office file, or
-// ends in /download, or whose query asks for a download (Google Drive's
-// export=download, Dropbox's dl=1, download=1 or true, S3 and CloudFront's
-// response-content-disposition=attachment), is asked for before any tab
-// loads it. Loading a file makes Safari ask whether the site may download;
-// on 10-29 that alert, up in a hidden agent window, held Safari's main
-// thread for over 20 min and every request to the extension hung. A file
-// found this way never loads, nor does such an address whose server gives
-// no answer within FILE_PROBE_MS: download fetches it, with time to spare.
+// An address whose path names an installer, archive or office file, or ends in /download, or whose query asks for a download.
 const DOWNLOAD_PATH = /(?:\.(?:zip|gz|tgz|xz|bz2|zst|7z|rar|tar|dmg|pkg|exe|msi|iso|img|apk|ipa|deb|rpm|jar|whl|docx?|xlsx?|pptx?|odt|ods|epub)|\/download)\/?$/i;
 const DOWNLOAD_QUERY = /[?&](?:(?:dl=1|download=(?:1|true)|export=download)(?:&|$)|response-content-disposition=attachment)/i;
 
@@ -600,10 +481,7 @@ function fileText(file) {
     : `this address downloads a file${file.type ? ` (${file.type})` : ""}, which Safari does not show as a page: save it with download {url: "${file.url}"}`;
 }
 
-// openedPage, unless the tab shows no address (or, for a goto, the one it
-// had before) once that answers or FILE_WAIT_MS on, whichever is first, and
-// its address is a file. On 10-29 an open of a .pkg answered its blank tab
-// within 1 s, before FILE_WAIT_MS.
+// openedPage, unless the tab shows no address (or, for a goto, the one it had before) once that answers or FILE_WAIT_MS on.
 async function openedOrFile(tabId, url, until, before = "", previousTitle) {
   files.delete(tabId);
   if (api.harness?.navigate) {
@@ -640,20 +518,13 @@ async function hasFrame(tabId, frameId) {
   return results.some((r) => r.frameId === frameId);
 }
 
-// How a copy of the script that answers is reached in the frame: by
-// message, through executeScript (a page open since before a reload), or
-// not at all (null). since: when the request began, for its error.
+// How a copy of the script that answers is reached in the frame.
 async function reach(tabId, frameId, ms, since, until, signal) {
   if (await ping(tabId, frameId, ms, false, since, until, signal)) return "message";
   return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until, signal)) ? "script" : null;
 }
 
-// Whether that copy answers, asked the one way: false at once when none
-// took the message. A page that says nothing in ms is held (see PING_MS),
-// and the request fails, saying how long the page has answered nothing:
-// since the request began (since), or since an earlier one did while it
-// stayed silent. On 10-14 a page a print sheet held was said to have not
-// answered "within 5 s" after 43.7 s (AkylUsage).
+// Whether that copy answers, asked the one way: false at once when none took the message.
 async function ping(tabId, frameId, ms, script, since = Date.now(), until, signal) {
   try {
     const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script, signal);
@@ -685,10 +556,7 @@ async function unlessSilent(tabId, frameId, until) {
   await ping(tabId, frameId, until === undefined ? QUICK_MS : Math.min(QUICK_MS, timeLeft(until)), ways.get(tabId)?.get(frameId) === "script", was.from, until);
 }
 
-// Run an action and report what it caused: a new page in this tab
-// (`navigated`) or a new tab (`newTab`), each once readable. A new tab that
-// jumps in front while the agent works in a background tab is sent behind
-// the user's tab again. Its waits end by the action's time limit.
+// Run an action and report what it caused: a new page in this tab (`navigated`) or a new tab (`newTab`), each once readable.
 async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
   if (acting.has(tabId)) {
     return { error: "another action is still running in this tab; wait for it to finish", failure: { code: "unavailable", effect: "none" } };
@@ -731,9 +599,7 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   let opened = null;
   let navigated = false;
   let wake = () => {};
-  // The tab this page opens, as the popup matcher below hands it over. A
-  // new tab reads "complete" while still blank, so it is not ready until
-  // its page reports in (as for tabs.open).
+  // The tab this page opens, as the popup matcher below hands it over.
   const claim = (t) => {
     if (opened !== null) return;
     opened = t.id;
@@ -759,9 +625,7 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
     }
     const { expect, watchedFor, ...value } = res.value;
     if (healed && value.healed === undefined) value.healed = healed;
-    // A copy that answers through executeScript (a page open since before
-    // the extension reloaded) cannot message it, so the tab its link or
-    // window.open is making is announced from its answer instead.
+    // A copy that answers through executeScript (a page open since before the extension reloaded) cannot message it, so the tab its.
     if (expect === "tab" && opened === null && ways.get(action.tabId)?.get(frameId) === "script" &&
         Date.now() - (announced.get(action.tabId)?.at ?? -Infinity) >= POPUP_MS) announce(action.tabId, source.windowId);
     const ms = START_MS[expect] - (expect === "script" && Number.isFinite(watchedFor) ? Math.max(0, watchedFor) : 0);
@@ -791,17 +655,7 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   }
 }
 
-// Calls fn when the frame's document gives way to another: Safari's tab
-// update "loading", or the new document's start.js reporting in. A page's
-// own script that sends the tab on (location.href, location.replace)
-// reaches the tab as one update already "complete", with no "loading", the
-// same update a change of the address's hash makes; only the new
-// document's report tells the two apart. On 10-06 a wait sent to a page
-// that did so never answered: the new page had what it waited for. A copy
-// of content.js reports in too, but each goes into a document already
-// there (putContent, ensureContent), and its word may come while a request
-// it took runs: on 11-11 a back so cut short answered with no page, and the
-// next action reported the page the back went to as its own.
+// Calls fn when the frame's document gives way to another.
 function onNewDocument(tabId, frameId, fn) {
   const onNav = (id, info) => { if (id === tabId && info.status === "loading") fn(); };
   const onStart = (m, sender) => { if (m && m.__safariHarnessStart === 1 && sender.tab?.id === tabId && (sender.frameId || 0) === frameId) fn(); };
@@ -816,10 +670,7 @@ function onNewDocument(tabId, frameId, fn) {
   };
 }
 
-// Safari never settles a message whose page unloads mid-request, so race it
-// against a new document in the frame. A message no copy of the script took
-// settles undefined, whether Safari says so or finds no listener; through
-// executeScript, only a copy this load put in takes it.
+// Safari never settles a message whose page unloads mid-request, so race it against a new document in the frame.
 function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false, signal) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
@@ -869,17 +720,7 @@ async function sourcedEval(tabId, previous, timeoutMs, run) {
   }
 }
 
-// A page that says it is still loading (a skeleton or "The page is loading.
-// Please wait" line where its text will come, a spinner and nothing else,
-// or aria-busy) is waited on for up to LOADING_MS within the open's limit,
-// and the answer says when it still was (USCIS, 09-30). A page with a
-// "Loading…" line that never goes (a widget below the fold) would
-// otherwise hold every open its whole 15 s. A page no copy of the script
-// took the message in (a PDF) settles at once. A page that sends the tab
-// on to another address meanwhile is followed, including while its title
-// is awaited: the page the tab lands on is waited for and asked in turn,
-// within the same limit. On 10-05 open and goto answered Cvent's sign-on
-// page, a spinner on its way to AWS's sign-in, as the page they had opened.
+// A page that says it is still loading.
 const LOADING_MS = 5000;
 async function openedPage(tabId, until, previousTitle) {
   let navigated = false;
@@ -909,11 +750,7 @@ async function openedPage(tabId, until, previousTitle) {
   }
 }
 
-// Puts a copy of content.js in the frame, where Safari left none; with
-// takeOver, a fresh one that takes over from any copy already there (see
-// the claim at the top of content.js). The copy is marked this load's. A
-// page stuck loading may never run it, so this gives up after ms. Answers
-// whether Safari keeps the extension out of the frame.
+// Puts a copy of content.js in the frame, where Safari left none.
 async function ensureContent(tabId, frameId = 0, ms = PING_MS, takeOver = false, until) {
   const target = { tabId, frameIds: [frameId] };
   const release = api.scripting.executeScript({
@@ -935,15 +772,7 @@ async function ensureContent(tabId, frameId = 0, ms = PING_MS, takeOver = false,
   return Promise.race([inject, late.promise]).finally(() => clearTimeout(timer));
 }
 
-// Puts a copy of content.js, marked this load's, in each of the frames
-// (frameIds or allFrames) that start.js reported in from and that holds
-// none: Safari's manifest leaves some frames out (about:blank, srcdoc),
-// which their parent reads. A second copy that finds one running stops
-// (the claim at the top of content.js), so a frame whose copy was refused
-// or held up takes one the next time. Embedded frames come and go as a
-// page runs, so one that takes none is no news. Settles once each copy is
-// in or refused, or after ms; refused hears of a call Safari refused
-// whole.
+// Puts a copy of content.js, marked this load's, in each of the frames (frameIds or allFrames) that start.js reported in from.
 function putContent(tabId, frames, ms, refused = () => {}) {
   const put = api.scripting.executeScript({
     target: { tabId, ...frames },
@@ -965,12 +794,7 @@ function putContent(tabId, frames, ms, refused = () => {}) {
 }
 
 // ---------- one trip per request ----------
-// A request goes to a frame's document without a ping first once that
-// document is known to answer, and how: it reported in (content.js does as
-// it starts) or answered a ping. A new load in the tab forgets its frames,
-// whose new documents may hold no copy of the script yet. A document gone
-// without a load being seen takes nothing, which settles undefined, and the
-// request is then asked as before.
+// A request goes to a frame's document without a ping first once that document is known to answer, and how.
 const ways = new Map(); // tabId -> Map of frameId -> "message" | "script"
 const shutFrames = new Map(); // tabId -> Set of embedded frames that took no fresh copy (toTab)
 
@@ -979,19 +803,13 @@ function learnWay(tabId, frameId, how) {
   ways.get(tabId).set(frameId, how);
 }
 
-// How op may go to the frame's document unasked. Through executeScript, a
-// request left unanswered may have run before its page went away, so only a
-// read, which may be asked again, goes that way unasked.
+// How op may go to the frame's document unasked.
 function knownWay(tabId, frameId, op) {
   const how = ways.get(tabId)?.get(frameId);
   return how === "message" || READS.has(op) ? how : undefined;
 }
 
-// A page that a dialog or a stuck load holds answers nothing. A request sent
-// without a ping first is followed by one after PING_MS: a page silent to
-// that too fails the request then, as the ping first would have, not at the
-// request's own limit, and a page busy with a long request (a wait, a slow
-// fetch) answers it and goes on.
+// A page that a dialog or a stuck load holds answers nothing.
 function unlessHeld(tabId, frameId, script, reply, since, read) {
   const held = Promise.withResolvers();
   const controller = new AbortController();
@@ -1002,11 +820,7 @@ function unlessHeld(tabId, frameId, script, reply, since, read) {
   return Promise.race([reply, held.promise]).finally(() => { clearTimeout(timer); controller.abort(); });
 }
 
-// Code in the page's own world runs by executeScript, which has no limit:
-// it gets eval's here, as a relayed eval does in toTab, and a page silent
-// to a ping after PING_MS fails it then, as above; one that navigates
-// meanwhile is left to the script's answer. On 09-30 page-world code past
-// 30 s was told only that the daemon's request timed out.
+// Code in the page's own world runs by executeScript, which has no limit.
 function pageTimed(tabId, frameId, ms, run, src) {
   const began = Date.now();
   const stop = Promise.withResolvers();
@@ -1047,9 +861,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 });
 
 // ---------- embedded frames ----------
-// A ref from an embedded frame reads "f<frameId>:<ref>"; actions on it go to
-// that frame. A selector or text the top page lacks is looked for in each
-// frame in turn.
+// A ref from an embedded frame reads "f<frameId>:<ref>"; actions on it go to that frame.
 const FRAME_REF = /^f(\d+):(.+)$/;
 
 function frameOf(args) {
@@ -1129,12 +941,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 
 const MARK = / @@frame:([a-f0-9]{32})@@$/;
 
-// A frame that loaded before its parent's script listened may not have told
-// the parent which frame it is, so its lines have no place in the parent's
-// snapshot. The parent says hello to such frames (unlinked in content.js),
-// and one more snapshot, after their answers, places them. The fingerprints
-// a frame's snapshot answers with go into kept, not to the daemon (see
-// "refs across a load").
+// A frame that loaded before its parent's script listened may not have told the parent which frame it is, so its lines have no.
 async function snapshotFrame(tabId, args, until, frameId, received, token) {
   const read = () => toTab(tabId, "snapshot", args, timeLeft(until), frameId, null, false, until, token);
   let res = await read();
@@ -1247,10 +1054,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
 
 const MISS = /^nothing on the page matches /;
 
-// Runs a DOM op in the frame its ref names, or in frameId when the daemon
-// names the frame; a text or selector the top page lacks is tried in each
-// embedded frame. A snapshot takes in the frames' own snapshots, and a wait
-// watches every frame.
+// Runs a DOM op in the frame its ref names, or in frameId when the daemon names the frame.
 async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
   if (domOp === "wait") return waitInFrames(tabId, domArgs, timeoutMs);
   if (domOp === "waitStop") {
@@ -1316,12 +1120,7 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
   return frame || frameId === 0 ? res : prefixed(res, frameId);
 }
 
-// extract adds the text of each embedded frame shown in what it read, after
-// the frame's own, under the <iframe>'s name: a page cannot read a frame of
-// another site, and SheerID's form open over Adorama read as the empty
-// dialog it sat in (10-19). A frame's lines stand in for the notes of a
-// page that had none of its own. A frame is read plain: expand and scroll
-// gather the page alone.
+// extract adds the text of each embedded frame shown in what it read, after the frame's own, under the <iframe>'s name.
 async function extractFrames(tabId, res, opts, until, tokens, visited = new Set()) {
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
@@ -1362,10 +1161,7 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
   };
 }
 
-// A ref of an embedded frame reads "f<frameId>:<ref>", and the frame's own
-// script knows only the ref: a stale ref it reports, a ref it names (a
-// label to click, a cover's close controls), or a heal it made, gets the
-// frame's prefix back, so the agent reads the ref it sent.
+// A ref of an embedded frame reads "f<frameId>:<ref>", and the frame's own script knows only the ref.
 function prefixed(res, frameId) {
   if (res && typeof res.error === "string") {
     const error = res.error
@@ -1381,17 +1177,7 @@ function prefixed(res, frameId) {
 }
 
 // ---------- refs across a load ----------
-// A load starts a page's refs over, while the agent still holds the ones
-// its snapshot gave: on 10-07 Akyl's audit agents ran goto on the page they
-// were reading, then clicked a ref from their snapshot of it, and each
-// click failed as a stale ref (partners, calendar, inbox). The fingerprints
-// of the refs the tab's latest snapshot printed stay here, by frame, with
-// the frame's address and the last ref its page gave then. An action whose
-// page calls its ref stale goes once more with that ref's fingerprint, and
-// the page heals the ref only at that address, its hash aside (adopt in
-// content.js). A stale answer means the page did nothing, so sending again
-// never acts twice. A full snapshot starts over; a narrower one keeps the
-// other refs already shown at that address.
+// A load starts a page's refs over, while the agent still holds the ones its snapshot gave.
 const snapshotRefs = new Map(); // tabId -> Map of frameId -> { url, last, fingerprints }
 
 function rememberSnapshot(tabId, current, narrow) {
@@ -1414,9 +1200,7 @@ function rememberSnapshot(tabId, current, narrow) {
   snapshotRefs.set(tabId, current);
 }
 
-// What an action whose answer calls its ref stale goes again with: the
-// ref's fingerprint from the tab's latest snapshot, with that frame's
-// address and last ref then; null when that snapshot printed no such ref.
+// What an action whose answer calls its ref stale goes again with.
 function keptFor(tabId, frameId, res) {
   const stale = res && typeof res.error === "string" ? /^stale ref (\d+)/.exec(res.error) : null;
   const snap = stale && snapshotRefs.get(tabId)?.get(frameId);
@@ -1753,12 +1537,7 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
   });
 }
 
-// Asks every frame of the tab what it holds (__safariHarnessProbe in
-// content.js), top page first: a sign-in form or a bot check may sit in an
-// embedded frame of another site. The top page is asked alone first, and
-// the embedded frames get FRAMES_MS after it: one that answers nothing (a
-// frame stuck loading) held every probe until the daemon gave up at 2 s,
-// 1,060 times through 10-16, 35.8 minutes in all.
+// Asks every frame of the tab what it holds (__safariHarnessProbe in content.js), top page first.
 const FRAMES_MS = 500;
 async function probeFrames(tabId, what, arg) {
   keepAwake(tabId);
@@ -1794,12 +1573,7 @@ async function probeFrames(tabId, what, arg) {
 }
 
 // ---------- network and console capture ----------
-// Both are read in the page's own world: the content script's fetch, XHR,
-// and console are its own copies. dialogs.js logs requests in every frame
-// from the start of each page's load, since a page may keep its own copy
-// of fetch from its first script; start clears the log and stop ends it.
-// The console patch goes in on the first start, so a page carries it only
-// when asked.
+// Both are read in the page's own world: the content script's fetch, XHR, and console are its own copies. dialogs.js logs.
 const CAPTURE = { net: "net", netRead: "net", console: "console", consoleRead: "console" };
 
 async function capture(tabId, op, args) {
@@ -1894,13 +1668,7 @@ function pageCapture(kind, cmd) {
   return null;
 }
 
-// Runs in the page's own world, so it must be self-contained. A page that
-// demands Trusted Types (YouTube, Google) refuses a plain string, so the
-// code goes through a policy of our own. A page whose policy forbids eval
-// may still run a script tag of its own kind: one with the nonce its own
-// scripts carry, or one loaded from a blob: address. On 10-07 four page:
-// true evals were refused on Robinhood, whose policy takes both, and on
-// Slack, which takes blob:. A page that allows neither still refuses it.
+// Runs in the page's own world, so it must be self-contained.
 async function pageEval(src, observeSource) {
   if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname) &&
       (src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src)))) {
@@ -2009,9 +1777,7 @@ async function pageEval(src, observeSource) {
   }
 }
 
-// Safari gives a page its address as a title until the page names itself,
-// and a new page's script may name it just after it loads: a web page gets
-// a moment for a title of its own, and without one it reports none.
+// Safari gives a page its address as a title until the page names itself, and a new page's script may name it just after it loads.
 function titled(tabId, ms = 1500, previousTitle) {
   return new Promise((resolve) => {
     const done = () => {
@@ -2033,12 +1799,7 @@ function realTitle(t) {
 }
 
 // ---------- screenshots ----------
-// Safari captures only a window's visible tab: a tab behind another comes
-// to the front for the capture and the tab that was there goes back. All
-// that needs no drawing (the element's box, the page's height, the ref
-// labels) happens first, so the user's tab is away only while the picture
-// is taken. A tab in its own window (the window tool) is captured where it
-// is.
+// Safari captures only a window's visible tab.
 async function dataUrlBitmap(url) {
   return createImageBitmap(await (await fetch(url)).blob());
 }
@@ -2130,10 +1891,7 @@ async function pageValue(tabId, op, args) {
 }
 
 const FULL_PAGE_MAX = 12; // screens
-// A page's animations stall in a tab behind another, and an agent worked
-// around them by hand before its shots (S99PartA). Unless live, a shot
-// first finishes the page's finite ones, and those they start, for up to
-// SETTLE_MS.
+// A page's animations stall in a tab behind another, and an agent worked around them by hand before its shots (S99PartA).
 const SETTLE_MS = 1000;
 
 const captureWindows = new Map();
@@ -2205,9 +1963,7 @@ async function privateGrab(tabId, windowId, mark, secrets) {
     const raw = await api.tabs.captureVisibleTab(windowId, { format: "png" });
     await protectedCapture(tabId, mark, "check", secrets);
     if (changed || !(await active())) throw screenshotPrivacyError("the protected tab changed during capture");
-    // A screen with nothing to mask keeps the PNG Safari took: decoding
-    // and encoding it again took Ladybird's bridge 320-420 ms a retina
-    // shot (11-29).
+    // A screen with nothing to mask keeps the PNG Safari took.
     if (state.regions.length === 0) {
       const png = raw.replace(/^data:[^,]*,/, "");
       return { png, ...pngSize(png), state, capturedAt };
@@ -2275,16 +2031,9 @@ async function screenshotInWindow(tabId, windowId, opts) {
   const cropFrames = opts.ref ? new Map() : null;
   if (flip) api.tabs.onActivated.addListener(selectionChanged);
   try {
-    // The tab comes to the front of its window before anything is measured:
-    // Safari lays a background tab out at another height until it shows it
-    // (1358 px hidden, 1320 px shown, 11-29), and every full shot of a
-    // background tab failed as a page that changed size.
+    // The tab comes to the front of its window before anything is measured.
     if (flip) await api.tabs.update(tabId, { active: true });
-    // A full shot loads the page's lazy images, and waits for its height to
-    // hold before it measures the page and before each screen: loaded as the
-    // shot scrolled to them, they changed the page's height and content
-    // under it, and Wikipedia's layout follows its scroll a frame late
-    // (Wikipedia in Ladybird, 11-29).
+    // A full shot loads the page's lazy images, and waits for its height to hold before it measures the page and before each screen.
     const steady = () => toTab(tabId, "steady", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
     if (opts.fullPage) {
       await toTab(tabId, "loadLazy", [SETTLE_MS], SETTLE_MS + 2000).catch(() => {});
@@ -2316,10 +2065,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
       try {
         shot = await privateGrab(tabId, windowId, mark, secrets);
       } catch (error) {
-        // Each screen of a full shot gets its retry, with what plays on it
-        // paused: a page loads images as it scrolls (Wikipedia, 11-29), and
-        // the second screen to change failed at once once the first had
-        // paused the page.
+        // Each screen of a full shot gets its retry, with what plays on it paused.
         if (!String(error.message).startsWith("screenshot privacy: the page changed during capture")) throw error;
         stilled = true;
         await pageValue(tabId, "stillPage", [true]);
@@ -2345,11 +2091,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
       let height = page.page.height;
       const overlap = Math.min(4, Math.floor(viewport.height / 4));
       for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y = Math.max(0, covered - offset - overlap)) {
-        // A page whose layout follows its scroll moves its content across
-        // the seam: Wikipedia's header is 5 px shorter once scrolled
-        // (11-29). An element at the seam, measured before and after the
-        // scroll, says how far, and the screen is placed by it; one the move
-        // left short of the seam is taken again from where the content went.
+        // A page whose layout follows its scroll moves its content across the seam: Wikipedia's header is 5 px shorter once scrolled.
         const seam = shots.length ? (await pageValue(tabId, "seam", [covered - offset]))?.top : undefined;
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
         const shot = await grab();
@@ -2540,11 +2282,7 @@ async function handle(msg) {
       const listBy = Date.now() + 2 * LIST_MS;
       const inventory = api.harness && await bounded(api.harness.tabInventory(), "tabs.query", listBy);
       const tabs = inventory ? inventory.tabs : await bounded(api.tabs.query({}), "tabs.query", listBy);
-      // Every window has an active tab; front is the one in the window the
-      // user had in front last, the tab tab: "front" names. shown is the one
-      // Safari shows in front, which may be in an agent window an agent raised.
-      // Past LIST_MS the tabs go without either, each partial with the phase
-      // Safari did not answer (see LIST_MS).
+      // Every window has an active tab; front is the one in the window the user had in front last, the tab tab.
       const until = Date.now() + LIST_MS;
       const fronts = await frontWindows(until, inventory).catch((e) => {
         if (!e.phase) throw e;
@@ -2585,9 +2323,7 @@ async function handle(msg) {
       }
       return { id: t.id, url: file ? url : t.url, ...(realTitle(t) ? { title: t.title } : {}), windowId: t.windowId, ...(loading ? { loading: true } : {}), ...fileFields(file) };
     }
-    // A page the user reopened from the agents page (daemon tools.ts
-    // restoreClosedTab), in a window of its own in front of his: no tab
-    // opens in a window that is already his (createInAgentWindow).
+    // A page the user reopened from the agents page (daemon tools.ts restoreClosedTab), in a window of its own in front of his.
     case "tabs.restore": {
       const [url] = args;
       const [tab] = await harnessMade(async () => {
@@ -2642,13 +2378,7 @@ async function handle(msg) {
         onRemoved = (id) => { if (id === tabId) resolve({ ok: true }); };
         api.tabs.onRemoved.addListener(onRemoved);
       });
-      // A native sheet on the tab (a sign-in or permission prompt) or a
-      // window off screen can hold it open, and Safari then never answers:
-      // on 09-27 three closes each hung 30 s behind an Apple sign-in sheet.
-      // A tab of the harness's own is sent to a blank page then and closed
-      // again each second: Safari stops waiting on a page that does not
-      // answer a load (behind a print sheet, a close 7 s after the load
-      // went through in 21 ms; one 1 s after it still hung).
+      // A native sheet on the tab (a sign-in or permission prompt) or a window off screen can hold it open, and Safari then never.
       const timers = [];
       const within = (p, ms) => Promise.race([p, new Promise((resolve) => timers.push(setTimeout(resolve, ms, false)))]);
       closing.add(tabId);
@@ -2688,9 +2418,7 @@ async function handle(msg) {
       await api.tabs.update(tabId, { active: true });
       return { ok: true, windowId: t.windowId, width: w.width, height: w.height };
     }
-    // Shows a tab in its window and leaves the window where it is:
-    // real_input presses an element through its window's accessibility
-    // tree, which holds only the tab the window shows.
+    // Shows a tab in its window and leaves the window where it is.
     case "tabs.select": {
       const [tabId] = args;
       await api.tabs.update(tabId, { active: true });
@@ -2854,9 +2582,7 @@ async function handle(msg) {
         const w = await api.windows.create({ url, focused: false, ...dims });
         return w.tabs && w.tabs.length ? w.tabs : api.tabs.query({ windowId: w.id });
       });
-      // Only a window that holds this page alone is one of the agent's: a
-      // Safari that opened the page in a window of the user's would make
-      // his an agent window, and every open after it would go there.
+      // Only a window that holds this page alone is one of the agent's.
       const beside = await api.tabs.query({ windowId: tab.windowId });
       send({ op: "note", kind: "tab placed", tab: tab.id, asked: "new window", landed: tab.windowId, agentWindow: beside.length === 1, notMade: beside.filter((t) => t.id !== tab.id && !harnessTabs.has(t.id) && !drivenTabs.has(t.id)).length });
       if (beside.length !== 1) {
@@ -2881,9 +2607,7 @@ async function handle(msg) {
     case "tabs.toHis":
       if (typeof args[1] !== "string" || !args[1]) return { unverified: true };
       return toHis(args[0], args[1]);
-    // Harness Browser's own (webkit/bridge.ts browser.harness): real input
-    // into a tab off screen, a handoff's showing it to the user, and his
-    // Safari cookies. Safari has none of these.
+    // Harness Browser's own (webkit/bridge.ts browser.harness)
     case "native.input":
       if (!api.harness) throw new Error("native.input is Harness Browser's");
       return api.harness.input(args[0], args[1], args[2]);
@@ -2914,9 +2638,7 @@ if (api.alarms) {
 }
 
 // ---------- page readiness ----------
-// A tab is ready once its document's content script has reported in, or the
-// tab reports "complete" (pages where content scripts cannot run). Waiting
-// for "complete" alone also waits on ads and trackers: seconds more.
+// A tab is ready once its document's content script has reported in, or the tab reports "complete".
 const ready = new Map(); // tabId -> true once the current document is ready
 const readyWaiters = new Map(); // tabId -> Set of resolvers
 
@@ -2946,9 +2668,7 @@ api.tabs.onRemoved.addListener((id) => {
   adopted?.then(({ tabs }) => drop(tabs), () => {});
   void changeTabAliases(drop).catch(() => {});
 });
-// Embedded frames report too; only the top document makes the tab ready, and
-// a frame that loads while a wait runs (a sign-in frame) joins the wait.
-// Each gets back how to answer dialogs, if the harness owns its tab.
+// Embedded frames report too; only the top document makes the tab ready, and a frame that loads while a wait runs.
 api.runtime.onMessage.addListener((m, sender) => {
   if (!m || !sender.tab) return;
   if (m.__safariHarnessWaitState === 1) {
@@ -2964,9 +2684,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 });
 
 // ---------- owned tabs ----------
-// A tab the harness opened in the background, and any tab it opened in
-// turn, answers its own dialogs (dismissing them unless the dialog tool
-// says accept). The answer is kept per tab, so each new page in it gets it.
+// A tab the harness opened in the background, and any tab it opened in turn, answers its own dialogs.
 const store = api.storage.session || api.storage.local;
 
 async function policyOf(tabId) {
@@ -3006,14 +2724,7 @@ async function ownTab(tabId) {
 }
 
 // ---------- tabs gone ----------
-// Why a tab the daemon names is gone. The answer once named the end of a
-// turn, 20 minutes unused, or the user, whatever closed it: on 10-16 a
-// Safari panic reset ended six hunt agents' windows, and each of 12 calls
-// after was told its turn had ended (HuntsUsage). Safari says when a tab
-// goes with its window, the harness marks its own closes, and the rest are
-// the user's or the page's own. A tab not seen to go was given its id
-// before this load of the extension. Kept in session storage, which
-// outlives this page while Safari runs and empties as the extension goes.
+// Why a tab the daemon names is gone.
 const GONE_KEPT = 500;
 const closedTabs = new Map(); // tabId -> { at, how: "harness" | "window" | "user" }
 const closing = new Set(); // tabs the harness is closing now
@@ -3035,9 +2746,7 @@ api.tabs.onRemoved.addListener((id, info) => {
   goneRead.then(() => store.set({ gone: [...closedTabs] })).catch(() => {});
 });
 
-// Whether tab tabId was gone before at: closed then, or unknown to Safari
-// since the extension started, so a request that came at at reached no page.
-// One it closed while the request ran may have acted first.
+// Whether tab tabId was gone before at: closed then, or unknown to Safari since the extension started, so a request that came at.
 async function goneBefore(tabId, at) {
   await goneRead;
   const closed = Number.isSafeInteger(tabId) ? closedTabs.get(tabId) : undefined;
@@ -3060,10 +2769,7 @@ async function goneText(tabId) {
   return `that tab is gone${why}; find it with tabs, or open it again`;
 }
 
-// On 09-30 the daemon noted only loads a tool answered with: eval, a later
-// redirect or refresh, and real input still looked like the user's visits.
-// Safari's tab updates see all of those. drivenTabs is not ownership: an
-// agent may read the user's tab without making its later visits the agent's.
+// On 09-30 the daemon noted only loads a tool answered with.
 const pageLoads = new Map();
 
 function loaded(tabId, url, at = Date.now()) {
@@ -3093,12 +2799,7 @@ api.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 
 
-// The daemon's own closes (an agent gone, a tab left idle) take only a tab
-// the harness owns, so an id Safari has since given another tab is left
-// alone; an idle one stays while the user has it in front: in his own
-// front window, or in an agent window Safari shows in front. On 10-05 an
-// OAuth consent tab an agent had raised (activate) closed as its turn
-// ended while he was authorizing in it, its callback with it (01a10ea8).
+// The daemon's own closes (an agent gone, a tab left idle) take only a tab the harness owns, so an id Safari has since given.
 async function inFront(tabId) {
   const t = await api.tabs.get(tabId);
   if (!t.active) return false;
@@ -3111,25 +2812,7 @@ async function inFront(tabId) {
 }
 
 // ---------- ids across a reload ----------
-// Safari gives every tab and window a new id when the extension reloads (a
-// deploy, or the daemon's reload in connect), and agents and the daemon
-// still hold the old ones. Each page keeps the ids its tab and window had
-// when it reported in (start.js, or content.js), in the extension's own
-// world, which outlives the reload; Safari runs start.js again in each page
-// as it reloads the extension, and that run keeps them. The extension reads
-// those marks once it is reloaded, or at the first request for a tab or
-// window Safari no longer knows: each old id maps to the new id, and the
-// marks become the new ids for the next reload. The maps live in
-// storage.local, which outlives a reload too; an alias goes with its tab.
-// On a Mac nearly out of memory Safari refuses every write there ("Disk I/O
-// error", 10-20 and 10-21) until it is quit: the ids still reach the daemon,
-// and are only not kept for the next reload.
-// The daemon is told each old tab id's new one (sendIds), so what it keeps
-// per tab, and the ids agents hold, follow their tabs. What is kept here in
-// session storage (the tabs the harness owns, and those it drives) does
-// not: Safari empties session storage when it unloads the extension.
-// A window is found through its pages, so an agent's window opens on one
-// (the daemon's /space), not on about:blank, which has no content script.
+// Safari gives every tab and window a new id when the extension reloads (a deploy, or the daemon's reload in connect), and.
 let adopted = null;
 let aliasesSaved = Promise.resolve();
 function aliasStorage(write) {
@@ -3169,11 +2852,7 @@ async function resolveWindow(windowId) {
 
 async function adopt() {
   const open = await api.tabs.query({});
-  // A page that never answers (stuck loading, or a dialog holds it) held
-  // adopt, and every list and close behind it: each mark gets MARK_MS. A
-  // mark that answers later still maps (lateMark): its script has already
-  // put the new id in the page, so no later read finds the old one. On
-  // 11-16 a reload in a storm mapped 21 owned tabs and left 45 behind.
+  // A page that never answers (stuck loading, or a dialog holds it) held adopt, and every list and close behind it.
   const reads = open.map((t) => api.scripting.executeScript({
     target: { tabId: t.id, frameIds: [0] },
     func: (tab, win) => {
@@ -3229,9 +2908,7 @@ async function lateMark(was, now, open) {
   await changeTabAliases((tabs) => alias(tabs, was, now)).catch(() => {});
 }
 
-// The daemon keeps tab ids too (tools.ts), and agents hold them: it is told
-// each old id and its tab's id now once they are read, and again each time
-// it connects, since a restarted daemon has only its own list of tabs.
+// The daemon keeps tab ids too (tools.ts), and agents hold them.
 async function sendIds({ tabs }) {
   if (Object.keys(tabs).length > 0) send({ op: "tab", kind: "renumbered", tabs });
   try {
@@ -3263,18 +2940,7 @@ function alias(map, was, now) {
 }
 
 // ---------- agent windows ----------
-// The windows made for agents (windows.open, window), which never hold the
-// user's front tab. Safari's getLastFocused names the newest window, even
-// one made behind his without focus, so the order he focused windows in is
-// kept here, and agent windows are left out when it is read. Both lists
-// outlive a reload (adopt maps them to the new ids); a Safari that starts
-// again numbers its windows anew, and they start empty.
-// The lists are read once as this page starts, then each change writes
-// through. Harness Browser's focus order only outlives an extension reload:
-// its old windows and their ids are gone when the host itself restarts.
-// Safari once left the list read unanswered long enough for tab: "front"
-// to fail. A read it refuses or leaves unanswered is retried, first every
-// LIST_MS, then less often. Never replace that read with an empty list.
+// The windows made for agents (windows.open, window), which never hold the user's front tab.
 const windowLists = { agentWindows: [], focusOrder: [] };
 const focusStorage = api.harness ? api.storage.session : api.storage.local;
 function readLists() {
@@ -3321,12 +2987,7 @@ function markAgentWindow(id) {
   return updateList("agentWindows", (ids) => [...ids, id]);
 }
 
-// Every tab the harness opens goes into a window it made for an agent,
-// never into one of the user's (his order of 11-18): this is the one place
-// it makes a tab in a window that is already open. On 11-18 six tabs an
-// agent's scripts opened on the work Mac went into the window he had in
-// front, beside his own tab. So a window not on the list is refused, and a
-// tab Safari puts in any other window is closed at once.
+// Every tab the harness opens goes into a window it made for an agent, never into one of the user's (his order of 11-18)
 const NOT_AGENT = "is not an agent window";
 
 async function agentWindow(windowId) {
@@ -3360,11 +3021,7 @@ async function createInAgentWindow(windowId, props, prepare) {
   return tab;
 }
 
-// Where each tab the harness made landed, in the journal: the window asked
-// for, the one Safari put it in, whether that is an agent window, and how
-// many tabs the harness did not make sit beside it there. The six Slack
-// tabs that reached the user's window on 11-18 left no trace of where they
-// were put, and no reproduction found how (16 runs, 0 misplaced).
+// Where each tab the harness made landed, in the journal.
 async function notePlaced(tab, asked) {
   const beside = await bounded(api.tabs.query({ windowId: tab.windowId }), "tabs.query", Date.now() + LIST_MS).catch(() => null);
   send({
@@ -3443,11 +3100,7 @@ async function moveKeptProof(from, to) {
   }
 }
 
-// A tab kept for the user leaves its agent window, which he does not look
-// at, for the end of the window he had in front last, taking no focus.
-// Only a normal, shown window as private as the tab takes it: the browser
-// refuses to move a tab into a popup or across private browsing. With no
-// such window, it goes to a new one. Answers where it went.
+// A tab kept for the user leaves its agent window, which he does not look at, for the end of the window he had in front last.
 async function toHis(tabId, proof) {
   const until = Date.now() + LIST_MS;
   if (adopted) await bounded(adopted.catch(() => {}), "adopt", until);
@@ -3464,25 +3117,12 @@ async function toHis(tabId, proof) {
 }
 
 // ---------- tabs agents work in ----------
-// A tab the harness owns, opened, or sent a page request, and a tab one of
-// those opened, keeps a request log on each new page (dialogs.js) and gets
-// content.js in each frame: the page it shows once it is marked, and each
-// new page as it reports in (start.js). Any other tab's page drops its log
-// once it reports in, so the user's own tabs run their own fetch, and holds
-// no content.js, which cost a page 0.9 MB of memory, and 0.4 MB more for
-// each embedded frame (11-11). A tab is marked before its page can report
-// in. Kept in session storage, which outlives this page while Safari runs.
+// A tab the harness owns, opened, or sent a page request, and a tab one of those opened, keeps a request log on each new page.
 const drivenTabs = new Set();
 const drivenRead = store.get("driven").then(({ driven = [] }) => { for (const id of driven) drivenTabs.add(id); }, () => {});
-// A request waits for the copies going into its tab before it asks a frame
-// (toTab): the top page's, and, as an agent first comes to the tab, its
-// embedded frames', for at most QUICK_MS, as one frame stuck loading holds
-// up the rest (probeFrames). A frame that reports in later takes its copy
-// without holding up the tab's requests.
+// A request waits for the copies going into its tab before it asks a frame (toTab)
 const entering = new Map(); // tabId -> its copies of content.js going in
-// Tabs whose embedded frames took no copies as an agent came, as Safari
-// refused the call (a frame went to its next page as it ran): the tab's
-// next request puts them in.
+// Tabs whose embedded frames took no copies as an agent came, as Safari refused the call (a frame went to its next page as it ran)
 const unswept = new Set();
 
 function drive(tabId) {
@@ -3508,17 +3148,7 @@ async function contentIn(tabId) {
   await entering.get(tabId);
 }
 
-// Each frame's start.js reports in as its page loads. One in a tab agents
-// work in or the harness owns gets content.js, which reports in itself
-// once it runs; any other gets none, and is told to drop its request log.
-// A top page that got none makes the tab ready. A tab the harness owns gets
-// its dialog policy back at once, so dialogs.js answers the page's dialogs
-// before content.js is
-// in. From a top page's report on, the tab's requests wait for its copy,
-// the reads that decide whether it gets one included, and a read Safari
-// refuses fails none of them: that report tells a pending request its page
-// is new (onNewDocument), and the request asked again would otherwise
-// reach the page before its copy.
+// Each frame's start.js reports in as its page loads.
 api.runtime.onMessage.addListener((m, sender) => {
   if (!m || m.__safariHarnessStart !== 1 || !sender.tab) return;
   const tabId = sender.tab.id;
@@ -3538,10 +3168,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 });
 
 // ---------- tabs that change id, and popups ----------
-// Safari may swap a tab for another under a new id (a page it prepared
-// ahead, shown in the tab's place). What is kept for the old id moves to the
-// new one, the old id becomes an alias of it (see "ids across a reload"),
-// and the daemon moves what it keeps (continuity.ts).
+// Safari may swap a tab for another under a new id (a page it prepared ahead, shown in the tab's place).
 if (api.tabs.onReplaced) {
   api.tabs.onReplaced.addListener(async (added, removed) => {
     if (acting.has(removed)) {
@@ -3696,11 +3323,7 @@ async function matchUnambiguous(entry, t, opener, intent) {
   return claimPopup(entry, opener);
 }
 
-// The tab goes to the action running on its opener. Outside an action, one
-// an owned tab's page opens on its own (a sign-in popup a script opens
-// later) is owned too, and the daemon gives it to the agent that owns the
-// opener; a tab the user's own tabs open stays his. The daemon hears of it
-// once it has an address, which tells the agent what it is.
+// The tab goes to the action running on its opener.
 function adoptPopup(t, opener) {
   const claim = acting.get(opener)?.claim;
   if (claim) return claim(t);
@@ -3716,11 +3339,7 @@ function adoptPopup(t, opener) {
   }, 0);
 }
 
-// A tab a page opens is not ready until its page reports in (claim in act,
-// adoptPopup). One that reads "complete" once that wait ends is loading
-// nothing more: a blank one takes no script, so it never reports in, and
-// each request to it waited 15 s for a page before failing (01a0f14c,
-// 09-30). It is ready as it stands; a load in it later is waited for.
+// A tab a page opens is not ready until its page reports in (claim in act, adoptPopup).
 function readyUnlessLoading(t) {
   if (t.status === "complete") markReady(t.id);
 }
@@ -3755,12 +3374,7 @@ api.tabs.onCreated.addListener(async (t) => {
   timeStray(entry, entry.at + POPUP_MS);
 });
 
-// A tab the browser made in an agent window that no call of the harness's
-// made waits for a page to claim it (announce), as a popup is. A tab may
-// show no address yet: on 11-20 one showed none for over 740 ms after it
-// appeared, and one by 1.5 s. A tab with none is looked at again when the
-// browser reports its address, until ADDRESS_MS after it appeared. One no
-// page claims stays where it is: agent windows hold no tab of the user's.
+// A tab the browser made in an agent window that no call of the harness's made waits for a page to claim it (announce), as a.
 function timeStray(entry, deadline) {
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => {
@@ -3806,14 +3420,7 @@ api.tabs.onRemoved.addListener(forgetPopup);
 api.tabs.onAttached.addListener(forgetPopup);
 
 // ---------- keeping owned tabs running ----------
-// Safari draws nothing in a hidden tab and soon nearly stops its timers, so
-// a web app in a background harness tab stalls. An owned tab the harness
-// works in gets a tick every 50 ms in each frame, until a minute after the
-// last request to it; dialogs.js runs the page's due frame callbacks and
-// timers on each tick while the tab is hidden. A tab left open and unused
-// stops ticking, so a forgotten tab costs nothing. The ticks come from the
-// daemon, whose clock Safari leaves alone: it holds this page's timers to
-// four a second.
+// Safari draws nothing in a hidden tab and soon nearly stops its timers, so a web app in a background harness tab stalls.
 const AWAKE_MS = 60000;
 const awake = new Map(); // tabId -> when its ticks stop
 const deadlinePorts = new Set();

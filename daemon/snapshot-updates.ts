@@ -17,9 +17,7 @@ export type SnapshotUpdate = {
   reason?: string;
 };
 
-// Historical revisions and the latest legacy diff share the same text. The
-// limits cover every owner and read view together, including old revisions
-// retained so a caller can recover an update it did not receive.
+// Historical revisions and the latest legacy diff share the same text.
 const REVISIONS_KEPT = 128;
 const REVISION_BYTES = 4 * 1024 * 1024;
 
@@ -98,9 +96,7 @@ export function recoverSnapshot<T extends SnapshotPage>(page: T, observed: Snaps
   if (forceFull || !base) return full(forceFull ?? observed.reason);
   if (base.snapshot === page.snapshot) return { ...page, snapshot: "", update: { kind: "unchanged", revision: observed.revision, baseRevision: base.revision } };
 
-  // One splice between the common prefix and suffix is linear, preserves
-  // duplicate lines and indentation, and applies against the exact base.
-  // A scattered change can be larger than a full snapshot; send full then.
+  // One splice between the common prefix and suffix is linear, preserves duplicate lines and indentation, and applies against the.
   const before = base.snapshot.split("\n");
   const after = page.snapshot.split("\n");
   let start = 0;
