@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -113,6 +113,9 @@ const closed: number[] = [];
 const readUrls: string[] = [];
 const asked: string[] = [];
 const held: (() => void)[] = [];
+const heldUrls: string[] = [];
+const extractOpts: unknown[] = [];
+const notionReads = new Map<string, number>();
 // SILENT's waits, answered when the test lets them
 const unanswered: (() => void)[] = [];
 const lateWallWaits = new Map<number, () => void>();
@@ -157,6 +160,13 @@ function read(tab: number, op: string): { value?: unknown; error?: string } {
   if (url === SPLASH && (probes.get(tab) ?? 0) <= 3) return { value: { url, title: "One moment, please...", text: "Please wait while your request is being verified...", truncated: false } };
   if (Object.hasOwn(AUDITED, url)) return { value: { url, ...AUDITED[url], truncated: false } };
   if (url === QUIET) return { value: { url, title: "Page", text: "", truncated: false } };
+  if (url.startsWith("https://medium.example/page/")) return { value: { url, title: "Medium", text: `${url} ${"word ".repeat(2400)}`, truncated: false } };
+  if (url === "https://whitecircle.notion.site/page-1") {
+    const n = (notionReads.get(url) ?? 0) + 1;
+    notionReads.set(url, n);
+    if (n === 1) return { value: { url, title: "Notion", text: "", truncated: false } };
+    return { value: { url, title: "White Circle Docs", text: "Loaded Notion page content.", truncated: false } };
+  }
   return { value: { url, title: "Page", text: `text of ${url}`, truncated: false } };
 }
 
@@ -240,12 +250,15 @@ connect({
     }
     if (args[1] === "wait") {
       const url = tabs.get(Number(args[0]))?.url ?? "";
-      const [selector, want] = args[2] as [string | null, { text?: string }];
-      asked.push(`wait ${url} for ${want.text ?? selector}`);
+      const [selector, want] = args[2] as [string | null, { text?: string; quiet?: boolean }];
+      asked.push(`wait ${url} for ${want.text ?? (want.quiet ? "quiet" : selector)}`);
       if (url === SILENT) return void unanswered.push(() => reply({ value: { found: true } }));
       if (url === LATE_WALL) return void lateWallWaits.set(Number(args[0]), () => reply({ value: { found: false } }));
       if (url === SSO_DOCS && want.text === "Later article section") return void setTimeout(() => reply({ value: { found: true } }), 3500);
       return reply({ value: { found: url === SSO_DOCS ? want.text === "Configure single sign-on" : url !== LOST && url !== SSO && want.text !== ABSENT } });
+    }
+    if (args[1] === "extract" && tabs.get(Number(args[0]))?.url.startsWith("https://gather.example/")) {
+      extractOpts.push((args[2] as unknown[])[0]);
     }
     if (args[1] === "waitStop") {
       lateWallWaits.get(Number(args[0]))?.();
@@ -262,7 +275,10 @@ connect({
       if (!onSite) return reply({ error: "Load failed" });
       return reply({ value: { name: "", type: "text/csv", size: PRICES.length, disposition: null, url, status: 200, data: Buffer.from(PRICES).toString("base64") } });
     }
-    if (holding) held.push(() => reply(read(Number(args[0]), String(args[1]))));
+    if (holding) {
+      heldUrls.push(tabs.get(Number(args[0]))?.url ?? "");
+      held.push(() => reply(read(Number(args[0]), String(args[1]))));
+    }
     else if (tabs.get(Number(args[0]))?.url.startsWith(SLOW)) setTimeout(() => reply(read(Number(args[0]), String(args[1]))), SLOW_MS);
     else if (tabs.get(Number(args[0]))?.url === BARRED_ONCE && barredOnce.size === 0) {
       barredOnce.add(Number(args[0]));
@@ -310,10 +326,31 @@ async function batches(args: Record<string, unknown>): Promise<number[]> {
     while (!done) {
       await settled();
       if (held.length > 0) sizes.push(held.length);
+      heldUrls.length = 0;
       for (const release of held.splice(0)) release();
     }
     await run;
     return sizes;
+  } finally {
+    holding = false;
+  }
+}
+
+async function heldBatches(args: Record<string, unknown>): Promise<string[][]> {
+  holding = true;
+  held.length = 0;
+  heldUrls.length = 0;
+  const groups: string[][] = [];
+  let done = false;
+  const run = map(args).finally(() => (done = true));
+  try {
+    while (!done) {
+      await settled();
+      if (heldUrls.length > 0) groups.push(heldUrls.splice(0));
+      for (const release of held.splice(0)) release();
+    }
+    await run;
+    return groups;
   } finally {
     holding = false;
   }
@@ -1390,4 +1427,90 @@ test("an eval that only reads is run again each time, never answered from this t
   await as("Lead", { urls: [page], what: "eval", expression: "cards()", read: true }, process.pid, "s10");
   await as("Helper", { urls: [page], what: "eval", expression: "cards()", read: true }, process.pid, "s10");
   expect(readUrls).toEqual([page, page]);
+});
+
+test("medium map pages truncated under the reply budget are saved automatically unless save is false", async () => {
+  const pages = [0, 1, 2, 3].map((i) => `https://medium.example/page/${i}`);
+  const answer = (await callTool("map", { urls: pages, maxBytes: 25_000 })) as { pages: Page[] };
+  for (const p of answer.pages) {
+    const file = savedPath(p);
+    expect(file).toBeString();
+    expect(existsSync(file)).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(`${p.url} ${"word ".repeat(2400)}`);
+  }
+  const rendered = formatResult(answer, 30_000);
+  for (const p of answer.pages) expect(rendered).toContain(`saved in ${savedPath(p)}`);
+
+  const unsaved = (await callTool("map", { urls: pages, maxBytes: 25_000, save: false, fresh: true })) as { pages: Page[] };
+  expect(unsaved.pages.every((p) => savedPath(p) === "")).toBe(true);
+});
+
+test("ephemeral map tabs never evict an agent's open tab and never leak on success or failure", async () => {
+  const task = taskIn("s-ephemeral", "Lead");
+  await runAs(process.pid, async () => {
+    const explicit = (await callTool("open", { url: "https://shop.example/keep-me", background: true }, true)) as { id: number };
+    const beforeTabs = new Set([...tabs.keys()]);
+    await callTool("map", { urls: urls(4), concurrency: 4, fresh: true }, true);
+    expect(tabs.get(explicit.id)).toMatchObject({ id: explicit.id, url: "https://shop.example/keep-me" });
+    expect(new Set([...tabs.keys()])).toEqual(beforeTabs);
+
+    const created: number[] = [];
+    let count = 0;
+    const partialFail = async (tool: string, args: Record<string, unknown>) => {
+      if (tool === "open") {
+        count++;
+        if (count === 3) throw new Error("Simulated open failure");
+        const openedTab = (await callTool(tool, args, true)) as { id: number };
+        created.push(openedTab.id);
+        return openedTab;
+      }
+      return callTool(tool, args, true);
+    };
+    const res = await mapPages({ urls: urls(4), concurrency: 4, fresh: true }, partialFail);
+    expect(res.pages.some((p) => !p.ok)).toBe(true);
+    for (const id of created) expect(tabs.has(id)).toBe(false);
+    expect(tabs.get(explicit.id)?.url).toBe("https://shop.example/keep-me");
+
+    await callTool("close", { tab: explicit.id }, true);
+  }, task);
+});
+
+test("serial SPA hosts run one request at a time on one warm tab and retry empty SPA extracts once", async () => {
+  const discordUrls = ["a", "b", "c", "d"].map((s) => `https://discord.com/channels/1/2/${s}`);
+  const before = opened.length;
+  const discordBatches = await heldBatches({ urls: discordUrls, concurrency: 4, fresh: true });
+  expect(discordBatches.map((b) => b.length)).toEqual([1, 1, 1, 1]);
+  expect(opened.length - before).toBe(1);
+
+  const mixedUrls = [
+    "https://discord.com/channels/1/2/m1",
+    "https://shop.example/mix1",
+    "https://discord.com/channels/1/2/m2",
+    "https://shop.example/mix2",
+  ];
+  const mixedBatches = await heldBatches({ urls: mixedUrls, concurrency: 4, fresh: true });
+  expect(mixedBatches[0]).toEqual([
+    "https://discord.com/channels/1/2/m1",
+    "https://shop.example/mix1",
+    "https://shop.example/mix2",
+  ]);
+  expect(mixedBatches[1]).toEqual(["https://discord.com/channels/1/2/m2"]);
+
+  asked.length = 0;
+  notionReads.clear();
+  const [notionPage] = await map({ urls: ["https://whitecircle.notion.site/page-1"], fresh: true });
+  expect(asked).toContain("wait https://whitecircle.notion.site/page-1 for quiet");
+  expect(notionPage).toMatchObject({ ok: true, value: { text: "Loaded Notion page content." } });
+});
+
+test("map forwards expand, scroll, bounded maxScrolls, gatherMs, and as: chat to extract", async () => {
+  extractOpts.length = 0;
+  await callTool("map", { urls: ["https://gather.example/1"], as: "chat", expand: true, scroll: true, fresh: true });
+  await callTool("map", { urls: ["https://gather.example/2"], scroll: true, maxScrolls: 2, fresh: true });
+  expect(extractOpts).toHaveLength(2);
+  expect(extractOpts[0]).toMatchObject({ as: "chat", expand: true, scroll: true, maxScrolls: 5 });
+  expect((extractOpts[0] as { ms?: number }).ms).toBeGreaterThan(0);
+  expect((extractOpts[0] as { ms?: number }).ms).toBeLessThanOrEqual(12_000);
+  expect(extractOpts[1]).toMatchObject({ scroll: true, maxScrolls: 2 });
+  expect((extractOpts[1] as { ms?: number }).ms).toBeLessThanOrEqual(12_000);
 });

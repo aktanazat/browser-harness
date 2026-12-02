@@ -20,7 +20,7 @@ import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_WAIT_CHECK, pagedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
+import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
 import { met, walled } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
@@ -328,7 +328,7 @@ async function openIn(group: string | undefined, space: Space, address: string, 
 async function alsoOn(tab: number, url: string): Promise<string | undefined> {
   const owner = currentOwner();
   const host = pageHost(webAddress(url));
-  const others = [...harnessTabs].filter(([id, t]) => id !== tab && matchesTask(t, owner, currentTask()) && !t.site);
+  const others = [...harnessTabs].filter(([id, t]) => id !== tab && matchesTask(t, owner, currentTask()) && !t.site && !t.ephemeral);
   if (owner === undefined || host === undefined || others.length === 0) return undefined;
   const ids = new Set(others.map(([id]) => id));
   const had = (await listTabs().catch((): TabInfo[] => [])).filter((t) => ids.has(t.id) && pageHost(t.url) === host).map((t) => t.id);
@@ -361,7 +361,7 @@ async function reuseTab(address: string, space: Space, among?: Set<number>, lear
   const caller = calling.getStore()?.pending;
   const free = (id: number, reserved = false) => {
     const t = harnessTabs.get(id);
-    if (!t || !matchesTask(t, owner, currentTask()) || !availableTab(t) || t.site || t.acted) return false;
+    if (!t || !matchesTask(t, owner, currentTask()) || !availableTab(t) || t.site || t.ephemeral || t.acted) return false;
     if (t.calls?.size && (t.calls.size > 1 || caller === undefined || !t.calls.has(caller))) return false;
     return (reserved || !loading.has(id)) && (among === undefined || among.has(id));
   };
@@ -449,7 +449,7 @@ export async function closeTab(tab: number, why = "by a close call", only?: "idl
 // its agent's calls and turn ends do not end (closeLater). search: the
 // daemon's own tab for a web search engine's results (search-tabs.ts).
 // untouched: no action seen since the tab was opened, not just on this URL.
-type HarnessTab = { owner?: number; task?: string; used: number; calls?: Set<Promise<void>>; orphan?: true; done?: true; closing?: true; acted?: true; untouched?: true; site?: true; handoff?: true; unsafe?: true; ambiguousRestore?: true; failed?: true; retry?: { tries: number; at: number; stuck?: true }; url?: string; seen?: number; search?: true; learning?: LearnableTab };
+type HarnessTab = { owner?: number; task?: string; used: number; calls?: Set<Promise<void>>; orphan?: true; done?: true; closing?: true; acted?: true; untouched?: true; site?: true; ephemeral?: true; handoff?: true; unsafe?: true; ambiguousRestore?: true; failed?: true; retry?: { tries: number; at: number; stuck?: true }; url?: string; seen?: number; search?: true; learning?: LearnableTab };
 const harnessTabs = new Map<number, HarnessTab>();
 // Each agent task's tab it opened or named last (taskKey), which tab
 // "latest" names (resolveTab) even once the harness closed it, so its
@@ -702,22 +702,22 @@ export function loadTabs(path: string): void {
 // extension reload that followed did not come back).
 const AGENT_TAB_CAP = 4;
 
-function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning">) {
+function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning" | "ephemeral">) {
   const prior = harnessTabs.get(tab);
   remember(tab, owner, Date.now(), task);
   const held = harnessTabs.get(tab)!;
   if (fields) Object.assign(held, fields);
   if (owner !== undefined) {
     if (!prior || prior.untouched) held.untouched = true;
-    nameLatest(taskKey(owner, task), tab);
+    if (!fields?.ephemeral) nameLatest(taskKey(owner, task), tab);
   }
   tabChanges++;
   save();
-  if (owner !== undefined) void capTabs(owner, task, tab).catch(() => {});
+  if (owner !== undefined && !fields?.ephemeral) void capTabs(owner, task, tab).catch(() => {});
 }
 
 async function capTabs(owner: number, task: string | undefined, opened: number): Promise<void> {
-  const mine = [...harnessTabs].filter(([tab, t]) => tab !== opened && t.owner === owner && t.task === task);
+  const mine = [...harnessTabs].filter(([tab, t]) => tab !== opened && t.owner === owner && t.task === task && !t.ephemeral);
   const extra = mine.length + 1 - AGENT_TAB_CAP;
   if (extra <= 0) return;
   const now = Date.now();
@@ -1204,7 +1204,7 @@ function save() {
 function writeTabs(file: string) {
   const tabs = Object.fromEntries([...harnessTabs].map(([tab, t]) => {
     const url = resumeAddress(t.url);
-    return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }), ...(t.learning ? { learning: t.learning } : {}) }];
+    return [tab, { owner: t.owner ?? null, ...(t.task === undefined ? {} : { task: t.task }), used: t.used, ...(t.done ? { done: true } : {}), ...(t.acted ? { acted: true } : {}), ...(t.untouched ? { untouched: true } : {}), ...(t.site ? { site: true } : {}), ...(t.ephemeral ? { ephemeral: true } : {}), ...(t.handoff ? { handoff: true } : {}), ...(t.unsafe || (t.url !== undefined && url === undefined) ? { unsafe: true } : {}), ...(t.ambiguousRestore ? { ambiguousRestore: true } : {}), ...(t.orphan ? { orphan: true } : {}), ...(t.search ? { search: true } : {}), ...(t.seen === undefined ? {} : { seen: t.seen }), ...(url === undefined ? {} : { url }), ...(t.learning ? { learning: t.learning } : {}) }];
   }));
   // Past RECOVERY_MS a closed tab's address stays in memory only, for its
   // agent's reopen: its durable record goes at five minutes, as before.
@@ -2047,12 +2047,13 @@ function withReader<T extends { url: string; incomplete?: Incomplete }>(page: T)
 // the addresses of its pictures. Text past maxBytes is read whole, up to
 // SAVED_CHARS, for the saved folder (fit); a secret's source and a read
 // with save: false keep only what the reply shows.
-export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; fields?: unknown; site_reader?: boolean }) {
+export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown; site_reader?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const strict = "strict_selector" in opts && opts.strict_selector === true;
   const whole = strict || opts.save === false ? undefined : SAVED_CHARS;
   const limit = opts.maxBytes || 20000;
   const gathers = opts.expand === true || opts.scroll === true;
+  const gatherMs = opts.gatherMs === undefined ? GATHER_MS : Math.min(Math.max(1000, opts.gatherMs), 90_000);
   const plain = !strict && !gathers && opts.selector === undefined && opts.query === undefined && opts.as === undefined && opts.fields === undefined && opts.save === undefined;
   const fields = opts.fields;
   const as = fields !== undefined && opts.as === undefined ? "table" : opts.as;
@@ -2061,8 +2062,8 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
     // fields cuts its own rows at maxBytes (withFields): the columns are
     // judged on the table's rows, not on what fits the reply.
     const maxBytes = fields === undefined ? opts.maxBytes : Math.max(opts.maxBytes ?? 0, 20000);
-    const args = { selector, query: opts.query, maxBytes, whole, as, strict_selector: strict, expand: opts.expand === true, scroll: opts.scroll === true, hints: fields !== undefined };
-    return (gathers ? gathering(tab, "extract", args) : relay(tab, "extract", [args])) as Promise<Extract | Chat | { tables: unknown[] }>;
+    const args = { selector, query: opts.query, maxBytes, whole, as, strict_selector: strict, expand: opts.expand === true, scroll: opts.scroll === true, ...(opts.maxScrolls === undefined ? {} : { maxScrolls: opts.maxScrolls }), hints: fields !== undefined };
+    return (gathers ? gathering(tab, "extract", args, gatherMs) : relay(tab, "extract", [args])) as Promise<Extract | Chat | { tables: unknown[] }>;
   };
   const read = (selector: string | undefined) => researchRead(tab, () => ask(selector));
   // a secret's source must match exactly, never the whole page
@@ -3924,7 +3925,7 @@ export const TOOLS: Record<string, Tool> = {
   open: {
     desc: 'Open a URL and wait until it is readable; pass its id as tab to later calls. tab "front": the user\'s front tab, when he asks about it.',
     params: { url: { type: "string", description: "address" }, background: { type: "boolean", description: "keep the current tab in front" }, group: { type: "string", description: "task name: a window of its own" }, keep: { type: "boolean", description: "leave it open for the user" }, new: { type: "boolean", description: "else your tab on its site is reused" }, fresh: FRESH, snapshot: PAGE },
-    unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
+      unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, ephemeral: { type: "boolean", description: "internal: a map reader's temporary tab" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
     required: ["url"],
     run: async (a) => {
       const address = webAddress(a.url);
@@ -3935,7 +3936,8 @@ export const TOOLS: Record<string, Tool> = {
       const space = (daemonPage(address) ? heldSpace(group) : undefined) ?? await spaceWindow(group);
       const again = Array.isArray(a.again) ? new Set(a.again.map((x) => num(x, "again"))) : undefined;
       const learnable = fromModel() && a.background === true;
-      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true ? await reuseTab(address, space, again, learnable) : undefined;
+      const ephemeral = a.ephemeral === true;
+      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true && !ephemeral ? await reuseTab(address, space, again, learnable) : undefined;
       if (reused) {
         const { tab: t, was } = reused;
         try {
@@ -3953,13 +3955,16 @@ export const TOOLS: Record<string, Tool> = {
         try {
           kept = a.keep ? await keepTab(t.id, a.background === true) : undefined;
         } finally {
-          if (!kept && (WEBKIT || !a.keep)) own(followTab(t.id), currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}), ...(learnable && !a.keep ? { learning: newLearningReceipt() } : {}) });
+          if (!kept && (WEBKIT || !a.keep)) own(followTab(t.id), currentOwner(), undefined, { url: t.url, ...(a.site === true ? { site: true } : {}), ...(ephemeral ? { ephemeral: true as const } : {}), ...(learnable && !a.keep ? { learning: newLearningReceipt() } : {}) });
         }
         if (t.file) return await fileOpened(t, !a.keep);
         let result = await withPage(withNotes(flagged(await afterWall(t, t.id, visit))), t.id, a.snapshot);
         if (kept?.note) result = beside(result, "note", kept.note);
-        const had = a.site === true || fromModel() ? undefined : await alsoOn(t.id, address);
+        const had = a.site === true || fromModel() || ephemeral ? undefined : await alsoOn(t.id, address);
         return had === undefined ? result : beside(result, "hint", had);
+      } catch (e) {
+        if (ephemeral) await closeTab(followTab(t.id), "after ephemeral open failed").catch(() => {});
+        throw e;
       } finally {
         loading.delete(t.id);
       }
@@ -4054,10 +4059,8 @@ export const TOOLS: Record<string, Tool> = {
   },
   click: {
     desc: "Click a ref (or x/y). Reports navigated, newTab if a tab opened (yours to close), or its effect on the page.",
-    params: { tab: TAB, ref: REF, x: X, y: Y, snapshot: PAGE },
-    // dismiss is offered by the refusal that needs it, so the tool list
-    // the MCP client reads stays within its budget (mcp.test.ts)
-    unlisted: { noWaitAfter: { type: "boolean", description: "with ref: answer once the click ran, without watching what it changed; a snapshot may show the page before the click's effect" }, dismiss: { type: "boolean", description: "close a covering dialog by its close control first" } },
+    params: { tab: TAB, ref: REF, x: X, y: Y, dismiss: { type: "boolean", description: "close covering dialog/toast first" }, snapshot: PAGE },
+    unlisted: { noWaitAfter: { type: "boolean", description: "with ref: answer once the click ran, without watching what it changed; a snapshot may show the page before the click's effect" } },
     required: ["tab"],
     run: action(async (a) => {
       await slackSend(a.tab, { tool: "click" }, a);
@@ -4156,9 +4159,9 @@ export const TOOLS: Record<string, Tool> = {
   extract: {
     desc: "Main text, or a CSS selector's. expand clicks Load more; scroll gathers a feed.",
     params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "only lines with this text, page-wide" }, maxBytes: { type: "number", description: "default 20000" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table: tables/cards as JSON rows; chat: who said what; images: full-size URLs" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
-    unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" }, site_reader: { type: "boolean", description: "internal: a model's map reads with the page's site reader" } },
+    unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" }, site_reader: { type: "boolean", description: "internal: a model's map reads with the page's site reader" }, maxScrolls: { type: "number", description: "cap scroll steps" }, gatherMs: { type: "number", description: "internal: gather timeout in ms" } },
     required: ["tab"],
-    run: saving("extract", async (a) => extract(a as { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; expand?: boolean; scroll?: boolean; fields?: unknown })),
+    run: saving("extract", async (a) => extract(a as { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown })),
   },
   // repl harvest(page, options): the items of the page's list, each once,
   // as extract's expand and scroll gather them (content.js harvestList).
@@ -4187,8 +4190,11 @@ export const TOOLS: Record<string, Tool> = {
       selector: { type: "string", description: "for extract" },
       query: { type: "string", description: "only lines containing this" },
       maxBytes: { type: "number" },
-      as: { type: "string", enum: ["text", "table", "images"] },
+      as: { type: "string", enum: ["text", "table", "chat", "images"] },
       fields: FIELDS,
+      expand: { type: "boolean", description: "click Load more" },
+      scroll: { type: "boolean", description: "scroll feed" },
+      maxScrolls: { type: "number", description: "cap scroll steps" },
       concurrency: { type: "number", description: "default 4 (max), the agent's tab limit" },
       save: { description: "true or an absolute folder: a file per page" },
       follow: { type: "object", description: `links matching CSS or /regex/, max ${MAP_MAX_URLS}` },
@@ -4202,7 +4208,9 @@ export const TOOLS: Record<string, Tool> = {
       // a model's map reads each page as its extract would (readerRead);
       // pages it saves keep their words
       const reader = fromModel() && (a.save === undefined || a.save === false);
-      return mapOffer(a, await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a, (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false)));
+      const raw = await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a, (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false));
+      const answer = a.save === false ? raw : await saveTruncatedPages(raw, (x) => formatResult(x), REPLY_CHARS);
+      return mapOffer(a, answer);
     },
   },
   info: { desc: "URL, title, load state, and scroll position of a tab.", params: { tab: TAB }, required: ["tab"], run: (a) => tabInfo({ tab: a.tab as number | undefined }) },
@@ -4336,8 +4344,9 @@ export const TOOLS: Record<string, Tool> = {
     required: ["query"],
     run: async (a) => {
       const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true));
-      const { results, said, unanswered } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true);
-      return formatResults(found.engine, results, unanswered ? [...found.notes, `no answer: ${unanswered}`] : found.notes, said);
+      const { results, said, unanswered, skipped } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true);
+      const extra = unanswered ? `no answer: ${unanswered}` : skipped;
+      return formatResults(found.engine, results, extra ? [...found.notes, extra] : found.notes, said);
     },
   },
   web_research: {
@@ -4842,9 +4851,16 @@ function renderResult(value: unknown, max: number, budget?: { hasMap: boolean })
     // unless the result carries its own ok, which would then read as a tool failure
     const ran = value as { ok?: unknown; result?: unknown };
     const ownOk = typeof ran.result === "object" && ran.result !== null && "ok" in ran.result;
-    if (ran.ok === true && ran.result !== undefined && !ownOk && Object.keys(ran).length === 2) return JSON.stringify(ran.result, null, 1);
+    if (ran.ok === true && ran.result !== undefined && !ownOk && Object.keys(ran).every((k) => k === "ok" || k === "result" || k === "saved")) return JSON.stringify(ran.result, null, 1);
   }
   return JSON.stringify(value, null, 1);
+}
+
+async function saveTruncatedValue(value: unknown): Promise<unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const obj = value as Record<string, unknown>;
+  if (!Array.isArray(obj.pages)) return value;
+  return saveTruncatedPages(obj as MapAnswer, (x) => formatResult(x), REPLY_CHARS);
 }
 
 // A reply (MCP) keeps an answer's first
@@ -4857,9 +4873,11 @@ export async function replyText(value: unknown): Promise<string> {
   const budget = { hasMap: false };
   const text = renderResult(value, Infinity, budget);
   if (text.length <= REPLY_CHARS) return text;
-  const path = await saveAnswer(addressed(text.split("\n")).join("\n"));
-  const kept = cutFenced(budget.hasMap ? formatResult(value, REPLY_CHARS) : text, REPLY_CHARS);
-  return `${kept}\n…cut at ${kept.length} of ${text.length} characters; the whole answer is in ${path}: read the part you need from it, or narrow the read (query, root, selector)`;
+  const prepared = budget.hasMap ? await saveTruncatedValue(value) : value;
+  const full = prepared === value ? text : renderResult(prepared, Infinity);
+  const path = await saveAnswer(addressed(full.split("\n")).join("\n"));
+  const kept = cutFenced(budget.hasMap ? formatResult(prepared, REPLY_CHARS) : full, REPLY_CHARS);
+  return `${kept}\n…cut at ${kept.length} of ${full.length} characters; the whole answer is in ${path}: read the part you need from it, or narrow the read (query, root, selector)`;
 }
 
 // A model's call (its own, or a step of its run) is checked and watched

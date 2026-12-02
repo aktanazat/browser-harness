@@ -214,6 +214,19 @@ test("runs still accept the CLI's empty host and a real click at a point", async
   expect(t.calls).toEqual(inputs.map(({ tool, args }) => [tool, args]));
 });
 
+test("runs accept dismiss: true on a text-targeted click step", async () => {
+  const t = tools();
+  const registry = { ...TOOLS, ...CALLER_TOOLS };
+  const inputs = [
+    { tool: "click", args: { tab: 7, ref: "Credits", dismiss: true } },
+  ];
+  const result = await runSteps(inputs, async (tool, args) => ({ ok: true, tool, args }), (tool, args) => checkStep(registry, tool, args));
+  expect(result).toMatchObject({
+    notRun: 0,
+    steps: [{ step: 1, tool: "click", value: { ok: true, tool: "click", args: { tab: 7, ref: "Credits", dismiss: true } } }],
+  });
+});
+
 test("an error inside the page data returned by eval does not stop a run", async () => {
   const t = tools();
   const value = { result: { ok: false, error: "text returned by the page" } };

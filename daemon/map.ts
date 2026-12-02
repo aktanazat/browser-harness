@@ -12,7 +12,7 @@
 
 import type { Challenge } from "./challenge.ts";
 import { site, WAIT_NEEDS, waitsOnPage } from "./receipt.ts";
-import { MAP_INDEX, saveOutput, SAVED_DIR, targetOf, withLimit, writeIndex, type SaveKind, type Target } from "./save.ts";
+import { MAP_INDEX, saveAnswer, saveOutput, SAVED_DIR, targetOf, withLimit, writeIndex, type SaveKind, type Target } from "./save.ts";
 import { failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { SEARCH_GAP_MS, turnAt } from "./pace.ts";
@@ -57,6 +57,15 @@ const RETRY_MS = [2000, 5000];
 // Each engine's results pages load one at a time, SEARCH_GAP_MS apart,
 // across every map and the engines' own tabs (pace.ts, search-tabs.ts).
 const SEARCH = /^(?:www\.)?(?:google\.[a-z]{2,3}(?:\.[a-z]{2})?|bing\.com)$/;
+// Heavy stateful SPAs whose React/websocket hydration stalls when opened
+// in parallel tabs: map serializes pages on the same host on one warm tab.
+const SERIAL_HOST = /(?:^|\.)(discord\.com|notion\.site|notion\.so|mail\.proton\.me)$/i;
+const CLOSE_GRACE_MS = 2_000;
+
+function serialHostOf(url: string): string | undefined {
+  const host = URL.parse(url)?.hostname;
+  return host ? SERIAL_HOST.exec(host)?.[1]?.toLowerCase() : undefined;
+}
 
 // The start of the error a page gets that never showed what its wait asked.
 const MISSED = "it did not show";
@@ -80,8 +89,9 @@ export type Page = Outcome & { url: string; finalUrl?: string; title?: string; m
 type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 // What map does with each page: what it waits for (and how a miss names
 // it), the read, its arguments, where to save it, whether to load it
-// whatever this task has read or met, and the key its reads are kept by.
-type Job = { wait?: Record<string, unknown>; waited?: string; read: SaveKind; args: Record<string, unknown>; target?: Target; fresh?: boolean; key?: string; call: Call };
+// whatever this task has read or met, the key its reads are kept by, and
+// map's deadline.
+type Job = { wait?: Record<string, unknown>; waited?: string; read: SaveKind; args: Record<string, unknown>; target?: Target; fresh?: boolean; key?: string; until?: number; call: Call };
 type Opened = { id?: number; url?: string; title?: string; challenge?: Challenge; ok?: boolean; warning?: string; file?: string; note?: string };
 // What map answers: its pages; the addresses it did not read (past follow's
 // max, or past its 50 s), for the next map; the folder's manifest; with
@@ -89,8 +99,8 @@ type Opened = { id?: number; url?: string; title?: string; challenge?: Challenge
 // arguments.
 export type MapAnswer = { pages: (Page | Listing)[]; urls?: string[]; next?: string[]; index?: string; note?: string };
 // A reader's tab (readAll): the address of the page it shows, as map last
-// read it, and that page, which a close that fails is told on.
-type Warm = { tab?: number; at?: string; last?: Page };
+// read it, that page, and every tab id created for it.
+type Warm = { tab?: number; at?: string; last?: Page; opened?: Set<number> };
 // A page as visit read it: dropped by a link that came back, or stalled.
 type Visit = { page: Page; disconnected?: boolean; stalled?: boolean };
 type Progress = { began: number; dispatched: boolean };
@@ -134,10 +144,14 @@ function waitOf(wait: unknown): Record<string, unknown> {
 export async function mapPages(a: Record<string, unknown>, call: Call): Promise<MapAnswer> {
   const { urls, job, atOnce } = jobOf(a, call);
   const end = Date.now() + BUDGET_MS;
+  const allWarms = new Set<Warm>();
   const tabs: Warm[] = [];
-  const { pages, left } = await readAll(urls, job, atOnce, end, tabs);
-  await closeAll(tabs, call, end);
-  return { pages, ...(left.length ? { urls: left } : {}), ...(await indexed(job.target, pages)) };
+  try {
+    const { pages, left } = await readAll(urls, { ...job, until: end }, atOnce, end, tabs, allWarms);
+    return { pages, ...(left.length ? { urls: left } : {}), ...(await indexed(job.target, pages)) };
+  } finally {
+    await closeAll([...allWarms], call, end);
+  }
 }
 
 // map's addresses, what it does with each page, and how many at once.
@@ -181,7 +195,7 @@ function withinDeadline(job: Job, over: () => boolean, progress: Progress): Job 
 // so its file would be one no answer names. A page that stalled is read
 // once more after the others. left: the pages it did not read that map
 // may load again.
-async function readAll(urls: string[], job: Job, atOnce: number, end: number, tabs: Warm[]): Promise<{ pages: Page[]; left: string[] }> {
+async function readAll(urls: string[], job: Job, atOnce: number, end: number, tabs: Warm[], allWarms = new Set<Warm>()): Promise<{ pages: Page[]; left: string[] }> {
   const pages: Page[] = [];
   const progress: Progress[] = [];
   const disconnected: boolean[] = [];
@@ -190,57 +204,78 @@ async function readAll(urls: string[], job: Job, atOnce: number, end: number, ta
   // The pages' files being written, which the answer waits on.
   const writing: Promise<void>[] = [];
   const queue = urls.map((_, i) => i);
+  const busySerial = new Set<string>();
+  const claim = (): { i: number; serialHost?: string } | undefined => {
+    for (let pos = 0; pos < queue.length; pos++) {
+      const idx = queue[pos];
+      const host = serialHostOf(urls[idx]);
+      if (host && busySerial.has(host)) continue;
+      queue.splice(pos, 1);
+      if (host) busySerial.add(host);
+      return { i: idx, serialHost: host };
+    }
+    return undefined;
+  };
   let timedOut = false;
   const over = () => timedOut || Date.now() >= end;
   const read = async (warm: Warm) => {
-    for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) {
-      let known = recalled(urls[i], job);
-      const gap = known ? 0 : searchGap(urls[i]);
-      if (gap) {
-        await Bun.sleep(gap);
-        // the search before it may have met a check meanwhile
-        known = recalled(urls[i], job);
-      }
-      if (over()) return;
-      const current = progress[i] = { began: performance.now(), dispatched: false };
-      const bounded = withinDeadline(job, over, current);
-      let result: Visit = known ? { page: known } : await visit(urls[i], bounded, warm);
-      for (let retry = 0; result.disconnected && !effectful && !over(); retry++) {
-        const pause = Math.max(RETRY_MS[Math.min(retry, RETRY_MS.length - 1)], searchGap(urls[i]));
-        if (Date.now() + pause >= end) break;
-        await Bun.sleep(pause);
+    for (let claimed = claim(); claimed !== undefined && !over(); claimed = claim()) {
+      const { i, serialHost } = claimed;
+      try {
+        let known = recalled(urls[i], job);
+        const gap = known ? 0 : searchGap(urls[i]);
+        if (gap) {
+          await Bun.sleep(gap);
+          // the search before it may have met a check meanwhile
+          known = recalled(urls[i], job);
+        }
         if (over()) return;
-        known = recalled(urls[i], job);
-        result = known ? { page: known } : await visit(urls[i], bounded, warm, true);
+        const current = progress[i] = { began: performance.now(), dispatched: false };
+        const bounded = withinDeadline(job, over, current);
+        let result: Visit = known ? { page: known } : await visit(urls[i], bounded, warm);
+        for (let retry = 0; result.disconnected && !effectful && !over(); retry++) {
+          const pause = Math.max(RETRY_MS[Math.min(retry, RETRY_MS.length - 1)], searchGap(urls[i]));
+          if (Date.now() + pause >= end) break;
+          await Bun.sleep(pause);
+          if (over()) return;
+          known = recalled(urls[i], job);
+          result = known ? { page: known } : await visit(urls[i], bounded, warm, true);
+        }
+        if (over()) return;
+        const { page } = result;
+        page.ms = Math.round(performance.now() - current.began);
+        disconnected[i] = result.disconnected === true;
+        const again = result.stalled === true && !stalled[i];
+        stalled[i] = result.stalled === true;
+        if (again) {
+          pages[i] = page;
+          queue.push(i);
+          continue;
+        }
+        const { target } = job;
+        if (target && page.value !== undefined) {
+          const written = savePage(page, job, target).then((saved) => {
+            pages[i] = saved;
+            if (warm.last === page) warm.last = saved;
+          });
+          writing.push(written);
+          await written;
+        } else pages[i] = page;
+      } finally {
+        if (serialHost) busySerial.delete(serialHost);
       }
-      if (over()) return;
-      const { page } = result;
-      page.ms = Math.round(performance.now() - current.began);
-      disconnected[i] = result.disconnected === true;
-      const again = result.stalled === true && !stalled[i];
-      stalled[i] = result.stalled === true;
-      if (again) {
-        pages[i] = page;
-        queue.push(i);
-        continue;
-      }
-      const { target } = job;
-      if (target && page.value !== undefined) {
-        const written = savePage(page, job, target).then((saved) => {
-          pages[i] = saved;
-          if (warm.last === page) warm.last = saved;
-        });
-        writing.push(written);
-        await written;
-      } else pages[i] = page;
     }
   };
   const worker = async () => {
     const warm = tabs.pop() ?? {};
-    await read(warm);
-    // past end map has answered, so the tab closes now
-    if (over()) void shut(warm, job.call);
-    else tabs.push(warm);
+    allWarms.add(warm);
+    try {
+      await read(warm);
+    } finally {
+      // past end map has answered, so the tab closes now
+      if (over()) void shut(warm, job.call);
+      else tabs.push(warm);
+    }
   };
   const { promise: late, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(() => {
@@ -284,72 +319,76 @@ export async function followPages(a: Record<string, unknown>, call: Call): Promi
   const { match, max } = followOf(follow);
   const { urls, job, atOnce } = jobOf(rest, call);
   const end = Date.now() + BUDGET_MS;
+  const allWarms = new Set<Warm>();
   const tabs: Warm[] = [];
-  // A selector is waited for, as a page's script may draw the list after
-  // it loads; a regex reads the links there are once the page has loaded.
-  const listing: Job = { ...(typeof match === "string" ? { wait: { selector: match } } : {}), waited: `a link matching ${String(match)}`, read: "eval", args: { expression: linksIn(match), read: true }, fresh: job.fresh, call };
-  const seen = new Set(urls);
-  const past: string[] = [];
-  let left = max;
-  const found = urls.map(() => ({ pages: [] as Page[], links: [] as string[], matched: 0, unread: 0, next: undefined as string | undefined }));
-  let listedLeft: string[] | undefined;
-  let wave = urls.map((url, i) => ({ url, i }));
-  while (wave.length > 0) {
-    const listed = await readAll(wave.map((w) => w.url), listing, atOnce, end, tabs);
-    listedLeft ??= listed.left;
-    const onward: { url: string; i: number }[] = [];
-    wave.forEach(({ i }, k) => {
-      const page = listed.pages[k];
-      const f = found[i];
-      f.pages.push(page);
-      // a later page unread stays its listing's next
-      f.next = !page.ok && f.pages.length > 1 ? page.url : undefined;
-      if (!page.ok) return;
-      const home = site(URL.parse(page.url)?.hostname ?? "");
-      const { links, next } = listedOf(page.value);
-      const before = f.matched;
-      for (const href of links) {
-        const link = URL.parse(href);
-        if (!link || !/^https?:$/.test(link.protocol) || site(link.hostname) !== home) continue;
-        link.hash = "";
-        if (typeof match !== "string" && !match.test(link.href)) continue;
-        f.matched++;
-        if (seen.has(link.href)) continue;
-        seen.add(link.href);
-        if (left > 0) {
-          f.links.push(link.href);
-          left--;
-        } else {
-          f.unread++;
-          past.push(link.href);
+  try {
+    // A selector is waited for, as a page's script may draw the list after
+    // it loads; a regex reads the links there are once the page has loaded.
+    const listing: Job = { ...(typeof match === "string" ? { wait: { selector: match } } : {}), waited: `a link matching ${String(match)}`, read: "eval", args: { expression: linksIn(match), read: true }, fresh: job.fresh, until: end, call };
+    const seen = new Set(urls);
+    const past: string[] = [];
+    let left = max;
+    const found = urls.map(() => ({ pages: [] as Page[], links: [] as string[], matched: 0, unread: 0, next: undefined as string | undefined }));
+    let listedLeft: string[] | undefined;
+    let wave = urls.map((url, i) => ({ url, i }));
+    while (wave.length > 0) {
+      const listed = await readAll(wave.map((w) => w.url), listing, atOnce, end, tabs, allWarms);
+      listedLeft ??= listed.left;
+      const onward: { url: string; i: number }[] = [];
+      wave.forEach(({ i }, k) => {
+        const page = listed.pages[k];
+        const f = found[i];
+        f.pages.push(page);
+        // a later page unread stays its listing's next
+        f.next = !page.ok && f.pages.length > 1 ? page.url : undefined;
+        if (!page.ok) return;
+        const home = site(URL.parse(page.url)?.hostname ?? "");
+        const { links, next } = listedOf(page.value);
+        const before = f.matched;
+        for (const href of links) {
+          const link = URL.parse(href);
+          if (!link || !/^https?:$/.test(link.protocol) || site(link.hostname) !== home) continue;
+          link.hash = "";
+          if (typeof match !== "string" && !match.test(link.href)) continue;
+          f.matched++;
+          if (seen.has(link.href)) continue;
+          seen.add(link.href);
+          if (left > 0) {
+            f.links.push(link.href);
+            left--;
+          } else {
+            f.unread++;
+            past.push(link.href);
+          }
         }
-      }
-      const onto = next === undefined || f.matched === before ? null : URL.parse(next);
-      if (!onto || !/^https?:$/.test(onto.protocol) || site(onto.hostname) !== home) return;
-      onto.hash = "";
-      if (seen.has(onto.href)) return;
-      seen.add(onto.href);
-      f.next = onto.href;
-      onward.push({ url: onto.href, i });
+        const onto = next === undefined || f.matched === before ? null : URL.parse(next);
+        if (!onto || !/^https?:$/.test(onto.protocol) || site(onto.hostname) !== home) return;
+        onto.hash = "";
+        if (seen.has(onto.href)) return;
+        seen.add(onto.href);
+        f.next = onto.href;
+        onward.push({ url: onto.href, i });
+      });
+      wave = left > 0 ? onward : [];
+    }
+    const items = await readAll(found.flatMap((f) => f.links), { ...job, until: end }, atOnce, end, tabs, allWarms);
+    let at = 0;
+    const pages = found.map(({ pages: [page, ...later], links, matched, unread, next }): Listing => {
+      if (!page.ok) return page;
+      const closeError = [page, ...later].find((p) => p.closeError !== undefined)?.closeError;
+      const about = { url: page.url, ...(page.title ? { title: page.title } : {}), ms: [page, ...later].reduce((ms, p) => ms + p.ms, 0), ...(closeError === undefined ? {} : { closeError }) };
+      if (matched === 0) return { ...about, ok: false, error: `no link on it to its own site matched ${String(match)}` };
+      return { ...about, ok: true, items: items.pages.slice(at, (at += links.length)), ...(unread ? { unread } : {}), ...(next ? { next } : {}) };
     });
-    wave = left > 0 ? onward : [];
+    const unreadUrls = [...(listedLeft ?? []), ...items.left, ...past];
+    const nexts = found.flatMap((f) => (f.next === undefined ? [] : [f.next]));
+    const { index, note } = await indexed(job.target, items.pages);
+    const missed = job.wait !== undefined && items.pages.length > 0 && items.pages.every((p) => !p.ok && p.error.startsWith(MISSED));
+    const notes = [...(missed ? [FOLLOWED_WAIT] : []), ...(nexts.length ? [`${nexts.length === 1 ? "a listing's next page" : "listings' next pages"} not read: map ${JSON.stringify({ urls: nexts })} with the same follow to go on`] : []), ...(note ? [note] : [])];
+    return { pages, ...(unreadUrls.length ? { urls: unreadUrls } : {}), ...(index ? { index } : {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
+  } finally {
+    await closeAll([...allWarms], call, end);
   }
-  const items = await readAll(found.flatMap((f) => f.links), job, atOnce, end, tabs);
-  await closeAll(tabs, call, end);
-  let at = 0;
-  const pages = found.map(({ pages: [page, ...later], links, matched, unread, next }): Listing => {
-    if (!page.ok) return page;
-    const closeError = [page, ...later].find((p) => p.closeError !== undefined)?.closeError;
-    const about = { url: page.url, ...(page.title ? { title: page.title } : {}), ms: [page, ...later].reduce((ms, p) => ms + p.ms, 0), ...(closeError === undefined ? {} : { closeError }) };
-    if (matched === 0) return { ...about, ok: false, error: `no link on it to its own site matched ${String(match)}` };
-    return { ...about, ok: true, items: items.pages.slice(at, (at += links.length)), ...(unread ? { unread } : {}), ...(next ? { next } : {}) };
-  });
-  const unreadUrls = [...(listedLeft ?? []), ...items.left, ...past];
-  const nexts = found.flatMap((f) => (f.next === undefined ? [] : [f.next]));
-  const { index, note } = await indexed(job.target, items.pages);
-  const missed = job.wait !== undefined && items.pages.length > 0 && items.pages.every((p) => !p.ok && p.error.startsWith(MISSED));
-  const notes = [...(missed ? [FOLLOWED_WAIT] : []), ...(nexts.length ? [`${nexts.length === 1 ? "a listing's next page" : "listings' next pages"} not read: map ${JSON.stringify({ urls: nexts })} with the same follow to go on`] : []), ...(note ? [note] : [])];
-  return { pages, ...(unreadUrls.length ? { urls: unreadUrls } : {}), ...(index ? { index } : {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
 function followOf(follow: unknown): { match: string | RegExp; max: number } {
@@ -427,6 +466,7 @@ export async function pagedPages(a: Record<string, unknown>, call: Call): Promis
   const { urls, job, atOnce } = jobOf(rest, call);
   if (urls.length * asked > MAP_MAX_URLS) throw new Error(`${urls.length} listings of ${asked} pages each is ${urls.length * asked} pages, and map reads at most ${MAP_MAX_URLS} a call; pass fewer listings or a smaller pages`);
   const end = Date.now() + BUDGET_MS;
+  const allWarms = new Set<Warm>();
   const tabs: Warm[] = [];
   const runs: Run[] = urls.map(() => ({ pages: [] }));
   const writing: Promise<void>[] = [];
@@ -435,19 +475,26 @@ export async function pagedPages(a: Record<string, unknown>, call: Call): Promis
   const queue = urls.map((_, i) => i);
   const worker = async () => {
     const warm = tabs.pop() ?? {};
-    for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) await walk(urls[i], runs[i], asked, job, warm, writing, over);
-    if (over()) void shut(warm, call);
-    else tabs.push(warm);
+    allWarms.add(warm);
+    try {
+      for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) await walk(urls[i], runs[i], asked, { ...job, until: end }, warm, writing, over);
+    } finally {
+      if (over()) void shut(warm, call);
+      else tabs.push(warm);
+    }
   };
-  const { promise: late, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    timedOut = true;
-    resolve();
-  }, Math.max(0, end - Date.now()));
-  await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
-  clearTimeout(timer);
-  await Promise.all(writing);
-  await closeAll(tabs, call, end);
+  try {
+    const { promise: late, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, Math.max(0, end - Date.now()));
+    await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
+    clearTimeout(timer);
+    await Promise.all(writing);
+  } finally {
+    await closeAll([...allWarms], call, end);
+  }
   const left: string[] = [];
   const nexts: string[] = [];
   const told: string[] = [];
@@ -675,6 +722,12 @@ async function visit(url: string, job: Job, warm: Warm, recovering = false, barr
   return { page, disconnected, stalled };
 }
 
+function trackTab(warm: Warm, id: number | undefined): void {
+  if (id === undefined) return;
+  (warm.opened ??= new Set()).add(id);
+  warm.tab = id;
+}
+
 // url in warm's tab: a goto where the reader's last page shows, a new tab
 // for its first. A goto that answers that last page's address did not
 // load url (a load that never began): its tab closes and url opens in a
@@ -683,21 +736,24 @@ async function load(url: string, { call, fresh }: Job, warm: Warm): Promise<Open
   const freshly = fresh ? { fresh: true } : {};
   if (warm.tab !== undefined) {
     const went = (await call("goto", { tab: warm.tab, url, ...freshly })) as Opened;
-    warm.tab = went.id ?? warm.tab;
+    trackTab(warm, went.id ?? warm.tab);
     if (warm.at === undefined || address(url) === warm.at || address(went.url) !== warm.at) return went;
     await shut(warm, call);
   }
-  const opened = (await call("open", { url, background: true, ...freshly })) as Opened;
-  warm.tab = opened.id;
+  const opened = (await call("open", { url, background: true, ephemeral: true, ...freshly })) as Opened;
+  trackTab(warm, opened.id);
   return opened;
 }
 
 // warm's tab closed, and warm left to open a new one: what the close
 // answered, when it failed.
 async function drop(warm: Warm, call: Call): Promise<string | undefined> {
-  const { tab } = warm;
+  const ids = [...new Set([...(warm.opened ?? []), ...(warm.tab === undefined ? [] : [warm.tab])])];
   warm.tab = warm.at = warm.last = undefined;
-  return tab === undefined ? undefined : closeOf(tab, call);
+  warm.opened?.clear();
+  if (ids.length === 0) return undefined;
+  const errors = (await Promise.all(ids.map((id) => closeOf(id, call)))).filter((e): e is string => e !== undefined);
+  return errors[0];
 }
 
 // warm's tab closed; a close that fails is told on the last page it showed.
@@ -713,16 +769,18 @@ async function closeOf(tab: number, call: Call): Promise<string | undefined> {
       await call("close", { tab });
       return undefined;
     } catch (e) {
-      if (tries === CLOSE_TRIES || !DISCONNECTED.test(messageOf(e))) return messageOf(e);
+      const msg = messageOf(e);
+      if (msg.startsWith("that tab is gone")) return undefined;
+      if (tries === CLOSE_TRIES || !DISCONNECTED.test(msg)) return msg;
     }
   }
 }
 
-// The readers' tabs closed as map answers; past map's 50 s the answer goes
-// without waiting on them.
+// The readers' tabs closed as map answers; give closes a short grace window
+// even when map's 50 s read budget just elapsed so tabs do not leak.
 async function closeAll(tabs: Warm[], call: Call, end: number): Promise<void> {
   const { promise: late, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, Math.max(0, end - Date.now()));
+  const timer = setTimeout(resolve, Math.max(CLOSE_GRACE_MS, end - Date.now()));
   await Promise.race([Promise.all(tabs.splice(0).map((warm) => shut(warm, call))), late]);
   clearTimeout(timer);
 }
@@ -750,7 +808,22 @@ function sourceOf(value: unknown): ReadSource | undefined {
   return { url: value.url, title: "title" in value && typeof value.title === "string" ? value.title : undefined };
 }
 
-async function readTab(opened: Opened, url: string, { wait, waited, read, args, call }: Job, previous: string | undefined): Promise<Outcome & { source?: ReadSource }> {
+function isThinSpaRead(value: unknown, fallbackUrl: string, fallbackTitle: string | undefined): boolean {
+  if (!value || typeof value !== "object" || ("error" in value && typeof value.error === "string")) return false;
+  const v = value as { url?: unknown; title?: unknown; text?: unknown; pageState?: unknown };
+  const existing = v.pageState && typeof v.pageState === "object" && "kind" in v.pageState ? String((v.pageState as { kind: unknown }).kind) : undefined;
+  if (existing === "loading" || existing === "empty") return true;
+  if (typeof v.text !== "string") return false;
+  const trimmed = v.text.trim();
+  if (!trimmed) return true;
+  const url = typeof v.url === "string" ? v.url : fallbackUrl;
+  const title = typeof v.title === "string" ? v.title : fallbackTitle ?? "";
+  const state = classifyPage({ url, title, text: trimmed });
+  if (state.kind === "loading" || state.kind === "empty") return true;
+  return serialHostOf(fallbackUrl) === "discord.com" && /^did you know\b/i.test(trimmed) && trimmed.length < 300;
+}
+
+async function readTab(opened: Opened, url: string, { wait, waited, read, args, until, call }: Job, previous: string | undefined): Promise<Outcome & { source?: ReadSource }> {
   const check = opened.challenge;
   const wall = checkedWall(check);
   if (wall) return wall;
@@ -790,9 +863,24 @@ async function readTab(opened: Opened, url: string, { wait, waited, read, args, 
   }
   // fetch asks again for the address the tab opened, with its cookies: the
   // body as the server sends it, where the others read the page it drew.
+  const remaining = until === undefined ? 12_000 : Math.max(2_000, until - Date.now() - 3_000);
+  const gatherOpts = read === "extract" && (args.expand === true || args.scroll === true)
+    ? {
+        ...(args.scroll === true && args.maxScrolls === undefined ? { maxScrolls: 5 } : {}),
+        ...(args.gatherMs === undefined ? { gatherMs: Math.min(12_000, remaining) } : {}),
+      }
+    : {};
+  const runRead = () => call(read, { ...args, ...gatherOpts, tab: opened.id, ...(read === "fetch" ? { url } : {}), ...(read === "eval" ? { [MAP_EVAL_SOURCE]: previous ?? true } : {}) });
   let value: unknown;
   try {
-    value = await call(read, { ...args, tab: opened.id, ...(read === "fetch" ? { url } : {}), ...(read === "eval" ? { [MAP_EVAL_SOURCE]: previous ?? true } : {}) });
+    value = await runRead();
+    if (read === "extract" && wait === undefined && serialHostOf(url) !== undefined && isThinSpaRead(value, url, opened.title)) {
+      const settleMs = until === undefined ? 5000 : Math.min(5000, Math.max(0, until - Date.now() - 2000));
+      if (settleMs >= 500) {
+        await call("wait", { tab: opened.id, quiet: true, ms: settleMs }).catch(() => undefined);
+        value = await runRead();
+      }
+    }
   } catch (e) {
     if (read === "extract" && messageOf(e).includes("this is a PDF in Safari's viewer")) return pdfRead();
     throw e;
@@ -976,7 +1064,7 @@ export function mapCounts(answer: MapAnswer): { read: number; notContent: number
 // three of their pages did not show at all (K6). A page the answer's urls
 // name again is not read, not failed: on 11-16 a map of 20 X profiles
 // answered "2 read, 18 failed" while its urls named pages to map again.
-export function mapText(answer: MapAnswer, format: (value: unknown) => string, max = Infinity): string {
+function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: number): { rendered: string; truncated: { row: Row; share: number }[] } {
   const rows: Row[] = [];
   const left = new Set(answer.urls);
   const add = (list: (Page | Listing)[], level: string, depth: number) => list.forEach((p, i) => {
@@ -1022,7 +1110,7 @@ export function mapText(answer: MapAnswer, format: (value: unknown) => string, m
   ];
   const text = (bodies: string[], lines: string[]) => [...(lines.length ? [`${lines.join("\n")}\n\n`] : []), ...rows.map((r, i) => `${r.sep}${r.head}${bodies[i] ? `\n${bodies[i]}` : ""}`)].join("");
   const whole = text(rows.map((r) => r.body), top);
-  if (whole.length <= max) return whole;
+  if (whole.length <= max) return { rendered: whole, truncated: [] };
   // A page's size as its read found it: an extract cut at its limit keeps
   // the whole text's length and its file (tools.ts fit), a saved read its
   // file's bytes; on 10-29 a 237,685-byte page read as about 20,000.
@@ -1047,5 +1135,39 @@ export function mapText(answer: MapAnswer, format: (value: unknown) => string, m
     shares[i] = Math.min(rows[i].body.length, Math.max(0, Math.floor(room / (order.length - k))));
     room -= shares[i];
   });
-  return text(rows.map((r, i) => (shares[i] < r.body.length ? `${cutFenced(r.body, shares[i])}\n…cut at ${shares[i]} of ${sizes[i].of}` : r.body)), lines);
+  const truncated = rows.flatMap((row, i) => (shares[i] < row.body.length ? [{ row, share: shares[i] }] : []));
+  const rendered = text(rows.map((r, i) => (shares[i] < r.body.length ? `${cutFenced(r.body, shares[i])}\n…cut at ${shares[i]} of ${sizes[i].of}` : r.body)), lines);
+  return { rendered, truncated };
+}
+
+export function mapText(answer: MapAnswer, format: (value: unknown) => string, max = Infinity): string {
+  return mapLayout(answer, format, max).rendered;
+}
+
+// Persist any page whose share in mapText falls short of its full text so
+// medium pages truncated by the 30,000 / N budget are never lost silently.
+export async function saveTruncatedPages(answer: MapAnswer, format: (value: unknown) => string, max: number): Promise<MapAnswer> {
+  if (max === Infinity) return answer;
+  const clonePage = (p: Page | Listing): Page | Listing => ("items" in p && p.ok ? { ...p, items: p.items.map((item) => ({ ...item })) } : { ...p });
+  const current: MapAnswer = { ...answer, pages: answer.pages.map(clonePage) };
+  for (let pass = 0; pass < 2; pass++) {
+    const layout = mapLayout(current, format, max);
+    if (!layout.truncated.length) break;
+    const targets = layout.truncated.flatMap(({ row }) => {
+      const p = row.page;
+      if (!p.ok || "items" in p) return [];
+      const v = p.value;
+      if (!v || typeof v !== "object" || Array.isArray(v)) return [];
+      const rec = v as Record<string, unknown>;
+      if (typeof rec.saved === "string") return [];
+      const body = typeof rec.text === "string" ? rec.text : typeof rec.snapshot === "string" ? rec.snapshot : row.body;
+      return [{ page: p, rec, body }];
+    });
+    if (!targets.length) break;
+    await Promise.all(targets.map(async ({ page, rec, body }) => {
+      const path = await saveAnswer(body, page.finalUrl ?? page.url);
+      page.value = { ...rec, saved: path, ...(typeof rec.text === "string" && rec.total === undefined ? { total: rec.text.length } : {}) };
+    }));
+  }
+  return current;
 }
