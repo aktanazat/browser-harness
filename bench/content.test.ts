@@ -135,7 +135,7 @@ benchRows("content.js in WebKit", [
       })()`], answer: { value: { ok: true, result: true } } },
       { op: "snapshot", answer: { value: { snapshot: '[1] button "Archive"\n[2] button "Save"',
         fingerprints: { "1": { count: 1 }, "2": { count: 2 } } } } },
-      { op: "eval", args: ["window.controlNameReads"], answer: { value: { result: [2, 2, 1] } } },
+      { op: "eval", args: ["window.controlNameReads"], answer: { value: { result: [1, 1, 1] } } },
     ],
   },
   {

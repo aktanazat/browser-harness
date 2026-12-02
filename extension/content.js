@@ -743,9 +743,9 @@
   // until the next microtask was taken anew for each ref, 342 times in one
   // read of Wikipedia's Europa page (10-21).
   let census = null;
-  function withCensus(read) {
+  function withCensus(read, names) {
     if (census) return read();
-    census = { roots: null, tags: new Map() };
+    census = { roots: null, tags: new Map(), names };
     try {
       return read();
     } finally {
@@ -766,7 +766,7 @@
       known = new Map();
       const identities = new Map();
       for (const el of tagged(tag)) {
-        const candidate = candidateOf(el);
+        const candidate = candidateOf(el, census.names?.get(el));
         const key = lookalikeKey(candidate);
         let identity = identities.get(key);
         if (!identity) {
@@ -1201,6 +1201,7 @@
     // Each labeled field a person sees, by element, for the label that
     // names it (sameAsField).
     const fields = new Map();
+    const names = walkOnly ? null : new WeakMap();
 
     // Pass 1: the kept elements as a tree, with loose text and block edges
     // in page order. `named` holds the ancestors naming themselves by their
@@ -1230,7 +1231,9 @@
       const actionable = isInteractive(el, style, inHand, role) || (aloft && handStarts(el, style, inHand));
       let node = parent;
       if (!hidden && (actionable || (role && NAMED_ROLES.has(role)))) {
-        node = { el, role: role || el.tagName.toLowerCase(), actionable, name: ownName(el), kids: [] };
+        const name = ownName(el);
+        if (name !== null) names?.set(el, name);
+        node = { el, role: role || el.tagName.toLowerCase(), actionable, name, kids: [] };
         parent.kids.push(node);
         seen ||= actionable && !boxed;
         // A field with no box of its own (appearance: none, 0 by 0), or
@@ -1478,7 +1481,7 @@
         render(c, depth + 1);
       }
     };
-    withCensus(() => render(top, 0));
+    withCensus(() => render(top, 0), names);
     return { url: location.href, title: document.title, nodes: lines.length, truncated, snapshot: lines.join("\n"), fingerprints: printed, ...(refLines && { refLines }), last: refSeq, ...(unlinked ? { unlinked } : {}), ...(query && !lines.length ? regexHint(opts.query) : {}), seen };
   }
 
