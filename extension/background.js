@@ -288,7 +288,7 @@ function nextId() { nextId.n = (nextId.n || 0) + 1; return `r${nextId.n}`; }
 // (a redirect, or a chain of them), it is asked again of each new page. Any
 // other op may act on the page, so a navigation while it is pending is what
 // it caused: act reports that instead of sending it again (never act twice).
-const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "sendButton", "redactNetBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
+const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "redactNetBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
 // extract with expand or scroll, and harvest, click and scroll the page as
 // they read it. One whose page goes on is not asked again of the new page,
 // which it would gather too: it fails, naming where the page went.
@@ -2731,14 +2731,6 @@ async function handle(msg) {
       reconnectTimer = null;
       connect();
       return { ok: true };
-    }
-    // A tab's window: its size and state, which a press through Safari's
-    // accessibility tree finds it by (press_mark in daemon/tools.ts).
-    case "windows.frame": {
-      const [tabId] = args;
-      const { windowId } = await api.tabs.get(tabId);
-      const w = await api.windows.get(windowId);
-      return { windowId, width: w.width, height: w.height, left: w.left, top: w.top, state: w.state };
     }
     case "cookies": {
       const [url] = args;

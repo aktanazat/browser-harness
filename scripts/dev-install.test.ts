@@ -294,7 +294,7 @@ test("a per-browser installation with an old Safari job gets the current job rep
 });
 
 test.each([
-  [["input"], "release has unlisted Swift helper scripts/forgotten.swift"],
+  [["pdfkit"], "release has unlisted Swift helper scripts/forgotten.swift"],
   [[], "release declares no runtime Swift helpers"],
 ] as const)("a new release with an incomplete runtime helper inventory is refused (%s)", (helpers, error) => {
   git("checkout", "--quiet", "--detach", descendant);

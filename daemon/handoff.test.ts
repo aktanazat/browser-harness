@@ -13,32 +13,18 @@ import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
 import { met, walled } from "./reads.ts";
 
-// Bun's preload sees only the first file of a run (scripts/test-mode.ts).
-if (front.MODE !== "safari") throw new Error("run each *.safari.ts file alone, by its path: bun test ./daemon/handoff.safari.ts");
-
-// handoff gives the user the tab for a step only they can take. The daemon's
-// half raises the tab with a notice, looks at the page once a second, and
-// gives back what the user had in front; the caller's half alerts their
-// phone when they are away. Both run here, the caller's RPC calls going
-// straight to the daemon's tools. The browser, alerts and clock are fakes.
+// handoff gives the user a Harness Browser tab for a step only they can take.
+// The daemon's half presents the tab with a notice, looks at the page once a
+// second, and hides it again when done; the caller's half alerts their phone
+// when they are away.
 
 type Page = { url: string; check?: "box" | "block" | "wall"; text?: string };
-// prompt: one holding the front, app behind it, with no Dock icon; the
-// helper's activate fails while it is up
-type Mac = { app: string; prompt?: string; activated: number[]; notices: string[]; texts: { line: string; picture: boolean }[]; closed: number[]; use(tab: number): void };
-const MAIL = "com.apple.mail";
+type Mac = { activated: number[]; notices: string[]; texts: { line: string; picture: boolean }[]; closed: number[]; use(tab: number): void };
 
-// Mail is in front. Safari's window 1 shows the user's tab 3, and window 2
-// his tab, behind it, on a page with a Cloudflare box, a Cloudflare block,
-// or Cloudflare's "Just a moment..." wall, while page.check says so; a wait
-// for text answers at once whether page.text holds it. Safari shows the
-// window of the tab activated last. The Mac records the tabs the harness
-// activates, the app in front, the notices, and the alerts, each with
-// whether its picture was there to send.
 function mac(tab: number, page: Page): Mac {
   const tabs = [{ id: 3, windowId: 1, url: "https://mail.example/", active: true }, { id: tab, windowId: 2, url: page.url, active: true }];
   let shown = 1;
-  const m: Mac = { app: MAIL, activated: [], notices: [], texts: [], closed: [], use: (id) => { shown = tabs.find((t) => t.id === id)!.windowId; } };
+  const m: Mac = { activated: [], notices: [], texts: [], closed: [], use: (id) => { shown = tabs.find((t) => t.id === id)!.windowId; } };
   connect({
     send(data: string) {
       const { id, op, args } = JSON.parse(data);
@@ -50,10 +36,12 @@ function mac(tab: number, page: Page): Mac {
         m.closed.push(args[0]);
         return answer({ value: { ok: true } });
       }
-      if (op === "tabs.activate") {
-        m.activated.push(args[0]);
-        m.use(args[0]);
-        return answer({ value: { ok: true, windowId: shown, width: 1000, height: 780 } });
+      if (op === "native.show") {
+        const [targetId, show] = args as [number, boolean | null];
+        if (show === true) { m.activated.push(targetId); m.use(targetId); }
+        const current = tabs.find((t) => t.id === targetId);
+        const row = current ? { ...current, url: current.id === tab ? page.url : current.url, shown: show !== false } : undefined;
+        return answer({ value: { shown: show !== false && !!row, ...(row ? { tab: row } : {}) } });
       }
       if (op === "probe") {
         const frames = page.check === "box" ? ["https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2"] : [];
@@ -64,13 +52,6 @@ function mac(tab: number, page: Page): Mac {
       answer({ error: `no ${op} here` });
     },
     close() {},
-  });
-  spyOn(front, "input").mockImplementation(async (args) => {
-    if (args[0] === "activate") {
-      m.app = args[1];
-      if (m.prompt) throw new Error(`input activate failed: ${args[1]} did not come to the front within 2 s; ${m.prompt} is in front`);
-    }
-    return args[0] === "front" ? (m.prompt ? { bundleId: m.prompt, under: m.app } : { bundleId: m.app }) : {};
   });
   spyOn(front, "notify").mockImplementation((text) => void m.notices.push(text));
   spyOn(tell, "sendAlert").mockImplementation(async (line, picture) => void m.texts.push({ line, picture: picture !== undefined && existsSync(picture) }));
@@ -90,15 +71,12 @@ const ticks = async (seconds: number) => {
 };
 
 type Args = Record<string, unknown>;
-// Settles once the daemon has taken up the caller's next handoff call that
-// matches, and all it set going that needs no clock has run.
 let next: { is(a: Args): boolean; taken(): void } | undefined;
 function taken(is: (a: Args) => boolean): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   next = { is, taken: resolve };
   return promise.then(settled);
 }
-// a call with this why that waits, rather than starting the handoff or asking to alert
 const waits = (why: string) => (a: Args) => a.why === why && Number(a.ms) > 0 && a.away !== true;
 
 const away = process.env.BROWSER_HARNESS_AWAY;
@@ -106,7 +84,7 @@ let dir = "";
 beforeEach(() => {
   jest.useFakeTimers();
   process.env.BROWSER_HARNESS_AWAY = "0";
-  dir = mkdtempSync(join(tmpdir(), "safari-handoff-"));
+  dir = mkdtempSync(join(tmpdir(), "webkit-handoff-"));
   spyOn(phone, "dataFile").mockImplementation((name) => join(dir, name));
   spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
     const result = callTool(tool, args);
@@ -142,8 +120,6 @@ test("a second handoff of the tab joins the first: one notice, and both return o
   expect(m.notices).toEqual(["Clear the check on shop.example"]);
 });
 
-// Every agent's open of a walled site is refused for 10 minutes, and no
-// open reached it to see the check gone once the user had cleared it.
 test("a site's wall ends once the user clears its check in a handoff", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   mac(92, page);
@@ -162,10 +138,6 @@ test("completion preserves a pending human handoff and closes it only after the 
   const tab = 30001;
   const page: Page = { url: "https://fixture.example/handoff", check: "box" };
   const m = mac(tab, page);
-  // The agent is a process of its own that ends with the test: its tab and
-  // handoff watch it (owner.ts) on the fake clock, and a watch on this
-  // process, which outlives the file, kept that clock's sweep, which never
-  // ran again, for every file after this one.
   const agent = Bun.spawn(["sleep", "600"]);
   try {
     const build = join(import.meta.dir, "../.build");
@@ -186,7 +158,6 @@ test("completion preserves a pending human handoff and closes it only after the 
   } finally {
     agent.kill();
     await agent.exited;
-    // one sweep sees the agent gone and, watching nothing more, stops
     jest.advanceTimersByTime(1000);
   }
 });
@@ -235,33 +206,13 @@ test("an idle handoff expires and stops protecting the agent's tab from turn cle
   }
 });
 
-test.each([
-  ["stays on the tab", () => {}, { activated: [72, 3], app: MAIL }],
-  ["has gone to another app", (m: Mac) => { m.app = "com.apple.Notes"; }, { activated: [72], app: "com.apple.Notes" }],
-  ["has gone to another tab", (m: Mac) => m.use(3), { activated: [72], app: front.BROWSER }],
-  ["has a prompt come up over Safari", (m: Mac) => { m.prompt = "com.apple.SecurityAgent"; }, { activated: [72, 3], app: MAIL }],
-  ["has gone to another app, a prompt then over it", (m: Mac) => { m.app = "com.apple.Notes"; m.prompt = "com.apple.SecurityAgent"; }, { activated: [72], app: "com.apple.Notes" }],
-])("a user who %s when the check clears gets back only what they have not taken back themselves", async (_how, act, after) => {
-  const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(72, page);
-  const t = taken(waits("Clear the check"));
-  const handed = handoff(72, "Clear the check");
-  await t;
-  act(m);
-  page.check = undefined;
-  await tick();
-  expect(await handed).toMatchObject({ done: true });
-  expect({ activated: m.activated, app: m.app }).toEqual(after);
-});
-
 test("a page that blocks the browser is not handed off: the call fails at once, with no tab raised and no notice", async () => {
   const m = mac(73, { url: "https://shop.example/", check: "block" });
   const handed = handoff(73, "Clear the check").then(() => "handed off", (e: Error) => e.message);
-  // handed off, it would wait out its 10 seconds
   await settled();
   await tick(10000);
   expect(await handed).toContain("no one can clear it");
-  expect(m).toMatchObject({ activated: [], app: MAIL, notices: [] });
+  expect(m).toMatchObject({ activated: [], notices: [] });
 });
 
 test("with no check on the page (a passkey prompt), the user is done once the page moves on, not before", async () => {
@@ -280,10 +231,6 @@ test("with no check on the page (a passkey prompt), the user is done once the pa
   expect(await again).toMatchObject({ done: true, joined: true, url: "https://shop.example/account" });
 });
 
-// On 11-19 a handoff on Google's passkey page ended as the page moved to
-// its error page, then again on its move to "Choose how you want to sign
-// in", each time taking the window from him while he was still signing in;
-// the page after sign-in (/signin/oauth/id) asks for nothing more.
 test("a handoff on a sign-in page stays his across its credential steps and ends once the page no longer asks for one", async () => {
   const page: Page = { url: "https://accounts.google.com/v3/signin/challenge/pk/presend?TL=1" };
   const m = mac(75, page);
@@ -295,7 +242,7 @@ test("a handoff on a sign-in page stays his across its credential steps and ends
   page.url = "https://accounts.google.com/v3/signin/challenge/selection?TL=1";
   await ticks(2);
   expect(await handed).toMatchObject({ done: false });
-  expect({ activated: m.activated, app: m.app }).toEqual({ activated: [75], app: front.BROWSER });
+  expect(m.activated).toEqual([75]);
   page.url = "https://accounts.google.com/signin/oauth/id?authuser=0";
   t = taken(waits("Sign in with your passkey"));
   const again = handoff(75, "Sign in with your passkey", 2000);
@@ -316,8 +263,6 @@ test("a user at the Mac gets the notice and no alert", async () => {
   expect(m).toMatchObject({ notices: ["Clear the check"], texts: [] });
 });
 
-// A card form or a Touch ID prompt may leave the address as it was: on
-// 09-29 two GEICO handoffs ran out at 110 s on the page where they began.
 test("with until, the user is done once the page shows that text, at the same address", async () => {
   const page: Page = { url: "https://shop.example/billing", text: "Add a card" };
   mac(77, page);
@@ -328,7 +273,6 @@ test("with until, the user is done once the page shows that text, at the same ad
   await tick();
   expect(result).toBeUndefined();
   page.text = "Card saved";
-  // the look already under way saw the page before; the next one sees it
   await tick();
   await tick();
   expect(await handed).toMatchObject({ done: true, url: "https://shop.example/billing" });
@@ -347,8 +291,6 @@ test("a user away from the Mac gets one alert with a picture of the page, howeve
   process.env.BROWSER_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(76, page);
-  // Two calls wait at once; the first runs out of time, as one does at the
-  // tool call limit, and the agent calls again.
   let t = taken((a) => a.alerted !== undefined);
   const first = handoff(76, "Clear the check", 1000);
   const second = handoff(76, "Clear the check");
@@ -365,8 +307,6 @@ test("a user away from the Mac gets one alert with a picture of the page, howeve
   expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
 });
 
-// On 10-23 the alert command was missing, and the agent was left to guess
-// that the user, away, never heard (SONA-03).
 test.each([
   ["known non-send", 78, new tell.AlertNotSent("the phone alert is off: tell is missing"), "not sent: the phone alert is off: tell is missing"],
   ["unconfirmed delivery", 178, new Error("confirmation timed out"), "delivery unconfirmed: confirmation timed out"],
@@ -400,16 +340,11 @@ test("a user who clears the check while the alert to their phone is on its way e
   const t = taken((a) => a.alerted !== undefined);
   sent.resolve();
   await t;
-  // were it to wait again, its 10 seconds run out
   await tick(10000);
   expect(await handed).toMatchObject({ done: true, alerted: "sent" });
   expect(m.notices).toEqual(["Clear the check"]);
 });
 
-// On 10-05 a handoff on AWS's captcha page had not answered after 130 s,
-// when omp gave up on the call: the agent never called again, and the
-// captcha ran out. A call answers within its ms of its start, whatever is
-// still under way then.
 test("a call answers within its ms of its start, though finding the user's front tab and looking whether they are away take most of it", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   mac(79, page);
@@ -417,7 +352,6 @@ test("a call answers within its ms of its start, though finding the user's front
     if (tool === "tabs") await Bun.sleep(6000);
     return callTool(tool, args);
   });
-  // as long as the probe may take
   spyOn(phone, "isAway").mockImplementation(async () => {
     await Bun.sleep(5000);
     return false;
@@ -428,7 +362,6 @@ test("a call answers within its ms of its start, though finding the user's front
   await settled();
   await ticks(10);
   expect(result).toMatchObject({ elapsed: 10000, value: { done: false } });
-  // the user clears it, so no later test joins the handoff of their tab
   page.check = undefined;
   await tick();
 });
@@ -519,8 +452,6 @@ test("a picture that arrives after the call ends does not start a phone alert", 
   expect(m.texts).toEqual([]);
 });
 
-// Cloudflare's wall often lets Safari through by itself (challenge.ts): the
-// user hears only of one still up PASS_MS after the handoff began.
 test("a Cloudflare wall that lets Safari through while the handoff waits ends it with no tab raised, notice, or alert", async () => {
   process.env.BROWSER_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/", check: "wall" };
@@ -553,12 +484,10 @@ test("a background handoff returns at once with the notice up, and its check min
   let started: Background | undefined;
   void background(86).then((r) => (started = r));
   await tick();
-  // toMatchObject writes its matchers into what it checks, so read id first
   const id = started?.id;
   expect(typeof id).toBe("number");
   expect(started).toMatchObject({ done: false });
   expect(m.notices).toEqual(["Clear the check"]);
-  // past the 5 minutes a handoff nobody waits on is watched
   await tick(6 * 60_000);
   page.check = undefined;
   await tick();
@@ -600,8 +529,6 @@ test("handoff sends the configured screen link once and finishes without a secon
   expect(requests).not.toHaveBeenCalled();
 });
 
-// On 10-19 an agent checking its background handoff by id was refused for
-// leaving out why, which the call that started it had already given.
 test("a background handoff checked by its id alone alerts a user who walked away since with the step it was started with", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(91, page);

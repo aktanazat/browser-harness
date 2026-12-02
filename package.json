@@ -4,7 +4,7 @@
   "private": true,
   "safariHarnessCheckpointFormat": 2,
   "safariHarnessBrowserMemoryFormat": 2,
-  "browserHarnessRuntimeHelpers": ["pdfkit", "input", "attachments"],
+  "browserHarnessRuntimeHelpers": ["pdfkit", "attachments"],
   "browserHarnessDeveloperHelpers": ["bench"],
   "license": "MIT",
   "type": "module",

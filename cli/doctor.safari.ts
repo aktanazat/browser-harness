@@ -15,7 +15,6 @@ function healthy(): Probes {
     extensionKeys: async () => ({ deployed: "9ed628c258f00030", installed: "9ed628c258f00030" }),
     tabs: async () => 12,
     roundTrip: async () => 640,
-    accessibility: async () => {},
     messages: async () => {},
     passwords: async () => ({ vault: { ok: true, detail: "mem-secret /Users/aktan/.local/bin/mem-secret, key from the Keychain; it opens and keeps 469 logins" } }),
     safaridriverMcp: async () => true,
@@ -115,21 +114,13 @@ test.each([
   expect(asked).toEqual([]);
 });
 
-test("a missing permission fails with the setting that grants it; Safari lacking a window, or a page in its front one, still proves Accessibility", async () => {
+test("a missing permission fails with the setting that grants it", async () => {
   const denied = await examine({
     ...healthy(),
-    accessibility: async () => { throw new Error("input webarea failed: this app needs Accessibility permission: System Settings > Privacy & Security > Accessibility"); },
     messages: async () => { throw new Error("cannot read Messages (unable to open database file)"); },
   });
-  expect(denied.accessibility.status).toBe("fail");
-  expect(denied.accessibility.fix).toContain("Privacy & Security > Accessibility");
   expect(denied.messages.status).toBe("fail");
   expect(denied.messages.fix).toContain("Full Disk Access");
-  const windowless = await examine({ ...healthy(), accessibility: async () => { throw new Error("input webarea failed: Safari has no open window"); } });
-  expect(windowless.accessibility.status).toBe("ok");
-  // a front window that just opened shows Safari's start page, no web page
-  const pageless = await examine({ ...healthy(), accessibility: async () => { throw new Error("input webarea failed: no web page is showing in Safari's front window"); } });
-  expect(pageless.accessibility.status).toBe("ok");
 });
 
 test("the extension Safari has must be the deployed release's, and a round trip that fails says why", async () => {

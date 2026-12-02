@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
-import { httpPort, inFront } from "../daemon/front.ts";
+import { httpPort } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
 import { asSelfTest, onDaemon, ownCalls } from "../daemon/rpc.ts";
 import { SELF_TEST_HEADER } from "../daemon/requests.ts";
@@ -231,20 +231,19 @@ const closeFixturePopup = async (tab: number | undefined, url: string | undefine
 try {
   await native("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<a id=elsewhere href="${ELSEWHERE}" target=_blank>Elsewhere</a>`)}, 1)` }, true);
   const userFront = (await ownTabs()).find((t) => t.front)?.id;
-  const ops = { tabs: ownTabs, activate: (tab: number) => native("activate", { tab }, true) };
   const scripted = await native("click", { tab: popupTab, ref: "#elsewhere" }, true) as { newTab?: { id: number; url: string }; next?: string };
   if (scripted.newTab) {
     check("a click that opens a tab reports newTab", scripted.newTab.url === ELSEWHERE, { fixture: scripted.newTab.url === ELSEWHERE });
     await closeFixturePopup(scripted.newTab.id, scripted.newTab.url);
   } else {
     check("a blocked scripted popup says how to open it", /real_input/.test(scripted.next ?? ""), scripted);
-    const opened = await inFront(popupTab, ops, () => native("real_input", { tab: popupTab, do: "click", ref: "#elsewhere" }, true)) as { popup?: { tab: number; url: string } };
+    const opened = await native("real_input", { tab: popupTab, do: "click", ref: "#elsewhere" }, true) as { popup?: { tab: number; url: string } };
     check("a real click that opens a tab reports its popup", opened.popup?.url === ELSEWHERE, { fixture: opened.popup?.url === ELSEWHERE });
     await closeFixturePopup(opened.popup?.tab, opened.popup?.url);
   }
   await native("eval", { tab: popupTab, expression: `(document.body.innerHTML = ${JSON.stringify(`<iframe src="${HOME}popup-frame" style="width:500px;height:300px"></iframe>`)}, 1)` }, true);
   await native("wait", { tab: popupTab, text: "Frame elsewhere", ms: 5000 }, true);
-  const framed = await inFront(popupTab, ops, () => native("real_input", { tab: popupTab, do: "click", ref: "#frameElsewhere" }, true)) as { popup?: { tab: number; url: string } };
+  const framed = await native("real_input", { tab: popupTab, do: "click", ref: "#frameElsewhere" }, true) as { popup?: { tab: number; url: string } };
   check("a real click inside a frame reports its popup", framed.popup?.url === ELSEWHERE, { fixture: framed.popup?.url === ELSEWHERE });
   await closeFixturePopup(framed.popup?.tab, framed.popup?.url);
   const activeNow = (await ownTabs()).find((t) => t.front)?.id;
@@ -988,14 +987,12 @@ await withPage('<button id=b style="width:200px;height:50px">Shot</button><div s
   const front = before.find((t) => t.front)?.id;
   const shown = before.find((t) => t.shown)?.id;
   const app = await frontNow();
-  await inFront(tab, TAB_OPS, async () => {
-    const view = pngSize(await Bun.file((await call("shot", { tab })).path).bytes());
-    const one = pngSize(await Bun.file((await call("shot", { tab, ref: "#b" })).path).bytes());
-    const full = await call("shot", { tab, fullPage: true });
-    const whole = pngSize(await Bun.file(full.path).bytes());
-    check("shot of a ref is that element's size", Math.abs(one.w / one.h - 4) < 0.3 && one.w < view.w, { view, one });
-    check("shot fullPage is taller than the viewport", whole.h > view.h * 2 && whole.w === view.w, { view, whole, full });
-  });
+  const view = pngSize(await Bun.file((await call("shot", { tab })).path).bytes());
+  const one = pngSize(await Bun.file((await call("shot", { tab, ref: "#b" })).path).bytes());
+  const full = await call("shot", { tab, fullPage: true });
+  const whole = pngSize(await Bun.file(full.path).bytes());
+  check("shot of a ref is that element's size", Math.abs(one.w / one.h - 4) < 0.3 && one.w < view.w, { view, one });
+  check("shot fullPage is taller than the viewport", whole.h > view.h * 2 && whole.w === view.w, { view, whole, full });
   const current = (await call("tabs", { all: true })).tabs as Tab[];
   const after = current.find((t) => t.front)?.id;
   const shownAfter = current.find((t) => t.shown)?.id;

@@ -1,31 +1,20 @@
-// Real mouse and keyboard input through scripts/input, which posts events the
-// way a physical mouse and keyboard do, so pages see event.isTrusted true.
-// Captcha checkboxes, some drag handles, and sites that check isTrusted
-// ignore the extension's scripted events. Posting input needs Accessibility
-// permission, which the launchd daemon lacks, so these tools run in the
-// caller (terminal, MCP server) and reach the tab through the daemon's RPC
-// port. Real input lands on whatever is on screen, so the tab comes to the
-// front for the moment it takes, once the user has paused (inFront). A
-// single click on a tab not in front, and text typed at a field's ref, go
-// through Safari's accessibility tree instead, and nothing comes forward.
-
+// Real mouse and keyboard input through WebKit's native input handler
+// (webkit/host/Input.swift), so pages see event.isTrusted true without
+// bringing any window forward.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { BROWSER, frontApp, inFront, input, type TabOps, WEBKIT } from "./front.ts";
+import { WEBKIT } from "./front.ts";
 import { HarnessError } from "./failures.ts";
 import type { InputState, InputStateOptions, InputTarget } from "./input-state.ts";
 import { requireNativeInputTurn } from "./mission.ts";
 import { pageErrorsOf } from "./receipt.ts";
 import { rpc as callDaemon } from "./rpc.ts";
 import { qaAround, refuseSlackSend, slackEnter, type SlackAct } from "./slack-send.ts";
-import { CODE_ACCOUNT, CODE_SENDER, REF, TAB, TOOLS, type TabInfo, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
+import { CODE_ACCOUNT, CODE_SENDER, REF, TAB, TOOLS, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Point = { x: number; y: number };
 
-// Real input reaches tabs through the daemon's RPC port. It gives the user
-// back his own front tab, so it lists his tabs too (tabs-view.ts).
-const VIA_RPC: TabOps = { tabs: async () => rowsOf(await rpc("tabs", { all: true })), activate: (tab) => rpc("activate", { tab }) };
 type Delivery = { sent: boolean; routeOrigin?: string; document?: string; focus?: () => Promise<void> };
 const deliveryState = new AsyncLocalStorage<Delivery>();
 const inDaemon = new AsyncLocalStorage<true>();
@@ -89,14 +78,10 @@ async function pageState(tab: number, want: InputStateOptions): Promise<InputSta
   }
 }
 
-// Real input into tab: in Safari, scripts/input's events, which land on
-// whatever is in front; Harness Browser takes them into the tab itself, off
-// screen and with nothing coming in front, through the daemon
-// (native_input, webkit/host/Input.swift). Its points are the page's
-// viewport as webarea gives it.
-async function native(tab: number, args: string[], timeout = 10000, stdin?: string): Promise<unknown> {
-  if (!WEBKIT) return input(args, timeout, stdin);
-  const send = (action: string, params: Record<string, unknown> = {}) => rpc("native_input", { tab, action, params, ms: timeout });
+// Native input into tab: Harness Browser takes events into the tab itself off
+// screen through the daemon (native_input, webkit/host/Input.swift).
+async function native(_tab: number, args: string[], timeout = 10000, stdin?: string): Promise<unknown> {
+  const send = (action: string, params: Record<string, unknown> = {}) => rpc("native_input", { tab: _tab, action, params, ms: timeout });
   const [verb, ...rest] = args;
   const option = (name: string) => rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined;
   switch (verb) {
@@ -219,17 +204,11 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   const what = point ? `${String(a.x)}, ${String(a.y)}` : String(a.ref);
   const locate = async () => ((await rpc("locate", point ? { tab, x: a.x, y: a.y } : { tab, ref: a.ref })) ?? {}) as Partial<Rect & { innerWidth: number; innerHeight: number; disabled: true }>;
   let box = await locate();
-  // A control a page enables only once its window has been in front a
-  // moment, as GitHub's OAuth Authorize button (11-18), is waited for here,
-  // its tab in front. The user may take his screen back meanwhile: the
-  // click then goes nowhere, as it would land on his app.
-  const waited = !!box.disabled;
   for (const until = Date.now() + ENABLE_MS; box.disabled && Date.now() < until;) {
     await Bun.sleep(250);
     box = await locate();
   }
-  if (box.disabled) throw new HarnessError("stale_view", `${what} stayed disabled for ${ENABLE_MS / 1000} s with its tab in front, so it was not clicked and Safari went back behind`, { effect: "none", next: "complete what the page asks before it enables the control, then click again" });
-  if (waited && !WEBKIT && (await frontApp()) !== BROWSER) throw new HarnessError("unavailable", `another app came in front while ${what} was enabling, so it was not clicked`, { effect: "none", next: "nothing was sent; try again in a moment" });
+  if (box.disabled) throw new HarnessError("stale_view", `${what} stayed disabled for ${ENABLE_MS / 1000} s, so it was not clicked`, { effect: "none", next: "complete what the page asks before it enables the control, then click again" });
   const { x, y, width, height, innerWidth, innerHeight } = box;
   if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" || typeof innerWidth !== "number" || typeof innerHeight !== "number") {
     throw new HarnessError("stale_view", `locate returned no box for ${what}: ${JSON.stringify(box)}`, { effect: "none" });
@@ -265,95 +244,6 @@ type Mark = { mark: string; width: number; height: number };
 const isMark = (v: unknown): v is Mark =>
   !!v && typeof v === "object" && "mark" in v && typeof v.mark === "string" && "width" in v && typeof v.width === "number" && "height" in v && typeof v.height === "number";
 
-type PressWindow = { left: number; top: number; width: number; height: number };
-function isPressWindow(value: unknown): value is PressWindow {
-  return !!value && typeof value === "object" &&
-    "left" in value && typeof value.left === "number" && Number.isFinite(value.left) &&
-    "top" in value && typeof value.top === "number" && Number.isFinite(value.top) &&
-    "width" in value && typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0 &&
-    "height" in value && typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0 &&
-    "state" in value && (value.state === "normal" || value.state === "maximized" || value.state === "fullscreen");
-}
-
-type NativePress = { pressed: boolean; blocked?: unknown; why?: unknown };
-const isNativePress = (value: unknown): value is NativePress =>
-  !!value && typeof value === "object" && "pressed" in value && typeof value.pressed === "boolean";
-
-// Runs act where Safari's accessibility tree holds tab's page. The tree
-// holds only the tab each window shows, so a tab behind another in its
-// agent window is shown there for act and put back after. Returns null,
-// having run nothing, for a tab behind another in one of the user's
-// windows, which is his to show.
-async function inTree<T>(tab: number, tabs: TabInfo[], act: () => Promise<T | null>): Promise<T | null> {
-  const target = tabs.find((t) => t.id === tab);
-  if (!target) throw new Error(`no tab ${tab}`);
-  const back = target.active ? undefined : tabs.find((t) => t.windowId === target.windowId && t.active);
-  if (back && !(await rpc("select_tab", { tab }))) return null;
-  try {
-    return await act();
-  } finally {
-    if (back) await rpc("select_tab", { tab: back.id }).catch(() => {});
-  }
-}
-
-// Presses ref through Safari's accessibility tree (press in
-// scripts/input.swift), which reaches a page in a window behind another
-// app's: the page gets a trusted click (mousedown, mouseup, and click; no
-// pointer events, and a detail of 0), and Safari, its windows, and the
-// pointer stay as they were. Returns the errors the page threw from the
-// press on (pressDone in extension/content.js). Returns null, having
-// pressed nothing, where the real mouse takes over: the tab Safari shows
-// in front while Safari is the app in front, where it takes nothing from
-// the user (so activate, then real_input, gives a page the real mouse); a
-// tab the tree cannot reach (inTree); a control Safari answers with its
-// own UI; and an element the tree lacks (a canvas) or offers no press on.
-async function pressBehind(tab: number, ref: unknown): Promise<string[] | null> {
-  if (WEBKIT) return null;
-  const [app, tabs] = await Promise.all([frontApp(), VIA_RPC.tabs()]);
-  if (app === BROWSER && tabs.find((t) => t.id === tab)?.shown) return null;
-  return inTree(tab, tabs, async () => {
-    const marked = await rpc("press_mark", { tab, ref });
-    if (marked && typeof marked === "object" && ("picker" in marked || "disabled" in marked)) return null;
-    if (!isMark(marked)) throw new Error(`press_mark returned no mark for ${String(ref)}: ${JSON.stringify(marked)}`);
-    let finished = false;
-    let errors: string[] = [];
-    const release = async (ms: number) => {
-      finished = true;
-      return await rpc("press_done", { tab, ref, mark: marked.mark, ms }).catch(() => null);
-    };
-    const unpressed = async () => {
-      const done = await release(0);
-      if (!done || typeof done !== "object" || !("targetCurrent" in done) || done.targetCurrent !== true) {
-        throw new HarnessError("stale_view", "the selected control changed before the background press; nothing was pressed");
-      }
-      return null;
-    };
-    try {
-      const bounds = "window" in marked ? marked.window : undefined;
-      if (!isPressWindow(bounds) || !Number.isFinite(marked.width) || !Number.isFinite(marked.height) ||
-          Math.abs(bounds.width - marked.width) >= 1 || Math.abs(bounds.height - marked.height) >= 1) {
-        return await unpressed();
-      }
-      const result = await deliver(tab, ["press", marked.mark, String(bounds.left), String(bounds.top), String(bounds.width), String(bounds.height)],
-        undefined, undefined, undefined, async (reply) => {
-          if (isNativePress(reply) && !reply.pressed) return;
-          const done = await release(500);
-          if (!isNativePress(reply) || !done || typeof done !== "object" || !("delivered" in done) || done.delivered !== true) {
-            throw new HarnessError("effect_unknown", "Safari did not confirm the background press reached the selected control; check the page before trying again");
-          }
-          if ("errors" in done && Array.isArray(done.errors)) errors = done.errors.filter((e): e is string => typeof e === "string");
-        });
-      if (isNativePress(result) && !result.pressed) {
-        if (result.blocked === true) throw new HarnessError("stale_view", typeof result.why === "string" ? result.why : "the background press target was ambiguous");
-        return await unpressed();
-      }
-      return errors;
-    } finally {
-      if (!finished) await release(0);
-    }
-  });
-}
-
 // type_mark's answer (typeMark in extension/content.js): the field typed
 // into, focused and with autocorrect off; how many boxes it begins of a
 // row of code boxes, which takes a character a box; whether it takes line
@@ -379,38 +269,6 @@ async function held(tab: number, ref: unknown, field: Field, text: string): Prom
   const r = await rpc("type_field", { tab, ...(ref === undefined ? {} : { ref }), mark: field.mark, text });
   if (!r || typeof r !== "object" || !("kept" in r) || typeof r.kept !== "boolean") throw new Error(`type_field returned no answer: ${JSON.stringify(r)}`);
   return { kept: r.kept, focused: "focused" in r && r.focused === true };
-}
-
-// The accessibility tree types without bringing the browser forward or
-// triggering autocorrect. Null means nothing was set and keys can take over.
-async function setBehind(tab: number, ref: unknown, field: Field, text: string, append = false): Promise<Held | null> {
-  if (WEBKIT) return null;
-  const set = await inTree(tab, await VIA_RPC.tabs(), async () => {
-    const r = await deliver(tab, ["setvalue", ...(append ? ["--append"] : []), field.mark, String(field.width), String(field.height)], 10000, text);
-    return !!r && typeof r === "object" && "set" in r && r.set === true;
-  });
-  return set ? held(tab, ref, field, text) : null;
-}
-
-// A row of code boxes takes a character a box, so each box is set from
-// behind as a field of its own, by the class typeMark gave it, and the
-// row is checked after. null where a box could not be set.
-async function setBoxes(tab: number, ref: unknown, row: Field, text: string): Promise<Held | null> {
-  for (const [i, char] of [...text].entries()) {
-    const at = `.${row.mark}_${i}`;
-    const box = await markField(tab, at, char, false);
-    if (!box || !(await setBehind(tab, at, box, char))?.kept) return null;
-  }
-  return held(tab, ref, row, text);
-}
-
-// The page's Send button for the field (sendButton in content.js): a ref
-// for pressBehind, and its name for the answer; undefined where it shows
-// none.
-async function sendButtonOf(tab: number, ref: unknown, field: Field): Promise<{ ref: string; name: string } | undefined> {
-  const r = await rpc("type_send", { tab, ...(ref === undefined ? {} : { ref }), mark: field.mark });
-  if (!r || typeof r !== "object" || !("send" in r) || typeof r.send !== "string") return undefined;
-  return { ref: r.send, name: "name" in r && typeof r.name === "string" ? r.name : "" };
 }
 
 // Real keys go FAST_GAP_MS apart where the field is checked after: text
@@ -465,27 +323,9 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     if (button !== "left" && button !== "right") throw invalidInput("button must be left or right");
     const holdMs = a.holdMs === undefined ? undefined : Number(a.holdMs);
     if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs > 10_000)) throw invalidInput("holdMs must be 0 to 10000 ms");
-    // A press is one click of the left button on an element: two in a row
-    // are two clicks, never a double click, the right button's menu opens
-    // on screen over the user's app, and a point is for what the tree
-    // cannot press (a canvas). holdMs keeps the button down that long:
-    // a "press and hold" human check.
-    if (count === 1 && button === "left" && a.ref !== undefined && holdMs === undefined) {
-      const errors = await pressBehind(tab, a.ref);
-      if (errors) return { ok: true, background: true, delivered: true, ...pageErrorsOf(errors) };
-    }
-    const at = await inFront(tab, VIA_RPC, () => clickAt(tab, a, count, button, holdMs));
-    // Harness Browser's real mouse never brings anything in front.
-    return { ok: true, at, ...(WEBKIT ? { background: true } : {}) };
+    const at = await clickAt(tab, a, count, button, holdMs);
+    return { ok: true, at, background: true };
   },
-  // Text at a field's ref is set through Safari's accessibility tree
-  // (setBehind, setBoxes) and checked; elsewhere, or where the field did
-  // not take it, real keys type it in front. send, a ref of the page's
-  // Send button, then clicks it as a click on a ref does; a line break at
-  // the end clicks the button the page shows by the field (sendButton), or
-  // where it shows none presses Return; any of these only where the text
-  // came out as typed. The answer says whether the page took the text
-  // (sent) and, with reply, what came back.
   type: async (tab, a) => {
     const text = a.text;
     if (typeof text !== "string") throw invalidInput("type needs text");
@@ -509,44 +349,20 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     // what the check can judge: no Tab, which real keys take as a move to
     // the next field, and line breaks only in a field that holds them
     const checkable = field !== null && body !== "" && !body.includes("\t") && (field.multiline || !body.includes("\n")) ? field : null;
-    const behind = checkable === null || a.ref === undefined ? null
-      : checkable.boxes > 0 ? (append ? null : await setBoxes(tab, a.ref, checkable, body))
-      : !append || checkable.plain ? await setBehind(tab, a.ref, checkable, body, append)
-      : null;
-    const found = !a.send && sends && behind?.kept && checkable ? await sendButtonOf(tab, a.ref, checkable) : undefined;
-    const sendRef = a.send ?? found?.ref;
+    const sendRef = a.send;
     const returns = sends && sendRef === undefined;
-    // Return goes to the focused element, so the field must have focus
-    const background = !!behind?.kept && (!returns || behind.focused);
-    let kept = background ? true : undefined;
-    if (!background || returns) {
-      await inFront(tab, VIA_RPC, async () => {
-        if (!background) {
-          if (a.ref !== undefined) {
-            if (!inDaemon.getStore() || !field?.focused) await clickAt(tab, a, 1, "left");
-            // Text typed at a ref replaces the field's, as type's does unless
-            // append: a click leaves the caret where it lands, and on 09-30 a
-            // field on my.uscis.gov took the text only after Cmd+A (USCIS, 09-30).
-            if (!append) await post(tab, ["key", "cmd+a"], true);
-          }
-          // Typed again after Cmd+A only where it is all the field holds,
-          // and where a line break inside it could not have sent half of it.
-          const whole = checkable !== null && checkable.boxes === 0 && a.ref !== undefined && !append && !body.includes("\n");
-          kept = await typeKeys(tab, a.ref, checkable, body, whole);
-        }
-        if (returns && kept !== false) await post(tab, ["key", "Enter"], true);
-      });
-    }
-    if (!sends) return { ok: true, ...(background ? { background: true } : {}), ...(kept === undefined ? {} : { kept }) };
+    if (a.ref !== undefined && (!inDaemon.getStore() || !field?.focused)) await clickAt(tab, a, 1, "left");
+    if (a.ref !== undefined && !append) await post(tab, ["key", "cmd+a"], true);
+    const whole = checkable !== null && checkable.boxes === 0 && a.ref !== undefined && !append && !body.includes("\n");
+    const kept = await typeKeys(tab, a.ref, checkable, body, whole);
+    if (returns && kept !== false) await post(tab, ["key", "Enter"], true);
+    if (!sends) return { ok: true, background: true, ...(kept === undefined ? {} : { kept }) };
     if (kept === false) return { ok: true, kept, sent: false, hint: "the field does not hold the text as typed, so it was not sent: read the field, then type it again" };
-    const pressed = sendRef === undefined ? undefined : await pressBehind(tab, sendRef);
-    if (pressed === null) await inFront(tab, VIA_RPC, () => clickAt(tab, { ref: sendRef }, 1, "left"));
+    if (sendRef !== undefined) await clickAt(tab, { ref: sendRef }, 1, "left");
     const sent = checkable ? await wasSent(tab, a.ref, checkable, body) : undefined;
     const answer = {
       ok: true,
-      ...(background && !returns && pressed !== null ? { background: true } : {}),
-      ...(found ? { sendButton: found.name } : {}),
-      ...(pressed ? pageErrorsOf(pressed) : {}),
+      background: true,
       ...(sent === undefined ? {} : { sent }),
     };
     if (sent === false) return { ...answer, hint: sendRef === undefined ? "Return left the text in the field, so the page did not send it: pass its Send button's ref as send" : "the text stayed in the field after its Send button was clicked, so the page did not send it: look at the page" };
@@ -555,14 +371,14 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
   key: async (tab, a) => {
     const key = a.key;
     if (typeof key !== "string" || !key.trim()) throw invalidInput("key needs key");
-    await inFront(tab, VIA_RPC, () => post(tab, ["key", key], true));
+    await post(tab, ["key", key], true);
     return { ok: true };
   },
 };
 
 function inputTool(): Tool {
   return {
-    desc: "Real mouse/keyboard when scripts fail. Ref-click and ref-type stay behind; others briefly bring the tab forward. {{code}} fills unseen codes.",
+    desc: "Native off-screen mouse and keyboard events in Harness Browser when scripted clicks or keys fail. {{code}} fills unseen codes.",
     params: {
       tab: TAB,
       do: { type: "string", enum: ["click", "type", "key"] },
@@ -591,7 +407,13 @@ function inputTool(): Tool {
       if (point && (a.do !== "click" || a.ref !== undefined)) throw invalidInput("x and y need click without ref");
       if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw invalidInput("a point needs x and y, both finite numbers");
       if (a.do === "click" && !point && a.ref === undefined) throw invalidInput("click needs ref, or x and y");
-      if (WEBKIT && !inDaemon.getStore()) return rpc("real_input", a, true);
+      if (!WEBKIT) {
+        throw new HarnessError("blocked", "native input runs in Harness Browser, not Safari: Safari keeps the user's own tabs alone, and agents' tabs run in Harness Browser", {
+          effect: "none",
+          next: "call again without --browser safari and without BROWSER_HARNESS_MODE=safari",
+        });
+      }
+      if (!inDaemon.getStore()) return rpc("real_input", a, true);
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
       const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;

@@ -383,51 +383,6 @@ test("dialog diagnostics retain only valid records and known fields", () => {
   }
 });
 
-test("an accessibility click reports after 300 ms from the click rather than the later receipt call", async () => {
-  const helpers = CONTENT.slice(CONTENT.indexOf("  function releasePress("), CONTENT.indexOf("  function pressMark("));
-  const start = CONTENT.indexOf("  async function pressDone(");
-  const end = CONTENT.indexOf("  // Safari runs no extension script", start);
-  const pressDone = new Function("presses", "sleep", "performance", "hear", "RECEIPT_SPAN", "tabSaid", `${helpers}\n${CONTENT.slice(start, end)}\nreturn pressDone;`);
-  let now = 240;
-  const heard = Promise.withResolvers<number | null>();
-  heard.resolve(0);
-  const presses = new Map([["mark", {
-    el: { classList: { remove() {} }, removeEventListener() {} },
-    heard, since: 0,
-  }]]);
-  const run = pressDone(presses, (ms: number) => {
-    if (ms === 500) return new Promise(() => {});
-    now += ms;
-    return Promise.resolve();
-  }, { now: () => now }, () => ({ errors: now >= 290 ? ["late page error"] : [] }), inPage.RECEIPT_SPAN, -1);
-  expect({ reply: await run("1", "mark", 500), settledAt: now }).toEqual({
-    reply: { delivered: true, targetCurrent: false, errors: ["late page error"] }, settledAt: 300,
-  });
-});
-
-test("a trusted accessibility click inside the marked control counts, but an unrelated click does not", async () => {
-  const start = CONTENT.indexOf("  function pressMark(");
-  const end = CONTENT.indexOf("  // Takes the class", start);
-  const pressMark = new Function("resolve", "asksPasskey", "slackControl", "picker", "clickBlocked", "presses", "outerWidth", "outerHeight",
-    `${CONTENT.slice(start, end)}\nreturn pressMark;`);
-  type Event = { isTrusted: boolean; composedPath: () => unknown[] };
-  let click: (event: Event) => void = () => {};
-  const node = {
-    localName: "button", scrollIntoView() {}, classList: { add() {} },
-    addEventListener(_name: string, listen: (event: Event) => void) { click = listen; },
-  };
-  const marks = new Map<string, { heard: { promise: Promise<number> } }>();
-  const allows = () => false;
-  const { mark } = pressMark(() => node, allows, allows, allows, () => undefined, marks, 1100, 800)("#button");
-  const heard = marks.get(mark)?.heard.promise;
-  if (!heard) throw new Error("the control did not get a receipt listener");
-  click({ isTrusted: true, composedPath: () => [{}] });
-  click({ isTrusted: false, composedPath: () => [{}, node] });
-  expect(await Promise.race([heard, Promise.resolve("not delivered")])).toBe("not delivered");
-  click({ isTrusted: true, composedPath: () => [{}, node] });
-  expect(await Promise.race([heard, Promise.resolve("not delivered")])).toEqual(expect.any(Number));
-});
-
 test.each([
   { busy: false, beforeSubmit: false, changed: false, settledAt: 300 },
   { busy: true, beforeSubmit: false, changed: true, settledAt: 540 },
@@ -438,7 +393,7 @@ test.each([
   async ({ busy, beforeSubmit, changed, settledAt }) => {
     const helpers = CONTENT.slice(CONTENT.indexOf("  const unmarkField ="), CONTENT.indexOf("  const nativeInputAt ="));
     const start = CONTENT.indexOf("  async function typeField(");
-    const end = CONTENT.indexOf("  // The Send button", start);
+    const end = CONTENT.indexOf("  // ---------- Apple Passwords fill ----------", start);
     const typeField = new Function("realFields", "nativeInputAt", "whenPage", "keeps", "focusedNow", "RECEIPT_SPAN", "Date", "hear", "document",
       `${helpers}\n${CONTENT.slice(start, end)}\nreturn typeField;`);
     let now = 240;

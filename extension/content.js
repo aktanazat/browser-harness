@@ -1123,68 +1123,6 @@
     return disabled ? { ...placed, disabled: true } : placed;
   }
 
-  // real_input's click on a tab not in front (daemon/input.ts) presses the
-  // element through Safari's accessibility tree, where the helper finds it
-  // by a class of its own (AXDOMClassList) in a window of the page's outer
-  // size. WebKit offers a press only on a control, a link, or an element
-  // with a click listener of its own, and a page that listens on window or
-  // document gives its other elements none, so the element gets a listener;
-  // it also tells pressDone when the click has come. A control Safari
-  // answers with its own UI (a select's menu, a date picker, the Colors
-  // panel, a file panel), or a label that clicks one, would open that UI on
-  // screen over the user's app, so it takes the real mouse instead:
-  // { picker: true }.
-  const PICKER_INPUTS = new Set(["date", "datetime-local", "month", "week", "time", "color", "file"]);
-  const picker = (el) => el?.localName === "select" || (el?.localName === "input" && PICKER_INPUTS.has(el.type));
-  const presses = new Map();
-  function releasePress(mark, { el, heard, listen }) {
-    presses.delete(mark);
-    el.classList.remove(mark);
-    el.removeEventListener("click", listen, true);
-    heard.resolve(null);
-  }
-  function pressMark(ref) {
-    const el = resolve(ref);
-    if (!el) return missing(ref);
-    if (asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    if (slackControl(el, "texty_send_button")) return slackRefused();
-    if (picker(el) || (el.localName === "label" && picker(el.control))) return { picker: true };
-    // A page may enable a control only while its window is in front, as
-    // GitHub's OAuth Authorize button does (11-18): the real mouse goes there.
-    if (clickBlocked(el)?.reason === "disabled") return { disabled: true };
-    el.scrollIntoView({ block: "center", behavior: "instant" });
-    const mark = `__sh_press_${Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("")}`;
-    const heard = Promise.withResolvers();
-    const listen = (e) => { if (e.isTrusted && e.composedPath().includes(el)) heard.resolve(performance.now()); };
-    el.classList.add(mark);
-    el.addEventListener("click", listen, true);
-    presses.set(mark, { el, heard, listen, since: Date.now(), waiting: false });
-    return { mark, width: outerWidth, height: outerHeight };
-  }
-
-  // Takes the class and the listener off once the press has reached the
-  // element, or after ms: WebKit looks for the listener when it runs the
-  // press, which may come after the helper has returned. Answers with the
-  // errors the page threw from the mark on (dialogs.js), after a press that
-  // came has had the receipt's shortest watch to show them: a page that
-  // refuses a passkey or clipboard call for want of focus says so then;
-  // and tab: true when the page said a tab is coming since (announceTab),
-  // which the daemon waits to hear of. A mark this frame does not hold is
-  // another frame's, which relayOp then asks.
-  async function pressDone(ref, mark, ms) {
-    const p = presses.get(mark);
-    if (!p || p.waiting) return { error: missing(ref).error };
-    p.waiting = true;
-    const clicked = await Promise.race([p.heard.promise, sleep(ms).then(() => null)]);
-    const targetCurrent = clicked === null && p.el.isConnected && p.el.classList.contains(mark) && resolve(ref) === p.el;
-    releasePress(mark, p);
-    if (clicked !== null) {
-      const left = clicked + RECEIPT_SPAN.min - performance.now();
-      if (left > 0) await sleep(left);
-    }
-    return { delivered: clicked !== null, targetCurrent, errors: clicked === null ? [] : hear(p.since)?.errors ?? [], ...(clicked !== null && tabSaid >= p.since ? { tab: true } : {}) };
-  }
-
   // Safari runs no extension script in srcdoc and about:blank frames, so
   // such a frame never reports. It shares this page's origin, so this copy
   // reads its document directly, as part of the page.
@@ -3577,7 +3515,6 @@
   function releaseField(mark, field) {
     realFields.delete(mark);
     unmarkField(mark, field);
-    field.sendEl?.classList.remove(`${mark}_send`);
   }
   const nativeInputAt = new WeakMap();
   document.addEventListener("input", (e) => {
@@ -3652,33 +3589,6 @@
     const left = received + RECEIPT_SPAN.min - Date.now();
     if (left > 0) await whenPage(null, left);
     return { kept: kept(), focused: focusedNow() === el };
-  }
-
-  // The Send button of the field marked for real typing, marked as the
-  // mark and _send for a press from behind: the nearest button around the
-  // field named send or submit, or its form's submit button. A chat's
-  // Send button took a new ref with every message on 10-07, and Return,
-  // the way without it, needs the tab in front. Answers its ref and name,
-  // or send: null where there is none.
-  const SEND = /(^|[^a-z])(send|submit)/i;
-  function sendButton(ref, mark) {
-    const field = realFields.get(mark);
-    if (!field) return { error: missing(ref).error };
-    field.sendEl?.classList.remove(`${mark}_send`);
-    field.sendEl = null;
-    const up = (n) => n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
-    const named = (b) => [accessibleName(b), b.title, b.id, b.getAttribute("data-testid"), b.getAttribute("class")].filter(Boolean).join(" ");
-    let box = up(field.el);
-    for (let depth = 0; box && depth < 6; depth++, box = up(box)) {
-      const buttons = [...box.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')].filter((b) => b !== field.el && shown(b));
-      const send = buttons.find((b) => SEND.test(named(b))) ?? (box.localName === "form" ? buttons.find((b) => b.type === "submit") : undefined);
-      if (send) {
-        field.sendEl = send;
-        send.classList.add(`${mark}_send`);
-        return { send: `.${mark}_send`, name: accessibleName(send).slice(0, 60) };
-      }
-    }
-    return { send: null };
   }
 
   // ---------- Apple Passwords fill ----------
@@ -6895,13 +6805,10 @@
     fillCard,
     locate,
     frameBox,
-    pressMark,
-    pressDone,
     tabIntent: (since) => tabSaid >= since,
     typeMark,
     typeField,
     inputState,
-    sendButton,
     annotate,
     capturePrivacy,
     stillPage,
@@ -6920,7 +6827,7 @@
   // Ops that act on the element a ref names, and locate when a real click
   // follows it (the daemon's locate, for real_input): a ref whose control
   // changed is refused before any event (changedSince).
-  const ACTS = new Set(["click", "clickProbe", "type", "typeMark", "press", "pressMark", "select", "hover", "upload", "download"]);
+  const ACTS = new Set(["click", "clickProbe", "type", "typeMark", "press", "select", "hover", "upload", "download"]);
 
   // Runs an op with dialogs armed, and returns the dialogs it raised with
   // its result.
@@ -7077,7 +6984,6 @@
     life.abort();
     for (const wait of pendingWaits.values()) wait.done(false);
     pendingDownload?.(null);
-    for (const [mark, press] of presses) releasePress(mark, press);
     for (const [mark, field] of realFields) releaseField(mark, field);
     lastLook.clear();
     typedLines.length = 0;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { bridge } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import * as front from "./front.ts";
+import { INPUT_TOOLS } from "./input.ts";
 import { loadSpaces } from "./spaces.ts";
 import { callTool } from "./tools.ts";
 
@@ -35,10 +36,7 @@ function mac(his: Rect) {
     },
     close() {},
   });
-  spyOn(front, "input").mockImplementation(async (args) => {
-    if (args[0] === "activate") m.app = args[1];
-    return {};
-  });
+  spyOn(front, "activateApp").mockImplementation(async (bundleId) => { m.app = bundleId; });
   return m;
 }
 
@@ -51,6 +49,12 @@ test("a tab of the user's comes to the front with his window left where he put i
   const m = mac(his);
   expect(await callTool("activate", { tab: 3 })).toEqual({ ok: true });
   expect({ window: m.windows.get(1), focused: m.focused, app: m.app, asked: m.asked }).toEqual({ window: his, focused: 1, app: front.BROWSER, asked: [[3]] });
+});
+
+test("native real_input is blocked in Safari mode without reaching Safari", async () => {
+  const m = mac({ x: 0, y: 33, width: 1076, height: 790 });
+  await expect(INPUT_TOOLS.real_input.run({ tab: 3, do: "click", ref: "#go" })).rejects.toMatchObject({ code: "blocked", effect: "none" });
+  expect(m.asked).toEqual([]);
 });
 
 // 11-30: agents' tabs live in Harness Browser alone. An open in Safari is

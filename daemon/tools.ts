@@ -6,7 +6,7 @@ import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesBy
 import { forgetCheckVisit, handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
 import { cancelPopupWait, followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
-import { BROWSER_NAME, httpPort, inFront, input, notify, raiseSafari, show, WEBKIT } from "./front.ts";
+import { BROWSER_NAME, httpPort, notify, raiseSafari, WEBKIT } from "./front.ts";
 import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -1899,8 +1899,8 @@ async function clickRef(tab: number, ref: number | string, opts: { noWaitAfter?:
     if (!(error instanceof HarnessError) || error.effect !== "none" || error.recovery?.kind !== "present") throw error;
     const { document, target, frame } = error.recovery;
     const retryRef = resume || frame === undefined || (typeof at === "string" && /^f\d+:/.test(at)) ? at : `f${frame}:${at}`;
-    return inFront(tab, { tabs: listTabs, activate: activateTab },
-      () => bridge.tab(tab, op, [retryRef, { ...settings, expectedDocument: document, expectedTarget: target }], undefined, resume?.frame));
+    if (!WEBKIT) await showTab(tab);
+    return bridge.tab(tab, op, [retryRef, { ...settings, expectedDocument: document, expectedTarget: target }], undefined, resume?.frame);
   }
 }
 
@@ -2565,11 +2565,9 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
       initial = challenge ?? initial;
     }
     h.now = { url: first.url, title: first.title, ...(initial ? { challenge: initial } : {}) };
-    // He must see the tab: in Harness Browser it comes onto his main
-    // display; in Safari, his own tab comes in front.
-    if (WEBKIT) presentation = await bridge.present(tab);
-    const giveBack = WEBKIT ? undefined : await show(tab, { tabs: listTabs, activate: async (t) => (await activateTab(t)) as { windowId: number } });
-    if (presentation?.ended.aborted) throw dismissed();
+    requireAgentBrowser();
+    presentation = await bridge.present(tab);
+    if (presentation.ended.aborted) throw dismissed();
     notify(why);
     h.begun.resolve();
     // the first check the page answered with; null until it answers
@@ -2579,15 +2577,15 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         const [, shows] = await Promise.all([Bun.sleep(1000), until !== undefined && wait({ tab, text: until, ms: 1000 }).then((r) => r.found === true, () => false)]);
         if (presentation?.ended.aborted) throw dismissed();
         const [now, challenge] = await Promise.all([
-          presentation ? presentation.inspect() : listTabs().then((tabs) => tabs.find((t) => t.id === followTab(tab))),
+          presentation!.inspect(),
           challengeOf(tab),
         ]);
         return { now, challenge, shows };
       };
       const ended = Promise.withResolvers<never>();
       const cancel = () => ended.reject(dismissed());
-      presentation?.ended.addEventListener("abort", cancel, { once: true });
-      const { now, challenge, shows } = await (presentation ? Promise.race([pass(), ended.promise]) : pass())
+      presentation.ended.addEventListener("abort", cancel, { once: true });
+      const { now, challenge, shows } = await Promise.race([pass(), ended.promise])
         .finally(() => presentation?.ended.removeEventListener("abort", cancel));
       tab = followTab(tab);
       if (!now) throw gone();
@@ -2599,9 +2597,6 @@ async function watchHandoff(tab: number, why: string, h: Handoff, until?: string
         if (challenge === undefined) met(now.url ?? "", null);
         // after a skipped wait, a check could also have cleared by itself
         if (challenge === undefined && seen && (prewait || !passesByItself(initial))) handedOff(now.url ?? "", "person", Date.now() - h.start);
-        // gone elsewhere, they have taken back what they wanted themselves;
-        // Harness Browser's tab goes back off his screen
-        if (now.shown) await giveBack?.();
         return;
       }
     }
@@ -4345,7 +4340,8 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => {
       const o = a as Parameters<typeof wait>[0] & { front?: boolean };
       const tab = o.front ? await resolveTab(o.tab) : undefined;
-      const result = tab === undefined ? await wait(o) : await inFront(tab, { tabs: listTabs, activate: activateTab }, () => wait({ ...o, tab }));
+      if (tab !== undefined && !WEBKIT) await showTab(tab);
+      const result = await wait(tab === undefined ? o : { ...o, tab });
       if (a.snapshot === undefined || (result && typeof result === "object" && "unanswered" in result)) return result;
       return withPage(result, tab ?? (await resolveTab(o.tab)), a.snapshot);
     },
@@ -4573,24 +4569,6 @@ export const TOOLS: Record<string, Tool> = {
       return realInputSite(await tabUrl(tab), marked) ?? null;
     },
   },
-  // real_input's click on a tab not in front (input.ts) goes through
-  // Safari's accessibility tree, which holds only the tab each window
-  // shows. This shows a tab in its agent window and leaves the window where
-  // it is. A window of the user's own keeps showing the tab he chose: the
-  // answer is false, and the click takes the real mouse.
-  select_tab: {
-    desc: "Show a tab in its agent window, leaving the window where it is.",
-    params: { tab: { type: "number", description: "tab id" } },
-    required: ["tab"],
-    hidden: true,
-    run: async (a) => {
-      const tab = num(a.tab, "tab");
-      const windowId = (await tabDetails(tab))?.windowId;
-      if (windowId === undefined || !windowOwners().has(windowId)) return false;
-      await bridge.request("tabs.select", [tab]);
-      return true;
-    },
-  },
   // Nothing but the caller's news of its tabs (withTabNews adds it to this
   // empty answer), for a call that ran in the caller (call.ts).
   news: {
@@ -4627,39 +4605,6 @@ export const TOOLS: Record<string, Tool> = {
       return {};
     },
   },
-  // The element marked for the helper's press, and its window's size
-  // (pressMark in content.js).
-  press_mark: {
-    desc: "Mark an element for a press through Safari's accessibility tree.",
-    params: { tab: TAB, ref: REF },
-    required: ["tab", "ref"],
-    hidden: true,
-    run: async (a) => {
-      const tab = await resolveTab(a.tab);
-      const result = await relay(tab, "pressMark", [str(String(a.ref), "ref")]);
-      if (!result || typeof result !== "object" || !("mark" in result)) return result;
-      const window = await bridge.request("windows.frame", [tab], 2000).catch(() => undefined);
-      return { ...result, window };
-    },
-  },
-  // Unmarked once the press has reached it, or after ms. The answer is the
-  // errors the page threw from the mark on; news of a tab the press opened
-  // comes in real_input's answer (input.ts). The extension reports a tab
-  // once its page has an address, within 3 s (adoptPopup in background.js):
-  // on 10-24 a press on a link answered first, and the tab came in the
-  // agent's next call.
-  press_done: {
-    desc: "Unmark an element once the press has reached it, or after ms; list the errors the page threw since the mark.",
-    params: { tab: TAB, ref: REF, mark: { type: "string", description: "from press_mark" }, ms: { type: "number", description: "longest wait for the press" } },
-    required: ["tab", "ref", "mark", "ms"],
-    hidden: true,
-    run: async (a) => {
-      const done = await relay(await resolveTab(a.tab), "pressDone", [str(String(a.ref), "ref"), str(a.mark, "mark"), num(a.ms, "ms")], 2000) as { delivered?: boolean; errors?: unknown; tab?: boolean } | null;
-      const owner = currentOwner();
-      if (done?.delivered === true && done.tab && owner !== undefined) await popupWaiting(owner, POPUP_REPORT_MS);
-      return done;
-    },
-  },
   popup_intent: {
     desc: "Wait for a tab a native click's page said it opened.",
     params: { tab: TAB, since: { type: "number" } },
@@ -4690,15 +4635,6 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "mark", "text"],
     hidden: true,
     run: async (a) => relay(await resolveTab(a.tab), "typeField", [a.ref === undefined ? null : String(a.ref), str(a.mark, "mark"), str(a.text, "text"), a.sent === true, a.focusOnly === true], 3000),
-  },
-  // The Send button of the field marked for real typing, as a ref for a
-  // press from behind (sendButton in content.js).
-  type_send: {
-    desc: "The Send button of the field marked for real typing, or send: null.",
-    params: { tab: TAB, ref: REF, mark: { type: "string", description: "from type_mark" } },
-    required: ["tab", "mark"],
-    hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "sendButton", [a.ref === undefined ? null : String(a.ref), str(a.mark, "mark")]),
   },
   // One fact about an element (text, inner HTML, value, attribute, box,
   // count), or every match's text, for the REPL's locators.

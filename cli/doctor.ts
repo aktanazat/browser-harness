@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { BROWSER_NAME, browserRunning, DAEMONS, input, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
+import { BROWSER_NAME, browserRunning, DAEMONS, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import { openChatDb } from "../daemon/imessage.ts";
 import { daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
 import { alertHealth, type AlertHealth } from "../daemon/phone.ts";
@@ -74,7 +74,6 @@ export type Probes = {
   extensionKeys: () => Promise<{ deployed?: string; installed?: string }>;
   tabs: (opts: { all: true }) => Promise<number>;
   roundTrip: () => Promise<number>;
-  accessibility: () => Promise<void>;
   messages: () => Promise<void>;
   passwords: () => Promise<PasswordsStatus>;
   safaridriverMcp: () => Promise<boolean>;
@@ -141,11 +140,6 @@ const LIVE: Probes = {
       await rpc("close", { tab: tab.id });
     }
     return Math.round(performance.now() - started);
-  },
-  // The helper checks its permission before anything else, and reads only
-  // where Safari's page area is.
-  accessibility: async () => {
-    await input(["webarea"], FAST_MS);
   },
   messages: async () => {
     const db = openChatDb();
@@ -253,20 +247,6 @@ function webkitVersion(health: Health | null): Check {
   return { name, status: "ok", detail: "Harness Browser has the deployed release's bridge" };
 }
 
-function accessibilityCheck(got: Outcome<void>): Check {
-  const name = "accessibility";
-  // The helper finds no Safari window, or no page in its front one (a window
-  // Safari just opened shows its start page), only after its permission
-  // check passed.
-  if ("value" in got || /Safari is not running|Safari has no open window|no web page is showing/.test(got.error)) {
-    return { name, status: "ok", detail: "real clicks and keys (real_input) may use the mouse and keyboard" };
-  }
-  if (got.error.includes("Accessibility permission")) {
-    return { name, status: "fail", detail: `${WEBKIT ? "this app may not send input to Harness Browser" : "the app running Safari may not use the mouse and keyboard"}`, fix: `System Settings > Privacy & Security > Accessibility: ${TERMINAL}` };
-  }
-  return { name, status: "fail", detail: got.error, fix: "rebuild the helpers: bun run helpers, in ~/.local/share/browser-harness/current" };
-}
-
 // Logins, fills, codes, changes, and setup codes need it; a change refuses
 // to start without it.
 function vaultCheck(got: Outcome<PasswordsStatus> | undefined): Check {
@@ -308,7 +288,6 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
   const facts = Promise.all([
     probe.launchd(),
     probe.extensionKeys(),
-    WEBKIT ? undefined : outcome(probe.accessibility, by),
     outcome(probe.messages, by),
     WEBKIT ? undefined : Promise.all([outcome(probe.safaridriverMcp, by), probe.remoteAutomation()]),
     probe.freeBytes(),
@@ -327,7 +306,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     const started = performance.now();
     return { tabs: await probe.tabs({ all: true }), ms: Math.round(performance.now() - started) };
   };
-  const [[loaded, keys, access, messages, safari, free, swap], tabs, passwords, trip] = await Promise.all([
+  const [[loaded, keys, messages, safari, free, swap], tabs, passwords, trip] = await Promise.all([
     facts,
     connected && !extension?.stuck ? outcome(listed, by) : undefined,
     up ? outcome(probe.passwords, by) : undefined,
@@ -355,9 +334,6 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
         : "error" in trip
           ? { name: "round trip", status: "fail", detail: trip.error, fix: `${RELOAD}; if the round trip still fails, ${EXTENSIONS}` }
           : { name: "round trip", status: "ok", detail: `a hidden tab opened, answered, and closed in ${trip.value} ms` },
-    access === undefined
-      ? { name: "accessibility", status: "skip", detail: "Harness Browser sends input without macOS Accessibility permission" }
-      : accessibilityCheck(access),
     "error" in messages
       ? { name: "messages", status: "fail", detail: "cannot read the Messages database, so codes sent by text are not found", fix: `System Settings > Privacy & Security > Full Disk Access: ${TERMINAL}` }
       : { name: "messages", status: "ok", detail: "the Messages database is readable, so codes sent by text are found" },

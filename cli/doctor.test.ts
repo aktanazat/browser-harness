@@ -14,7 +14,6 @@ test.each([
     extensionKeys: async () => ({ deployed: "version", installed: "version" }),
     tabs: async () => 2,
     roundTrip: async () => 10,
-    accessibility: async () => { safariProbes.push("accessibility"); throw new Error("no Accessibility permission"); },
     messages: async () => { throw new Error("no Messages access"); },
     passwords: async () => ({}),
     safaridriverMcp: async () => { safariProbes.push("safaridriver"); return true; },
@@ -26,7 +25,7 @@ test.each([
   };
   const checks = Object.fromEntries((await doctor(probe, { deep: true })).map(check => [check.name, check.status]));
   expect({ safariProbes, checks }).toMatchObject({ safariProbes: [], checks: {
-    extension: "ok", "extension version": status, tabs: "ok", "round trip": "ok", messages: "fail", accessibility: "skip", safaridriver: "skip",
+    extension: "ok", "extension version": status, tabs: "ok", "round trip": "ok", messages: "fail", safaridriver: "skip",
   } });
 });
 
@@ -38,7 +37,6 @@ test.each([undefined, 1234])("doctor distinguishes launchd alert readiness from 
     extensionKeys: async () => ({}),
     tabs: async opts => opts.all ? 6 : 0,
     roundTrip: async () => 0,
-    accessibility: async () => {},
     messages: async () => {},
     passwords: async () => ({}),
     safaridriverMcp: async () => false,
