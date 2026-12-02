@@ -489,6 +489,10 @@ async function accounts(kit: SiteKit): Promise<Account[]> {
   return out;
 }
 
+export async function* notionClients(kit: SiteKit) {
+  for (const account of await accounts(kit)) yield client(kit, account);
+}
+
 export function notion(kit: SiteKit) {
   return {
     listAccounts: () => accounts(kit),

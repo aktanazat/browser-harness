@@ -3,8 +3,6 @@ import { isMode } from "../daemon/browser-modes.ts";
 // Words before a command's own name: shell keywords, and wrappers that run
 // the command after them. A Set, as an object with a then key is thenable.
 const LEADS = new Set(["do", "then", "else", "elif", "if", "!", "{", "time", "command", "exec", "nohup"]);
-// Flags that take no value, so `--help` or `-h` right after them is still help.
-const HELP_SAFE_PREV = new Set(["--bg", "--keep", "--new", "--id", "--fresh", "--json", "--quiet", "--page", "--raw", "--full", "--diff", "--updates", "--interactive", "--all", "--append", "--front", "--changed", "--save", "--snapshot", "--annotate", "--live", "--tiles", "--deep", "--dry", "--list", "--close", "--confirm", "--end"]);
 // A quoted word's text: the shell's words inside quotes are not commands.
 const QUOTED = "\u0000";
 type Command = string[];
@@ -146,25 +144,20 @@ function pipelinesOf(command: string): Pipeline[] {
   return out;
 }
 
-function isHelpOrGuide(own: Command): boolean {
-  const sub = own[1];
-  if (sub === "help" || sub === "guide") return true;
-  for (let i = 2; i < own.length; i++) {
-    if (own[i] !== "--help" && own[i] !== "-h") continue;
-    const prev = own[i - 1];
-    if (i === 2 || !(prev === "-j" || (prev.startsWith("--") && !prev.includes("=") && !HELP_SAFE_PREV.has(prev)))) return true;
-  }
-  return false;
-}
-
 export { ownWords, pipelinesOf };
 
-export function browserSubcommand(own: Command): string | undefined {
-  return (own[0] === "browser" || own[0] === "safari")
-    && /^[a-z][a-z_-]*$/.test(own[1] ?? "") && !isHelpOrGuide(own) ? own[1] : undefined;
+export async function browserSubcommand(own: Command): Promise<string | undefined> {
+  const [name, cmd] = own;
+  if ((name !== "browser" && name !== "safari") || !/^[a-z][a-z_-]*$/.test(cmd ?? "") || cmd === "help" || cmd === "guide") return undefined;
+  if (own.includes("--help") || own.includes("-h")) {
+    const { splitCommand, hasHelpFlag } = await import("../cli/flags.ts");
+    const [, ...args] = splitCommand(own.slice(1)).commandLine.filter((word) => word !== "-q");
+    if (hasHelpFlag(cmd, args)) return undefined;
+  }
+  return cmd;
 }
 
-export function standaloneBrowserCommand(source: string): string | undefined {
+export async function standaloneBrowserCommand(source: string): Promise<string | undefined> {
   const [pipeline, next] = pipelinesOf(source);
   if (next || !pipeline?.top || pipeline.commands.length !== 1) return undefined;
   return browserSubcommand(ownWords(pipeline.commands[0]));

@@ -1,7 +1,7 @@
 export type FailureCode = "stale_view" | "effect_unknown" | "privacy" | "blocked" | "eval_compile_refused" | "not_content" | "timeout" | "unavailable" | "aborted" | "invalid_argument" | "command_failed" | "stopped" | "waiting_for_human" | "rate_limited";
 export type FailureEffect = "none" | "possibly_effected";
-export type Failure = { ok: false; code: FailureCode; retryable: boolean; effect: FailureEffect; message: string; next: string };
-type FailureOptions = { retryable?: boolean; effect?: FailureEffect; next?: string; recovery?: { kind: "present"; document: string; target: string; frame?: number }; detail?: { host: string; resetAt: number } };
+export type Failure = { ok: false; code: FailureCode; retryable: boolean; effect: FailureEffect; message: string; next: string; repeatHeld?: true };
+type FailureOptions = { retryable?: boolean; effect?: FailureEffect; next?: string; repeatHeld?: true; recovery?: { kind: "present"; document: string; target: string; frame?: number }; detail?: { host: string; resetAt: number } };
 
 const DEFAULTS: Record<FailureCode, { effect: FailureEffect; retryable: boolean; next: string }> = {
   stale_view: { effect: "none", retryable: true, next: "read a fresh snapshot of this tab before acting again." },
@@ -25,6 +25,7 @@ export class HarnessError extends Error {
   readonly retryable: boolean;
   readonly effect: FailureEffect;
   readonly next: string;
+  readonly repeatHeld?: true;
   readonly recovery?: { kind: "present"; document: string; target: string; frame?: number };
   // rate_limited: the host and when its limit resets, in epoch ms.
   readonly detail?: { host: string; resetAt: number };
@@ -36,6 +37,7 @@ export class HarnessError extends Error {
     this.effect = options.effect ?? DEFAULTS[code].effect;
     this.retryable = options.retryable ?? (this.effect === "none" && DEFAULTS[code].retryable);
     this.next = options.next ?? (this.effect === "possibly_effected" ? DEFAULTS.effect_unknown.next : DEFAULTS[code].next);
+    this.repeatHeld = code === "effect_unknown" ? options.repeatHeld : undefined;
     this.recovery = this.effect === "none" ? options.recovery : undefined;
     this.detail = options.detail;
   }
@@ -67,7 +69,7 @@ export function readFailure(value: unknown): Failure | undefined {
   const f = fields(value);
   if (!f || ("ok" in f && f.ok !== false) || !isCode(f.code) || typeof f.retryable !== "boolean"
     || (f.effect !== "none" && f.effect !== "possibly_effected") || typeof f.message !== "string" || typeof f.next !== "string") return undefined;
-  return { ok: false, code: f.code, retryable: f.retryable, effect: f.effect, message: f.message, next: f.next };
+  return { ok: false, code: f.code, retryable: f.retryable, effect: f.effect, message: f.message, next: f.next, ...(f.code === "effect_unknown" && f.repeatHeld === true ? { repeatHeld: true } : {}) };
 }
 
 export function failedValue(value: unknown): boolean {

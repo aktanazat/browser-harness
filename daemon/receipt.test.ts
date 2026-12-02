@@ -349,14 +349,51 @@ test.each(QUIET_ENDS)("a quiet wait ends 500 ms %s", (_name, changes, end) => {
   expect(endsAt(changes, inPage.QUIET_SPAN)).toBe(end);
 });
 
+test("a malformed diagnostic cannot replace a later usable page report or cause a bad action receipt", () => {
+  const start = CONTENT.indexOf("  // Asks the page's world (dialogs.js)");
+  const end = CONTENT.indexOf("  // How far back an action's receipt", start);
+  const makeReader = new Function("document", `${CONTENT.slice(start, end)}\nreturn hear;`);
+  const read = (...samples: unknown[]) => {
+    const page = new EventTarget();
+    page.addEventListener("__sh_receipt_ask", () => {
+      for (const sample of samples) page.dispatchEvent(new CustomEvent("__sh_receipt_answer", { detail: JSON.stringify(sample) }));
+    });
+    return makeReader(page)(10, 5);
+  };
+  const valid = {
+    requests: null, pending: [{ method: "GET", url: "https://example.test/" }], errors: ["page said no"], timers: [20], loads: 0,
+    earlier: { requests: [{ method: "GET", url: "https://example.test/", status: 404 }], errors: [] },
+  };
+  expect(read({ ...valid, pending: "unreadable" }, { ...valid, timers: [null] }, valid)).toEqual(valid);
+  expect(read({ ...valid, errors: [1] }, { ...valid, earlier: { requests: [null], errors: [] } })).toBeUndefined();
+});
+
+test("dialog diagnostics retain only valid records and known fields", () => {
+  const start = CONTENT.indexOf("  function dialogReport(");
+  const end = CONTENT.indexOf("  document.addEventListener", start);
+  const read = new Function(`${CONTENT.slice(start, end)}\nreturn dialogReport;`)();
+  const confirmation = { type: "confirm", message: "Stay here?", answer: false, url: "https://example.test/" };
+  expect(read(JSON.stringify({ ...confirmation, extra: "not a dialog field" }))).toEqual(confirmation);
+  const prompt = { ...confirmation, type: "prompt", answer: "fixture reply" };
+  expect(read(JSON.stringify(prompt))).toEqual(prompt);
+  const print = { ...confirmation, type: "print", message: "", answer: null };
+  expect(read(JSON.stringify(print))).toEqual(print);
+  for (const invalid of [null, [], { ...confirmation, type: "other" }, { ...confirmation, answer: "no" }, { ...confirmation, message: 7 }]) {
+    expect(read(JSON.stringify(invalid))).toBeNull();
+  }
+});
+
 test("an accessibility click reports after 300 ms from the click rather than the later receipt call", async () => {
+  const helpers = CONTENT.slice(CONTENT.indexOf("  function releasePress("), CONTENT.indexOf("  function pressMark("));
   const start = CONTENT.indexOf("  async function pressDone(");
   const end = CONTENT.indexOf("  // Safari runs no extension script", start);
-  const pressDone = new Function("presses", "sleep", "performance", "hear", "RECEIPT_SPAN", "tabSaid", `${CONTENT.slice(start, end)}\nreturn pressDone;`);
+  const pressDone = new Function("presses", "sleep", "performance", "hear", "RECEIPT_SPAN", "tabSaid", `${helpers}\n${CONTENT.slice(start, end)}\nreturn pressDone;`);
   let now = 240;
+  const heard = Promise.withResolvers<number | null>();
+  heard.resolve(0);
   const presses = new Map([["mark", {
     el: { classList: { remove() {} }, removeEventListener() {} },
-    heard: Promise.resolve(0), since: 0,
+    heard, since: 0,
   }]]);
   const run = pressDone(presses, (ms: number) => {
     if (ms === 500) return new Promise(() => {});
@@ -379,10 +416,10 @@ test("a trusted accessibility click inside the marked control counts, but an unr
     localName: "button", scrollIntoView() {}, classList: { add() {} },
     addEventListener(_name: string, listen: (event: Event) => void) { click = listen; },
   };
-  const marks = new Map<string, { heard: Promise<number> }>();
+  const marks = new Map<string, { heard: { promise: Promise<number> } }>();
   const allows = () => false;
   const { mark } = pressMark(() => node, allows, allows, allows, () => undefined, marks, 1100, 800)("#button");
-  const heard = marks.get(mark)?.heard;
+  const heard = marks.get(mark)?.heard.promise;
   if (!heard) throw new Error("the control did not get a receipt listener");
   click({ isTrusted: true, composedPath: () => [{}] });
   click({ isTrusted: false, composedPath: () => [{}, node] });
@@ -391,23 +428,29 @@ test("a trusted accessibility click inside the marked control counts, but an unr
   expect(await Promise.race([heard, Promise.resolve("not delivered")])).toEqual(expect.any(Number));
 });
 
-test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
-  "a native typing receipt with work pending=$busy settles at $settledAt ms",
-  async ({ busy, settledAt }) => {
+test.each([
+  { busy: false, beforeSubmit: false, changed: false, settledAt: 300 },
+  { busy: true, beforeSubmit: false, changed: true, settledAt: 540 },
+  { busy: false, beforeSubmit: true, changed: true, settledAt: 540 },
+  { busy: false, beforeSubmit: true, changed: false, settledAt: 540 },
+])(
+  "a native typing check settles at $settledAt ms (page reports work: $busy, before send: $beforeSubmit)",
+  async ({ busy, beforeSubmit, changed, settledAt }) => {
+    const helpers = CONTENT.slice(CONTENT.indexOf("  const unmarkField ="), CONTENT.indexOf("  const nativeInputAt ="));
     const start = CONTENT.indexOf("  async function typeField(");
     const end = CONTENT.indexOf("  // The Send button", start);
     const typeField = new Function("realFields", "nativeInputAt", "whenPage", "keeps", "focusedNow", "RECEIPT_SPAN", "Date", "hear", "document",
-      `${CONTENT.slice(start, end)}\nreturn typeField;`);
+      `${helpers}\n${CONTENT.slice(start, end)}\nreturn typeField;`);
     let now = 240;
     const el = { isConnected: true, value: "words", classList: { remove() {} } };
     const run = typeField(
-      new Map([["mark", { el, boxes: [], before: "", since: 0 }]]), new WeakMap([[el, 0]]),
-      async (_test: () => boolean, ms: number) => { now += ms; if (busy && now >= 400) el.value = "rejected"; },
+      new Map([["mark", { el, boxes: [], before: "", since: 0, beforeSubmit }]]), new WeakMap([[el, 0]]),
+      async (_test: () => boolean, ms: number) => { now += ms; if (changed && now >= 400) el.value = "rejected"; },
       Object.is, () => el, inPage.RECEIPT_SPAN, { now: () => now },
       () => ({ pending: [], timers: busy && now < 400 ? [400] : [], loads: 0 }), { readyState: "complete" },
     );
     expect({ reply: await run(null, "mark", "words", false), settledAt: now }).toEqual({
-      reply: { kept: !busy, focused: true }, settledAt,
+      reply: { kept: !changed, focused: true }, settledAt,
     });
   },
 );
@@ -468,6 +511,18 @@ test("a click that ran keeps its action receipt if its follow-up snapshot fails"
   expect(clicks).toBe(1);
 });
 
+test("snapshot roots accepted by the direct and action forms reach the same page ref", async () => {
+  const seen = safari({
+    click: () => ({ ok: true, receipt: { ...QUIET, added: 2 } }),
+    wait: () => ({ found: true }),
+    snapshot: () => ({ url: "https://shop.example.com/cart", title: "Cart", nodes: 2, truncated: false, snapshot: 'Summary\n[12] button "Pay"' }),
+  });
+  await callTool("snapshot", { tab: 7, root: 12 });
+  const after = await callTool("click", { tab: 7, ref: "Continue", snapshot: { root: "[12]", maxNodes: 12, interactive: true } });
+  expect(after).toMatchObject({ page: { snapshot: '[12] button "Pay"' } });
+  expect(seen.filter(([op]) => op === "snapshot").map(([, args]) => args[0])).toMatchObject([{ root: "12" }, { root: "12", maxNodes: 12 }]);
+});
+
 test("a wait on several texts asks the page for all it wants and says which it saw", async () => {
   const sent = safari({ wait: () => ({ found: true, which: "Declined" }) });
   const got = await callTool("wait", { tab: 7, any: ["Placed", "Declined"], gone: "Loading", url: "/order/", quiet: true, ms: 1000 });
@@ -506,7 +561,7 @@ test("a wait with only ms on a page that cannot be watched waits out its ms and 
 // On 10-07 a support chat took 160 waits of 30 s; a wait now holds 110 s.
 test("a text wait the page never meets says those words never showed; a 60 s wait is kept whole, and an ms past 110000 says it was cut", async () => {
   safari({ wait: () => ({ found: false }) });
-  expect(await callTool("wait", { tab: 7, text: "zzqq1", ms: 200000 })).toMatchObject({ ok: false, found: false, hint: expect.stringContaining("never showed those words"), note: expect.stringContaining("at most 110000") });
+  expect(await callTool("wait", { tab: 7, text: "zzqq1", ms: 200000 })).toMatchObject({ ok: false, found: false, failure: { code: "timeout", effect: "none" }, hint: expect.stringContaining("never showed those words"), note: expect.stringContaining("at most 110000") });
   const minute = await callTool("wait", { tab: 7, selector: "#done", ms: 60000 });
   expect(JSON.stringify(minute)).not.toMatch(/never showed|at most/);
 });

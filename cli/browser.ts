@@ -19,9 +19,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOOLS, formatResult, type Tool } from "../daemon/tools.ts";
 import { CALLER_TOOLS } from "../daemon/caller.ts";
-import { invoke } from "../daemon/call.ts";
+import { invoke, pageAfterRefusal } from "../daemon/call.ts";
 import { fillOrigin } from "../daemon/requests.ts";
-import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
+import { closestParam, missFor, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor } from "../daemon/rpc.ts";
 import { memSecretVault } from "../daemon/vault.ts";
 import { alertHealth } from "../daemon/phone.ts";
@@ -36,6 +36,7 @@ import { SAVED_DIR } from "../daemon/save.ts";
 import { isMode, MODES } from "../daemon/browser-modes.ts";
 import { BROWSER_NAME, DAEMONS, httpPort, MODE, WEBKIT, WEBKIT_RESTART } from "../daemon/front.ts";
 import type { ReplResult } from "../daemon/repl.ts";
+import { ALIAS, hasHelpFlag, isFlag, isFlagValue, isSavePath, isShortFlag, isSnapshotJson, jsonObject, splitCommand, toolName, toolsOf } from "./flags.ts";
 
 // Commands beyond the tools (guide, repl, daemon, routine, doctor)
 // import their own modules when they run: imported here, those modules
@@ -376,13 +377,12 @@ function printId(result: unknown): void {
 
 function flag(name: string, argv: string[], tool?: string): string | undefined {
   const i = argv.findIndex((a, idx) => a === `--${name}` && (tool === undefined || !isFlagValue(idx, argv, tool)));
-  if (i >= 0 && i + 1 < argv.length) return argv[i + 1];
+  if (i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) return argv[i + 1];
   const eq = argv.find((a, idx) => a.startsWith(`--${name}=`) && (tool === undefined || !isFlagValue(idx, argv, tool)));
   return eq ? eq.slice(name.length + 3) : undefined;
 }
 
-// A flag that takes no value is on when given, unless the word after it is
-// false (BOOLEAN_FLAGS).
+// A switch is on when given, unless its explicit value is false.
 function hasFlag(name: string, argv: string[], tool?: string): boolean {
   const i = argv.findIndex((a, idx) => a === `--${name}` && (tool === undefined || !isFlagValue(idx, argv, tool)));
   return i >= 0 && argv[i + 1] !== "false";
@@ -449,25 +449,15 @@ function saveArg(argv: string[], tool?: string): Record<string, unknown> {
   return path === undefined ? {} : { save: resolve(path) };
 }
 
-// A word after --save names its file when it reads as a path: a URL never
-// starts so, and code only as a regular expression.
-function isSavePath(i: number, argv: string[]): boolean {
-  return argv[i - 1] === "--save" && /^\.{0,2}\//.test(argv[i] ?? "");
-}
-
 // What a command's help says of --save: a word after it is its file only
 // when it starts as a path does (isSavePath), so --save rows.json saves
 // into the saved folder and reads rows.json as the command's word.
 const SAVE_HOW = " (--save alone saves into the saved folder; give a path as --save=<path> or --save ./<path>, a relative one taken from the current folder)";
 
-function isSnapshotJson(i: number, argv: string[]): boolean {
-  return argv[i - 1] === "--snapshot" && jsonObject(argv[i]);
-}
-
 // --snapshot prints the page after an action whole, --snapshot=<words>
 // only its lines that have them, and --snapshot '<json>' (or =<json>)
 // passes a PageRead object. A non-JSON word after a bare --snapshot stays
-// positional, unless it is true or false (BOOLEAN_FLAGS).
+// positional, unless it is true or false.
 function snapshotArg(argv: string[], tool?: string): Record<string, unknown> {
   const i = argv.findIndex((a, idx) => a === "--snapshot" && (tool === undefined || !isFlagValue(idx, argv, tool)));
   if (i >= 0) {
@@ -483,9 +473,6 @@ function snapshotArg(argv: string[], tool?: string): Record<string, unknown> {
   if (words === "true") return { snapshot: true };
   return { snapshot: jsonObject(words) ? JSON.parse(words) as Record<string, unknown> : words };
 }
-
-const isShortFlag = (a: string): boolean => /^-[a-zA-Z]/.test(a);
-const isFlag = (a: string): boolean => a.startsWith("--") || isShortFlag(a);
 
 function jsonArgs(cmd: string, argv: string[], tool?: string): Record<string, unknown> | undefined {
   let out: Record<string, unknown> | undefined;
@@ -508,18 +495,10 @@ function jsonArgs(cmd: string, argv: string[], tool?: string): Record<string, un
 
 const SNAPSHOT_HOW = "also print the page after it; --snapshot=<words> prints only its lines that have them";
 
-// The tool a command runs, where its name differs, and a tool's name
-// however it is written (real-input for real_input).
-const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history" };
-
-const toolName = (cmd: string): string | undefined => (Object.hasOwn(ALIAS, cmd) ? ALIAS[cmd] : nameIn([...Object.keys(TOOLS), ...Object.keys(CALLER_TOOLS)], cmd));
-
 function toolDef(cmd: string): Tool | undefined {
   const name = toolName(cmd);
   return name === undefined ? undefined : TOOLS[name] ?? CALLER_TOOLS[name];
 }
-
-const toolsOf = (tool: string): Record<string, Tool> => (Object.hasOwn(TOOLS, tool) ? TOOLS : CALLER_TOOLS);
 
 // Flags every command takes, and those a command reads beside its tool's
 // parameters (open --bg, snapshot --max).
@@ -574,7 +553,7 @@ function flagArgs(cmd: string, tool: string, argv: string[]): Record<string, unk
       continue;
     }
     const v = eq < 0 ? argv[i + 1] : a.slice(eq + 1);
-    if (v === undefined) fail(`--${given} needs a value`, 2);
+    if (v === undefined || (eq < 0 && v.startsWith("--"))) fail(`--${given} needs a value`, 2);
     args[name] = p.type === "number" ? Number(v) : p.type === "object" ? JSON.parse(v) : p.type === "array" ? (v.startsWith("[") ? JSON.parse(v) : [v]) : v;
   }
   return args;
@@ -748,7 +727,7 @@ async function main() {
   if (!cmd || cmd === "--help" || cmd === "-h") { console.log(USAGE); process.exit(cmd ? 0 : 1); }
   // help <command> prints that command alone, as <command> --help does,
   // where it printed all of USAGE.
-  if (cmd === "help" || rest.some((a, i) => (a === "--help" || a === "-h") && !isFlagValue(i, rest, toolName(cmd)))) {
+  if (cmd === "help" || hasHelpFlag(cmd, rest)) {
     const which = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : cmd;
     return console.log(which === undefined ? USAGE : commandHelp(which) ?? unknownCommand(which));
   }
@@ -1056,20 +1035,9 @@ async function main() {
   answer(result);
 }
 
-// An action refused before it reached the page, or held back as a repeat
-// of one whose effect is unknown, says to read the page first. The CLI
-// reads it and prints it under the refusal: from 11-28 to 11-30 agents met
-// 19 stale refs, 29 covers, 8 changed controls and 21 held repeats, and
-// read the page in a reply of its own before acting again. The read is a
-// whole snapshot of the tab, so it is the one that releases a held repeat.
-const REFUSAL_VIEW: Readonly<Record<string, true>> = {
-  click: true, clickat: true, type: true, press: true, select: true, hover: true, refill: true, upload: true, eval: true, fetch: true,
-};
 async function refusedWithPage(e: unknown, tool: string, args: Record<string, unknown>): Promise<never> {
-  const refused = e instanceof HarnessError && args.tab !== undefined && Object.hasOwn(REFUSAL_VIEW, tool)
-    && ((e.code === "stale_view" && e.effect === "none") || (e.code === "effect_unknown" && e.message.includes("this call was not sent")));
-  if (!refused || json || quiet) throw e;
-  const page = await invoke("snapshot", { tab: args.tab }, true).catch(() => undefined);
+  if (json || quiet || !(e instanceof HarnessError)) throw e;
+  const page = await pageAfterRefusal(e, tool, args);
   if (page === undefined) throw e;
   say(`error: ${e.message}`);
   show(`the page now (tab ${args.tab}):`);
@@ -1113,6 +1081,18 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   }
   let tool = ALIAS[cmd] ?? cmd;
   let args: Record<string, unknown> = { ...tabArg(rest, named), ...saveArg(rest, named), ...snapshotArg(rest, named) };
+  const first = positional[0];
+  const tabWord = first !== undefined && (/^\d+$/.test(first) || first === "latest" || first === "front");
+  const namedTab = args.tab !== undefined || jargs?.tab !== undefined;
+  if (cmd === "snapshot" || cmd === "extract" || cmd === "info") {
+    if (positional.length && (namedTab || positional.length !== 1 || !tabWord)) fail(`browser ${cmd} takes one tab id; give it as --tab N`, 2);
+    if (tabWord) args.tab = /^\d+$/.test(first) ? Number(first) : first;
+  } else if (cmd === "shot" && !namedTab && positional.length === 1 && tabWord) {
+    args.tab = /^\d+$/.test(first) ? Number(first) : first;
+    positional.shift();
+  } else if (cmd === "wait" && first !== undefined && !namedTab && !chained) {
+    fail(`wait treats a positional number as milliseconds; name the tab with --tab ${tabWord ? first : "N"}`, 2);
+  }
 
   switch (cmd) {
     case "memory": {
@@ -1120,14 +1100,14 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       if (args.do === "search" || args.do === "recall") args.query = positional.slice(1).join(" ") || undefined;
       break;
     }
-    case "tabs": args.host = flag(FLAG_FOR.tabs.host, rest) ?? jargs?.host ?? null; break;
+    case "tabs": args.host = flag(FLAG_FOR.tabs.host, rest, named) ?? jargs?.host ?? null; break;
     case "open": {
       // open opens a tab of its own: `open <url> --tab 12153` opened tab
       // 13608 and left 12153 on its old page (S99PartC).
       const openTab = args.tab ?? jargs?.tab;
       if (openTab !== undefined) fail(`open takes no --tab: it opens a tab of its own. To load the page in tab ${String(openTab)}, run: browser goto ${positional[0] ?? String(jargs?.url ?? "<url>")} --tab ${String(openTab)}`, 2);
       if (positional[0] !== undefined) args.url = positional[0];
-      args.background = hasFlag("bg", rest) || jargs?.background === true;
+      args.background = hasFlag("bg", rest, named) || jargs?.background === true;
       break;
     }
     case "goto": if (positional[0] !== undefined) args.url = positional[0]; break;
@@ -1136,13 +1116,13 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     // must be a number"
     case "close": case "focus": case "activate": case "keep": if (positional[0] !== undefined) args.tab = Number(positional[0]); break;
     case "snapshot": {
-      const root = flag("root", rest);
+      const root = flag("root", rest, named);
       if (root) args.root = root;
-      const query = flag("query", rest);
+      const query = flag("query", rest, named);
       if (query) args.query = query;
-      const max = flag("max", rest);
+      const max = flag("max", rest, named);
       if (max) args.maxNodes = Number(max);
-      if (hasFlag("diff", rest)) args.diff = true;
+      if (hasFlag("diff", rest, named)) args.diff = true;
       break;
     }
     case "click": if (positional[0] !== undefined) args.ref = positional[0]; break;
@@ -1171,12 +1151,12 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "press": {
       if (positional[0] !== undefined) args.key = positional[0];
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
       break;
     }
     case "select": {
-      const ref = flag("ref", rest) ?? (typeof jargs?.ref === "string" || typeof jargs?.ref === "number" ? String(jargs.ref) : undefined);
+      const ref = flag("ref", rest, named) ?? (typeof jargs?.ref === "string" || typeof jargs?.ref === "number" ? String(jargs.ref) : undefined);
       const words = ref === undefined ? positional.slice(1) : positional;
       if (ref !== undefined || positional[0] !== undefined) args.ref = ref ?? positional[0];
       if (words.length) args.option = words.join(" ");
@@ -1185,54 +1165,54 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     case "hover": if (positional[0] !== undefined) args.ref = positional[0]; break;
     case "upload": {
       if (positional.length) args.paths = positional;
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
       break;
     }
     case "eval": {
       // --timeout is in seconds, as the error that suggests it says
-      const secs = flag("timeout", rest);
+      const secs = flag("timeout", rest, named);
       if (secs !== undefined) args.timeoutMs = Number(secs) * 1000;
       // --file carries a script with no quoting to get right; the code may
       // also come as --expression, as a --reader saved with learn, or on stdin
-      const file = flag("file", rest);
+      const file = flag("file", rest, named);
       if (file !== undefined) args.expression = await Bun.file(resolve(file)).text();
       else if (positional.length) args.expression = positional.join(" ");
-      args.page = hasFlag("page", rest) || jargs?.page === true;
+      args.page = hasFlag("page", rest, named) || jargs?.page === true;
       break;
     }
     case "extract": {
-      const sel = flag("selector", rest);
+      const sel = flag("selector", rest, named);
       if (sel) args.selector = sel;
       break;
     }
     case "info": break;
     case "wait": {
-      const ms = positional[0] ?? flag("ms", rest);
+      const ms = positional[0] ?? flag("ms", rest, named);
       if (ms !== undefined) args.ms = Number(ms);
       // --timeout in seconds, as eval's: agents wrote wait --timeout, and
       // it was refused (S99PartC)
-      const secs = flag("timeout", rest);
+      const secs = flag("timeout", rest, named);
       if (secs !== undefined) args.ms = Number(secs) * 1000;
-      const sel = flag("selector", rest);
+      const sel = flag("selector", rest, named);
       if (sel) args.selector = sel;
-      const text = flag("text", rest);
+      const text = flag("text", rest, named);
       if (text) args.text = text;
-      if (hasFlag("front", rest)) args.front = true;
+      if (hasFlag("front", rest, named)) args.front = true;
       // --quiet waits for the page to go quiet, and quiets the output too
-      if (hasFlag("quiet", rest)) args.quiet = true;
+      if (hasFlag("quiet", rest, named)) args.quiet = true;
       break;
     }
     case "net": case "console": {
       if (cmd === "net" && positional[0] === "pages") args.pages = Number(positional[1] ?? 5);
       else if (positional[0]) args.do = positional[0];
-      const body = flag("body", rest);
+      const body = flag("body", rest, named);
       if (cmd === "net" && body !== undefined) args.body = body;
       break;
     }
     case "cookies": {
       if (positional[0]) args.do = positional[0];
-      const u = flag("url", rest);
+      const u = flag("url", rest, named);
       if (u) args.url = u;
       break;
     }
@@ -1240,22 +1220,22 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       // A path is this terminal's, and one given as a word is the file too:
       // from 10-04 a 99point agent's `--out ui-evidence/...` shots went to
       // the daemon's folder (S99PartB), which now refuses a relative one.
-      const given = flag("out", rest);
+      const given = flag("out", rest, named);
       if (given !== undefined && positional[0] !== undefined) fail(`shot takes one path, not both --out ${given} and ${positional[0]}`, 2);
       const out = given ?? positional[0];
       if (out !== undefined) args.out = out;
-      const ref = flag("ref", rest);
+      const ref = flag("ref", rest, named);
       if (ref) args.ref = ref;
-      args.annotate = hasFlag("annotate", rest) || jargs?.annotate === true;
-      args.fullPage = hasFlag("full", rest) || jargs?.fullPage === true;
+      args.annotate = hasFlag("annotate", rest, named) || jargs?.annotate === true;
+      args.fullPage = hasFlag("full", rest, named) || jargs?.fullPage === true;
       break;
     }
     case "shots": {
       if (positional.length) args.urls = positional;
       else if (jargs?.urls === undefined) args.urls = [];
-      const widths = flag("widths", rest);
+      const widths = flag("widths", rest, named);
       if (widths !== undefined) args.widths = widths.split(",").map(Number);
-      args.fullPage = hasFlag("full", rest) || jargs?.fullPage === true;
+      args.fullPage = hasFlag("full", rest, named) || jargs?.fullPage === true;
       break;
     }
     case "download": {
@@ -1282,15 +1262,15 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "window": {
       // --css-width N --height N: the page's CSS width (window's cssWidth)
-      const css = flag("css-width", rest);
+      const css = flag("css-width", rest, named);
       if (css !== undefined) {
-        const height = flag("height", rest) ?? /^\d+x(\d+)$/i.exec(flag("size", rest) ?? "")?.[1];
+        const height = flag("height", rest, named) ?? /^\d+x(\d+)$/i.exec(flag("size", rest, named) ?? "")?.[1];
         if (!/^\d+$/.test(css) || height === undefined) fail("--css-width takes CSS px with --height N in points, as --css-width 390 --height 844", 2);
         args = { tab: args.tab, cssWidth: Number(css), height: Number(height) };
         break;
       }
       // --size WIDTHxHEIGHT too, as agents wrote it (S99PartC)
-      const size = flag("size", rest);
+      const size = flag("size", rest, named);
       const wh = size === undefined ? positional : /^(\d+)x(\d+)$/i.exec(size)?.slice(1);
       if (wh === undefined) fail(`--size takes WIDTHxHEIGHT in points, as 390x844, not ${size}`, 2);
       if (wh[0] !== undefined) args.width = Number(wh[0]);
@@ -1299,7 +1279,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
     }
     case "history-search": case "browsing-history": {
       // --any a b c: each word a text of its own, as in browsing_history's any
-      const any = flag("any", rest);
+      const any = flag("any", rest, named);
       args = any === undefined || any.startsWith("[") ? { ...(positional.length ? { text: positional.join(" ") } : {}) } : { any: [any, ...positional] };
       break;
     }
@@ -1311,9 +1291,9 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       // A bare JSON array is the steps too: `run --json '[…]'` failed then.
       // A file may hold the MCP call's object, {"steps": […], "tab": N}, as
       // the guide shows it: two agents' files so were refused (10-22).
-      const file = flag("steps-file", rest);
+      const file = flag("steps-file", rest, named);
       const bare = positional[0]?.trimStart().startsWith("[") ? positional.join(" ") : undefined;
-      const steps = file !== undefined ? await Bun.file(resolve(file)).text() : flag("steps", rest) === "-" ? await readStdin() : bare;
+      const steps = file !== undefined ? await Bun.file(resolve(file)).text() : flag("steps", rest, named) === "-" ? await readStdin() : bare;
       if (steps === undefined) break;
       try {
         const parsed: unknown = JSON.parse(steps);
@@ -1354,6 +1334,9 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       if (args[k] === undefined || Number.isNaN(args[k])) args[k] = v;
     }
   }
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "number" && !Number.isFinite(value)) fail(`--${key} needs a finite number`, 2);
+  }
   // A path is this terminal's, as a word or as a flag (PATH_PARAMS).
   for (const key of PATH_PARAMS[name ?? ""] ?? []) {
     const v = args[key];
@@ -1372,41 +1355,8 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
   return { tool, args };
 }
 
-// Flags that take no value; the word after them is positional, unless it is
-// true or false: on 10-04 `eval --page true "const ..."` ran "true const
-// ..." and failed at its second word.
-const BOOLEAN_FLAGS: Record<string, true> = { bg: true, keep: true, append: true, clear: true, snapshot: true, approved: true, clipboard: true, diff: true, updates: true, ifChanged: true, page: true, annotate: true, full: true, live: true, tiles: true, history: true, json: true, list: true, save: true, all: true, quiet: true, changed: true, showHidden: true, base64: true, front: true, dry: true, scheduled: true, background: true, raw: true, id: true, fresh: true };
-
-// So is a boolean parameter of the command's tool, however it is written,
-// as flagArgs reads it: left off the list above, open's --new took the word
-// after it as its value from 10-05 to 11-11, and `open <url> --new --group
-// trip` opened no window for trip. Only that tool's: open's site is a
-// boolean, and passwords' a site's name.
-function isFlagValue(i: number, argv: string[], tool?: string): boolean {
-  if (i <= 0 || isFlagValue(i - 1, argv, tool)) return false;
-  const prev = argv[i - 1];
-  if (prev === "-j") return true;
-  const bare = (name: string) => Object.hasOwn(BOOLEAN_FLAGS, name) || (tool !== undefined && paramFor(toolsOf(tool), tool, name)?.[1].type === "boolean");
-  return (prev.startsWith("--") && !prev.includes("=") && (!bare(prev.slice(2)) || argv[i] === "true" || argv[i] === "false")) || isSavePath(i, argv) || isSnapshotJson(i, argv);
-}
-
-function jsonObject(word: string | undefined): boolean {
-  if (!word?.trimStart().startsWith("{")) return false;
-  try {
-    const v: unknown = JSON.parse(word);
-    return v !== null && typeof v === "object" && !Array.isArray(v);
-  } catch {
-    return false;
-  }
-}
-
 const words = process.argv.slice(2);
-const first = words.findIndex((word) => word !== "-q");
-const runWords = words[first] === "run" ? words.slice(first + 1) : [];
-const firstStep = runWords.findIndex((word, i) => !isFlag(word) && !isFlagValue(i, runWords, "run"));
-const chainAt = firstStep >= 0 && !runWords[firstStep].trimStart().startsWith("[") ? first + 1 + firstStep : -1;
-const chain = chainAt < 0 ? undefined : words.slice(chainAt).filter((word) => word !== "-q");
-const commandLine = chainAt < 0 ? words : words.slice(0, chainAt);
+const { commandLine, chain } = splitCommand(words);
 const json = commandLine.includes("--json");
 
 const ownerFlag = flag("owner", commandLine, chain === undefined ? undefined : "run");

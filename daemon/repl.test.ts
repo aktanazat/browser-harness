@@ -711,3 +711,127 @@ test.each([
   await repl.run("await openTab('https://example.com')");
   expect((await repl.run(code)).failure).toMatchObject(failure);
 });
+
+test("a timed-out run redacts and truncates its output without losing the timeout failure", async () => {
+  const { repl, gate } = heldSession();
+  const key = ["gh", "p_", "Fixture0123456789abcdefghijklmnopqrst"].join("");
+  try {
+    const result = await repl.run(`console.log(${JSON.stringify(key)}); for (let i = 1; i < 12; i++) console.log("line " + i); await openTab("https://slow.example/")`, 20);
+    const path = /the whole is in (\S+)$/.exec(result.output)?.[1];
+    if (path) saved.push(path);
+    expect(result.failure).toMatchObject({ code: "timeout", effect: "none" });
+    expect(result.redacted).toEqual({ github: 1 });
+    expect(result.output.split("\n")).toHaveLength(9);
+    expect(result.output).toStartWith("[REDACTED:github]\nline 1\n");
+    expect(readFileSync(String(path), "utf8")).toBe(["[REDACTED:github]", ...Array.from({ length: 11 }, (_, i) => `line ${i + 1}`)].join("\n"));
+  } finally {
+    gate.resolve();
+    await afterTimedOut(repl, "null");
+  }
+});
+
+test("a held tab refresh consumes the run's timeout and cannot later run its script or forget its tab", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-refresh-deadline-"));
+  const metadata = Promise.withResolvers<unknown>();
+  let held = true;
+  const repl = new ReplSession("refresh-deadline", { cwd, invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool === "tab_metadata" && held) {
+      held = false;
+      return metadata.promise;
+    }
+    if (tool === "tab_metadata") return [{ requested: 7, state: "unanswered" }];
+    return { ok: true };
+  } });
+  try {
+    await repl.run('await openTab("https://fixture.test/")');
+    const result = await repl.run("globalThis.refreshedRan = true", 20);
+    expect(result.failure).toMatchObject({ code: "timeout", effect: "none" });
+    metadata.resolve([{ requested: 7, state: "closed" }]);
+    const next = await afterTimedOut(repl, "`${typeof refreshedRan} ${page.id}`");
+    expect(next.output).toEndWith("undefined 7");
+    expect(next.error).toBeUndefined();
+  } finally {
+    metadata.resolve([]);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a run waits for an action it did not await before the next script reads that action's result", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-unawaited-"));
+  const entered = Promise.withResolvers<void>();
+  const action = Promise.withResolvers<void>();
+  let landed = false;
+  const repl = new ReplSession("unawaited", { cwd, invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool === "click") {
+      entered.resolve();
+      await action.promise;
+      landed = true;
+      return { ok: true };
+    }
+    if (tool === "extract") return { text: landed ? "sent" : "not sent" };
+    return { ok: true };
+  } });
+  try {
+    const first = repl.run('await openTab("https://fixture.test/"); void page.click("Send"); "first"');
+    await entered.promise;
+    const second = repl.run("(await page.extract()).text");
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+    action.resolve();
+    expect(await first).toEqual({ output: "first" });
+    expect(await second).toEqual({ output: "sent" });
+  } finally {
+    action.resolve();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a finished run's background callback cannot send an action or print into a newer run", async () => {
+  const { repl, calls } = session();
+  expect(await repl.run('await openTab("https://fixture.test/"); var trigger = Promise.withResolvers(); var background = trigger.promise.then(() => page.click("Send")).catch((e) => console.log(e.message)); "first"')).toEqual({ output: "first" });
+  expect(await repl.run('trigger.resolve(); await background; "second"')).toEqual({ output: "second" });
+  expect(calls.filter(([tool]) => tool === "click")).toEqual([]);
+});
+
+test.each(["popup", "timeout", "refused"] as const)("a popup wait releases its daemon wait when its result is %s", async (outcome) => {
+  const cwd = mkdtempSync(join(tmpdir(), "repl-popup-cancel-"));
+  const waiting = new Map<string, { until: number; resolve: (value: unknown) => void }>();
+  const cancelled: Record<string, unknown>[] = [];
+  const repl = new ReplSession("popup-cancel", { cwd, invoke: async (tool, args) => {
+    if (tool === "open") return { id: 7, url: args.url };
+    if (tool === "popup_wait") {
+      const gate = Promise.withResolvers<unknown>();
+      waiting.set(String(args.waitId), { until: Number(args.since) + Number(args.ms), resolve: gate.resolve });
+      return gate.promise;
+    }
+    if (tool === "popup_cancel") {
+      const waiter = waiting.get(String(args.waitId));
+      expect(args.until).toBe(waiter?.until);
+      cancelled.push(args);
+      waiting.delete(String(args.waitId));
+      waiter?.resolve([]);
+      return { ok: true };
+    }
+    if (tool === "click" && outcome === "refused") throw new HarnessError("invalid_argument", "the action was refused before dispatch", { effect: "none" });
+    if (tool === "click") return { ok: true, newTab: { id: 8, url: "https://fixture.test/popup" } };
+    return { ok: true };
+  } });
+  try {
+    const code = outcome === "timeout"
+      ? 'await openTab("https://fixture.test/"); await page.waitForEvent("popup");'
+      : 'await openTab("https://fixture.test/"); const [popup] = await Promise.all([page.waitForEvent("popup"), page.click("Open")]); popup.id';
+    const result = await repl.run(code, outcome === "timeout" ? 20 : 1000);
+    if (outcome === "timeout") expect(result.failure).toMatchObject({ code: "timeout", effect: "none" });
+    else if (outcome === "refused") expect(result.failure).toMatchObject({ code: "invalid_argument", effect: "none" });
+    else expect(result).toEqual({ output: "8" });
+    expect(waiting.size).toBe(0);
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]).toMatchObject({ tab: 7, waitId: expect.any(String), until: expect.any(Number) });
+  } finally {
+    for (const waiter of waiting.values()) waiter.resolve([]);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

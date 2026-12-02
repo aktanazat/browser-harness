@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, OffscreenCanvas } from "./raster.ts";
 
@@ -13,7 +14,7 @@ const events: HostEvent[] = [];
 beforeAll(async () => {
   const built = Bun.spawnSync([join(import.meta.dir, "build-app.sh"), dir], { stdout: "pipe", stderr: "pipe" });
   if (built.exitCode !== 0) throw new Error(built.stderr.toString());
-  host = await Host.launch(join(dir, "Harness Browser.app"));
+  host = await Host.launch(join(dir, "Harness Browser.app"), { ephemeral: true });
   host.on((e) => events.push(e));
 }, 120_000);
 
@@ -44,6 +45,116 @@ async function page(html: string): Promise<string> {
   await loaded;
   return context;
 }
+
+test("concurrent cookie importers receive the same cookie store identity", async () => {
+  const [first, second, third] = await Promise.all(Array.from({ length: 3 }, () => host.call<{ namespace: string; store: string }>("webkit:cookieStore")));
+  expect(first.namespace).toBe("at.aktan.browser-harness.webkit");
+  expect(first.store).toMatch(/^[a-f0-9]{64}$/);
+  expect(second).toEqual(first);
+  expect(third).toEqual(first);
+  await host.call("storage.deleteCookies", {});
+  expect(await host.call("webkit:cookieStore")).toEqual(first);
+});
+
+test("a registered script runs in two documents with independent arguments", async () => {
+  const { script } = await host.call<{ script: string }>("webkit:registerScript", {
+    functionDeclaration: "(suffix) => document.title + suffix",
+  });
+  for (const [title, suffix] of [["First", "!"], ["Second", "?"]] as const) {
+    const context = await page(`<title>${title}</title>`);
+    try {
+      const r = await host.call<Remote>("script.callFunction", {
+        script, target: { context }, arguments: [{ type: "string", value: suffix }],
+      });
+      expect(r.result?.value).toBe(title + suffix);
+    } finally {
+      await host.call("browsingContext.close", { context });
+    }
+  }
+});
+
+test("script evaluation accepts line comments and returns non-finite numbers", async () => {
+  const context = await page("<title>Expressions</title>");
+  try {
+    expect(await evaluate(context, "42 // trailing comment")).toBe(42);
+    expect(await evaluate(context, "0 / 0")).toBe("NaN");
+    expect(await evaluate(context, "1 / 0")).toBe("Infinity");
+    expect(await evaluate(context, "-1 / 0")).toBe("-Infinity");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("script argument and reply serialization does not depend on the page's JSON implementation", async () => {
+  const context = await page("<title>Expressions</title>");
+  try {
+    await evaluate(context, "(window.JSON = undefined, true)");
+    const r = await host.call<Remote>("script.callFunction", {
+      functionDeclaration: "(value) => value + '✓'",
+      target: { context }, arguments: [{ type: "string", value: "native" }],
+    });
+    expect(r.result?.value).toBe("native✓");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("a corrupt host reply rejects the pending command and closes the transport", async () => {
+  const app = join(dir, "Broken.app");
+  const executable = join(app, "Contents/MacOS/Harness Browser");
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  writeFileSync(executable, `#!/bin/sh
+printf '%s\\n' '{"type":"event","method":"webkit:ready"}'
+IFS= read -r command || exit 1
+printf '%s\\n' '{'
+`, { mode: 0o700 });
+  const broken = await Host.launch(app);
+  try {
+    await expect(broken.call("browsingContext.getTree")).rejects.toThrow("invalid message");
+    await expect(broken.call("browsingContext.getTree")).rejects.toThrow("Harness Browser closed");
+  } finally {
+    await broken.close();
+  }
+});
+
+test("opening a local HTML file does not grant access to its siblings", async () => {
+  const file = join(dir, "single-file.html");
+  writeFileSync(file, '<title>Single file</title><script src="neighbor.js"></script>');
+  writeFileSync(join(dir, "neighbor.js"), "window.neighborLoaded = true;");
+  const context = await page("<title>Before</title>");
+  try {
+    const url = pathToFileURL(file).href;
+    const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context && e.params.url === url);
+    await host.call("browsingContext.navigate", { context, url, wait: "commit" });
+    await loaded;
+    expect(await evaluate(context, "document.title")).toBe("Single file");
+    expect(await evaluate(context, "typeof window.neighborLoaded")).toBe("undefined");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("opening a missing file or a directory fails without replacing the page", async () => {
+  const context = await page("<title>Previous</title>");
+  try {
+    for (const path of [dir, join(dir, "missing.html")]) {
+      await expect(host.call("browsingContext.navigate", { context, url: pathToFileURL(path).href, wait: "commit" })).rejects.toThrow("readable regular file");
+    }
+    expect(await evaluate(context, "document.title")).toBe("Previous");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("an offscreen tab refuses navigation to an external application", async () => {
+  const context = await page("<title>Previous</title>");
+  try {
+    await expect(host.call("browsingContext.navigate", { context, url: "harness-fixture-app://open", wait: "commit" })).rejects.toThrow("could not open");
+    expect(await evaluate(context, "document.title")).toBe("Previous");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
 
 test("a provisional navigation failure rejects the requested navigation, not the old document", async () => {
   const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("plain HTTP") });
@@ -118,6 +229,7 @@ test("a fragment change completes without replacing the existing document", asyn
     await loaded;
     await evaluate(context, "window.originalDocument = document");
     expect(await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" })).toMatchObject({ url: `${url}/#part`, sameDocument: true });
+    expect(await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" })).toMatchObject({ url: `${url}/#part`, sameDocument: true });
     expect(await evaluate(context, "window.originalDocument === document")).toBe(true);
   } finally {
     await fixture.stop(true);
@@ -178,7 +290,7 @@ test("an offscreen WebKit tab runs browser timers and animation frames without a
   }
 });
 
-test("frame discovery drops detached frames but keeps a live sibling", async () => {
+test("a detached frame is removed before the next query and its live sibling stays", async () => {
   const context = await page("<title>Frame owner</title>");
   const make = (name: string) => evaluate(context, `(() => {
     const { promise, resolve } = Promise.withResolvers();
@@ -189,16 +301,25 @@ test("frame discovery drops detached frames but keeps a live sibling", async () 
     document.body.appendChild(iframe);
     return promise;
   })()`);
-  type Node = { context: string; children: Node[] };
+  type Node = { context: string; url: string; children: Node[] };
   const children = async () => (await host.call<{ contexts: Node[] }>("browsingContext.getTree", { root: context })).contexts[0].children;
   await make("kept");
   const [kept] = await children();
+  expect(kept.url).toBe("about:srcdoc");
   for (const name of ["first", "second", "third"]) {
     await make(name);
     const gone = (await children()).find((child) => child.context !== kept.context)!.context;
+    const detached = next((e) => e.method === "browsingContext.contextDestroyed" && e.params.context === gone && e.params.parent === context);
     await evaluate(context, `document.getElementById(${JSON.stringify(name)}).remove()`);
-    if (name === "first") await host.call("webkit:refreshFrames", { context });
-    expect(await evaluate(kept.context, "document.title")).toBe("kept");
+    await detached;
+    const [live, closed, fresh] = await Promise.allSettled([
+      evaluate(kept.context, "document.title"),
+      evaluate(gone, "document.title"),
+      host.call("webkit:refreshFrames", { context }),
+    ]);
+    expect(live).toEqual({ status: "fulfilled", value: "kept" });
+    expect(closed).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: `no such frame: ${gone}` }) });
+    expect(fresh.status).toBe("fulfilled");
     expect((await children()).map((child) => child.context)).toEqual([kept.context]);
     expect(events).toContainEqual({ method: "browsingContext.contextDestroyed", params: { context: gone, parent: context } });
   }
@@ -269,6 +390,44 @@ test("Command-A selects as Safari's Edit menu does unless the page takes the key
   expect(await evaluate(context, "[u.selectionStart, u.selectionEnd].join('-')")).toBe("1-1");
 });
 
+test("concurrent input commands are sent in order, including shifted characters", async () => {
+  const context = await page(`<input id=t>${MARKS}<script>t.focus()</script>`);
+  try {
+    await Promise.all([
+      host.call("webkit:input", { context, action: "type", text: "A!ñ", gapMs: 0 }),
+      host.call("webkit:input", { context, action: "key", key: "shift+b" }),
+      host.call("webkit:input", { context, action: "key", key: "shift+2" }),
+    ]);
+    await settled(context, 3);
+    expect(await evaluate(context, "t.value")).toBe("A!ñB@");
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("closing a tab rejects both its running input and its queued input", async () => {
+  const context = await page(`<button style="position:absolute;left:100px;top:100px;width:120px;height:40px">Button</button>`);
+  const running = host.call("webkit:input", { context, action: "click", x: 150, y: 120, holdMs: 10000 });
+  const queued = host.call("webkit:input", { context, action: "key", key: "Enter" });
+  const results = Promise.allSettled([running, queued]);
+  await host.call("browsingContext.close", { context });
+  for (const result of await results) {
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.reason.message).toBe("the tab closed");
+  }
+});
+
+test("offscreen input refuses system clipboard shortcuts", async () => {
+  const context = await page("<input>");
+  try {
+    for (const key of ["cmd+c", "cmd+x", "cmd+v"]) {
+      await expect(host.call("webkit:input", { context, action: "key", key })).rejects.toThrow("clipboard is available only during a handoff");
+    }
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
 test("a page's exception comes back as one, and a screenshot is the requested tab's pixels", async () => {
   const context = await page("<body style='margin:0;background:rgb(0,128,255)'>");
   const thrown = await host.call<Remote>("script.callFunction", { functionDeclaration: "() => { throw new Error('boom') }", target: { context }, awaitPromise: true, arguments: [] });
@@ -291,4 +450,53 @@ test("a page's exception comes back as one, and a screenshot is the requested ta
   expect(Array.from((await createImageBitmap(await canvas.convertToBlob())).data)).toEqual([0, 0, 0, 255, 0, 128, 255, 255]);
   bytes[29] ^= 0x01;
   await expect(createImageBitmap(blob())).rejects.toThrow("checksum");
+});
+
+test("raster masks cover fractional edges and do not color unrelated rows or columns", async () => {
+  const canvas = new OffscreenCanvas(3, 2);
+  const drawing = canvas.getContext("2d");
+  drawing.fillStyle = "#123456";
+  drawing.fillRect(-1, 1.5, 2.5, 1);
+  drawing.fillRect(-4, 0, 2, 1);
+  const pixels = (await createImageBitmap(await canvas.convertToBlob())).data;
+  expect(Array.from(pixels)).toEqual([
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    18, 52, 86, 255, 18, 52, 86, 255, 0, 0, 0, 0,
+  ]);
+});
+
+test("an expired replacement removes only its owned predecessor and an unrepresentable replacement leaves ownership intact", async () => {
+  const common = { domain: ".example.test", path: "/", value: "fixture" };
+  const unrepresentable = { ...common, name: "not-representable" };
+  const expired = { ...common, name: "expired-before-apply" };
+  const initial = [{ cookie: unrepresentable }, { cookie: expired }];
+  const { rows } = await host.call<{ rows: Array<{ position: number; signature: string }> }>("webkit:prepareCookies", { set: initial });
+  const { set: stored } = await host.call<{ set: Array<{ position: number; digest: string }> }>("webkit:syncCookies", {
+    set: initial.map((row, i) => ({ ...row, ...rows[i] })), remove: [],
+  });
+  expect(stored).toHaveLength(2);
+  const set = [
+    { cookie: { ...unrepresentable, expirationDate: Number.MAX_VALUE }, previous: stored[0].digest },
+    { cookie: { ...expired, expirationDate: 100 }, previous: stored[1].digest },
+  ];
+  expect(await host.call("webkit:syncCookies", { set, remove: [] })).toEqual({
+    set: [{ position: 0, preservePrevious: true }, { position: 1 }], removed: [],
+  });
+  const { cookies } = await host.call<{ cookies: Array<{ name: string }> }>("storage.getCookies");
+  expect(cookies.map(({ name }) => name)).toContain(unrepresentable.name);
+  expect(cookies.map(({ name }) => name)).not.toContain(expired.name);
+  await host.call("storage.deleteCookies", { filter: { name: unrepresentable.name } });
+});
+
+test("a cookie removed after preparation is not recreated by the pending import", async () => {
+  const cookie = { name: "prepared-delete", value: "fixture", domain: ".example.test", path: "/" };
+  const { rows: [first] } = await host.call<{ rows: Array<{ position: number; signature: string; requiresCurrent: boolean }> }>("webkit:prepareCookies", { set: [{ cookie }] });
+  const { set: [stored] } = await host.call<{ set: Array<{ position: number; digest: string }> }>("webkit:syncCookies", { set: [{ cookie, ...first }], remove: [] });
+  expect(stored.digest).toMatch(/^[a-f0-9]{64}$/);
+  const updated = { ...cookie, value: "new fixture" };
+  const { rows: [update] } = await host.call<{ rows: Array<{ position: number; signature: string; requiresCurrent: boolean }> }>("webkit:prepareCookies", { set: [{ cookie: updated, previous: stored.digest }] });
+  expect(await host.call("storage.deleteCookies", { filter: { name: cookie.name } })).toEqual({ deleted: 1 });
+  expect(await host.call("webkit:syncCookies", { set: [{ cookie: updated, previous: stored.digest, ...update }], remove: [] })).toEqual({ set: [{ position: 0 }], removed: [] });
+  const { cookies } = await host.call<{ cookies: Array<{ name: string }> }>("storage.getCookies");
+  expect(cookies.map(({ name }) => name)).not.toContain(cookie.name);
 });

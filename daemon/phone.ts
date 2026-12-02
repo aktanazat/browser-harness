@@ -36,7 +36,7 @@ export async function isAway(): Promise<boolean> {
   return s.locked === true || s.asleep === true || s.console !== true || (typeof s.idle === "number" && s.idle >= IDLE_S);
 }
 
-type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; error?: string };
+type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; confirmed?: true; launchd?: true; error?: string };
 const reservation = (entry: Sent) => entry.id ?? `${entry.at} ${entry.pid}`;
 const ERROR_MAX = 200;
 
@@ -107,7 +107,7 @@ function counted(lines: Sent[]): Sent[] {
     released.set(key, (released.get(key) ?? 0) + 1);
   }
   return lines.filter((entry) => {
-    if (entry.failed) return false;
+    if (entry.failed || entry.confirmed) return false;
     const key = reservation(entry);
     const removed = released.get(key) ?? 0;
     if (!removed) return true;
@@ -118,16 +118,20 @@ function counted(lines: Sent[]): Sent[] {
 
 // Whether an alert can go now, and when the last one was tried and why it
 // failed if it did: for browser status and browser doctor.
-export type AlertHealth = { on: false; why: string } | { on: true; lastAt?: number; lastFailed?: string; lastUnconfirmed?: true };
+export type AlertHealth = { on: false; why: string } | { on: true; lastAt?: number; lastFailed?: string; lastUnconfirmed?: true; launchdAt?: number };
 
 export function alertHealth(): AlertHealth {
   const off = alertsOff();
   if (off !== undefined) return { on: false, why: off };
   const lines = logLines();
-  const tried = lines.filter((s) => !s.failed).at(-1);
+  const tried = lines.filter((s) => !s.failed && !s.confirmed).at(-1);
   if (tried === undefined) return { on: true };
   const failed = lines.find((entry) => entry.failed && reservation(entry) === reservation(tried));
-  return { on: true, lastAt: tried.at, ...(failed ? { lastFailed: failed.error ?? "no reason was kept", ...(failed.uncertain ? { lastUnconfirmed: true as const } : {}) } : {}) };
+  const confirmed = lines.some(entry => entry.confirmed && reservation(entry) === reservation(tried));
+  const launchdAt = lines.findLast(entry => entry.confirmed && entry.launchd)?.at;
+  return { on: true, lastAt: tried.at, ...(launchdAt === undefined ? {} : { launchdAt }),
+    ...(failed ? { lastFailed: failed.error ?? "no reason was kept", ...(failed.uncertain ? { lastUnconfirmed: true as const } : {}) }
+      : confirmed ? {} : { lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true as const }) };
 }
 
 export function alertFailure(error: unknown): { sent: false | null; why: string } {
@@ -151,7 +155,8 @@ export async function alert(line: string, picture?: string): Promise<void> {
       const next = Math.ceil((Math.min(...hour.map((entry) => entry.at)) + HOUR_MS - now) / 60_000);
       throw new Error(`the harness has used all ${LIMIT} alert places in the last hour, the most it may; the next alert can go in ${next} min`);
     }
-    const entry = { id: randomUUID(), at: now, pid: process.pid };
+    const launcher = process.env.BROWSER_HARNESS_LAUNCHD ?? process.env.XPC_SERVICE_NAME;
+    const entry: Sent = { id: randomUUID(), at: now, pid: process.pid, ...(launcher?.startsWith("at.aktan.browser-harness.") ? { launchd: true as const } : {}) };
     if (lines.length - recent.length >= 100) {
       recent.push(entry);
       replacePrivateText(log, recent.map((line) => `${JSON.stringify(line)}\n`).join(""));
@@ -162,6 +167,9 @@ export async function alert(line: string, picture?: string): Promise<void> {
   }).catch((error: unknown) => { throw new AlertNotSent(alertFailure(error).why, { cause: error }); });
   try {
     await sendAlert(line, picture);
+    await withLockedDirectory(folder, () => appendFileSync(log, `${JSON.stringify({ ...sent, confirmed: true })}\n`, { mode: 0o600 })).catch((error: unknown) => {
+      console.error("[browser-harness] phone alert confirmation not recorded:", alertFailure(error).why);
+    });
   } catch (e) {
     const failed: Sent = { ...sent, failed: true, ...(e instanceof AlertNotSent ? {} : { uncertain: true }), error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) };
     await withLockedDirectory(folder, () => appendFileSync(log, `${JSON.stringify(failed)}\n`, { mode: 0o600 })).catch((error: unknown) => {

@@ -87,23 +87,25 @@ async function startLock(id: string): Promise<number> {
   await mkdir(REPL_DIR, { recursive: true, mode: 0o700 });
   await chmod(REPL_DIR, 0o700);
   const path = lockOf(id);
-  const fd = openSync(path, "a", 0o600);
-  try {
-    const locking = Bun.spawn(["/usr/bin/lockf", "-s", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
-    if (await locking.exited !== 0) throw new Error(`could not acquire the startup lock for session ${id}`);
-    const held = fstatSync(fd);
-    const named = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return null;
-    });
-    if (named?.dev === held.dev && named.ino === held.ino) return fd;
-  } catch (error) {
+  const end = Date.now() + START_MS;
+  while (Date.now() < end) {
+    const fd = openSync(path, "a", 0o600);
+    try {
+      const locking = Bun.spawn(["/usr/bin/lockf", "-s", "3"], { stdio: ["ignore", "ignore", "ignore", fd], timeout: Math.max(1, end - Date.now()) });
+      if (await locking.exited !== 0) throw new Error(`could not acquire the startup lock for session ${id}`);
+      const held = fstatSync(fd);
+      const named = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      });
+      if (named?.dev === held.dev && named.ino === held.ino) return fd;
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
     closeSync(fd);
-    throw error;
   }
-  // Another starter removed the file before releasing this descriptor.
-  closeSync(fd);
-  return startLock(id);
+  throw new Error(`the startup lock for session ${id} kept changing; no session was started`);
 }
 
 // The session connects to its Mac itself: a tunnel this process opened
@@ -181,7 +183,8 @@ export async function runInSession(id: string, code: string, opts: { host?: stri
         running = await runningHost(id);
       }
     } finally {
-      try { await unlink(lockOf(id)); } finally { closeSync(lock); }
+      // Another starter may already be waiting on this inode.
+      closeSync(lock);
     }
   }
   if (running && opts.host && opts.host !== running.host) {
@@ -272,19 +275,29 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
   const sock = socketOf(id);
 
   let ending = false;
-  const end = async () => {
-    if (ending) return;
+  let ended: Promise<{ closed: number }> | undefined;
+  const drained = new Set<() => void>();
+  const end = (asked = false): Promise<{ closed: number }> => {
+    if (ended) return ended;
     ending = true;
     clearTimeout(idle);
-    await session.close().catch(() => {});
-    await tidy(id);
-    const current = await lstat(sock).catch(() => null);
-    if (current?.dev === bound.dev && current.ino === bound.ino) await server.stop(true);
-    process.exit(0);
+    ended = (async () => {
+      if (busy > 0) {
+        const idle = Promise.withResolvers<void>();
+        drained.add(idle.resolve);
+        await idle.promise;
+      }
+      const shut = await session.close(asked).catch(() => ({ closed: 0 }));
+      await tidy(id);
+      const current = await lstat(sock).catch(() => null);
+      if (current?.dev === bound.dev && current.ino === bound.ino) void server.stop().then(() => process.exit(0));
+      return shut;
+    })();
+    return ended;
   };
   const rest = () => {
     clearTimeout(idle);
-    if (busy === 0) idle = setTimeout(() => void end(), IDLE_MS);
+    if (busy === 0 && !ending) idle = setTimeout(() => void end(), IDLE_MS);
   };
 
   const server = Bun.serve({
@@ -299,15 +312,15 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
         return Response.json(sessionInfo);
       }
       if (route === "/close") {
-        const shut = await session.close(true);
-        setTimeout(() => void end(), 10);
+        const shut = await end(true);
         return Response.json({ ok: true, ...shut });
       }
       if (route === "/run") {
-        const { code, timeoutMs, caller, task, proof } = (await req.json()) as { code: string; timeoutMs?: number; caller?: number; task?: string; proof?: string };
+        if (ending) return Response.json({ output: "", error: "this session is ending; this code did not run", failure: { code: "unavailable", effect: "none", retryable: false } }, { status: 503 });
         busy += 1;
         clearTimeout(idle);
         try {
+          const { code, timeoutMs, caller, task, proof } = (await req.json()) as { code: string; timeoutMs?: number; caller?: number; task?: string; proof?: string };
           return await withTask(typeof task === "string" && task.trim() ? task : undefined, async () => {
             const run = () => session.run(String(code), timeoutMs);
             if (!(Number.isInteger(caller) && Number(caller) > 1)) return Response.json(await run());
@@ -316,6 +329,10 @@ async function serve(id: string, endsWith: number | undefined, reportReady: bool
           });
         } finally {
           busy -= 1;
+          if (busy === 0) {
+            for (const resolve of drained) resolve();
+            drained.clear();
+          }
           lastUsed = new Date().toISOString();
           rest();
         }

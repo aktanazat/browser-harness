@@ -4,7 +4,7 @@ import { PACE_TOOL } from "../pace.ts";
 import { searchKey } from "../page-store.ts";
 import { googleSearch, HumanCheck } from "./google-search.ts";
 import { SiteKit } from "./kit.ts";
-import { webSearch } from "./web-search.ts";
+import { gws, webSearch } from "./web-search.ts";
 
 const TEN = Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${i}`, url: `https://example.com/keel/${i}`, snippet: "Bitfarms is now Keel Infrastructure." }));
 
@@ -17,7 +17,8 @@ const TEN = Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${i}`, url: `ht
 // search-tabs.ts tells it.
 function safari(pages?: (args: Record<string, unknown>) => unknown) {
   const loaded: string[] = [];
-  const google = { blocked: true };
+  const google: { blocked: boolean; failure?: Error } = { blocked: true };
+  const asked: string[] = [];
   const wait: Record<string, number> = { "www.google.com": 0, "www.bing.com": 0 };
   const saved = new Map<string, { engine: string; results: unknown[]; at: number }>();
   const store = pages ?? ((args: Record<string, unknown>) => {
@@ -31,15 +32,17 @@ function safari(pages?: (args: Record<string, unknown>) => unknown) {
     if (tool === "pages") return store(args);
     if (tool === "search_page") {
       const url = new URL(String(args.url));
+      asked.push(url.hostname);
       if (args.maxWait !== undefined && wait[url.hostname] > Number(args.maxWait)) return { busy: { at: Date.now() + wait[url.hostname] } };
       loaded.push(url.hostname);
       if (url.hostname === "www.bing.com") return { url: url.href, captcha: false, results: [{ title: "Keel Infrastructure", url: "https://example.com/keel", snippet: "Bitfarms is now Keel Infrastructure." }] };
+      if (google.failure) throw google.failure;
       if (google.blocked) return { url: `https://www.google.com/sorry/index?continue=${encodeURIComponent(url.href)}`, captcha: true, results: [], next: null };
       return { url: url.href, captcha: false, results: TEN, next: null };
     }
     throw new Error(`no ${tool} here`);
   };
-  return { loaded, google, wait, kit: new SiteKit(send) };
+  return { loaded, asked, google, wait, kit: new SiteKit(send) };
 }
 
 // Each test runs hours after the last on the clock pace.ts reads, so no
@@ -132,11 +135,21 @@ test("a search neither engine can start within 45 s fails at once, saying when t
 }));
 
 test("a search takes whichever engine starts it first", () => later(async () => {
-  const { google, wait, kit } = safari();
+  const { asked, google, wait, kit } = safari();
   google.blocked = false;
   wait["www.google.com"] = 10_000;
   wait["www.bing.com"] = 30_000;
   expect(await webSearch(kit).search("Keel Infrastructure")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
+  expect(asked).toEqual(["www.bing.com", "www.google.com", "www.google.com"]);
+}));
+
+test("a preferred engine that cannot read its results still leaves the other engine usable", () => later(async () => {
+  const { loaded, google, kit } = safari();
+  google.failure = new Error("the results page closed");
+  expect(await webSearch(kit).search("Keel site:example.com")).toMatchObject({
+    engine: "bing", notes: ["Google could not answer (the results page closed)."],
+  });
+  expect(loaded).toEqual(["www.google.com", "www.bing.com"]);
 }));
 
 // The library answers from the pages agents already read, with no browser.
@@ -155,6 +168,27 @@ test("a library search answers from pages already read, with how long ago each w
   expect(asked).toEqual([{ do: "find", query: "wal checkpoint", limit: 20 }]);
   expect(loaded).toEqual([]);
 }));
+
+test("repeat bookmark searches reuse discovery only within the same browser session", async () => {
+  const sessions: { tab: number; discovered: boolean }[] = [];
+  let tab = 0;
+  const invoke: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: ++tab };
+    if (tool === "pace") return { ok: true };
+    if (tool !== "eval") throw new Error(`unexpected tool ${tool}`);
+    const expression = String(args.expression);
+    const at = expression.lastIndexOf("\nreturn run(");
+    const job = JSON.parse(expression.slice(at + "\nreturn run(".length, expression.lastIndexOf(");})()")));
+    sessions.push({ tab: Number(args.tab), discovered: job.op !== null });
+    return { result: { status: 200, op: { queryId: "fixture", features: {}, toggles: {} }, body: {} } };
+  };
+  const opts = { type: "x" as const };
+  const first = new SiteKit(invoke);
+  expect((await webSearch(first).search("first", opts)).results).toEqual([]);
+  expect((await webSearch(first).search("later", opts)).results).toEqual([]);
+  expect((await webSearch(new SiteKit(invoke)).search("new session", opts)).results).toEqual([]);
+  expect(sessions).toEqual([{ tab: 1, discovered: false }, { tab: 1, discovered: true }, { tab: 2, discovered: false }]);
+});
 
 // GitHub goes through the owner's gh login. On 11-30 a query starting with
 // --web was read by gh as its own flag and opened his browser, and a query
@@ -201,6 +235,85 @@ async function withGws(answer: string, code: number, run: (args: () => string[])
     process.env.PATH = path;
   }
 }
+
+test("account command workers release blocked children on cancellation and daemon exit", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { createServer } = await import("node:net");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "search-proc-"));
+  const endpoint = join(dir, "control");
+  const previous = process.env.PATH;
+  const firstWave = Promise.withResolvers<void>();
+  const lastReady = Promise.withResolvers<void>();
+  const daemonChildReady = Promise.withResolvers<import("node:net").Socket>();
+  const started = new Set<number>();
+  const sockets = new Map<number, import("node:net").Socket>();
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (data) => {
+      const id = Number(data.toString());
+      started.add(id);
+      sockets.set(id, socket);
+      if (started.size === 5) firstWave.resolve();
+      if (id === 7) lastReady.resolve();
+      if (id === 8) daemonChildReady.resolve(socket);
+    });
+  });
+  const active = new AbortController();
+  const queued = new AbortController();
+  const cleanup = new AbortController();
+  const work: Promise<unknown>[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(endpoint, resolve));
+    writeFileSync(join(dir, "gws"), `#!${process.execPath}
+import { createConnection } from "node:net";
+const socket = createConnection(${JSON.stringify(endpoint)});
+socket.once("connect", () => socket.write(String(JSON.parse(process.argv.at(-1)).id)));
+socket.once("data", () => { console.log("{}"); socket.end(); });
+`, { mode: 0o700 });
+    process.env.PATH = `${dir}:${previous}`;
+    for (let id = 1; id <= 7; id++) {
+      const signal = id === 1 ? active.signal : id === 6 ? queued.signal : cleanup.signal;
+      work.push(gws("Gmail", ["gmail", "users", "threads", "get"], { id }, undefined, AbortSignal.any([signal, cleanup.signal])));
+    }
+    const settled = Promise.allSettled(work);
+    await firstWave.promise;
+    expect([...started].sort()).toEqual([1, 2, 3, 4, 5]);
+    queued.abort(new DOMException("no longer needed", "AbortError"));
+    active.abort(new DOMException("deadline elapsed", "TimeoutError"));
+    await lastReady.promise;
+    for (const [id, socket] of sockets) if (id !== 1) socket.end("done");
+    const result = await settled;
+    expect(result[0]).toMatchObject({ status: "rejected", reason: { code: "timeout", effect: "none" } });
+    expect(result[5]).toMatchObject({ status: "rejected", reason: { name: "AbortError" } });
+    expect(result[6]).toEqual({ status: "fulfilled", value: {} });
+    expect([...started].sort()).toEqual([1, 2, 3, 4, 5, 7]);
+
+    const parent = Bun.spawn([process.execPath, "-e", `
+      import { gws } from ${JSON.stringify(join(import.meta.dir, "web-search.ts"))};
+      process.on("SIGTERM", () => process.exit(0));
+      await gws("Gmail", ["gmail", "users", "threads", "get"], { id: 8 });
+    `], { env: { ...process.env, PATH: `${dir}:${previous}` }, stdout: "ignore", stderr: "inherit" });
+    try {
+      const socket = await Promise.race([daemonChildReady.promise, parent.exited.then(() => { throw new Error("fixture daemon exited before the child started"); })]);
+      const closed = (await import("node:events")).once(socket, "close", { signal: AbortSignal.timeout(1_500) });
+      parent.kill("SIGTERM");
+      expect(await parent.exited).toBe(0);
+      await closed;
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGTERM");
+      await parent.exited;
+    }
+  } finally {
+    cleanup.abort();
+    await Promise.allSettled(work);
+    for (const socket of sockets.values()) socket.destroy();
+    server.close();
+    process.env.PATH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a drive search asks Drive for every word, a quote in a word staying inside its term", async () => {
   await withGws('{"files":[{"id":"f1","name":"Budget","mimeType":"application/vnd.google-apps.spreadsheet","webViewLink":"https://docs.google.com/spreadsheets/d/f1/edit","owners":[{"displayName":"Aktan"}]}]}', 0, async (args) => {

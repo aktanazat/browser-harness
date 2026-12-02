@@ -29,3 +29,28 @@ test.each([
     extension: "ok", "extension version": status, tabs: "ok", "round trip": "ok", messages: "fail", accessibility: "skip", safaridriver: "skip",
   } });
 });
+
+test.each([undefined, 1234])("doctor distinguishes launchd alert readiness from an executable helper (%s)", async launchdAt => {
+  const checks = await doctor({
+    browserRunning: async () => true,
+    health: async () => ({ bridgePairing: "paired", extension: { connected: true, stuck: false, timeouts: {} } }),
+    launchd: async () => true,
+    extensionKeys: async () => ({}),
+    tabs: async opts => opts.all ? 6 : 0,
+    roundTrip: async () => 0,
+    accessibility: async () => {},
+    messages: async () => {},
+    passwords: async () => ({}),
+    safaridriverMcp: async () => false,
+    remoteAutomation: async () => false,
+    freeBytes: async () => 1e12,
+    swapMb: async () => undefined,
+    alerts: () => ({ on: true, lastAt: 1234, ...(launchdAt === undefined ? {} : { launchdAt }) }),
+    deploying: () => undefined,
+  });
+  expect(checks.find(check => check.name === "tabs")?.detail).toContain("6 tabs");
+  const alerts = checks.find(check => check.name === "phone alerts");
+  expect(alerts?.status).toBe(launchdAt === undefined ? "warn" : "ok");
+  if (launchdAt === undefined) expect(alerts?.fix).toContain("Automation");
+  else expect(alerts?.detail).toContain("confirmed delivery from launchd");
+});

@@ -139,6 +139,10 @@ test("unused changed pages close after twenty minutes without closing forms, kep
   expect(await fixture("idle-cleanup")).toEqual({ plain: false, form: true, kept: true, front: true, recent: true });
 });
 
+test("daemon-owned account tabs are protected until their search lease ends and then follow ordinary idle rules", async () => {
+  expect(await fixture("daemon-tab-hold")).toEqual({ working: true, released: true, front: true });
+});
+
 test("an exited task immediately closes its changed pages, filled fields, and front page while preserving a kept page", async () => {
   expect(await fixture("exit-cleanup")).toEqual({ plain: false, form: false, kept: true, front: false, recent: false });
 });

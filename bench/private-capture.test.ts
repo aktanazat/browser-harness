@@ -24,6 +24,46 @@ benchRows("private captures in WebKit", [
     }],
   },
   {
+    name: "plain status updates on a page with a styled root do not prevent a protected capture",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        document.documentElement.style.cssText = "width: 80%; margin: 10px";
+        const status = document.createElement("p");
+        status.textContent = "Starting";
+        document.body.append(status);
+        const start = await request("start");
+        const prepared = await request("prepare");
+        status.textContent = "Ready";
+        const checked = await request("check");
+        await request("restore");
+        return { start: start.value?.ok, prepared: prepared.value?.ok, checked: checked.value?.ok, shown: status.textContent };
+      })()`],
+      answer: { value: { result: { start: true, prepared: true, checked: true, shown: "Ready" } } },
+    }],
+  },
+  {
+    name: "protection refuses a capture after a sensitive field was briefly inserted and removed",
+    page: "blank.html",
+    steps: [{
+      op: "eval",
+      args: [`(async () => {
+        ${request}
+        await request("start");
+        const before = await request("prepare");
+        const field = Object.assign(document.createElement("input"), { type: "text", autocomplete: "one-time-code", value: "234567" });
+        document.body.append(field);
+        field.remove();
+        const after = await request("check");
+        await request("restore");
+        return { regionsBefore: before.value.regions, refused: /changed during capture/.test(after.error) };
+      })()`],
+      answer: { value: { result: { regionsBefore: [], refused: true } } },
+    }],
+  },
+  {
     name: "protection covers filled password, code and card fields without changing ordinary text fields",
     page: "private-capture.html",
     steps: [{

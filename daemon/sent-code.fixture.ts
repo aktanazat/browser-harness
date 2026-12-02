@@ -16,7 +16,7 @@ mock.module("node:os", () => ({ ...originalOs, homedir: () => home }));
 // and record of codes typed, before the test puts this one in its place.
 const { bridge } = await import("./bridge.ts");
 const { invoke } = await import("./call.ts");
-const { logCall, openCalls } = await import("./calls.ts");
+const { flushCalls, logCall, openCalls } = await import("./calls.ts");
 const { connect } = await import("./fake-safari.ts");
 const { failureOf } = await import("./failures.ts");
 const { recent } = await import("./journal.ts");
@@ -33,6 +33,7 @@ const OTHER = "777777";
 const CALL = { tab: 6001, ref: "1", text: "{{code}}" };
 const CALLS = join(home, "calls.jsonl");
 openCalls(CALLS);
+await flushCalls();
 
 const folder = join(home, "Library", "Messages");
 mkdirSync(folder, { recursive: true });
@@ -180,6 +181,7 @@ async function waited<T>(call: Promise<T>): Promise<T> {
     await settled();
     jest.advanceTimersByTime(100);
   }
+  await flushCalls();
   return call;
 }
 

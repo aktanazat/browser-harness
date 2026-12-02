@@ -218,6 +218,29 @@ test("a popup returned by a click finishes its pending wait without taking the n
   expect(await later).toEqual([{ tab: 263, url: "https://next.example/" }]);
 });
 
+test("a popup wait can be cancelled before registration without taking the next popup", async () => {
+  const opener = await open();
+  const since = Date.now();
+  const waitId = crypto.randomUUID();
+  await as("popup_cancel", { tab: opener, waitId, until: since + 1000 });
+  fromExtension({ kind: "popup", tab: 264, opener, url: "https://uncancelled.example/" });
+  expect(await as("popup_wait", { tab: opener, since, ms: 1000, waitId })).toEqual([]);
+  expect(await as("popup_wait", { tab: opener, since, ms: 1000 })).toEqual([{ tab: 264, url: "https://uncancelled.example/" }]);
+});
+
+test("cancelling a popup wait does not cancel another opener's wait", async () => {
+  const opener = await open();
+  const other = await open();
+  const since = Date.now();
+  const waitId = crypto.randomUUID();
+  const waiting = as("popup_wait", { tab: opener, since, ms: 1000, waitId });
+  const kept = as("popup_wait", { tab: other, since, ms: 1000, waitId });
+  await as("popup_cancel", { tab: opener, waitId, until: since + 1000 });
+  expect(await waiting).toEqual([]);
+  fromExtension({ kind: "popup", tab: 265, opener: other, url: "https://other.example/" });
+  expect(await kept).toEqual([{ tab: 265, url: "https://other.example/" }]);
+});
+
 // On 10-02 an agent kept a TikTok sign-up for the user. Before, a popup a
 // kept tab opened was reported to no one, that agent included.
 test("popups from a tab an agent kept, and theirs, reach that agent's next results as the user's, and stay open as its turn ends", async () => {

@@ -322,7 +322,9 @@ const PUBLIC_CHECK_SCRIPT = `
 import { mock } from "bun:test";
 let checks = 0;
 let publicCopyMatches = false;
+const publicReader = { ...(await import(${JSON.stringify(new URL("./browser-memory-public.ts", import.meta.url).href)})) };
 mock.module(${JSON.stringify(new URL("./browser-memory-public.ts", import.meta.url).href)}, () => ({
+  ...publicReader,
   verifyPublicMemorySource: async () => { checks++; return publicCopyMatches; },
 }));
 const { bridge } = await import(${JSON.stringify(new URL("./bridge.ts", import.meta.url).href)});

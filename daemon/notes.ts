@@ -11,10 +11,11 @@
 // them.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { luhn } from "./card-vault.ts";
+import { HarnessError } from "./failures.ts";
 import { defused, markLines } from "./injection.ts";
 import { currentOwner, processName, watchOwner } from "./owner.ts";
 import { redactUrl, tabSecrets, unsecret } from "./redact.ts";
@@ -41,6 +42,24 @@ function notesDir(): string {
 
 const fileOf = (host: string) => join(notesDir(), `${host}.md`);
 
+type FileCache<T> = Map<string, { info: BigIntStats; value: T }>;
+
+function cached<T>(cache: FileCache<T>, path: string, load: () => T, absent: T): T {
+  const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!info) {
+    cache.delete(path);
+    return absent;
+  }
+  const previous = cache.get(path);
+  if (previous && previous.info.dev === info.dev && previous.info.ino === info.ino &&
+      previous.info.size === info.size && previous.info.mtimeNs === info.mtimeNs && previous.info.ctimeNs === info.ctimeNs) {
+    return previous.value;
+  }
+  const value = load();
+  cache.set(path, { info, value });
+  return value;
+}
+
 // The host a site names: a host or an address, lowercased, without its
 // scheme, port, path, or "www.", so one site keeps one file.
 export function siteHost(site: string): string {
@@ -62,18 +81,15 @@ export function pageHost(url: unknown): string | undefined {
   }
 }
 
-function readNotes(host: string): Note[] {
-  let text: string;
-  try {
-    text = readFileSync(fileOf(host), "utf8");
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "ENOENT") return [];
-    throw e;
-  }
-  return text.split("\n").flatMap((line) => {
+const notesCache: FileCache<readonly Note[]> = new Map();
+const noNotes: readonly Note[] = [];
+
+function readNotes(host: string): readonly Note[] {
+  const path = fileOf(host);
+  return cached(notesCache, path, () => (readText(path) ?? "").split("\n").flatMap((line) => {
     const m = LINE.exec(line);
     return m ? [{ date: m[1], agent: m[2], fact: m[3] }] : [];
-  });
+  }), noNotes);
 }
 
 function notesText(host: string, notes: Note[]): string | null {
@@ -168,16 +184,12 @@ function origin(r: Reader | Shipped): string {
 
 // A host's readers by name, in objects with no prototype: a reader named
 // constructor is the agent's, not Object's.
-function readReaders(host: string): Record<string, Reader> {
-  let text: string;
-  try {
-    text = readFileSync(readersOf(host), "utf8");
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "ENOENT") return Object.create(null) as Record<string, Reader>;
-    throw e;
-  }
-  // the daemon's own file, written only by writeReaders
-  return Object.assign(Object.create(null) as Record<string, Reader>, JSON.parse(text) as Record<string, Reader>);
+const readersCache: FileCache<Readonly<Record<string, Reader>>> = new Map();
+const noReaders: Readonly<Record<string, Reader>> = Object.create(null);
+
+function readReaders(host: string): Readonly<Record<string, Reader>> {
+  const path = readersOf(host);
+  return cached(readersCache, path, () => Object.assign(Object.create(null), JSON.parse(readText(path) ?? "{}")), noReaders);
 }
 
 function readersText(readers: Record<string, Reader>): string | null {
@@ -287,16 +299,21 @@ function unmarkReal(host: string, agent: string, source?: string): string {
   });
 }
 
-// The sites marked for real input, by an agent or by their guide.
-export function realInputSites(): Set<string> {
-  const learned = notesFiles().flatMap((f) => (f.endsWith(REAL_INPUT) ? [f.slice(0, -REAL_INPUT.length)] : []));
-  const guided = bundled().flatMap((g) => (g.real ? g.hosts.map((entry) => entry.split("/")[0]) : []));
-  return new Set([...learned, ...guided]);
+const realInputCache: FileCache<ReadonlySet<string>> = new Map();
+let guidedRealInput: ReadonlySet<string> | undefined;
+
+export function realInputSites(): ReadonlySet<string> {
+  guidedRealInput ??= new Set(bundled().flatMap((g) => g.real ? g.hosts.map((entry) => entry.split("/")[0]) : []));
+  return cached(realInputCache, notesDir(), () => {
+    const marked = new Set(guidedRealInput);
+    for (const f of notesFiles()) if (f.endsWith(REAL_INPUT)) marked.add(f.slice(0, -REAL_INPUT.length));
+    return marked;
+  }, guidedRealInput);
 }
 
 // The site among marked that the page at url is on, itself or a site
 // above it; undefined when it is on none.
-export function realInputSite(url: unknown, marked: Set<string>): string | undefined {
+export function realInputSite(url: unknown, marked: ReadonlySet<string>): string | undefined {
   const host = pageHost(url);
   return host === undefined ? undefined : sitesOf(host).find((site) => marked.has(site));
 }
@@ -526,10 +543,10 @@ function refuseInstructions(text: string) {
 
 function sourceFor(host: string, given: unknown): string | undefined {
   if (given === undefined) return undefined;
-  if (typeof given !== "string") throw new Error("source must be a same-site http or https address");
+  if (typeof given !== "string") throw new HarnessError("invalid_argument", "source must be a same-site http or https address");
   const url = URL.parse(given);
   const sourceHost = url && pageHost(url.href);
-  if (!url || !sourceHost || (sourceHost !== host && !sourceHost.endsWith(`.${host}`))) throw new Error("source must be an http or https address on this site or one of its subdomains");
+  if (!url || !sourceHost || (sourceHost !== host && !sourceHost.endsWith(`.${host}`))) throw new HarnessError("invalid_argument", "source must be an http or https address on this site or one of its subdomains");
   url.username = "";
   url.password = "";
   url.search = "";
@@ -538,7 +555,7 @@ function sourceFor(host: string, given: unknown): string | undefined {
   try {
     path = redactUrl(decodeURIComponent(url.pathname));
   } catch {
-    throw new Error("source has an invalid encoded path");
+    throw new HarnessError("invalid_argument", "source has an invalid encoded path");
   }
   for (const tab of tabSecrets.keys()) path = String(unsecret(tab, path));
   path = path.split("/").map((part) => secretLook(part) ? "..." : part).join("/");
@@ -655,7 +672,7 @@ function save(host: string, given: string, agent: string, source?: string): stri
   if (fact.length > MAX_CHARS) throw new Error(`a fact is at most ${MAX_CHARS} characters, and this one is ${fact.length}: keep the one thing the next agent needs, and save a script as a reader (learn {site, reader, expression})`);
   refuseSecret(fact, "Site notes are plain files every agent reads, so they never hold a password, code, card number, or token; say where it comes from instead (\"the code comes by text\")");
   refuseInstructions(fact);
-  const notes = readNotes(host);
+  const notes = [...readNotes(host)];
   const same = notes.findIndex((n) => n.fact.toLowerCase() === fact.toLowerCase());
   if (same >= 0) return `already noted for ${host}, as note ${same + 1}`;
   const added = { date: new Date().toLocaleDateString("sv"), agent, fact };
@@ -669,7 +686,7 @@ function save(host: string, given: string, agent: string, source?: string): stri
 }
 
 function forget(host: string, n: number, agent: string, source?: string): string {
-  const notes = readNotes(host);
+  const notes = [...readNotes(host)];
   if (notes.length === 0) throw new Error(`no notes for ${host}`);
   if (!Number.isInteger(n) || n < 1 || n > notes.length) throw new Error(`forget takes a note number from 1 to ${notes.length}, or a reader's name; learn with only site lists them`);
   const [gone] = notes.splice(n - 1, 1);
@@ -687,7 +704,7 @@ function saveReader(host: string, name: string, expression: string, page: boolea
   refuseSecret(name, "Reader names never hold secrets");
   refuseSecret(expression, "Readers are plain files every agent runs, so they never hold a password, code, card number, or token; read it from the page instead");
   refuseInstructions(expression);
-  const readers = readReaders(host);
+  const readers: Record<string, Reader> = Object.assign(Object.create(null), readReaders(host));
   const replaced = Object.hasOwn(readers, name);
   const shipped = !replaced && Object.hasOwn(shippedReaders(host), name);
   readers[name] = { expression, page, date: new Date().toLocaleDateString("sv"), agent, ...(source ? { source } : {}) };
@@ -705,7 +722,7 @@ function showReader(host: string, name: string): string {
 }
 
 function forgetReader(host: string, name: string, agent: string, source?: string): string {
-  const readers = readReaders(host);
+  const readers: Record<string, Reader> = Object.assign(Object.create(null), readReaders(host));
   if (!Object.hasOwn(readers, name)) throw new Error(Object.hasOwn(shippedReaders(host), name) ? `reader ${name} for ${host} ships with the harness; save one by that name for explicit runs` : `no reader ${name} for ${host}`);
   delete readers[name];
   return change(host, {
@@ -724,38 +741,38 @@ function forgetReader(host: string, name: string, agent: string, source?: string
 // learned there.
 // What is saved names the agent that learned it by its process name.
 export async function learn(a: Record<string, unknown>): Promise<string> {
-  if (typeof a.site !== "string") throw new Error("site must be a string: a host like cvs.com, or an address");
+  if (typeof a.site !== "string") throw new HarnessError("invalid_argument", "site must be a string: a host like cvs.com, or an address");
   const host = siteHost(a.site);
-  if (a.history !== undefined && typeof a.history !== "boolean") throw new Error("history is true or false");
+  if (a.history !== undefined && typeof a.history !== "boolean") throw new HarnessError("invalid_argument", "history is true or false");
   const given = ["fact", "reader", "forget", "real", "checks", "undo"].filter((key) => a[key] !== undefined);
   if (a.history === true) given.push("history");
-  if (given.length > 1) throw new Error(`give one of fact, reader, forget, real, checks, history, or undo, not ${given.join(" and ")}`);
+  if (given.length > 1) throw new HarnessError("invalid_argument", `give one of fact, reader, forget, real, checks, history, or undo, not ${given.join(" and ")}`);
   const source = sourceFor(host, a.source);
   if (a.history === true) return showHistory(host);
   if (a.undo !== undefined) {
-    if (typeof a.undo !== "string" || !a.undo.trim()) throw new Error("undo must name a learning edit from history");
+    if (typeof a.undo !== "string" || !a.undo.trim()) throw new HarnessError("invalid_argument", "undo must name a learning edit from history");
     return undo(host, a.undo, await agentName());
   }
   if (typeof a.forget === "string" && !/^\s*\d+\s*$/.test(a.forget)) return forgetReader(host, a.forget, await agentName(), source);
   if (a.forget !== undefined) return forget(host, Number(a.forget), await agentName(), source);
   if (a.checks !== undefined) {
-    if (String(a.checks).trim().toLowerCase() !== "false") throw new Error("checks takes false, to forget the bot check open and goto learned; they learn it themselves");
+    if (String(a.checks).trim().toLowerCase() !== "false") throw new HarnessError("invalid_argument", "checks takes false, to forget the bot check open and goto learned; they learn it themselves");
     return forgetCheck(host, await agentName(), source);
   }
   if (a.real !== undefined) {
     const on = String(a.real).trim().toLowerCase();
-    if (on !== "true" && on !== "false") throw new Error("real is true or false");
+    if (on !== "true" && on !== "false") throw new HarnessError("invalid_argument", "real is true or false");
     const agent = await agentName();
     return on === "true" ? markReal(host, agent, source) : unmarkReal(host, agent, source);
   }
   if (a.reader !== undefined) {
-    if (typeof a.reader !== "string") throw new Error("reader must be a string: the reader's name");
+    if (typeof a.reader !== "string") throw new HarnessError("invalid_argument", "reader must be a string: the reader's name");
     if (a.expression === undefined) return showReader(host, a.reader);
-    if (typeof a.expression !== "string") throw new Error("expression must be a string");
+    if (typeof a.expression !== "string") throw new HarnessError("invalid_argument", "expression must be a string");
     return saveReader(host, a.reader, a.expression, a.page === true, await agentName(), source);
   }
   if (a.fact === undefined) return notesSection(host) ?? `no notes or readers for ${host}`;
-  if (typeof a.fact !== "string") throw new Error("fact must be a string");
+  if (typeof a.fact !== "string") throw new HarnessError("invalid_argument", "fact must be a string");
   return save(host, a.fact, await agentName(), source);
 }
 

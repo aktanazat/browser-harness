@@ -1,3 +1,5 @@
+export const SELF_TEST_HEADER = "x-browser-harness-self-test";
+
 export function localRequest(req: Request, url: URL): boolean {
   if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return false;
   const origin = req.headers.get("origin");
@@ -12,7 +14,8 @@ export function localRequest(req: Request, url: URL): boolean {
 // name resolves only inside a tailnet, so no web page can rebind one to
 // this Mac.
 export function phoneRequest(req: Request, url: URL): boolean {
-  return url.pathname === "/v1/ask" && url.hostname.endsWith(".ts.net") && !req.headers.has("origin");
+  const site = req.headers.get("sec-fetch-site");
+  return url.pathname === "/v1/ask" && url.hostname.endsWith(".ts.net") && !req.headers.has("origin") && (site === null || site === "none");
 }
 
 export function fillOrigin(raw: unknown): string | undefined {

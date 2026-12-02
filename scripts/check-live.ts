@@ -18,7 +18,8 @@ import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { httpPort, inFront } from "../daemon/front.ts";
 import { dataFile } from "../daemon/phone.ts";
-import { onDaemon, ownCalls } from "../daemon/rpc.ts";
+import { asSelfTest, onDaemon, ownCalls } from "../daemon/rpc.ts";
+import { SELF_TEST_HEADER } from "../daemon/requests.ts";
 
 // The mode's daemon, or the one BROWSER_HARNESS_HTTP names (a scratch one).
 const ORIGIN = process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${httpPort()}`;
@@ -26,13 +27,13 @@ const HTTP = `${ORIGIN}/rpc`;
 const phase = process.argv[2];
 const installPhase = phase === "--before-install" || phase === "--after-install";
 if (!installPhase) ownCalls();
-const native: typeof invoke = (...args) => onDaemon(new URL(HTTP).origin, () => invoke(...args));
+const native: typeof invoke = (...args) => asSelfTest(() => onDaemon(new URL(HTTP).origin, () => invoke(...args)));
 const held = { held: true, ended: true };
 
 type Tab = { id: number; active: boolean; front?: boolean; shown?: boolean };
 
 async function call(tool: string, args: Record<string, unknown> = {}): Promise<any> {
-  const res = await fetch(HTTP, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tool, args, ...(installPhase ? {} : { caller: process.pid, own: true }) }) });
+  const res = await fetch(HTTP, { method: "POST", headers: { "content-type": "application/json", [SELF_TEST_HEADER]: "1" }, body: JSON.stringify({ tool, args, ...(installPhase ? {} : { caller: process.pid, own: true }) }) });
   const r = (await res.json()) as { ok: boolean; value?: unknown; error?: string };
   if (!r.ok) throw new Error(`${tool}: ${r.error}`);
   return r.value;

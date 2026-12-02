@@ -22,6 +22,7 @@ function answer(op: string, args: unknown[]): { value: unknown } | { error: stri
     if (code.includes("strict")) return { error: BLOCKED, failure: { code: "eval_compile_refused", effect: "none" } };
     ran.push("extension");
     if (code.includes("throw")) return { error: "TypeError: undefined is not an object" };
+    if (code.includes("fixture-timeout")) return { error: "your code ran past 30 s", failure: { code: "timeout", effect: "possibly_effected" } };
     if (code.includes("fixture-meta")) return { value: { ok: true, result: "old document", ...(args[4] === 5 ? { evalSource: missingFrame } : {}) } };
     return { value: { ok: true, result: "extension" } };
   }
@@ -54,6 +55,16 @@ test("code the page's policy refuses in the extension's world runs once, in the 
 test("code refused in both worlds fails with words that say what to use instead", async () => {
   await expect(run("'strict csp'")).rejects.toMatchObject({ code: "eval_compile_refused", effect: "none", message: BLOCKED });
   expect(ran).toEqual([]);
+});
+
+test("blocked eval that needs the isolated helper does not run in the page's world", async () => {
+  await expect(run("sh.find('strict')")).rejects.toMatchObject({ code: "eval_compile_refused", effect: "none", message: expect.stringContaining("does not have sh") });
+  expect(ran).toEqual([]);
+});
+
+test("a script that began but timed out keeps its effect warning alongside the time-limit hint", async () => {
+  await expect(run("'fixture-timeout'")).rejects.toMatchObject({ code: "timeout", effect: "possibly_effected", retryable: false, message: expect.stringContaining("timeoutMs") });
+  expect(ran).toEqual(["extension"]);
 });
 
 // 10-07: page: true on Robinhood was refused twice with only "use

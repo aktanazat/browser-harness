@@ -13,5 +13,7 @@ test("only the phone's ask route, by a tailnet name and from no web page, passes
   expect(at("https://mac.tail6545c8.ts.net:8451/v1/read?url=x")).toBe(false);
   expect(at("https://mac.tail6545c8.ts.net:8451/rpc")).toBe(false);
   expect(at("https://mac.tail6545c8.ts.net:8451/v1/ask?q=x", { origin: "https://evil.example" })).toBe(false);
+  expect(at("https://mac.tail6545c8.ts.net:8451/v1/ask?q=x", { "sec-fetch-site": "cross-site" })).toBe(false);
+  expect(at("https://mac.tail6545c8.ts.net:8451/v1/ask?q=x", { "sec-fetch-site": "none" })).toBe(true);
   expect(at("http://evil.example:37336/v1/ask?q=x")).toBe(false);
 });

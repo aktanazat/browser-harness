@@ -53,15 +53,45 @@ private func keyFor(_ ch: Character) -> (UInt16, NSEvent.ModifierFlags) {
   if let c = charKeys[ch] { return (c, []) }
   if ch.isUppercase, let lower = ch.lowercased().first, let c = charKeys[lower] { return (c, .shift) }
   if let base = shiftedChars[ch], let c = charKeys[base] { return (c, .shift) }
-  return (0, [])
+  return (UInt16.max, [])
 }
 
 private let gapMs = 40.0
 
 extension Host {
-  func input(_ id: Int, _ tab: Tab, _ p: JSON) throws {
+  func input(_ id: Int, _ tab: Tab, _ p: JSON) {
+    tab.inputQueue.append((id, p))
+    drainInput(tab)
+  }
+
+  func cancelInput(_ tab: Tab) {
+    if let id = tab.activeInput { Wire.failure(id, "the tab closed") }
+    tab.activeInput = nil
+    for request in tab.inputQueue { Wire.failure(request.id, "the tab closed") }
+    tab.inputQueue.removeAll()
+  }
+
+  private func drainInput(_ tab: Tab) {
+    while tab.activeInput == nil, !tab.inputQueue.isEmpty {
+      let (id, params) = tab.inputQueue.removeFirst()
+      tab.activeInput = id
+      do {
+        try runInput(tab, params) { result in
+          guard tab.activeInput == id else { return }
+          tab.activeInput = nil
+          Wire.success(id, result)
+          DispatchQueue.main.async { self.drainInput(tab) }
+        }
+        return
+      } catch {
+        tab.activeInput = nil
+        Wire.failure(id, (error as? CommandError)?.message ?? error.localizedDescription)
+      }
+    }
+  }
+
+  private func runInput(_ tab: Tab, _ p: JSON, done: @escaping (JSON) -> Void) throws {
     let action = try string(p, "action")
-    let done = { (result: JSON) in Wire.success(id, result) }
     tab.window.makeFirstResponder(tab.web)
     switch action {
     case "click":
@@ -69,7 +99,7 @@ extension Host {
       let count = p["count"] as? Int ?? 1
       guard (1...3).contains(count) else { throw CommandError("count must be 1, 2, or 3") }
       let right = (p["button"] as? String ?? "left") == "right"
-      let hold = p["holdMs"] as? Double ?? gapMs
+      let hold = p["holdMs"] as? Double ?? 10
       guard hold >= 0, hold <= 10_000 else { throw CommandError("holdMs must be 0 to 10000") }
       mouse(tab, .mouseMoved, at)
       clicks(tab, at, right: right, hold: hold, n: 1, of: count) {
@@ -104,8 +134,11 @@ extension Host {
     return NSPoint(x: px, y: py)
   }
 
-  private func later(_ ms: Double, _ next: @escaping () -> Void) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000, execute: next)
+  private func later(_ tab: Tab, _ ms: Double, _ next: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) { [weak self, weak tab] in
+      guard let tab, self?.tabs[tab.id] === tab else { return }
+      next()
+    }
   }
 
   // A viewport point (top-left origin) as the window's own, where AppKit
@@ -116,15 +149,15 @@ extension Host {
     guard let e = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                      windowNumber: tab.window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks,
                                      pressure: type == .leftMouseUp || type == .rightMouseUp || type == .mouseMoved ? 0 : 1) else { return }
-    if type == .mouseMoved { web.mouseMoved(with: e) } else { tab.window.sendEvent(e) }
+    tab.window.sendEvent(e)
   }
 
   private func clicks(_ tab: Tab, _ at: NSPoint, right: Bool, hold: Double, n: Int, of count: Int, _ next: @escaping () -> Void) {
     mouse(tab, right ? .rightMouseDown : .leftMouseDown, at, clicks: n)
-    later(hold) {
+    later(tab, hold) {
       self.mouse(tab, right ? .rightMouseUp : .leftMouseUp, at, clicks: n)
       guard n < count else { return next() }
-      self.later(gapMs) { self.clicks(tab, at, right: right, hold: hold, n: n + 1, of: count, next) }
+      self.later(tab, gapMs) { self.clicks(tab, at, right: right, hold: hold, n: n + 1, of: count, next) }
     }
   }
 
@@ -159,7 +192,7 @@ extension Host {
       key(tab, .keyDown, code: code, flags: flags, chars: chars, plain: plain)
       return finish()
     }
-    let wait = KeyWait { prevented in
+    let wait = KeyWait(key: chars.lowercased()) { prevented in
       if !prevented {
         switch command {
         case "undo:": tab.web.undoManager?.undo()
@@ -172,7 +205,7 @@ extension Host {
     keyResults[tab.id] = wait
     // A document this app's script never ran in (a tab's first blank page)
     // reports nothing: its page had no handler to take the key either.
-    later(1000) {
+    later(tab, 1000) {
       guard self.keyResults[tab.id] === wait else { return }
       self.keyResults[tab.id] = nil
       wait.run(false)
@@ -207,7 +240,8 @@ extension Host {
     }
     guard name.count == 1, let ch = name.first else { throw CommandError("unknown key \(name)") }
     let alone = mods.isEmpty
-    var code: UInt16 = 0
+    let base = shiftedChars[ch] ?? ch.lowercased().first ?? ch
+    var code = UInt16.max
     if let c = charKeys[ch] {
       code = c
     } else if ch.isUppercase, let lower = ch.lowercased().first, let c = charKeys[lower] {
@@ -219,8 +253,12 @@ extension Host {
     } else if !alone {
       throw CommandError("unknown key \(name) in a combo")
     }
-    let plain = String(ch).lowercased()
-    press(tab, code: code, mods: mods, chars: alone ? String(ch) : plain, plain: plain, next)
+    let shift = mods.contains { $0.flag == .shift }
+    let chars = shift ? (shiftedChars.first { $0.value == base }.map { String($0.key) } ?? String(base).uppercased()) : (alone ? String(ch) : String(base))
+    if tab.shownOver == nil, mods.contains(where: { $0.flag == .command }), ["c", "x", "v"].contains(base) {
+      throw CommandError("the system clipboard is available only during a handoff")
+    }
+    press(tab, code: code, mods: mods, chars: chars, plain: String(base), next)
   }
 
   // One character at a time, each as the character itself; line breaks
@@ -228,14 +266,15 @@ extension Host {
   private func type(_ tab: Tab, _ text: [Character], at i: Int, gap: Double, _ next: @escaping () -> Void) {
     guard i < text.count else { return next() }
     let ch = text[i]
-    let go = { self.later(gap) { self.type(tab, text, at: i + 1, gap: gap, next) } }
+    let go = { self.later(tab, gap) { self.type(tab, text, at: i + 1, gap: gap, next) } }
     switch ch {
     case "\n", "\r", "\r\n": press(tab, code: 36, mods: [], chars: "\r", go)
     case "\t": press(tab, code: 48, mods: [], chars: "\t", go)
     default:
       let (code, flags) = keyFor(ch)
       let mods = flags.contains(.shift) ? [modifierKeys["shift"]!] : []
-      press(tab, code: code, mods: mods, chars: String(ch), go)
+      let plain = flags.contains(.shift) ? shiftedChars[ch].map(String.init) ?? ch.lowercased() : String(ch)
+      press(tab, code: code, mods: mods, chars: String(ch), plain: plain, go)
     }
   }
 }

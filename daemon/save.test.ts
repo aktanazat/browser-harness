@@ -190,6 +190,29 @@ test("a read saved to a folder the caller named leaves that folder's old files a
   expect(readdirSync(folder).sort()).toEqual([basename(path), "old.txt", "recent.txt"].sort());
 });
 
+test("saved cleanup removes expired directories and evicts oldest output above its total byte allowance", async () => {
+  const { saved, path } = await saveWithOldFiles(`await (async () => {
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const now = Date.now() / 1000;
+    for (const [name, mib, days] of [["old-large.txt", 60, 5], ["middle.txt", 50, 4], ["newest.txt", 40, 3]]) {
+      const file = path.join(save.SAVED_DIR, name);
+      const fd = fs.openSync(file, "w");
+      try { fs.ftruncateSync(fd, mib * 1024 ** 2); } finally { fs.closeSync(fd); }
+      fs.utimesSync(file, now - days * 86400, now - days * 86400);
+    }
+    const expired = path.join(save.SAVED_DIR, "expired-folder");
+    fs.mkdirSync(expired);
+    fs.writeFileSync(path.join(expired, "read.txt"), "old output");
+    fs.utimesSync(expired, 1, 1);
+    const stop = await save.startSavedCleanup();
+    await stop();
+    return JSON.stringify(fs.readdirSync(save.SAVED_DIR).sort());
+  })()`);
+  expect(JSON.parse(path)).toEqual(["middle.txt", "newest.txt"]);
+  expect(readdirSync(saved).sort()).toEqual(["middle.txt", "newest.txt"]);
+});
+
 // A read past the reply's limit saves to the saved folder unasked, so it
 // runs in a process of its own with a scratch HOME, against the same page;
 // it prints the reply and the saved folder's files.

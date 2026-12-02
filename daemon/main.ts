@@ -24,8 +24,9 @@ import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
+import { MAP_SIGNAL } from "./map.ts";
 import { note, openJournal, recent, trimLog } from "./journal.ts";
-import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
+import { flushCalls, lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { bridgeHash, codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
@@ -37,8 +38,8 @@ import { leasePath } from "./lease.ts";
 import { failureOf, HarnessError, NativeInputRequired, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { nameIn } from "./guard.ts";
-import { openMissionHistory } from "./mission.ts";
-import { localRequest, phoneRequest } from "./requests.ts";
+import { flushMissionHistory, openMissionHistory } from "./mission.ts";
+import { localRequest, phoneRequest, SELF_TEST_HEADER } from "./requests.ts";
 import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./browser-memory-runtime.ts";
 import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
@@ -46,6 +47,7 @@ import { sweepDrafts } from "./drafts.ts";
 import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
 import { searchPageRoute } from "./search-page.ts";
 import { forgetCookieStore } from "./safari-cookies.ts";
+import { startPageCacheMaintenance } from "./page-store.ts";
 
 const WS_PORT = wsPort();
 const HTTP_PORT = httpPort();
@@ -197,6 +199,7 @@ const server = Bun.serve<SocketState>({
   // and with more than backpressureLimit waiting to go out it dropped a send
   // (10-29, Bun 1.4.2: two of three 20 MB sends in a row).
   websocket: {
+    idleTimeout: 0,
     maxPayloadLength: MESSAGE_MAX,
     backpressureLimit: MESSAGE_MAX,
     open(ws) {
@@ -278,7 +281,13 @@ const rpcServer = Bun.serve({
     if (page) return page;
     const memory = await browserMemoryRoute(req, url);
     if (memory) return memory;
-    const search = await searchPageRoute(req, url);
+    if (url.pathname === "/search/results" && (stopping || bridgeDeploy)) {
+      return Response.json({ error: "The browser daemon is restarting. Try again shortly." }, { status: 503, headers: { "retry-after": "5" } });
+    }
+    const search = await searchPageRoute(req, url, undefined, (work) => {
+      inFlight++;
+      void work.then(() => { if (--inFlight === 0) for (const wake of idle) wake(); });
+    });
     if (search) return search;
     if (!phoneRequest(req, url) && !allowed(req, url, "local")) return refuse(req, url);
     if (isApiPath(url.pathname)) {
@@ -315,7 +324,7 @@ const rpcServer = Bun.serve({
         journal: recent(),
       });
     }
-    if (url.pathname === "/calls") return Response.json(lastDay());
+    if (url.pathname === "/calls") return Response.json(await lastDay());
     if (url.pathname === "/delegate-repl" && (req.method === "POST" || req.method === "DELETE")) {
       const claimed = await req.json().catch(() => null) as { caller?: unknown; transport?: unknown; proof?: unknown } | null;
       const caller = processId(claimed?.caller), transport = processId(claimed?.transport);
@@ -395,7 +404,7 @@ const rpcServer = Bun.serve({
           }
         }
         const terminal = trustedOwner !== undefined && connected === pid && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
-        const call = () => callTool(tool, args ?? {}, model === true, news !== false);
+        const call = () => callTool(tool, tool === "map" ? { ...args, [MAP_SIGNAL]: req.signal } : args ?? {}, model === true, news !== false);
         const dispatch = async () => {
           if (!routeInput) return call();
           try {
@@ -420,7 +429,7 @@ const rpcServer = Bun.serve({
         if (--inFlight === 0) for (const wake of idle) wake();
       }
       const text = JSON.stringify(reply);
-      logCall({ t, ms: Date.now() - t, owner, task, tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
+      logCall({ t, ms: Date.now() - t, owner, task, selfTest: req.headers.get(SELF_TEST_HEADER) === "1", tool: referral.native === undefined ? tool : "input_referral", args: args ?? {}, reply, bytes: Buffer.byteLength(text) });
       return new Response(text, { headers: { "content-type": "application/json;charset=utf-8" } });
     }
     // The caller drains first, then releases the exact resources it was
@@ -439,13 +448,14 @@ const rpcServer = Bun.serve({
       try {
         // A release that names no task reaches the tabs no task names
         // (inTurn in owner.ts), not every task's.
-        if (url.pathname === "/turn-end/prepare") return Response.json(await prepareTurnEnd(Number(owner), task ?? null));
+        if (url.pathname === "/turn-end/prepare") return Response.json(await prepareTurnEnd(Number(owner), task ?? null, req.signal));
         const prepared = body?.prepared;
         if (!prepared || typeof prepared !== "object" || !("owner" in prepared) || prepared.owner !== owner || !("epoch" in prepared) || typeof prepared.epoch !== "string" || !("tabs" in prepared) || !Array.isArray(prepared.tabs) || !prepared.tabs.every(tab => Number.isInteger(tab) && tab > 0)) {
           return Response.json({ ok: false, error: "a current owned-resource preparation is required" }, { status: 409 });
         }
-        return Response.json(await endTurn(Number(owner), prepared as TurnPreparation, task ?? null));
+        return Response.json(await endTurn(Number(owner), prepared as TurnPreparation, task ?? null, req.signal));
       } catch (e) {
+        if (req.signal.aborted) return Response.json({ ok: false, error: "turn completion was cancelled" }, { status: 409 });
         // Its tabs are marked done by then, and a later sweep closes them
         // (tools.ts): from 10-30 01:05Z to 01:50Z, while Safari left
         // tabs.list unanswered, every turn end escaped here as Bun's 500.
@@ -474,6 +484,7 @@ const rpcServer = Bun.serve({
   },
 });
 startBrowserMemory();
+const stopPageCacheMaintenance = MODE === "webkit" ? startPageCacheMaintenance() : undefined;
 
 console.log(`[browser-harness] extension ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 
@@ -490,11 +501,14 @@ async function stop(reason: string, drainMs: number) {
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
   await stopBrowserMemory();
+  await stopPageCacheMaintenance?.();
   await (await savedCleanup)();
   server.stop();
   // A drained call is done before its answer is written: exit once the rpc
   // connections have closed (a call the drain's timeout cut is cut here).
   await rpcServer.stop(inFlight > 0);
+  await flushCalls();
+  await flushMissionHistory();
   process.exit(0);
 }
 

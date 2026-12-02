@@ -155,7 +155,7 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
   if (tool === undefined) {
     const listed = names.filter((n) => !tools[n].hidden);
     const near = nearest(name, listed);
-    throw new Error(`unknown tool ${name}; ${near ? `did you mean ${near}? ` : ""}tools: ${listed.join(", ")}`);
+    throw new HarnessError("invalid_argument", `unknown tool ${name}; ${near ? `did you mean ${near}? ` : ""}tools: ${listed.join(", ")}`);
   }
   if (!model) {
     checkArguments(tools[tool], given);
@@ -173,11 +173,11 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
     const real = meant(taken, key)?.[0] ?? (key === "tab" ? key : undefined);
     if (real === undefined) {
       const miss = missFor(tool, key);
-      if (miss) throw new Error(miss);
+      if (miss) throw new HarnessError("invalid_argument", miss);
       unknown.push(key);
       continue;
     }
-    if (Object.hasOwn(args, real)) throw new Error(`${from[real]} and ${key} both name ${real} for ${tool}; pass one`);
+    if (Object.hasOwn(args, real)) throw new HarnessError("invalid_argument", `${from[real]} and ${key} both name ${real} for ${tool}; pass one`);
     if (real !== key) notes.push(`used ${real} for ${key}`);
     args[real] = real === "ref" && typeof value === "string" && /^\[(?:\d+|f\d+:\d+)\]$/.test(value) ? value.slice(1, -1) : value;
     from[real] = key;
@@ -187,13 +187,13 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
     const params = `(params: ${taken.params.join(", ") || "none"})`;
     if (unknown.length === 1) {
       const near = closestParam(unknown[0], known);
-      throw new Error(`unknown parameter ${unknown[0]} for ${tool}${near ? `; did you mean ${near}?` : ""} ${params}`);
+      throw new HarnessError("invalid_argument", `unknown parameter ${unknown[0]} for ${tool}${near ? `; did you mean ${near}?` : ""} ${params}`);
     }
     const each = unknown.map((key) => {
       const near = closestParam(key, known);
       return near ? `${key} (did you mean ${near}?)` : key;
     });
-    throw new Error(`unknown parameters for ${tool}: ${each.join(", ")} ${params}`);
+    throw new HarnessError("invalid_argument", `unknown parameters for ${tool}: ${each.join(", ")} ${params}`);
   }
   checkArguments(tools[tool], args);
   const checked = { tool, args, notes };
@@ -206,7 +206,7 @@ export function checkCall(tools: Record<string, Tool>, name: string, given: Reco
 export function checkStep(tools: Record<string, Tool>, name: string, given: Record<string, unknown>): Checked {
   const call = checkCall(tools, name, given, true);
   const missing = (tools[call.tool].required ?? []).filter((key) => key !== "tab" && call.args[key] === undefined);
-  if (missing.length) throw new Error(`${call.tool} needs ${missing.join(" and ")}`);
+  if (missing.length) throw new HarnessError("invalid_argument", `${call.tool} needs ${missing.join(" and ")}`);
   return call;
 }
 

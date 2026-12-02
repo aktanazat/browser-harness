@@ -3,6 +3,7 @@ import type { Invoke } from "../call.ts";
 import { PACE_TOOL } from "../pace.ts";
 import { SiteKit } from "./kit.ts";
 import { notion } from "./notion.ts";
+import { webSearch } from "./web-search.ts";
 
 // Safari as the notion global sees it: app.notion.com's /api/v3 answers
 // each endpoint from answers, given the body the page would post. Records
@@ -14,17 +15,21 @@ const SPACE = "00000000-0000-4000-8000-0000000000a1";
 const rec = (value: Rec) => ({ spaceId: SPACE, value: { value, role: "reader" } });
 const SPACES = { [USER]: { notion_user: { [USER]: rec({ id: USER, name: "Owner" }) }, space: { [SPACE]: rec({ id: SPACE, name: "Example" }) } } };
 
-function safari(answers: Record<string, (body: Rec) => object>, spaces: object = SPACES) {
+function kitFor(answers: Record<string, (body: Rec) => object>, spaces: object) {
   const send: Invoke = async (tool, args) => {
     if (tool === "open") return { id: 1 };
     if (tool === "pace") return PACE_TOOL.run(args);
     if (tool !== "fetch") throw new Error(`no ${tool} in this Safari`);
     const endpoint = String(args.url).split("/api/v3/")[1] ?? "";
-    const answer = endpoint === "getSpaces" ? spaces : answers[endpoint]?.(JSON.parse(String(args.body)) as Rec);
+    const answer = answers[endpoint]?.(JSON.parse(String(args.body)) as Rec) ?? (endpoint === "getSpaces" ? spaces : undefined);
     if (!answer) throw new Error(`no ${endpoint} in this Notion`);
     return { status: 200, url: String(args.url), type: "application/json", text: JSON.stringify(answer), truncated: false };
   };
-  return notion(new SiteKit(send)).getClient();
+  return new SiteKit(send);
+}
+
+function safari(answers: Record<string, (body: Rec) => object>, spaces: object = SPACES) {
+  return notion(kitFor(answers, spaces)).getClient();
 }
 
 type Page = Rec & { id: string; last_edited_time: number };
@@ -35,6 +40,26 @@ const edits = (pages: Page[]) => (body: Rec) => {
   const newest = pages.toSorted((a, b) => b.last_edited_time - a.last_edited_time).slice(0, Number(body.limit));
   return { results: newest.map((p) => ({ id: p.id })), recordMap: { block: Object.fromEntries(newest.map((p) => [p.id, rec(p)])) } };
 };
+
+test("one signed-in Notion search reads the accounts once, even when it needs both", async () => {
+  const secondUser = "00000000-0000-4000-8000-000000000002";
+  const secondSpace = "00000000-0000-4000-8000-0000000000a2";
+  let accountReads = 0;
+  const kit = kitFor({
+    getSpaces: () => {
+      accountReads++;
+      return { ...SPACES, [secondUser]: {
+        notion_user: { [secondUser]: rec({ id: secondUser, name: "Second account" }) },
+        space: { [secondSpace]: rec({ id: secondSpace, name: "Second space" }) },
+      } };
+    },
+    search: (body) => edits([page(body.spaceId === SPACE ? 1 : 2, "2026-03-02T09:00:00Z")])(body),
+  }, {});
+  expect(await webSearch(kit).search("fixture", { type: "notion", limit: 2 })).toMatchObject({
+    signedIn: true, results: [{ title: "Page 1", site: "Example" }, { title: "Page 2", site: "Second space" }],
+  });
+  expect(accountReads).toBe(1);
+});
 
 test("Notion search reports the global limit when results span workspaces", async () => {
   const second = "00000000-0000-4000-8000-0000000000a2";

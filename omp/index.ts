@@ -47,7 +47,15 @@ function taskOf(ctx: Context): string | undefined {
 // fresh load (AuditSafariHarness-2). A helper's end releases at once.
 const RELEASE_DELAY_MS = 15_000;
 // By lead session, its release waiting out that pause.
-const releasing = new Map<string, Timer>();
+const releasing = new Map<string, { timer: Timer; controller: AbortController }>();
+
+function stopRelease(session: string): void {
+  const scheduled = releasing.get(session);
+  if (!scheduled) return;
+  clearTimeout(scheduled.timer);
+  scheduled.controller.abort();
+  releasing.delete(session);
+}
 
 export default function safariTurnEnd(pi: ExtensionApi) {
   pi.on("tool_call", async (event, ctx) => {
@@ -58,7 +66,7 @@ export default function safariTurnEnd(pi: ExtensionApi) {
       const reason = session === undefined ? undefined : unanswered(session);
       return reason === undefined ? undefined : { block: true, reason };
     }
-    const shell = event.toolName === "bash" ? guardShell(event.input) : undefined;
+    const shell = event.toolName === "bash" ? await guardShell(event.input) : undefined;
     if (shell && "block" in shell) return shell;
     const task = taskOf(ctx);
     if (task === undefined) return shell;
@@ -88,13 +96,15 @@ export default function safariTurnEnd(pi: ExtensionApi) {
       // The lead's own task, which also reaches the pages no task names:
       // its helpers' pages are theirs to release, and they may still run.
       const session = ctx.sessionManager?.getSessionId() ?? "";
-      clearTimeout(releasing.get(session));
+      stopRelease(session);
+      const controller = new AbortController();
       const timer = setTimeout(() => {
-        releasing.delete(session);
-        void release(pi, task);
+        void release(pi, task, controller.signal).finally(() => {
+          if (releasing.get(session)?.controller === controller) releasing.delete(session);
+        });
       }, RELEASE_DELAY_MS);
       timer.unref();
-      releasing.set(session, timer);
+      releasing.set(session, { timer, controller });
       return;
     }
     if (task === undefined) {
@@ -113,8 +123,7 @@ export default function safariTurnEnd(pi: ExtensionApi) {
   pi.on("before_agent_start", (_event, ctx) => {
     const session = ctx.sessionManager?.getSessionId();
     if (ctx.agent?.kind === "sub") return;
-    clearTimeout(releasing.get(session ?? ""));
-    releasing.delete(session ?? "");
+    stopRelease(session ?? "");
     if (session !== undefined) newRun(session);
     // Agents' LocalStorage slows every navigation to a site with no cookies
     // (daemon/storage-sweep.ts); a lead's run starting sweeps it weekly.
@@ -188,7 +197,7 @@ function displayFilter(text: string, last: boolean): boolean {
     || (!last && GREP_FILTER.test(text));
 }
 
-function guardShell(input: Record<string, unknown>): ToolCallResult | undefined {
+async function guardShell(input: Record<string, unknown>): Promise<ToolCallResult | undefined> {
   const { command } = input;
   if (typeof command !== "string" || !/(?:^|[\s;&|('"`])(?:browser|safari)\s/.test(command)) return undefined;
   const found = new Map<string, string>();
@@ -219,7 +228,7 @@ function guardShell(input: Record<string, unknown>): ToolCallResult | undefined 
         guardedCuts++;
         if (!found.has("pipe")) found.set("pipe", `\`browser ${ran}\` pipes its output into ${name}, which can hide a failed call. The card (browser guide) says: ${CARD_PIPE} Run it without the pipe: ${pipeAdvice(ran)}`);
       }
-      const sub = browserSubcommand(own);
+      const sub = await browserSubcommand(own);
       if (sub === undefined) continue;
       ran ??= sub;
       if (own.some((w, i) => DEV_NULL.test(w) || (STDOUT_REDIR.test(w) && own[i + 1] === "/dev/null"))) {
@@ -282,7 +291,7 @@ const RELEASE_MS = 30_000;
 // it answers: before 11-06 it was dropped, and the turn's pages stayed
 // until the idle close (AuditSafariHarness-10). It goes to each browser's
 // daemon, as an agent may have pages in both.
-async function release(pi: ExtensionApi, task?: string): Promise<void> {
+async function release(pi: ExtensionApi, task?: string, signal?: AbortSignal): Promise<void> {
   const admission = { owner: process.pid, ...(task === undefined ? {} : { task }) };
   const warn = (e: unknown) => {
     const timedOut = e instanceof Error && e.name === "TimeoutError";
@@ -291,18 +300,19 @@ async function release(pi: ExtensionApi, task?: string): Promise<void> {
   const bases = everyDaemon();
   await Promise.all(bases.map(async (base) => {
     try {
-      let answer = await releaseOnce(base, admission);
-      if (typeof answer === "string" && await daemonBack(base, answer)) answer = await releaseOnce(base, admission);
+      let answer = await releaseOnce(base, admission, signal);
+      if (typeof answer === "string" && !signal?.aborted && await daemonBack(base, answer, signal) && !signal?.aborted) answer = await releaseOnce(base, admission, signal);
       if (answer === "restarting") throw new Error(`the daemon at ${base} was restarting, and did not answer again in time`);
       if (typeof answer !== "string" && answer.failed > 0) warn(new Error(`could not close ${answer.failed} tab(s); they close when this process exits`));
     } catch (e: unknown) {
-      warn(e);
+      if (!signal?.aborted) warn(e);
     }
   }));
 }
 
-async function releaseOnce(base: string, admission: { owner: number; task?: string }): Promise<Missed | { failed: number }> {
-  const signal = AbortSignal.timeout(RELEASE_MS);
+async function releaseOnce(base: string, admission: { owner: number; task?: string }, cancelled?: AbortSignal): Promise<Missed | { failed: number }> {
+  const deadline = AbortSignal.timeout(RELEASE_MS);
+  const signal = cancelled ? AbortSignal.any([cancelled, deadline]) : deadline;
   const post = async (path: string, body: unknown): Promise<Response | Missed> => {
     let res: Response;
     try {
@@ -319,6 +329,7 @@ async function releaseOnce(base: string, admission: { owner: number; task?: stri
   const prepare = await post("/turn-end/prepare", admission);
   if (typeof prepare === "string") return prepare;
   const prepared: unknown = await prepare.json();
+  signal.throwIfAborted();
   const res = await post("/turn-end", { ...admission, prepared });
   if (typeof res === "string") return res;
   const result: unknown = await res.json();

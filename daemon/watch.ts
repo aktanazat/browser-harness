@@ -10,6 +10,7 @@
 // run found.
 // The routine runs from launchd; alerts use the same phone helper as handoffs.
 
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Challenge } from "./challenge.ts";
 import { alert, alertFailure, dataFile, readJson, writeJson } from "./phone.ts";
@@ -44,7 +45,7 @@ const VALUE_MAX = 2_000;
 // Only the user's account may read the series: it records what he watches.
 const OWNER_ONLY = 0o600;
 
-type Reading = { at: number; value: string };
+type Reading = { at: number; value: string; keys?: string[] };
 type State = { readings: Reading[]; checkAlertedAt?: number };
 type Read = { value: string } | { wall: string } | { error: string };
 
@@ -203,7 +204,7 @@ async function read(w: PageWatch): Promise<Read> {
     if (w.kind === "availability") return { value: "" };
     return { error: `${w.url} shows nothing for ${w.how} ${w.what}` };
   } finally {
-    await rpc("close", { tab: tab.id });
+    await rpc("close", { tab: tab.id }).catch(() => {});
   }
 }
 
@@ -257,7 +258,9 @@ const DIGEST_PAGES = 5;
 // The digest of new results: the daemon's answer to the watch's query from
 // their pages, or why there is none (the alert then names the results).
 async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?: string; why?: string }> {
-  const results = fresh.slice(0, DIGEST_PAGES).map((r) => ({ title: r.title, url: r.url, snippet: r.snippet, site: r.site ?? new URL(r.url).hostname.replace(/^www\./, "") }));
+  const results = fresh.slice(0, DIGEST_PAGES).map(({ title, url, snippet, site, age, by }) => ({
+    title, url, snippet, site: site ?? new URL(url).hostname.replace(/^www\./, ""), ...(age === undefined ? {} : { age }), ...(by === undefined ? {} : { by }),
+  }));
   try {
     const said: unknown = await rpc("web_answer", { query: w.search, results, signedIn: SIGNED_IN.some((t) => t === w.type) });
     if (!said || typeof said !== "object" || !("answer" in said) || typeof said.answer !== "string") return { why: "the daemon gave no summary" };
@@ -269,6 +272,8 @@ async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?:
     return { why: e instanceof Error ? e.message : String(e) };
   }
 }
+
+const watchKey = (key: string) => createHash("sha256").update(key).digest("base64url");
 
 // A search watch's run: the search's result keys (a result's address
 // unless it has its own key) are its reading, and a key no reading in the
@@ -286,8 +291,9 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   } finally {
     await kit.close().catch(() => {});
   }
-  const seen = new Set(state.readings.flatMap((r) => r.value.split("\n")));
-  const fresh = results.filter((r) => !seen.has(r.key ?? r.url));
+  const seen = new Set(state.readings.flatMap((r) => Array.isArray(r.keys) ? r.keys : r.value.split("\n").map(watchKey)));
+  const keys = results.map((r) => watchKey(r.key ?? r.url));
+  const fresh = results.filter((_, i) => !seen.has(keys[i]));
   let note = state.readings.length === 0 ? `first run: recorded ${results.length} results` : fresh.length === 0 ? `nothing new in ${results.length} results` : `${fresh.length} new: ${fresh.map((r) => r.url).join(" ")}`;
   if (state.readings.length > 0 && fresh.length > 0) {
     const named = fresh.slice(0, NAMED).map((r) => `${clip(r.title)} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")})`).join("; ");
@@ -301,7 +307,7 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
     note += digest?.text ? "; sent the user a digest" : `; alerted the user${digest?.why ? ` (no digest: ${digest.why})` : ""}`;
   }
   const value = results.map((r) => r.key ?? r.url).join("\n").slice(0, VALUE_MAX);
-  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);
+  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value, keys }].slice(-SERIES_MAX) }, OWNER_ONLY);
   return { code: 0, note };
 }
 

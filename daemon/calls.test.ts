@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastDay, logCall, logDrop, openCalls } from "./calls.ts";
+import { flushCalls, lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { failureOf, HarnessError } from "./failures.ts";
 
 // browser status prints the last day of this log, which must not keep what
 // a call typed or the address of the page it read.
-test("the last day counts each call once, its failures by code, and the link's drops by why; a line keeps a page's host, not its address or what a call typed", () => {
+test("status counts actual calls and smoke-test calls separately even on the same local address", async () => {
   const dir = mkdtempSync(join(tmpdir(), "calls-"));
   const path = join(dir, "calls.jsonl");
   writeFileSync(path, `${JSON.stringify({ t: new Date(Date.now() - 2 * 86_400_000).toISOString(), tool: "click", outcome: "timeout" })}\n`);
@@ -18,8 +18,11 @@ test("the last day counts each call once, its failures by code, and the link's d
     logCall({ t, ms: 30000, owner: 7, task: undefined, tool: "click", args: { ref: "e1" }, reply: { ok: false, failure: failureOf(new HarnessError("timeout", "the page did not answer")) }, bytes: 90 });
     logCall({ t, ms: 12, owner: undefined, task: undefined, tool: "extract", args: {}, reply: { ok: true, value: { error: "that tab is gone" } }, bytes: 50 });
     logDrop({ cause: "too_large", code: 1006, lost: 2 });
-    const day = lastDay();
-    expect([day.calls, day.failures.timeout, Object.values(day.failures).reduce((a, b) => a + b, 0), day.drops]).toEqual([3, 1, 2, { too_large: 1 }]);
+    logCall({ t, ms: 1, owner: 7, task: undefined, selfTest: true, tool: "open", args: { url: "http://127.0.0.1:8787" }, reply: { ok: false, failure: failureOf(new HarnessError("timeout", "fixture did not answer")) }, bytes: 90 });
+    logCall({ t, ms: 1, owner: 7, task: undefined, tool: "open", args: { url: "http://127.0.0.1:8787" }, reply: { ok: true, value: {} }, bytes: 20 });
+    const day = await lastDay();
+    expect([day.calls, day.failures.timeout, Object.values(day.failures).reduce((a, b) => a + b, 0), day.drops]).toEqual([4, 1, 2, { too_large: 1 }]);
+    expect(day.selfTests).toEqual({ calls: 1, failures: { timeout: 1 } });
     const log = readFileSync(path, "utf8");
     expect(log).toContain("bank.example");
     expect(log).not.toContain("hunter2");
@@ -29,7 +32,7 @@ test("the last day counts each call once, its failures by code, and the link's d
   }
 });
 
-test("the call log counts a partial map without logging any page data", () => {
+test("the call log counts a partial map without logging any page data", async () => {
   const dir = mkdtempSync(join(tmpdir(), "calls-"));
   const path = join(dir, "calls.jsonl");
   try {
@@ -48,11 +51,33 @@ test("the call log counts a partial map without logging any page data", () => {
     logCall({ t: Date.now(), ms: 50, owner: undefined, task: undefined, tool: "map",
       args: { urls: [url], query: "private search query" },
       reply: { ok: true, value: { pages, urls: [unread, `${url}&part=past-max`] } }, bytes: 123 });
+    await flushCalls();
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
       t: expect.any(String), tool: "map", ms: 50, outcome: "ok", bytes: 123,
       pages: { read: 2, notContent: 1, failed: 1, unfinished: 3 },
     });
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("calls arriving during rotation are saved and expired entries are removed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "calls-rotate-"));
+  const path = join(dir, "calls.jsonl");
+  const t = Date.now();
+  writeFileSync(path, `${JSON.stringify({ t: new Date(t - 8 * 86_400_000).toISOString(), outcome: "expired" })}\n`);
+  try {
+    openCalls(path);
+    const record = { t, ms: 1, owner: undefined, task: undefined, tool: "info", args: {}, reply: { ok: true as const, value: {} }, bytes: 2 };
+    logCall(record);
+    await flushCalls();
+    for (let i = 0; i < 1_002; i++) logCall(record);
+    expect((await lastDay()).calls).toBe(1_003);
+    const stored = readFileSync(path, "utf8");
+    expect(stored).not.toContain("expired");
+    expect(stored.trimEnd().split("\n")).toHaveLength(1_003);
+  } finally {
+    await flushCalls();
     rmSync(dir, { recursive: true, force: true });
   }
 });

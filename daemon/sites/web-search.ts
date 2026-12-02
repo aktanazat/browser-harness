@@ -24,12 +24,10 @@ import { SEARCH_GAP_MS } from "../pace.ts";
 import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
+import type { x as createBookmarkClient } from "./x.ts";
 
-// The first wait asked of each engine's line; past it the other engine is
-// asked, then both again twice as long, so a search takes whichever load
-// starts first. One gap: an agent searching alone, one search after
-// another, stays on its first engine, and the other takes the searches
-// that would queue behind it.
+// One pacing turn on each preferred engine, then one queue entry on the
+// engine that says it can start sooner.
 const NEAR_MS = SEARCH_GAP_MS;
 // Search operators Google answers and Bing does not.
 const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
@@ -74,14 +72,90 @@ const YEAR_MS = 365 * 86_400_000;
 // Calendar answers at most this many events a page.
 const CALENDAR_PAGE = 2500;
 
+// A Gmail page fans out into thread reads. Share the workers across
+// requests so simultaneous searches cannot each launch a page of children.
+const ACCOUNT_WORKERS = 5;
+const accountQueue = new Set<() => void>();
+let accountRunning = 0;
+
+async function runAccountCommand(args: string[], deadline: AbortSignal, write = false): Promise<[string, string, number]> {
+  let started = false;
+  let acquired = false;
+  try {
+    deadline.throwIfAborted();
+    if (accountRunning >= ACCOUNT_WORKERS) {
+      const queued = Promise.withResolvers<void>();
+      const start = () => {
+        deadline.removeEventListener("abort", abort);
+        accountRunning++;
+        acquired = true;
+        queued.resolve();
+      };
+      const abort = () => {
+        accountQueue.delete(start);
+        queued.reject(deadline.reason);
+      };
+      accountQueue.add(start);
+      deadline.addEventListener("abort", abort, { once: true });
+      await queued.promise;
+    } else {
+      accountRunning++;
+      acquired = true;
+    }
+    deadline.throwIfAborted();
+    const run = Bun.spawn(args, { stdout: "pipe", stderr: "pipe", detached: true });
+    started = true;
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      try { process.kill(-run.pid, "SIGKILL"); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") run.kill("SIGKILL");
+      }
+    };
+    deadline.addEventListener("abort", stop, { once: true });
+    process.once("exit", stop);
+    try {
+      const result = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+      deadline.throwIfAborted();
+      return result;
+    } finally {
+      deadline.removeEventListener("abort", stop);
+      process.removeListener("exit", stop);
+      if (run.exitCode === null && run.signalCode === null) stop();
+      await run.exited;
+    }
+  } catch (error) {
+    if (deadline.aborted && deadline.reason?.name === "TimeoutError") {
+      throw new HarnessError("timeout", `${args[0].split("/").at(-1)} did not finish in time`, { effect: write && started ? "possibly_effected" : "none" });
+    }
+    throw error;
+  } finally {
+    if (acquired) {
+      accountRunning--;
+      const next = accountQueue.values().next().value;
+      if (next) {
+        accountQueue.delete(next);
+        next();
+      }
+    }
+  }
+}
+
+export function accountDeadline(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(MAX_WAIT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 // One read of his personal Google account through the gws wrapper in
 // ~/.local/bin, which picks the account's own credentials; exit 2 is gws's
 // credentials failure.
 // body: a request body, for a write (a draft, an event) through gws.
-export async function gws(what: string, command: string[], params: Record<string, unknown>, body?: unknown): Promise<unknown> {
+export async function gws(what: string, command: string[], params: Record<string, unknown>, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  const deadline = accountDeadline(signal);
   const bin = Bun.which("gws", { PATH: process.env.PATH ?? "" }) ?? `${process.env.HOME ?? ""}/.local/bin/gws`;
-  const run = Bun.spawn([bin, "--account", "personal", ...command, "--params", JSON.stringify(params), ...(body === undefined ? [] : ["--json", JSON.stringify(body)])], { stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  const [out, err, code] = await runAccountCommand([bin, "--account", "personal", ...command, "--params", JSON.stringify(params), ...(body === undefined ? [] : ["--json", JSON.stringify(body)])], deadline, body !== undefined);
   if (code === 2) throw new HarnessError("unavailable", `not signed in to ${what} through gws; run gws-personal auth login in a terminal, then try again`);
   if (code !== 0) throw new HarnessError("unavailable", `${what} through gws failed: ${err.replace(/^Using keyring backend.*\n?/m, "").trim() || `exit ${code}`}`);
   return JSON.parse(out);
@@ -109,18 +183,19 @@ async function texts(q: string, limit: number): Promise<SearchResult[]> {
 }
 
 type GhItem = { title: string; url: string; body?: string; updatedAt?: string; repository?: { nameWithOwner?: string }; author?: { login?: string } };
+const bookmarkClients = new WeakMap<SiteKit, ReturnType<typeof createBookmarkClient>>();
 
 // One search of the owner's own account.
-async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: number): Promise<SearchResult[]> {
+async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: number, signal: AbortSignal): Promise<SearchResult[]> {
   // Gmail through gws, not the browser: Google ended the session copied
   // from Safari into Harness Browser on first use (11-30, 01:24Z).
   if (type === "gmail") {
     const [{ decodeEntities }, profile, listed] = await Promise.all([
       import("./google.ts"),
-      gws("Gmail", ["gmail", "users", "getProfile"], { userId: "me" }) as Promise<{ emailAddress?: string }>,
-      gws("Gmail", ["gmail", "users", "threads", "list"], { userId: "me", q, maxResults: limit }) as Promise<{ threads?: { id: string }[] }>,
+      gws("Gmail", ["gmail", "users", "getProfile"], { userId: "me" }, undefined, signal) as Promise<{ emailAddress?: string }>,
+      gws("Gmail", ["gmail", "users", "threads", "list"], { userId: "me", q, maxResults: limit }, undefined, signal) as Promise<{ threads?: { id: string }[] }>,
     ]);
-    const threads = await Promise.all((listed.threads ?? []).map((t) => gws("Gmail", ["gmail", "users", "threads", "get"], { userId: "me", id: t.id, format: "metadata", metadataHeaders: ["Subject", "From"] }) as Promise<GmailThreadMeta>));
+    const threads = await Promise.all((listed.threads ?? []).slice(0, limit).map((t) => gws("Gmail", ["gmail", "users", "threads", "get"], { userId: "me", id: t.id, format: "metadata", metadataHeaders: ["Subject", "From"] }, undefined, signal) as Promise<GmailThreadMeta>));
     const box = encodeURIComponent(profile.emailAddress ?? "0");
     return threads.flatMap((t) => {
       const last = t.messages?.at(-1);
@@ -134,7 +209,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
   if (type === "drive") {
     // Drive's full-text search needs every word: one term a word.
     const terms = q.split(/\s+/).filter(Boolean).map((w) => `fullText contains '${w.replace(/[\\']/g, "\\$&")}'`);
-    const found = (await gws("Google Drive", ["drive", "files", "list"], { q: [...terms, "trashed = false"].join(" and "), pageSize: limit, fields: "files(id,name,mimeType,webViewLink,modifiedTime,owners(displayName))" })) as { files?: DriveFile[] };
+    const found = (await gws("Google Drive", ["drive", "files", "list"], { q: [...terms, "trashed = false"].join(" and "), pageSize: limit, fields: "files(id,name,mimeType,webViewLink,modifiedTime,owners(displayName))" }, undefined, signal)) as { files?: DriveFile[] };
     return (found.files ?? []).map((f) => {
       const kind = DRIVE_KINDS[f.mimeType] ?? "Google Drive";
       const owner = f.owners?.[0]?.displayName;
@@ -146,7 +221,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     // The year behind and the year ahead, one result a recurring event:
     // the occurrence nearest now.
     const now = Date.now();
-    const found = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", timeMin: new Date(now - YEAR_MS).toISOString(), timeMax: new Date(now + YEAR_MS).toISOString(), maxResults: CALENDAR_PAGE })) as { items?: CalendarEvent[] };
+    const found = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", timeMin: new Date(now - YEAR_MS).toISOString(), timeMax: new Date(now + YEAR_MS).toISOString(), maxResults: CALENDAR_PAGE }, undefined, signal)) as { items?: CalendarEvent[] };
     const nearest = new Map<string, CalendarEvent>();
     for (const e of found.items ?? []) {
       const key = e.recurringEventId ?? e.id;
@@ -165,16 +240,15 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
       });
   }
   if (type === "notion") {
-    const { notion } = await import("./notion.ts");
-    const site = notion(kit);
+    const { notionClients } = await import("./notion.ts");
     const results: SearchResult[] = [];
-    for (const account of await site.listAccounts()) {
-      if (results.length >= limit) break;
-      const found = await (await site.getClient(account.userId)).search(q, { limit: limit - results.length });
+    for await (const account of notionClients(kit)) {
+      const found = await account.search(q, { limit: limit - results.length });
       for (const p of found.results) {
         const at = Date.parse(p.lastEditedTime);
         results.push({ title: p.title || "(untitled)", url: p.url, snippet: p.snippet ?? p.path ?? "", site: p.space || "Notion", ...(Number.isFinite(at) ? { age: ago(at) } : {}) });
       }
+      if (results.length >= limit) break;
     }
     return results;
   }
@@ -185,8 +259,13 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     return found.matches.flatMap((m) => (m.permalink ? [{ title: m.text.replace(/\s+/g, " ").slice(0, 120) || "(message)", url: m.permalink, snippet: m.text, site: m.channelName ? `#${m.channelName}` : "Slack", ...(m.username ? { by: m.username } : {}), age: ago(Number(m.ts) * 1000) }] : []));
   }
   if (type === "x") {
-    const { x } = await import("./x.ts");
-    const found = await x(kit).searchBookmarks(q, { count: limit });
+    let client = bookmarkClients.get(kit);
+    if (!client) {
+      const { x } = await import("./x.ts");
+      client = bookmarkClients.get(kit);
+      if (!client) bookmarkClients.set(kit, client = x(kit));
+    }
+    const found = await client.searchBookmarks(q, { count: limit });
     return found.tweets.map((t) => {
       const text = t.text.replace(/\s+/g, " ").trim();
       const at = Date.parse(t.createdAt);
@@ -197,8 +276,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
   // The words go after --, one argument each, as typed in gh: a word
   // starting with - stays a word (gh took --web as its flag and opened the
   // owner's browser), and repo:owner/name stays a qualifier, not a phrase.
-  const run = Bun.spawn([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], { stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+  const [out, err, code] = await runAccountCommand([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], signal);
   if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
   return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
 }
@@ -255,38 +333,37 @@ export function webSearch(kit: SiteKit) {
   // search again.
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
-    const busy: SearchBusy[] = [];
+    const busy = new Map<"bing" | "google", SearchBusy>();
     const order = SITE_QUERY.test(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
-    const open = { google: true, bing: true };
     const name = { google: "Google", bing: "Bing" };
     const deadline = Date.now() + MAX_WAIT_MS;
-    for (let step = NEAR_MS; ; step *= 2) {
-      for (const engine of order) {
-        if (!open[engine]) continue;
-        try {
-          const { results } = await (engine === "google" ? google : bing).search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-          if (results.length) return { engine, results, notes: engine !== order[0] && open[order[0]] ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
-          notes.push(`${name[engine]} returned no readable results.`);
-          open[engine] = false;
-        } catch (e) {
-          if (e instanceof SearchBusy) {
-            busy.push(e);
-            continue;
-          }
-          const until = limitedUntil(e);
-          if (engine === "bing") notes.push(`Bing could not answer (${message(e)}).`);
-          else if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
-          else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
-          else throw e;
-          open[engine] = false;
-        }
+    const attempt = async (engine: "google" | "bing", maxWait: number) => {
+      busy.delete(engine);
+      try {
+        const { results } = await (engine === "google" ? google : bing).search(query, { maxWait });
+        if (results.length) return { engine, results, notes: engine !== order[0] && busy.has(order[0]) ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+        notes.push(`${name[engine]} returned no readable results.`);
+      } catch (e) {
+        if (e instanceof SearchBusy) { busy.set(engine, e); return; }
+        const until = engine === "google" ? limitedUntil(e) : undefined;
+        if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
+        else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
+        else notes.push(`${name[engine]} could not answer (${message(e)}).`);
       }
-      if (!open.google && !open.bing) {
-        if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
-        throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
-      }
-      if (step >= MAX_WAIT_MS) throw busyError(busy);
+    };
+    for (const engine of order) {
+      const result = await attempt(engine, Math.max(0, Math.min(NEAR_MS, deadline - Date.now())));
+      if (result) return result;
     }
+    for (const [engine, estimate] of [...busy].sort((a, b) => a[1].at - b[1].at)) {
+      const now = Date.now();
+      if (now >= deadline || estimate.at > deadline) break;
+      const result = await attempt(engine, deadline - now);
+      if (result) return result;
+    }
+    if (busy.size) throw busyError([...busy.values()]);
+    if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
+    throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
   }
 
   return {
@@ -303,19 +380,21 @@ export function webSearch(kit: SiteKit) {
         const pages = await readBefore(kit, q, limit);
         return { engine: "library", results: pages.map((p) => ({ title: p.title || p.url, url: p.url, snippet: p.excerpt, age: ago(p.readAt) })), notes: [], read: [] };
       }
-      if (isSignedIn(type)) return { engine: type, results: await signedInSearch(kit, type, q, limit), notes: [], read: [], signedIn: true };
+      if (isSignedIn(type)) {
+        const controller = new AbortController();
+        try {
+          return { engine: type, results: await signedInSearch(kit, type, q, limit, accountDeadline(controller.signal)), notes: [], read: [], signedIn: true };
+        } finally {
+          controller.abort();
+        }
+      }
       if (type !== "web") {
-        const busy: SearchBusy[] = [];
-        const deadline = Date.now() + MAX_WAIT_MS;
-        for (let step = NEAR_MS; ; step *= 2) {
-          try {
-            const { results } = await bing.vertical(q, type, { limit, maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-            return { engine: "bing", results, notes: [], read: [] };
-          } catch (e) {
-            if (!(e instanceof SearchBusy)) throw e;
-            busy.push(e);
-          }
-          if (step >= MAX_WAIT_MS) throw busyError(busy);
+        try {
+          const { results } = await bing.vertical(q, type, { limit, maxWait: MAX_WAIT_MS });
+          return { engine: "bing", results, notes: [], read: [] };
+        } catch (e) {
+          if (!(e instanceof SearchBusy)) throw e;
+          throw busyError([e]);
         }
       }
       const [repeat, local] = await Promise.all([searched(kit, q, REPEAT_MS), readBefore(kit, q)]);

@@ -92,6 +92,7 @@ function safari() {
         return { url: t.url, title: t.title, snapshot: "[1] button Continue", truncated: false, ...(identify ? { documentId: `fixture-document-${t.id}` } : {}) };
       }
       if (op === "extract") return { url: t.url, title: t.title, text: "Continue to the next page", truncated: false };
+      if (op === "selectOptions") return { options: ["Blue", "Green"] };
       // content.js refuses a covered target before it sends any event
       if (op === "click" && (args as unknown[])[0] === "covered") throw Object.assign(new Error("that target is covered by div \"Cookies\"; dismiss the cover or re-run snapshot before clicking"), { failure: { code: "stale_view", effect: "none" } });
       if (op === "click") { effects.push({ tab: Number(tab), ref: (args as unknown[])[0] }); return { ok: true }; }
@@ -185,6 +186,23 @@ async function ask(url: string, init?: RequestInit, route: typeof missionRoute =
   return res;
 }
 
+test.each([["safari", "Safari"], ["webkit", "Harness Browser"]])("the dashboard and its history name the browser selected by %s", async (mode, name) => {
+  const script = `
+    import { missionRoute } from ${JSON.stringify(import.meta.resolve("./mission.ts"))};
+    for (const path of ["/agents", "/agents/history"]) {
+      const url = new URL(path, "http://127.0.0.1");
+      const response = await missionRoute(new Request(url), url);
+      const html = await response.text();
+      console.log(/^<!doctype.*?<title>(.*?)<\\/title>/.exec(html)?.[1]);
+      console.log(/<h1>(.*?)<\\/h1>/.exec(html)?.[1]);
+    }
+  `;
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, BROWSER_HARNESS_MODE: mode }, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect(code, err).toBe(0);
+  expect(out.trim().split("\n")).toEqual([`Agents in ${name}`, `Agents in ${name}`, `${name} history`, `${name} history`]);
+});
+
 // The page of the window a tab opened in, where the user watches and holds
 // that tab's agent.
 function pageOf(tab: number, marker = false): URL {
@@ -215,26 +233,29 @@ test("compile refusal evidence is not attached to a successful fallback check", 
   const a = agent();
   const tab = await open(a.pid, "https://wait-fallback.example/");
   const address = pageOf(tab);
-  const requested = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<unknown>();
-  const list = s.ops["tabs.list"]!;
-  s.ops["tabs.list"] = () => { requested.resolve(); return answer.promise; };
-  try {
-    const id = randomUUID();
-    const args = { tab, expression: "document.readyState" };
-    await expect(watched(a.pid, "eval", { ...args, page: true }, async () => {
-      throw new HarnessError("eval_compile_refused", "site cannot compile this code");
-    }, id)).rejects.toThrow("site cannot compile");
-    await requested.promise;
-    await watched(a.pid, "eval", args, async () => ({ ok: true }), id);
-  } finally {
-    s.ops["tabs.list"] = list;
-    answer.resolve(list([]));
-  }
+  const id = randomUUID();
+  const args = { tab, expression: "document.readyState" };
+  await expect(watched(a.pid, "eval", { ...args, page: true }, async () => {
+    throw new HarnessError("eval_compile_refused", "site cannot compile this code");
+  }, id)).rejects.toThrow("site cannot compile");
+  await watched(a.pid, "eval", args, async () => ({ ok: true }), id);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const { agent: { calls } } = await shown(address);
   expect(calls.filter((call) => call.tool === "eval")).toMatchObject([{ args: "waiting for a function (2 checks)", outcome: "ok" }]);
   expect(calls.find((call) => call.tool === "eval")).not.toHaveProperty("failureContext");
+});
+
+test.each(["invalid_argument", "eval_compile_refused", "stale_view", "privacy"] as const)("a %s refusal stays in history without collecting page evidence", async (code) => {
+  const a = agent();
+  const tab = await open(a.pid, "https://refusal-context.example/");
+  await expect(watched(a.pid, "eval", { tab, expression: "document.title" }, async () => {
+    throw new HarnessError(code, "the request was refused");
+  })).rejects.toThrow("the request was refused");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const { agent: { calls } } = await shown(pageOf(tab));
+  const failed = calls.find((call) => call.tool === "eval");
+  expect(failed).toMatchObject({ code, error: "the request was refused" });
+  expect(failed).not.toHaveProperty("failureContext");
 });
 // What a button on the page sends: the secret the page was served with,
 // from the page's own origin. Each change is what a page of another site,
@@ -909,8 +930,10 @@ test("an action refused before it reaches the page reports effect none and holds
   const a = agent();
   const tab = await open(a.pid, "https://early.example/");
   const clicks = s.effects.length;
-  await expect(call(a.pid, "click", { tab, ref: "1", snapshot: { maxNodes: 5 } })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "click", { tab, ref: "1", snapshot: { maxNodes: -1 } })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   await expect(call(a.pid, "eval", { tab, expression: "(" })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "upload", { tab, paths: ["relative-file"] })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+  await expect(call(a.pid, "cookies", { tab, do: "clear", url: "file:///fixture" })).rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
   expect(s.effects.length).toBe(clicks);
   await call(a.pid, "click", { tab, ref: "1" });
   expect(s.effects.length).toBe(clicks + 1);
@@ -1027,19 +1050,22 @@ test("ordinary native completions batch history writes while uncertain outcomes 
   const empty = JSON.stringify({ version: 1, missions: [] });
   writeFileSync(path, empty);
   const listener = spyOn(front, "onRaised").mockImplementation(() => {});
+  let active: typeof Mission | undefined;
+  let restarted: typeof Mission | undefined;
   try {
-    const active = await import(`./mission.ts?native-history-active-${randomUUID()}`) as typeof Mission;
+    const running = active = await import(`./mission.ts?native-history-active-${randomUUID()}`) as typeof Mission;
     active.openMissionHistory(path);
-    const admit = () => active.watched(a.pid, "action_admit", { tab }, () => runAs(a.pid, () => active.admitNativeAction({ tab })));
+    const admit = () => running.watched(a.pid, "action_admit", { tab }, () => runAs(a.pid, () => running.admitNativeAction({ tab })));
     jest.useFakeTimers();
     const first = await admit();
-    await runAs(a.pid, () => active.finishNativeAction(tab, first.permit, false, false));
+    await runAs(a.pid, () => running.finishNativeAction(tab, first.permit, false, false));
     expect(readFileSync(path, "utf8")).toBe(empty);
     jest.advanceTimersByTime(500);
+    await running.flushMissionHistory();
     expect(JSON.parse(readFileSync(path, "utf8")).missions[0].calls).toContainEqual(expect.objectContaining({ tool: "real_input", outcome: "done" }));
     const second = await admit();
-    await runAs(a.pid, () => active.finishNativeAction(tab, second.permit, true, false));
-    const restarted = await import(`./mission.ts?native-history-restart-${randomUUID()}`) as typeof Mission;
+    await runAs(a.pid, () => running.finishNativeAction(tab, second.permit, true, false));
+    restarted = await import(`./mission.ts?native-history-restart-${randomUUID()}`) as typeof Mission;
     restarted.openMissionHistory(path);
     const result = await ask(`${pageOf(tab).origin}/agents/history.json`, undefined, restarted.missionRoute);
     const saved = (await result.json()).missions[0];
@@ -1056,14 +1082,18 @@ test("ordinary native completions batch history writes while uncertain outcomes 
     const ended = Promise.withResolvers<void>();
     watchOwner(a.pid, ended.resolve);
     await ended.promise;
+    await active?.flushMissionHistory();
+    await restarted?.flushMissionHistory();
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("Harness Browser never dispatches input into a replacement document or repeats an unanswered click", async () => {
+test.each(["click", "key"] as const)("Harness Browser sends one daemon request per native %s, never into a replacement document or after a lost reply", async (kind) => {
   const a = agent();
   const tab = await open(a.pid, "https://native-receipt.example/");
-  const send = () => INPUT_TOOLS.real_input.run({ tab, do: "click", x: 140, y: 60 });
+  const params = kind === "click" ? { x: 140, y: 60 } : { key: "Enter" };
+  const input = [tab, kind, kind === "click" ? { ...params, count: 1, button: "left" } : params];
+  const send = () => INPUT_TOOLS.real_input.run({ tab, do: kind, ...params });
   const originalRelay = s.ops.relay;
   const originalInput = s.ops["native.input"];
   const effects: unknown[][] = [];
@@ -1084,24 +1114,88 @@ test("Harness Browser never dispatches input into a replacement document or repe
     return { ok: true };
   };
   const transport = spyOn(daemonRpc, "rpc").mockImplementation((tool, args = {}) => call(a.pid, tool, args));
+  const capture = spyOn(tools, "screenshot").mockRejectedValue(new HarnessError("privacy", "no picture here"));
   try {
     await expect(send()).rejects.toMatchObject({ code: "stale_view", effect: "none" });
     expect(effects).toEqual([]);
     replaced = false;
     await expect(send()).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected" });
-    const click = [tab, "click", { x: 140, y: 60, count: 1, button: "left" }];
-    expect(effects).toEqual([click]);
+    expect(effects).toEqual([input]);
     loseReply = false;
     await expect(send()).rejects.toMatchObject({ code: "effect_unknown" });
-    expect(effects).toEqual([click]);
+    expect(effects).toEqual([input]);
     await call(a.pid, "snapshot", { tab });
-    expect(await send()).toMatchObject({ ok: true, background: true });
-    expect(effects).toEqual([click, click]);
+    expect((await press(pageOf(tab), "pictures_on")).status).toBe(200);
+    expect(await send()).toMatchObject(kind === "click" ? { ok: true, background: true } : { ok: true });
+    expect(effects).toEqual([input, input]);
+    expect(transport.mock.calls.map(([tool]) => tool)).toEqual(Array(4).fill("real_input"));
+    expect(capture).toHaveBeenCalledTimes(1);
+    if (kind === "key") {
+      await call(a.pid, "real_input", { tab, do: "key", key: "cmd+a" });
+      expect(capture).toHaveBeenCalledTimes(1);
+    }
   } finally {
+    capture.mockRestore();
     transport.mockRestore();
     s.ops.relay = originalRelay;
     if (originalInput) s.ops["native.input"] = originalInput;
     else delete s.ops["native.input"];
+  }
+});
+
+test("an uncertain native click stops a queued key from reaching the browser", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://queued-native.example/");
+  const relay = s.ops.relay;
+  const request = bridge.request.bind(bridge);
+  const entered = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<never>();
+  const delivered: unknown[] = [];
+  s.ops.relay = (args) => {
+    if (args[0] === tab && args[1] === "tabInfo") return { viewport: { w: 1280, h: 800 } };
+    if (args[0] === tab && args[1] === "inputState") return { marks: 1, focus: true, document: "original" };
+    return relay(args);
+  };
+  const native = spyOn(bridge, "request").mockImplementation(async (...args) => {
+    if (args[0] !== "native.input" || args[1]?.[0] !== tab) return request(...args);
+    const action = args[1][1];
+    if (action === "webarea") return { x: 0, y: 0, width: 1280, height: 800 };
+    delivered.push(action);
+    if (action === "click") { entered.resolve(); return reply.promise; }
+    return { ok: true };
+  });
+  const click = call(a.pid, "real_input", { tab, do: "click", x: 140, y: 60 }).catch((error) => error);
+  let key: Promise<unknown> | undefined;
+  try {
+    await entered.promise;
+    key = call(a.pid, "real_input", { tab, do: "key", key: "Enter" }).catch((error) => error);
+    await settled();
+    expect(delivered).toEqual(["click"]);
+    reply.reject(new Error("no native reply"));
+    expect(await click).toMatchObject({ effect: "possibly_effected" });
+    expect(await key).toMatchObject({ code: "effect_unknown" });
+    expect(delivered).toEqual(["click"]);
+  } finally {
+    reply.reject(new Error("fixture closed"));
+    await Promise.all([click, key]);
+    s.ops.relay = relay;
+    native.mockRestore();
+  }
+});
+
+test("an invalid native click does not hold a subsequent click for inspection", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://invalid-native.example/");
+  const relay = s.ops.relay;
+  s.ops.relay = (args) => args[0] === tab && args[1] === "inputState"
+    ? { marks: 1, focus: true, document: "original" } : relay(args);
+  try {
+    await expect(call(a.pid, "real_input", { tab, do: "click", ref: "1", count: 4 }))
+      .rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+    expect(s.effects.filter((effect) => effect.tab === tab)).toEqual([]);
+    await expect(call(a.pid, "click", { tab, ref: "1" })).resolves.toMatchObject({ ok: true });
+  } finally {
+    s.ops.relay = relay;
   }
 });
 
@@ -1667,11 +1761,12 @@ test("inspect-only is checked again at nested batch boundaries and cannot be dis
   expect(s.effects.length).toBe(before);
 });
 
-test("inspect-only refuses dropdown listing because a custom combobox can dispatch input", async () => {
+test("inspect-only can read dropdown options but cannot select one", async () => {
   const a = agent();
   const tab = await open(a.pid, "https://inspect-dropdown.example/");
   await press(pageOf(tab), "inspect_on");
-  await expect(call(a.pid, "select", { tab, ref: "#choices" })).rejects.toMatchObject({ code: "blocked", effect: "none" });
+  expect(await call(a.pid, "select", { tab, ref: "#choices" })).toMatchObject({ options: ["Blue", "Green"] });
+  await expect(call(a.pid, "select", { tab, ref: "#choices", option: "Green" })).rejects.toMatchObject({ code: "blocked", effect: "none" });
 });
 
 test.each([true, false])("closed-tab recovery respects inspect-only=%s without losing ordinary recovery", async (restricted) => {
@@ -1969,6 +2064,7 @@ test("a live owner keeps its window controls after the first call following a mi
     const ended = Promise.withResolvers<void>();
     watchOwner(a.pid, ended.resolve);
     await ended.promise;
+    await restarted.flushMissionHistory();
     rmSync(directory, { recursive: true, force: true });
   }
 });

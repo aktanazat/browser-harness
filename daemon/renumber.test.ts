@@ -2,7 +2,7 @@ import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bridge, type ExtSocket } from "./bridge.ts";
+import { Bridge, bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { runAs } from "./owner.ts";
 import { callTool, endTurn, loadTabs } from "./tools.ts";
@@ -236,4 +236,49 @@ test("after Safari starts again, a restored address that more tabs show than the
     setSystemTime();
   }
   expect(restored.every((id) => tabs.has(id))).toBe(true);
+});
+
+test("a replacement connection keeps both batches of tab IDs while the old link is checked", async () => {
+  const link = new Bridge();
+  let settleProbe: (() => void) | undefined;
+  const old = {
+    send(text: string) {
+      const { id } = JSON.parse(text) as { id: string };
+      settleProbe = () => link.detach(old, 1000);
+      expect(id).toMatch(/^d\d+$/);
+    },
+    close() {},
+  };
+  const emitted = Promise.withResolvers<Map<number, number>>();
+  link.onTab = (event) => { if (event.kind === "renumbered") emitted.resolve(event.tabs); };
+  const next = { send() {}, close() {} };
+  link.attach(old);
+  link.attach(next);
+  link.handleMessage(JSON.stringify({ op: "tab", kind: "renumbered", tabs: { 401: 501 } }), next);
+  link.handleMessage(JSON.stringify({ op: "tab", kind: "renumbered", tabs: { 402: 502 } }), next);
+  settleProbe!();
+  expect(await emitted.promise).toEqual(new Map([[401, 501], [402, 502]]));
+  link.detach(next, 1000);
+});
+
+test("the bridge answers heartbeats and refuses unsupported hidden placement without waiting", async () => {
+  const link = new Bridge();
+  const sent: unknown[] = [];
+  const sock = { send(text: string) { sent.push(JSON.parse(text)); }, close() {} };
+  link.attach(sock);
+  link.handleMessage(JSON.stringify({ op: "hello", windowPlacement: false }), sock);
+  link.handleMessage(JSON.stringify({ op: "ping" }), sock);
+  expect(sent).toEqual([expect.objectContaining({ op: "limit", pong: true }), { op: "pong" }]);
+  await expect(link.request("windows.open", ["about:blank", false, {}])).rejects.toMatchObject({ code: "unavailable", effect: "none" });
+  expect(sent).toHaveLength(2);
+  link.detach(sock, 1000);
+});
+
+test("a request the socket did not take is refused before any page effect", async () => {
+  const link = new Bridge();
+  const sock = { send() { return 0; }, close() {} };
+  link.attach(sock);
+  try {
+    await expect(link.request("relay", [1, "click", []])).rejects.toMatchObject({ code: "unavailable", effect: "none" });
+  } finally { link.detach(sock, 1000); }
 });

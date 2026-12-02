@@ -14,7 +14,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
         if (typeof path === "string" && path.endsWith("/extension/background.js")) return { text: async () => background };
         if (typeof path === "string" && path.endsWith("/extension/content.js")) {
           console.log("opened release script");
-          return { text: async () => "" };
+          return { text: async () => "/* fixture content */" };
         }
         return file(path, ...args);
       };
@@ -24,15 +24,39 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
             static async launch() { return new Host(); }
             userAgent = "Fixture";
             closed = ${background === undefined ? 'Promise.resolve("fixture closed")' : 'new Promise(() => {})'};
-            on() {}
+            on(receive) { this.receive = receive; }
             async close() {}
-            async call(method) {
-              if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null }] };
-              if (method === "browser.getClientWindows") return { clientWindows: [] };
+            async call(method, params) {
+              if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null, clientWindow: "window-1" }] };
+              if (method === "browsingContext.create") {
+                this.created = (this.created ?? 0) + 1;
+                const context = "new-" + this.created;
+                this.receive({ method: "browsingContext.contextCreated", params: { context, clientWindow: params.clientWindow, url: "about:blank" } });
+                return { context };
+              }
+              if (method === "browser.getClientWindows") {
+                console.log("native window inventory");
+                return { clientWindows: [{ clientWindow: "window-1", active: true }] };
+              }
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
-              if (method === "script.callFunction") return { type: "success", result: { value: "true" } };
-              if (method === "webkit:cookieNamespace") return { namespace: "fixture" };
-              if (method === "webkit:cookieStore") return { store: "${"a".repeat(64)}" };
+              if (method === "webkit:registerScript") {
+                if (params.functionDeclaration.includes("/* fixture content */")) console.log("registered file script");
+                return { script: "registered" };
+              }
+              if (method === "script.callFunction") {
+                if (params.functionDeclaration && params.target?.context === "one") {
+                  const changed = () => { throw new Error("page JSON is unavailable"); };
+                  const fn = new Function("JSON", "return (" + params.functionDeclaration + ")")({ parse: changed, stringify: changed });
+                  const value = await fn(...params.arguments.map(({ value }) => value));
+                  return { type: "success", result: { type: "string", value } };
+                }
+                if (!params.script) throw new Error("file call needs its registered script");
+                return { type: "success", result: { type: "string", value: "true" } };
+              }
+              if (method === "webkit:cookieStore") return { namespace: "fixture", store: "${"a".repeat(64)}" };
+              if (method === "storage.getCookies") return { cookies: [
+                { name: "scope", domain: ".EXAMPLE.TEST", path: "/private", value: {type: "string", value: "fixture"}, sameSite: "none" },
+              ] };
               return {};
             }
           }
@@ -89,13 +113,55 @@ test("open readers keep the old whole bridge state while new readers see the nex
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(readFileSync(oldIds, "utf8"))).toEqual({ tab: 7, win: 5 });
     expect(JSON.parse(readFileSync(oldStorage, "utf8"))).toEqual({ fixture: true });
-    expect(JSON.parse(readFileSync(ids, "utf8"))).toEqual({ tab: 8, win: 6 });
+    const saved = JSON.parse(readFileSync(ids, "utf8"));
+    expect(saved.tab).toBeGreaterThan(7);
+    expect(saved.win).toBeGreaterThan(5);
     expect(JSON.parse(readFileSync(storage, "utf8"))).toMatchObject({ fixture: true, daemonPort: 47500 });
   } finally {
     closeSync(oldIds);
     closeSync(oldStorage);
   }
 }));
+
+test("the next bridge starts beyond all IDs the stopped bridge could have allocated", () => bridgeFixture((dir, start) => {
+  const ids = join(dir, "ids.json");
+  writeFileSync(ids, '{"tab":7,"win":5}');
+  const first = start();
+  expect(first.exitCode, first.stderr).toBe(0);
+  expect(first.stdout).toContain("used 7,5");
+  expect(first.stdout).toContain("reserved file unchanged for a second tab true");
+  const saved = JSON.parse(readFileSync(ids, "utf8"));
+  expect(saved.tab).toBeGreaterThan(8);
+  expect(saved.win).toBeGreaterThan(6);
+  const restarted = start();
+  expect(restarted.exitCode, restarted.stderr).toBe(0);
+  expect(restarted.stdout).toContain("used " + saved.tab + "," + saved.win);
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    console.log("used " + tab.id + "," + tab.windowId);
+    const file = Bun.file(process.argv[process.argv.indexOf("--state") + 1] + "/ids.json");
+    const before = (await file.stat()).ino;
+    await browser.tabs.create({ windowId: tab.windowId, active: false });
+    console.log("reserved file unchanged for a second tab " + (before === (await file.stat()).ino));
+    process.exit(0);
+  });
+`));
+
+test("cookie paths stop at a separator, domains ignore case, and epoch expiry stays explicit", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("cookie scopes [1,0,1,0]");
+}, `
+  (async () => {
+    const parent = await browser.cookies.getAll({ url: "https://sub.example.test/private" });
+    const sibling = await browser.cookies.getAll({ url: "https://example.test/privately" });
+    const domain = await browser.cookies.getAll({ domain: ".eXample.test" });
+    const expired = await browser.cookies.set({ url: "https://example.test/", name: "old", expirationDate: 0 });
+    console.log("cookie scopes " + JSON.stringify([parent.length, sibling.length, domain.length, expired.expirationDate]));
+    process.exit(0);
+  })();
+`));
 
 test("extension-only reload keeps a live tab's ownership proof without persisting it to disk", () => bridgeFixture((dir, start) => {
   const result = start();
@@ -122,6 +188,7 @@ test("repeated file injections reuse the same release script", () => bridgeFixtu
   const result = start();
   expect(result.exitCode).toBe(0);
   expect(result.stdout.match(/^opened release script$/gm)).toHaveLength(1);
+  expect(result.stdout.match(/^registered file script$/gm)).toHaveLength(1);
   expect(result.stdout.match(/^injected: true$/gm)).toHaveLength(2);
 }, `
   browser.runtime.onStartup.addListener(async () => {
@@ -131,5 +198,80 @@ test("repeated file injections reuse the same release script", () => bridgeFixtu
       console.log("injected: " + shot.result);
     }
     process.exit(0);
+  });
+`));
+
+test("main-world network text comes back unchanged without using the page JSON functions", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("read body: b00fixture:line\\nline");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [{ id: tabId }] = await browser.tabs.query({});
+    const text = await browser.harness.mainText({ tabId, frameIds: [0] }, (prefix, value, end) => prefix + value + end, ["b00", "fixture:", "line\\nline"]);
+    console.log("read body: " + text.replaceAll("\\n", "\\\\n"));
+    process.exit(0);
+  });
+`));
+
+test("background file injection skips a detached subframe without hiding explicit script errors", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("file frames [0], detached 0, direct request refused");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [{id: tabId}] = await browser.tabs.query({});
+    const files = ["content.js"];
+    const detached = await browser.scripting.executeScript({ target: { tabId, frameIds: [99] }, files });
+    const live = await browser.scripting.executeScript({ target: { tabId, frameIds: [0, 99] }, files });
+    const direct = await browser.scripting.executeScript({ target: { tabId, frameIds: [99] }, func: () => true })
+      .then(() => "ran", (error) => error.message.startsWith("No frame with id 99") ? "refused" : "other failure");
+    console.log("file frames " + JSON.stringify(live.map((r) => r.frameId)) + ", detached " + detached.length + ", direct request " + direct);
+    process.exit(0);
+  });
+`));
+
+test("ordinary tab queries use the known placement while a focused-window query consults the app", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  const steps = result.stdout.trim().split("\n").filter((line) => /^(?:native window inventory|known tabs|focused tabs)/.test(line));
+  expect(steps).toEqual(["native window inventory", "known tabs [1,1,0]", "native window inventory", "focused tabs 1"]);
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const tabs = await browser.tabs.query({});
+    const active = await browser.tabs.query({ windowId: tabs[0].windowId, active: true });
+    const miss = await browser.tabs.query({ url: "https://other.example.test/" });
+    console.log("known tabs " + JSON.stringify([tabs.length, active.length, miss.length]));
+    const focused = await browser.tabs.query({ lastFocusedWindow: true });
+    console.log("focused tabs " + focused.length);
+    process.exit(0);
+  });
+`));
+
+test("an active-tab lookup in one window does not visit the other tabs", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("active lookup [true,0,0,0]");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query();
+    await browser.tabs.create({ windowId: tab.windowId, active: false });
+    const values = Map.prototype.values;
+    let visited = 0;
+    Map.prototype.values = function* () {
+      for (const value of values.call(this)) {
+        if (value?.windowId === tab.windowId && typeof value?.context === "string") visited++;
+        yield value;
+      }
+    };
+    try {
+      const active = await browser.tabs.query({ active: true, windowId: tab.windowId, url: tab.url });
+      const miss = await browser.tabs.query({ active: true, windowId: tab.windowId, url: "https://other.example.test/" });
+      const empty = await browser.tabs.query({ active: true, windowId: tab.windowId + 1 });
+      console.log("active lookup " + JSON.stringify([active[0]?.id === tab.id, miss.length, empty.length, visited]));
+    } finally {
+      Map.prototype.values = values;
+      process.exit(0);
+    }
   });
 `));

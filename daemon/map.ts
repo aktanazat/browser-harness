@@ -32,10 +32,13 @@ const MAX_AT_ONCE = 4;
 // daemon waits on the extension), so map answers at 50 s with the pages it
 // read and names the rest: the other 10 s carry the answer back.
 const BUDGET_MS = 50_000;
+// Five of the ten seconds left before the MCP deadline are for cleanup.
+const CLEANUP_MS = 5000;
 export const READS: SaveKind[] = ["extract", "snapshot", "eval", "fetch"];
 // The previous address, or true when there is none. Not a public eval option.
 export const MAP_EVAL_SOURCE = Symbol("map eval source");
 export const MAP_WAIT_CHECK = Symbol("map wait check");
+export const MAP_SIGNAL = Symbol("map cancellation");
 
 // A check that stands in for the page leaves nothing to read; one in a box
 // on a page that otherwise reads normally is noted beside what was read.
@@ -81,7 +84,7 @@ type Call = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 // What map does with each page: what it waits for (and how a miss names
 // it), the read, its arguments, where to save it, whether to load it
 // whatever this task has read or met, and the key its reads are kept by.
-type Job = { wait?: Record<string, unknown>; waited?: string; read: SaveKind; args: Record<string, unknown>; target?: Target; fresh?: boolean; key?: string; call: Call };
+type Job = { wait?: Record<string, unknown>; waited?: string; read: SaveKind; args: Record<string, unknown>; target?: Target; fresh?: boolean; key?: string; call: Call; over?: () => boolean };
 type Opened = { id?: number; url?: string; title?: string; challenge?: Challenge; ok?: boolean; warning?: string; file?: string; note?: string };
 // What map answers: its pages; the addresses it did not read (past follow's
 // max, or past its 50 s), for the next map; the folder's manifest; with
@@ -90,10 +93,42 @@ type Opened = { id?: number; url?: string; title?: string; challenge?: Challenge
 export type MapAnswer = { pages: (Page | Listing)[]; urls?: string[]; next?: string[]; index?: string; note?: string };
 // A reader's tab (readAll): the address of the page it shows, as map last
 // read it, and that page, which a close that fails is told on.
-type Warm = { tab?: number; at?: string; last?: Page };
+type Warm = { tab?: number; at?: string; last?: Page; busy?: boolean; retired?: true };
 // A page as visit read it: dropped by a link that came back, or stalled.
 type Visit = { page: Page; disconnected?: boolean; stalled?: boolean };
 type Progress = { began: number; dispatched: boolean };
+type Scope = { end: number; call: Call; over: () => boolean; stopped: Promise<void>; stop: () => void; retire: () => void; workers: Promise<void>[] };
+
+function scopeOf(call: Call, signal?: AbortSignal): Scope {
+  const end = Date.now() + BUDGET_MS;
+  const controller = new AbortController();
+  const cleanup = new AbortController();
+  const stopped = Promise.withResolvers<void>();
+  let retired = false;
+  const over = () => controller.signal.aborted || Date.now() >= end;
+  const stop = () => {
+    controller.abort();
+    stopped.resolve();
+  };
+  const timer = setTimeout(stop, BUDGET_MS);
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  return {
+    end, over, stop, stopped: stopped.promise, workers: [],
+    async call(tool, args) {
+      if (retired || tool !== "close" && over()) throw new HarnessError("aborted", "this map has ended; no further browser call was sent", { effect: "none" });
+      const answer = await call(tool, { ...args, [MAP_SIGNAL]: tool === "close" ? cleanup.signal : controller.signal });
+      if (retired) throw new HarnessError("aborted", "this map has ended; its late answer was discarded", { effect: "none" });
+      return answer;
+    },
+    retire() {
+      retired = true;
+      cleanup.abort();
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    },
+  };
+}
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -118,37 +153,46 @@ const CLOSE_TRIES = 3;
 
 function readOf(what: unknown): SaveKind {
   const read = READS.find((r) => r === what);
-  if (!read) throw new Error("what must be extract, snapshot, eval, or fetch");
+  if (!read) throw new HarnessError("invalid_argument", "what must be extract, snapshot, eval, or fetch", { effect: "none" });
   return read;
 }
 
 // What each page must show before it is read, as the wait tool takes it.
 function waitOf(wait: unknown): Record<string, unknown> {
-  if (!wait || typeof wait !== "object" || Array.isArray(wait)) throw new Error('wait must be an object, as the wait tool takes it: {"text": "…"}');
-  if (!waitsOnPage(wait) && !("ms" in wait)) throw new Error(WAIT_NEEDS);
+  if (!wait || typeof wait !== "object" || Array.isArray(wait)) throw new HarnessError("invalid_argument", 'wait must be an object, as the wait tool takes it: {"text": "…"}', { effect: "none" });
+  if (!waitsOnPage(wait) && !("ms" in wait)) throw new HarnessError("invalid_argument", WAIT_NEEDS, { effect: "none" });
   return { ...wait };
 }
 
 // call runs one tool as the caller would (callTool): open, goto, the read,
 // close.
-export async function mapPages(a: Record<string, unknown>, call: Call): Promise<MapAnswer> {
+export async function mapPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
   const { urls, job, atOnce } = jobOf(a, call);
-  const end = Date.now() + BUDGET_MS;
+  const scope = scopeOf(call, opts.signal);
+  job.call = scope.call;
   const tabs: Warm[] = [];
-  const { pages, left } = await readAll(urls, job, atOnce, end, tabs);
-  await closeAll(tabs, call, end);
-  return { pages, ...(left.length ? { urls: left } : {}), ...(await indexed(job.target, pages)) };
+  let result: { pages: Page[]; left: string[] };
+  let cleanup: string | undefined;
+  try {
+    result = await readAll(urls, job, atOnce, scope, tabs);
+  } finally {
+    cleanup = await closeAll(tabs, scope);
+  }
+  const { pages, left } = result;
+  const saved = await indexed(job.target, pages);
+  const note = [saved.note, cleanup].filter(Boolean).join("; ");
+  return { pages, ...(left.length ? { urls: left } : {}), ...(saved.index ? { index: saved.index } : {}), ...(note ? { note } : {}) };
 }
 
 // map's addresses, what it does with each page, and how many at once.
 function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: Job; atOnce: number } {
   const { urls, what = "extract", concurrency = AT_ONCE, save, wait, fresh, ...asked } = a;
-  if (!Array.isArray(urls) || urls.length === 0 || !urls.every((u): u is string => typeof u === "string")) throw new Error('map needs urls: ["https://…", …]');
-  if (urls.length > MAP_MAX_URLS) throw new Error(`map reads at most ${MAP_MAX_URLS} pages a call; pass the rest to another`);
+  if (!Array.isArray(urls) || urls.length === 0 || !urls.every((u): u is string => typeof u === "string")) throw new HarnessError("invalid_argument", 'map needs urls: ["https://…", …]', { effect: "none" });
+  if (urls.length > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `map reads at most ${MAP_MAX_URLS} pages a call; pass the rest to another`, { effect: "none" });
   const read = readOf(what);
-  if (read === "eval" && typeof asked.expression !== "string" && typeof asked.reader !== "string" && typeof asked.file !== "string") throw new Error("what: eval needs expression, reader, or file");
+  if (read === "eval" && typeof asked.expression !== "string" && typeof asked.reader !== "string" && typeof asked.file !== "string") throw new HarnessError("invalid_argument", "what: eval needs expression, reader, or file", { effect: "none" });
   const atOnce = Number(concurrency);
-  if (!Number.isFinite(atOnce)) throw new Error("concurrency must be a number");
+  if (!Number.isFinite(atOnce)) throw new HarnessError("invalid_argument", "concurrency must be a number", { effect: "none" });
   const target = save === undefined || save === false ? undefined : targetOf(save, "folder");
   // With save each page's file holds its whole read, and maxBytes limits
   // only the answer, which gives a saved page's head: on 11-13 a map with
@@ -167,21 +211,16 @@ function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: J
 }
 
 function withinDeadline(job: Job, over: () => boolean, progress: Progress): Job {
-  return { ...job, call(tool, args) {
+  return { ...job, over, call(tool, args) {
     if (tool !== "close" && over()) return Promise.reject(new HarnessError("timeout", "map's deadline expired", { effect: progress.dispatched ? "possibly_effected" : "none" }));
     if (tool === job.read && affectsPage(tool, args)) progress.dispatched = true;
     return job.call(tool, args);
   } };
 }
 
-// Each of urls read as job says, a few at a time, in their order, by
-// readers that each take a tab of tabs and give it back as they end. Past
-// end no page begins; one still being read goes on and closes its tab as
-// it ends, and with save writes no file: the answer names it unfinished,
-// so its file would be one no answer names. A page that stalled is read
-// once more after the others. left: the pages it did not read that map
-// may load again.
-async function readAll(urls: string[], job: Job, atOnce: number, end: number, tabs: Warm[]): Promise<{ pages: Page[]; left: string[] }> {
+// Every worker remains in tabs until cleanup, including one awaiting an
+// open reply. Once cleanup ends the scope refuses even late close calls.
+async function readAll(urls: string[], job: Job, atOnce: number, scope: Scope, tabs: Warm[]): Promise<{ pages: Page[]; left: string[] }> {
   const pages: Page[] = [];
   const progress: Progress[] = [];
   const disconnected: boolean[] = [];
@@ -190,8 +229,7 @@ async function readAll(urls: string[], job: Job, atOnce: number, end: number, ta
   // The pages' files being written, which the answer waits on.
   const writing: Promise<void>[] = [];
   const queue = urls.map((_, i) => i);
-  let timedOut = false;
-  const over = () => timedOut || Date.now() >= end;
+  const { over, end } = scope;
   const read = async (warm: Warm) => {
     for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) {
       let known = recalled(urls[i], job);
@@ -236,19 +274,21 @@ async function readAll(urls: string[], job: Job, atOnce: number, end: number, ta
     }
   };
   const worker = async () => {
-    const warm = tabs.pop() ?? {};
-    await read(warm);
-    // past end map has answered, so the tab closes now
-    if (over()) void shut(warm, job.call);
-    else tabs.push(warm);
+    const warm = tabs.find((tab) => !tab.busy) ?? {};
+    if (!tabs.includes(warm)) tabs.push(warm);
+    warm.busy = true;
+    try {
+      await read(warm);
+    } finally {
+      warm.busy = false;
+      if (over()) await shut(warm, job.call);
+    }
   };
-  const { promise: late, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    timedOut = true;
-    resolve();
-  }, Math.max(0, end - Date.now()));
-  await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
-  clearTimeout(timer);
+  if (!over()) {
+    const workers = Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker);
+    scope.workers.push(...workers);
+    await Promise.race([Promise.all(workers), scope.stopped]);
+  }
   await Promise.all(writing);
   const answered = urls.map((url, i) => pages[i] ?? unfinished(url, progress[i]?.began, progress[i]?.dispatched === true));
   // An extension that answers nothing fails each page alike, and a list of
@@ -279,63 +319,72 @@ function searchGap(url: string): number {
 // max, and those the 50 s left unread, come back as urls.
 export type Listing = { url: string; title?: string; ms: number; closeError?: string } & ({ ok: true; items: Page[]; unread?: number; next?: string } | { ok: false; error: string; challenge?: Challenge });
 
-export async function followPages(a: Record<string, unknown>, call: Call): Promise<MapAnswer> {
+export async function followPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
   const { follow, ...rest } = a;
   const { match, max } = followOf(follow);
   const { urls, job, atOnce } = jobOf(rest, call);
-  const end = Date.now() + BUDGET_MS;
+  const scope = scopeOf(call, opts.signal);
+  job.call = scope.call;
   const tabs: Warm[] = [];
   // A selector is waited for, as a page's script may draw the list after
   // it loads; a regex reads the links there are once the page has loaded.
-  const listing: Job = { ...(typeof match === "string" ? { wait: { selector: match } } : {}), waited: `a link matching ${String(match)}`, read: "eval", args: { expression: linksIn(match), read: true }, fresh: job.fresh, call };
+  const listing: Job = { ...(typeof match === "string" ? { wait: { selector: match } } : {}), waited: `a link matching ${String(match)}`, read: "eval", args: { expression: linksIn(match), read: true }, fresh: job.fresh, call: scope.call };
   const seen = new Set(urls);
   const past: string[] = [];
   let left = max;
   const found = urls.map(() => ({ pages: [] as Page[], links: [] as string[], matched: 0, unread: 0, next: undefined as string | undefined }));
   let listedLeft: string[] | undefined;
   let wave = urls.map((url, i) => ({ url, i }));
-  while (wave.length > 0) {
-    const listed = await readAll(wave.map((w) => w.url), listing, atOnce, end, tabs);
-    listedLeft ??= listed.left;
-    const onward: { url: string; i: number }[] = [];
-    wave.forEach(({ i }, k) => {
-      const page = listed.pages[k];
-      const f = found[i];
-      f.pages.push(page);
-      // a later page unread stays its listing's next
-      f.next = !page.ok && f.pages.length > 1 ? page.url : undefined;
-      if (!page.ok) return;
-      const home = site(URL.parse(page.url)?.hostname ?? "");
-      const { links, next } = listedOf(page.value);
-      const before = f.matched;
-      for (const href of links) {
-        const link = URL.parse(href);
-        if (!link || !/^https?:$/.test(link.protocol) || site(link.hostname) !== home) continue;
-        link.hash = "";
-        if (typeof match !== "string" && !match.test(link.href)) continue;
-        f.matched++;
-        if (seen.has(link.href)) continue;
-        seen.add(link.href);
-        if (left > 0) {
-          f.links.push(link.href);
-          left--;
-        } else {
-          f.unread++;
-          past.push(link.href);
+  let items: { pages: Page[]; left: string[] };
+  let cleanup: string | undefined;
+  try {
+    while (wave.length > 0) {
+      const listed = await readAll(wave.map((w) => w.url), listing, atOnce, scope, tabs);
+      listedLeft ??= listed.left;
+      const onward: { url: string; i: number }[] = [];
+      wave.forEach(({ i }, k) => {
+        const page = listed.pages[k];
+        const f = found[i];
+        f.pages.push(page);
+        // a later page unread stays its listing's next
+        f.next = !page.ok && f.pages.length > 1 ? page.url : undefined;
+        if (!page.ok) return;
+        const home = site(URL.parse(page.url)?.hostname ?? "");
+        const { links, next } = listedOf(page.value);
+        const before = f.matched;
+        for (const href of links) {
+          const link = URL.parse(href);
+          if (!link || !/^https?:$/.test(link.protocol) || site(link.hostname) !== home) continue;
+          link.hash = "";
+          if (typeof match !== "string" && !match.test(link.href)) continue;
+          f.matched++;
+          if (seen.has(link.href)) continue;
+          seen.add(link.href);
+          if (left > 0) {
+            f.links.push(link.href);
+            left--;
+          } else {
+            f.unread++;
+            past.push(link.href);
+          }
         }
-      }
-      const onto = next === undefined || f.matched === before ? null : URL.parse(next);
-      if (!onto || !/^https?:$/.test(onto.protocol) || site(onto.hostname) !== home) return;
-      onto.hash = "";
-      if (seen.has(onto.href)) return;
-      seen.add(onto.href);
-      f.next = onto.href;
-      onward.push({ url: onto.href, i });
-    });
-    wave = left > 0 ? onward : [];
+        const onto = next === undefined || f.matched === before ? null : URL.parse(next);
+        if (!onto || !/^https?:$/.test(onto.protocol) || site(onto.hostname) !== home) return;
+        onto.hash = "";
+        if (seen.has(onto.href)) return;
+        seen.add(onto.href);
+        f.next = onto.href;
+        onward.push({ url: onto.href, i });
+      });
+      wave = left > 0 && !scope.over() ? onward : [];
+    }
+    const links = found.flatMap((f) => f.links);
+    items = scope.over()
+      ? { pages: links.map((url) => unfinished(url, undefined, false)), left: links }
+      : await readAll(links, job, atOnce, scope, tabs);
+  } finally {
+    cleanup = await closeAll(tabs, scope);
   }
-  const items = await readAll(found.flatMap((f) => f.links), job, atOnce, end, tabs);
-  await closeAll(tabs, call, end);
   let at = 0;
   const pages = found.map(({ pages: [page, ...later], links, matched, unread, next }): Listing => {
     if (!page.ok) return page;
@@ -348,22 +397,22 @@ export async function followPages(a: Record<string, unknown>, call: Call): Promi
   const nexts = found.flatMap((f) => (f.next === undefined ? [] : [f.next]));
   const { index, note } = await indexed(job.target, items.pages);
   const missed = job.wait !== undefined && items.pages.length > 0 && items.pages.every((p) => !p.ok && p.error.startsWith(MISSED));
-  const notes = [...(missed ? [FOLLOWED_WAIT] : []), ...(nexts.length ? [`${nexts.length === 1 ? "a listing's next page" : "listings' next pages"} not read: map ${JSON.stringify({ urls: nexts })} with the same follow to go on`] : []), ...(note ? [note] : [])];
+  const notes = [...(missed ? [FOLLOWED_WAIT] : []), ...(nexts.length ? [`${nexts.length === 1 ? "a listing's next page" : "listings' next pages"} not read: map ${JSON.stringify({ urls: nexts })} with the same follow to go on`] : []), ...(note ? [note] : []), ...(cleanup ? [cleanup] : [])];
   return { pages, ...(unreadUrls.length ? { urls: unreadUrls } : {}), ...(index ? { index } : {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
 function followOf(follow: unknown): { match: string | RegExp; max: number } {
   const usage = `follow must be {"match": "a CSS selector, or /regex/ on the link's address", "max": 1 to ${MAP_MAX_URLS}}`;
-  if (!follow || typeof follow !== "object" || Array.isArray(follow)) throw new Error(usage);
+  if (!follow || typeof follow !== "object" || Array.isArray(follow)) throw new HarnessError("invalid_argument", usage, { effect: "none" });
   const { match, max = MAP_MAX_URLS } = follow as Record<string, unknown>;
-  if (typeof match !== "string" || match.trim() === "" || typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > MAP_MAX_URLS) throw new Error(usage);
+  if (typeof match !== "string" || match.trim() === "" || typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > MAP_MAX_URLS) throw new HarnessError("invalid_argument", usage, { effect: "none" });
   const regex = /^\/(.+)\/([a-z]*)$/.exec(match);
   if (!regex) return { match, max };
   try {
     // g and y would make test() start where the last match ended
     return { match: new RegExp(regex[1], regex[2].replace(/[gy]/g, "")), max };
   } catch (e) {
-    throw new Error(`follow's match ${match} is not a regex: ${messageOf(e)}`);
+    throw new HarnessError("invalid_argument", `follow's match ${match} is not a regex: ${messageOf(e)}`, { effect: "none" });
   }
 }
 
@@ -420,34 +469,40 @@ function pagerOf(selector: unknown): string {
 // before it (a site that answers ?page=99 with its last page), and at a
 // page that fails or reads as no content. next: a listing's next page left
 // unread, for a map with the same arguments.
-export async function pagedPages(a: Record<string, unknown>, call: Call): Promise<MapAnswer> {
+export async function pagedPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
   const { pages: asked, follow, ...rest } = a;
-  if (follow !== undefined) throw new Error("map takes pages or follow, not both: follow already reads a listing's next pages while its max wants more links; pages reads the listings' own pages");
-  if (typeof asked !== "number" || !Number.isInteger(asked) || asked < 1 || asked > MAP_MAX_URLS) throw new Error(`pages must be a whole number, 1 to ${MAP_MAX_URLS}: how many pages of each listing to read`);
+  if (follow !== undefined) throw new HarnessError("invalid_argument", "map takes pages or follow, not both: follow already reads a listing's next pages while its max wants more links; pages reads the listings' own pages", { effect: "none" });
+  if (typeof asked !== "number" || !Number.isInteger(asked) || asked < 1 || asked > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `pages must be a whole number, 1 to ${MAP_MAX_URLS}: how many pages of each listing to read`, { effect: "none" });
   const { urls, job, atOnce } = jobOf(rest, call);
-  if (urls.length * asked > MAP_MAX_URLS) throw new Error(`${urls.length} listings of ${asked} pages each is ${urls.length * asked} pages, and map reads at most ${MAP_MAX_URLS} a call; pass fewer listings or a smaller pages`);
-  const end = Date.now() + BUDGET_MS;
+  if (urls.length * asked > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `${urls.length} listings of ${asked} pages each is ${urls.length * asked} pages, and map reads at most ${MAP_MAX_URLS} a call; pass fewer listings or a smaller pages`, { effect: "none" });
+  const scope = scopeOf(call, opts.signal);
+  job.call = scope.call;
   const tabs: Warm[] = [];
   const runs: Run[] = urls.map(() => ({ pages: [] }));
   const writing: Promise<void>[] = [];
-  let timedOut = false;
-  const over = () => timedOut || Date.now() >= end;
+  const { over } = scope;
   const queue = urls.map((_, i) => i);
   const worker = async () => {
-    const warm = tabs.pop() ?? {};
-    for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) await walk(urls[i], runs[i], asked, job, warm, writing, over);
-    if (over()) void shut(warm, call);
-    else tabs.push(warm);
+    const warm: Warm = { busy: true };
+    tabs.push(warm);
+    try {
+      for (let i = queue.shift(); i !== undefined && !over(); i = queue.shift()) await walk(urls[i], runs[i], asked, job, warm, writing, over);
+    } finally {
+      warm.busy = false;
+      if (over()) await shut(warm, job.call);
+    }
   };
-  const { promise: late, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    timedOut = true;
-    resolve();
-  }, Math.max(0, end - Date.now()));
-  await Promise.race([Promise.all(Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker)), late]);
-  clearTimeout(timer);
-  await Promise.all(writing);
-  await closeAll(tabs, call, end);
+  let cleanup: string | undefined;
+  try {
+    if (!over()) {
+      const workers = Array.from({ length: Math.min(Math.max(1, Math.floor(atOnce)), MAX_AT_ONCE, urls.length) }, worker);
+      scope.workers.push(...workers);
+      await Promise.race([Promise.all(workers), scope.stopped]);
+    }
+    await Promise.all(writing);
+  } finally {
+    cleanup = await closeAll(tabs, scope);
+  }
   const left: string[] = [];
   const nexts: string[] = [];
   const told: string[] = [];
@@ -465,7 +520,7 @@ export async function pagedPages(a: Record<string, unknown>, call: Call): Promis
     return pending ? [...run.pages, { ...unfinished(pending.url, pending.progress.began, pending.progress.dispatched), paged: { n: run.pages.length + 1, of: url } }] : run.pages;
   });
   const { index, note } = await indexed(job.target, pages);
-  const notes = [...told, ...(nexts.length ? [`to go on: map ${JSON.stringify({ urls: nexts, pages: asked })} with the same what and read options`] : []), ...(note ? [note] : [])];
+  const notes = [...told, ...(nexts.length ? [`to go on: map ${JSON.stringify({ urls: nexts, pages: asked })} with the same what and read options`] : []), ...(note ? [note] : []), ...(cleanup ? [cleanup] : [])];
   return { pages, ...(left.length ? { urls: left } : {}), ...(nexts.length ? { next: nexts } : {}), ...(index ? { index } : {}), note: notes.join("; ") };
 }
 
@@ -671,7 +726,7 @@ async function visit(url: string, job: Job, warm: Warm, recovering = false, barr
   closeError ??= barred?.closeError;
   const page: Page = { ...outcome, ...about, ms, ...(retried ? { retried } : {}), ...(barred ? { reopened: true } : {}), ...(closeError === undefined ? {} : { closeError }) };
   if (warm.tab !== undefined) warm.last = page;
-  if (outcome.ok && job.key !== undefined && keeps(page)) keep(job.key, url, { ok: true, value: outcome.value, ...about });
+  if (!job.over?.() && outcome.ok && job.key !== undefined && keeps(page)) keep(job.key, url, { ok: true, value: outcome.value, ...about });
   return { page, disconnected, stalled };
 }
 
@@ -704,13 +759,14 @@ async function drop(warm: Warm, call: Call): Promise<string | undefined> {
 async function shut(warm: Warm, call: Call): Promise<void> {
   const { last } = warm;
   const error = await drop(warm, call);
-  if (error !== undefined && last) last.closeError = error;
+  if (error !== undefined && last && !warm.retired) last.closeError = error;
 }
 
 async function closeOf(tab: number, call: Call): Promise<string | undefined> {
   for (let tries = 1; ; tries++) {
     try {
-      await call("close", { tab });
+      const answer = await call("close", { tab });
+      if (!answer || typeof answer !== "object" || !("ok" in answer) || answer.ok !== true) return "the browser did not confirm that the tab closed";
       return undefined;
     } catch (e) {
       if (tries === CLOSE_TRIES || !DISCONNECTED.test(messageOf(e))) return messageOf(e);
@@ -718,13 +774,21 @@ async function closeOf(tab: number, call: Call): Promise<string | undefined> {
   }
 }
 
-// The readers' tabs closed as map answers; past map's 50 s the answer goes
-// without waiting on them.
-async function closeAll(tabs: Warm[], call: Call, end: number): Promise<void> {
-  const { promise: late, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, Math.max(0, end - Date.now()));
-  await Promise.race([Promise.all(tabs.splice(0).map((warm) => shut(warm, call))), late]);
-  clearTimeout(timer);
+async function closeAll(tabs: Warm[], scope: Scope): Promise<string | undefined> {
+  scope.stop();
+  const late = Promise.withResolvers<false>();
+  const timer = setTimeout(() => late.resolve(false), CLEANUP_MS);
+  try {
+    const closed = Promise.allSettled([
+      ...scope.workers,
+      ...tabs.map((warm) => shut(warm, scope.call)),
+    ]).then(() => true);
+    return await Promise.race([closed, late.promise]) ? undefined : "some tabs did not confirm they closed before map answered";
+  } finally {
+    clearTimeout(timer);
+    for (const warm of tabs) warm.retired = true;
+    scope.retire();
+  }
 }
 
 // An address as loads compare it: without its #fragment.

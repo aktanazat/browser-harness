@@ -1,11 +1,14 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answer, apiKey, apiRoute, ask, htmlText, plan, read, savedFacts } from "./web-api.ts";
+import * as dispatch from "./tools.ts";
+import { currentOwner, runAs } from "./owner.ts";
+import { answer, apiKey, apiRoute, ask, askHistory, htmlText, plan, read, savedFacts, search } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
+let requests = 0;
 const dir = mkdtempSync(join(tmpdir(), "web-api-"));
 const keyFile = join(dir, "key");
 const key = apiKey(keyFile);
@@ -23,6 +26,7 @@ beforeAll(() => {
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
+      requests++;
       const path = new URL(req.url).pathname;
       if (path === "/article") return new Response(ARTICLE, { headers: { "content-type": "text/html" } });
       if (path === "/away") return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${server.port}/plain` } });
@@ -34,6 +38,73 @@ beforeAll(() => {
 afterAll(() => {
   server.stop(true);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("overlapping account searches share one tab hold and release it only after the session is idle", async () => {
+  jest.useFakeTimers();
+  const blocked = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const holds = new Map<number, Promise<void>>();
+  const released: number[] = [];
+  const holding = spyOn(dispatch, "holdDaemonTab").mockImplementation((id, until) => {
+    holds.set(id, until);
+    void until.then(() => { released.push(id); });
+  });
+  const seen: { tab: number; discovered: boolean }[] = [];
+  let tab = 0;
+  const dispatching = spyOn(dispatch, "callTool").mockImplementation(async (tool, args = {}) => {
+    expect(currentOwner()).toBeUndefined();
+    if (tool === "open") {
+      expect(args.group).toBe("account search");
+      expect(args.site).toBe(false);
+      return { id: ++tab };
+    }
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected tool ${tool}`);
+    const script = String(args.expression);
+    const marker = "\nreturn run(";
+    const job = JSON.parse(script.slice(script.lastIndexOf(marker) + marker.length, script.lastIndexOf(");})()")));
+    seen.push({ tab: Number(args.tab), discovered: job.op !== null });
+    if (seen.length === 2) {
+      entered.resolve();
+      await blocked.promise;
+    }
+    return { result: { status: 200, op: { queryId: "fixture", features: {}, toggles: {} }, body: {} } };
+  });
+  const account = (q: string) => runAs(123, () => search(q, 5, "x"));
+  let pending: ReturnType<typeof account> | undefined;
+  const idle = 2 * 60_000;
+  try {
+    await account("first");
+    jest.advanceTimersByTime(idle - 1);
+    pending = account("continues");
+    await entered.promise;
+    await account("overlaps");
+    await jest.advanceTimersByTime(idle + 1);
+    expect(released).toEqual([]);
+    expect(seen.map((entry) => entry.tab)).toEqual([1, 1, 1]);
+    expect(seen[1].discovered).toBe(true);
+
+    blocked.resolve();
+    await pending;
+    jest.advanceTimersByTime(idle);
+    await holds.get(1);
+    expect(released).toEqual([1]);
+    await account("new session");
+    expect(seen.at(-1)).toEqual({ tab: 2, discovered: false });
+  } finally {
+    try {
+      blocked.resolve();
+      await pending?.catch(() => {});
+      await jest.advanceTimersByTime(idle);
+      await holds.get(tab);
+      expect(dispatching.mock.calls.some(([tool]) => tool === "close")).toBe(false);
+    } finally {
+      dispatching.mockRestore();
+      holding.mockRestore();
+      jest.useRealTimers();
+    }
+  }
 });
 
 const call = (path: string, init: RequestInit = {}) => {
@@ -58,6 +129,15 @@ test("the local key is made once, private, and every route refuses a request wit
   expect(apiKey(keyFile)).toBe(key);
   expect((await call(`/v1/read?url=${base}/article`)).status).toBe(401);
   expect((await call("/jina/r/x", { headers: { authorization: "Bearer nope" } })).status).toBe(401);
+});
+
+test("the key reader refuses a symlink without changing its target", () => {
+  const target = join(dir, "key-target");
+  const link = join(dir, "key-link");
+  writeFileSync(target, "unrelated\n", { mode: 0o644 });
+  symlinkSync(target, link);
+  expect(() => apiKey(link)).toThrow();
+  expect(statSync(target).mode & 0o777).toBe(0o644);
 });
 
 test("a search of a kind the harness does not have, or of the owner's own accounts, is refused to other apps before any page loads", async () => {
@@ -105,13 +185,21 @@ test("a question's plan follows Haiku, keeps his accounts to his phone, and fall
     expect(await plan("when is my dentist appointment", [], false)).toMatchObject({ type: "web" });
   });
   await withVault(says({ route: "research", query: "my emails about rent", type: "gmail" }), async () => expect((await plan("compare my rent emails", [], true)).route).toBe("answer"));
-  await withVault(RUN_WITHOUT_KEY, async () => expect(await plan("rent or buy a car in SF", [], true)).toEqual({ route: "answer", query: "rent or buy a car in SF", type: "web" }));
+  for (const result of [{ route: "remember" }, { route: "answer", type: "gmail" }, { route: "answer", query: "family plans", type: "unknown" }]) {
+    await withVault(says(result), async () => {
+      await expect(ask("remember my private note", true, undefined, keyFile)).rejects.toThrow("was not sent to a web search");
+    });
+  }
+  await withVault(RUN_WITHOUT_KEY, async () => {
+    expect(await plan("coffee", [], false)).toMatchObject({ type: "web" });
+    await expect(ask("remember this private note", true, undefined, keyFile)).rejects.toThrow("was not sent to a web search");
+  });
 });
 
 // The phone route is the one on his tailnet: a page on his home network is
 // not read for it.
 test("a page the phone shares from his home network is refused before any read", async () => {
-  for (const address of ["http://192.168.1.1/", "http://10.0.0.2/admin", "http://localhost:37334/health", "http://nas.local/"]) {
+  for (const address of ["http://192.168.1.1/", "http://10.0.0.2/admin", "http://localhost:37334/health", "http://localhost./", "http://nas.local/", "https://device.tailnet.ts.net./", "http://nas.home.arpa./"]) {
     await expect(ask(`${address} what is on it`, true, undefined, keyFile)).rejects.toThrow("the phone cannot read an address on your home network");
   }
 });
@@ -130,6 +218,27 @@ test("the phone remembers a fact and forgets it when he asks", async () => {
     expect((await ask("forget my tire size", true, undefined, besides)).answer).toBe("Forgotten: His tire size is 225/45R18.");
   });
   expect(savedFacts(besides)).toEqual([]);
+});
+
+test("a new phone answer keeps the newest history file and replaces the older archive", async () => {
+  const folder = mkdtempSync(join(dir, "history-"));
+  const beside = join(folder, "phone-key");
+  const current = join(folder, "ask-history.jsonl");
+  const old = (question: string) => JSON.stringify({ at: 1, question, answer: "A fixture", sources: [] }) + "\n";
+  const retained = old("most recent earlier question");
+  const previous = old("expired history");
+  const capacity = 4 * 1024 * 1024;
+  writeFileSync(`${current}.previous`, previous, { mode: 0o600 });
+  writeFileSync(current, "x".repeat(capacity + 100) + "\n" + retained, { mode: 0o600 });
+  const response = { status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ route: "remember", fact: "His receipt is in the drawer." }) }], usage: { input_tokens: 1, output_tokens: 1 } }) };
+  await withVault(`#!/bin/sh\nprintf '%s' '${JSON.stringify(response)}'\n`, async () => {
+    expect((await ask("remember my receipt is in the drawer", true, undefined, beside)).kind).toBe("memory");
+  });
+  expect(statSync(current).size).toBeLessThan(capacity);
+  expect(statSync(current).mode & 0o777).toBe(0o600);
+  expect(statSync(`${current}.previous`).size).toBe(Buffer.byteLength(retained));
+  const history = await askHistory(beside, "", null);
+  expect(history.entries.map((e) => e.question)).toEqual(["remember my receipt is in the drawer", "most recent earlier question"]);
 });
 
 // A calendar event is only shown until he says yes; no adds nothing.
@@ -164,6 +273,28 @@ test("a photo needs his phone's key, and one that is not an image is refused", a
   expect((await refused.json()).error).toStartWith("the photo could not be read");
 });
 
+test("an unauthorized binary request is rejected without reading its body", async () => {
+  const body = new ReadableStream({ pull() { throw new Error("the photo body was read"); } }, { highWaterMark: 0 });
+  const res = await call("/v1/ask", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "image/jpeg" }, body });
+  expect(res.status).toBe(401);
+});
+
+test("a body-key request has a byte limit even without Content-Length", async () => {
+  const body = new ReadableStream({
+    start(out) { out.enqueue(new Uint8Array(64 * 1024 + 1)); out.close(); },
+  });
+  const res = await call("/tavily/extract", { method: "POST", headers: { "content-type": "application/json" }, body });
+  expect(res.status).toBe(413);
+});
+
+test("extract endpoints reject oversized URL batches before attempting any reads", async () => {
+  for (const path of ["/tavily/extract", "/exa/contents"]) {
+    const res = await call(path, { method: "POST", body: JSON.stringify({ api_key: key, urls: Array(21).fill(`${base}/plain`) }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("at most 20 URLs");
+  }
+});
+
 test("his phone's key opens only the phone's route", async () => {
   const phoneKey = apiKey(join(dir, "phone-key"));
   expect((await call("/v1/search?q=coffee", { headers: { authorization: `Bearer ${phoneKey}` } })).status).toBe(401);
@@ -177,21 +308,36 @@ test("an answer Anthropic refused with a page instead of JSON says the status it
   });
 });
 
-test("a read follows a page's redirect and answers the address it landed on", async () => {
-  const r = await read(`${base}/away`);
-  expect(r).toMatchObject({ url: `${base}/plain`, text: "plain words", via: "plain" });
+test("public reader addresses must be public before a connection is attempted", async () => {
+  const before = requests;
+  await expect(read(`${base}/away`)).rejects.toThrow("only connect to public web addresses");
+  await expect(read("http://127.0.0.1:37336/health")).rejects.toThrow("service ports");
+  await expect(read("http://[::1]/")).rejects.toThrow("only connect to public web addresses");
+  expect(requests).toBe(before);
 });
 
-test("reads answer in each provider's shape, with the key sent the way that provider sends it", async () => {
-  const own = await (await call(`/v1/read?url=${encodeURIComponent(`${base}/article`)}`, { headers: { authorization: `Bearer ${key}` } })).json();
-  expect(own).toMatchObject({ url: `${base}/article`, title: "WAL & you", via: "plain" });
-  const jina = await (await call(`/jina/${base}/article?api_key=${key}`)).text();
-  expect(jina).toStartWith(`Title: WAL & you\n\nURL Source: ${base}/article\n\nMarkdown Content:\n# Write-ahead logging`);
-  const fire = await (await call("/firecrawl/v1/scrape", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ url: `${base}/plain` }) })).json();
-  expect(fire).toMatchObject({ success: true, data: { markdown: "plain words", metadata: { sourceURL: `${base}/plain` } } });
-  const tavily = await (await call("/tavily/extract", { method: "POST", body: JSON.stringify({ api_key: key, urls: [`${base}/plain`, "ftp://nope"] }) })).json();
-  expect(tavily).toMatchObject({ results: [{ url: `${base}/plain`, raw_content: "plain words" }], failed_results: [{ url: "ftp://nope" }] });
-  const exa = await (await call("/exa/contents", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ urls: [`${base}/plain`, "ftp://nope"] }) })).json();
-  expect(exa.results).toEqual([{ id: `${base}/plain`, url: `${base}/plain`, title: "", text: "plain words" }]);
-  expect(exa.statuses.map((s: { status: string }) => s.status)).toEqual(["success", "error"]);
+test("an explicit agent can read a local dev page through its browser, but still cannot read daemon addresses", async () => {
+  const browser = spyOn(dispatch, "callTool").mockResolvedValue({ pages: [{ value: { url: `${base}/article`, text: "Browser fixture" } }] });
+  try {
+    await expect(read(`${base}/article`, 1000, "agent")).resolves.toMatchObject({ text: "Browser fixture", via: "browser" });
+    expect(browser).toHaveBeenCalledTimes(1);
+    await expect(read("http://127.0.0.1:37336/health", 1000, "agent")).rejects.toThrow("service ports");
+    expect(browser).toHaveBeenCalledTimes(1);
+  } finally {
+    browser.mockRestore();
+  }
+});
+
+test("every provider applies the public reader boundary, including body-key clients", async () => {
+  const target = `${base}/article`;
+  const auth = { authorization: `Bearer ${key}` };
+  const before = requests;
+  expect((await call(`/v1/read?url=${encodeURIComponent(target)}`, { headers: auth })).status).toBe(403);
+  expect((await call(`/jina/${target}?api_key=${key}`)).status).toBe(403);
+  expect((await call("/firecrawl/v1/scrape", { method: "POST", headers: auth, body: JSON.stringify({ url: target }) })).status).toBe(403);
+  const tavily = await (await call("/tavily/extract", { method: "POST", body: JSON.stringify({ api_key: key, urls: [target] }) })).json();
+  expect(tavily).toMatchObject({ results: [], failed_results: [{ url: target, error: expect.stringContaining("public web addresses") }] });
+  const exa = await (await call("/exa/contents", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ ids: [target] }) })).json();
+  expect(exa).toMatchObject({ results: [], statuses: [{ id: target, status: "error" }] });
+  expect(requests).toBe(before);
 });

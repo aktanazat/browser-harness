@@ -35,17 +35,10 @@ export type Store = {
 };
 
 export async function secretValues(store: Store, names: string[]): Promise<Map<string, string>> {
-  const values = new Map<string, string>();
-  if (!names.length) return values;
-  const wanted = new Set(names);
-  const out = await store.call(["run", ...names, "--", "/usr/bin/env"]);
-  for (const line of out.split("\n")) {
-    const equal = line.indexOf("=");
-    if (equal < 0) continue;
-    const name = line.slice(0, equal);
-    if (wanted.has(name)) values.set(name, line.slice(equal + 1));
-  }
-  return values;
+  if (!names.length) return new Map();
+  const select = `console.log(JSON.stringify(process.argv.slice(1).flatMap(name => Object.hasOwn(process.env, name) ? [[name, process.env[name]]] : [])));`;
+  const out = await store.call(["run", ...names, "--", process.execPath, "-e", select, ...names]);
+  return new Map(JSON.parse(out) as [string, string][]);
 }
 
 function memSecretPath(): string {
@@ -81,6 +74,10 @@ export function memSecretStore(dir: string, what: string): Store {
     const memSecret = memSecretPath();
     const key = keyOf(memSecret);
     const env: Record<string, string | undefined> = { ...process.env, ENGRAM_SECRETS_DIR: dir };
+    if (args[0] === "run") {
+      const end = args.indexOf("--");
+      for (const name of args.slice(1, end)) delete env[name];
+    }
     delete env.SOPS_AGE_KEY_FILE;
     delete env.SOPS_AGE_KEY_CMD;
     env[key.name] = key.value;

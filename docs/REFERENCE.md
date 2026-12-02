@@ -1221,8 +1221,9 @@ have, use `browser goto <url> --tab N`.
 your tab and answers once the new page is readable, as `open` does
 (`browser guide open`): a whole `http` or `https` address, `title` once the
 page has one, and up to 5 s more while the page says it is loading. It can
-use an original agent tab id while its safe-address recovery record is
-still within the five-minute limit ([cleanup and recovery](#cleanup-authority)).
+reuse the original agent tab ID for up to two hours while the daemon still
+holds its address in memory. The recovery list keeps it for five minutes
+([cleanup and recovery](#cleanup-authority)).
 A page that fills in after loading still needs a `wait` for the text you
 expect. A `goto` that changes only the address's `#part` moves within the
 same page and loads nothing again, which the answer notes: after editing a
@@ -1601,9 +1602,10 @@ the part you need.
   document or uncertain replacement needs a fresh snapshot. An action on a
   ref whose element the page redrew as another control (another role or
   name) is refused before any event until a snapshot prints it again.
-  The CLI prints a whole snapshot of the tab under a refusal like this,
-  and under a held repeat, which that read releases (not with -q or
-  --json).
+  The CLI and MCP include a fresh whole snapshot in these refusals and in
+  held repeats. A complete snapshot releases the hold so you can read what
+  happened before trying again. The CLI skips that extra read with `-q` or
+  `--json`.
   Covered, hidden and disabled controls refuse action; a covered one names
   up to three close controls of its cover by ref. A label's own control
   laid over it (Wikipedia's "Main menu" checkbox) is not a cover: the
@@ -1965,27 +1967,20 @@ not a count of unique secrets. Unknown sensitive text baked into arbitrary
 images, video, canvas or closed rendering is not a universal detection
 guarantee. A page that loads again during the capture (a reload, a
 navigation) ends its gate; `shot` waits for the new page to go quiet and
-captures once more, and a second reload fails `unavailable`, retryable.
+captures once more. A second change or reload fails with code `privacy`.
 
-Safari draws nothing in a window other windows cover whole, so its page
-never passes the privacy gate's paint check. When that window is yours,
-or a window your page opened (a popup) holding only your tabs, `shot`
-briefly moves it, without focus, to where it shows, captures through the
-whole gate once more, then restores its place; no other window moves.
-If no display has room, or the window is minimized or on another desktop,
-it fails with code
-`unavailable` and a message saying so. Read the page with `snapshot` or
-`extract` then. Another window's page that did not paint fails with
-`next` naming `activate`, which brings it in front (the user sees it).
+`shot` does not move or raise the window. It may select the target tab
+temporarily and restores the previous selection unless the user changed
+it during capture. If the page does not paint, `shot` returns no image and
+reports `privacy` as retryable. A fully covered or minimized Safari window
+may need `activate`, which brings it in front. If you do not want to raise
+Safari, use `snapshot` or `extract` to read the page.
 
 A page that changes between masking and capture (a playing video, an
 animation) is captured once more with its video, audio and animations
-paused, which play again after. One that still changes (a carousel, a
-live feed) fails saying so: capture it with `shots {urls}`. A page with
-no body yet, or a tab with no viewport (its window minimized), fails
-naming that cause. A page that reloads during capture is waited for (10 s
-at most, until quiet) and captured once more; a second such failure says
-the page changed or reloaded under the capture twice.
+paused, which play again after. If the page still changes, use `snapshot`
+or `extract` for text. A page with no body yet, or a tab with no viewport,
+fails with a message naming that cause.
 
 `tiles: true` also saves readable, overlapping pieces without resizing
 or dropping the original. `tileHeight` defaults to 1400 and accepts
@@ -2309,15 +2304,12 @@ be refilled.
 
 ## select
 
-- `select` picks a dropdown option by its label. Without an option it
-  picks none and answers `{options: [...]}`, every label; a wrong label
-  fails with the first 40. On a combobox the page draws itself (role
-  combobox) it clicks the box open, finds the list the box names
-  (aria-controls, aria-owns) or the listbox that appeared, matches labels
-  as on a `<select>`, and clicks the option; the answer's `value` is its
-  label. A list or a wrong label leaves that list open, and a second
-  `select` picks from it. On any other dropdown the page draws, click it,
-  then the option's ref in a fresh snapshot.
+- `select` chooses a dropdown option by label or value. Without an option it
+  lists a native dropdown's options or the options in a custom dropdown that
+  is already open. Listing never opens the menu or changes the selection.
+  With an option, it opens a custom dropdown if needed, then clicks the
+  matching choice. If the page has more than one possible list and the
+  dropdown does not name its own, read the page and click the option's ref.
 
 ## hover
 
@@ -2559,8 +2551,9 @@ The page is scrolled once if there is no matching pair. A next-page link
 in the selected response can also prove a continuation if it keeps the same
 filters. With neither kind of proof, the answer includes only verified
 rows and says why it stopped. The next pages go out from the
-page, with its cookies and sign-in header, one a second, only
-the pager key changed. A request whose path or query may change something
+page with its cookies, one a second, with only the pager key changed.
+The browser does not borrow Authorization headers from page scripts.
+A request whose path or query may change something
 (mark, seen, read, ack, track, vote, like, follow, subscribe, confirm,
 delete, consume, redeem, logout, a GraphQL mutation), carries a signed or
 one-time value (sig, signature, token, nonce, expires, X-Amz-*), or goes to

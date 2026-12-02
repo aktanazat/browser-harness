@@ -1,12 +1,13 @@
 import { test } from "bun:test";
+import { MODES } from "./browser-modes.ts";
 
 if (process.env.BROWSER_HARNESS_SENT_CODE_TEST_CHILD === "1") {
   // A static import would put the stand-in home in the shared test runner.
   await import("./sent-code.fixture.ts");
 } else {
-  test("codes the site sends are typed against an isolated fixture", async () => {
+  test("Safari codes are typed against isolated Messages and browser Gmail fixtures", async () => {
     const child = Bun.spawn([process.execPath, "test", import.meta.path], {
-      env: { ...process.env, BROWSER_HARNESS_SENT_CODE_TEST_CHILD: "1" },
+      env: { ...process.env, BROWSER_HARNESS_MODE: "safari", BROWSER_HARNESS_BUNDLE: MODES.safari, BROWSER_HARNESS_SENT_CODE_TEST_CHILD: "1" },
       stdout: "pipe",
       stderr: "pipe",
     });

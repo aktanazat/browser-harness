@@ -297,13 +297,13 @@ test.each([
 });
 
 // Until the extension hears it, it holds its answers to Bun's 16 MB default.
-test("a hello is answered with the most a message on the link may hold", () => {
+test("a hello negotiates heartbeat replies and the link's message size", () => {
   const bridge = new Bridge();
   const said: unknown[] = [];
   const sock: ExtSocket = { send: (data: string) => void said.push(JSON.parse(data)), close() {} };
   bridge.attach(sock);
   bridge.handleMessage(JSON.stringify({ op: "hello", role: "extension", ua: "test" }), sock);
-  expect(said).toContainEqual({ op: "limit", bytes: MESSAGE_MAX });
+  expect(said).toContainEqual({ op: "limit", bytes: MESSAGE_MAX, pong: true });
 });
 
 test("a request made while the extension reconnects goes out once it is back", async () => {

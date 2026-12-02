@@ -50,7 +50,7 @@ const MAX_CANDIDATES = 128;
 const MAX_CALLER_CANDIDATES = 80;
 const MAX_CANDIDATE_BYTES = 3 * 1_048_576;
 const PAGE_SCHEMA = `CREATE TABLE pages (
-  id TEXT PRIMARY KEY, url TEXT NOT NULL, site TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  rowid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, url TEXT NOT NULL, site TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
   visitedAt INTEGER NOT NULL, hash TEXT NOT NULL, revision TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL CHECK(state IN ('pending','ready','failed')), error TEXT,
   summarySource TEXT NOT NULL DEFAULT 'none' CHECK(summarySource IN ('none','provider','user')), summaryEditedAt INTEGER, noteEditedAt INTEGER,
@@ -58,6 +58,24 @@ const PAGE_SCHEMA = `CREATE TABLE pages (
   scope TEXT NOT NULL DEFAULT '', reason TEXT, partial INTEGER CHECK(partial IN (0,1)), session TEXT, agent TEXT, lead TEXT, summaryOwner TEXT,
   CHECK((observation='viewed' AND scope='') OR (observation='agent_research' AND scope='public')),
   UNIQUE(url,observation,scope))`;
+const SEARCH_COLUMNS = "title, summary, note, body, sharedSummary";
+const searchValues = (from = "") => `${from}title, ${from}summary, ${from}note, ${from}body,
+  CASE ${from}summarySource WHEN 'user' THEN '' ELSE ${from}summary END`;
+const SEARCH_SCHEMA = `CREATE VIRTUAL TABLE pages_search USING fts5(${SEARCH_COLUMNS}, content='', tokenize=trigram);
+  INSERT INTO pages_search(pages_search,rank) VALUES('secure-delete',1);
+  INSERT INTO pages_search(rowid,${SEARCH_COLUMNS}) SELECT rowid,${searchValues()} FROM pages;
+  CREATE TRIGGER pages_search_insert AFTER INSERT ON pages BEGIN
+    INSERT INTO pages_search(rowid,${SEARCH_COLUMNS}) VALUES(new.rowid,${searchValues("new.")});
+  END;
+  CREATE TRIGGER pages_search_delete AFTER DELETE ON pages BEGIN
+    INSERT INTO pages_search(pages_search,rowid,${SEARCH_COLUMNS}) VALUES('delete',old.rowid,${searchValues("old.")});
+  END;
+  CREATE TRIGGER pages_search_update AFTER UPDATE OF title,summary,summarySource,note,body ON pages
+  WHEN new.title<>old.title OR new.summary<>old.summary OR new.summarySource<>old.summarySource OR new.note<>old.note OR new.body<>old.body BEGIN
+    INSERT INTO pages_search(pages_search,rowid,${SEARCH_COLUMNS}) VALUES('delete',old.rowid,${searchValues("old.")});
+    INSERT INTO pages_search(rowid,${SEARCH_COLUMNS}) VALUES(new.rowid,${searchValues("new.")});
+  END;`;
+const IN_SEARCH = "rowid IN (SELECT rowid FROM pages_search WHERE pages_search MATCH ?)";
 const STOP_WORDS = new Set("what did do i read viewed view visited visit see saw about on in the a an of for from was were me my at please find show page pages website websites is are to and with remember can you help tell look looking search searching article articles that this these those it we our need want using use recent recently latest earlier before after something anything how when where which".split(" "));
 
 // What a stored copy keeps of page text: secrets in addresses and those
@@ -287,11 +305,11 @@ export class BrowserMemory {
     }
     this.db = new Database(path, { create: true, strict: true });
     try {
-      this.db.exec("PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL;");
+      this.db.exec("PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA auto_vacuum=INCREMENTAL;");
       const secure = this.db.query<{ secure_delete: number }, []>("PRAGMA secure_delete").get();
       const journal = this.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get();
       if (secure?.secure_delete !== 1 || journal?.journal_mode !== "truncate") throw new Error("browser memory could not enable secure deletion");
-      const rebuilt = this.db.transaction(() => {
+      this.db.transaction(() => {
         this.db.exec("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, revision TEXT NOT NULL, generation INTEGER NOT NULL)");
         const columnsOf = (table: "settings" | "pages") => this.db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map(({ name }) => name);
         if (!columnsOf("settings").includes("revision")) {
@@ -311,13 +329,20 @@ export class BrowserMemory {
         } else if (columns.length) {
           if (!columns.includes("session")) this.db.exec("ALTER TABLE pages ADD COLUMN session TEXT; ALTER TABLE pages ADD COLUMN agent TEXT; ALTER TABLE pages ADD COLUMN lead TEXT");
           if (!columns.includes("summaryOwner")) this.db.exec("ALTER TABLE pages ADD COLUMN summaryOwner TEXT");
+          if (!columns.includes("rowid")) {
+            const saved = `${COLUMNS}, body, hash, revision, summaryOwner`;
+            this.db.exec(`ALTER TABLE pages RENAME TO pages_legacy; ${PAGE_SCHEMA};
+              INSERT INTO pages(rowid, ${saved}) SELECT rowid, ${saved} FROM pages_legacy;
+              DROP TABLE pages_legacy;`);
+          }
         }
-        this.db.exec("CREATE INDEX IF NOT EXISTS pages_visited ON pages(visitedAt); CREATE INDEX IF NOT EXISTS pages_site ON pages(site); PRAGMA user_version=3");
+        if (!this.db.query("SELECT 1 FROM sqlite_schema WHERE name='pages_search' AND type='table'").get()) this.db.exec(SEARCH_SCHEMA);
+        if (!this.db.query("SELECT 1 FROM pages_search_config WHERE k='secure-delete' AND v=1").get()) throw new Error("browser memory could not enable secure search deletion");
+        this.db.exec("CREATE INDEX IF NOT EXISTS pages_visited ON pages(visitedAt); CREATE INDEX IF NOT EXISTS pages_site ON pages(site); PRAGMA user_version=4");
         this.recoverSummaries(jobScope);
         this.expire(this.policy().config);
-        return legacy;
       }).immediate();
-      if (rebuilt) this.compact();
+      if (this.db.query<{ auto_vacuum: number }, []>("PRAGMA auto_vacuum").get()?.auto_vacuum === 0) this.db.exec("VACUUM;");
     } catch (error) {
       this.db.close();
       throw error;
@@ -428,10 +453,22 @@ export class BrowserMemory {
       })();
     }
     const fields = ["title", "summary", "note", "body"] as const;
+    // Trigrams find candidates; JavaScript still defines word boundaries and ranking.
+    const indexed = parsed.words.filter((word) => word.length >= 3 && /^[\x00-\x7f]+$/.test(word));
+    if (indexed.length) {
+      const match = indexed.map((word) => `"${word}"`).join(" AND ");
+      if (options.scope === "public") {
+        where.push(`((observation='viewed' AND ${IN_SEARCH}) OR (observation='agent_research' AND ${IN_SEARCH}))`);
+        params.push(match, `{title body sharedSummary}: (${match})`);
+      } else {
+        where.push(IN_SEARCH);
+        params.push(match);
+      }
+    }
     const expressions = fields.map((field) => options.scope === "public" && (field === "note" || field === "summary")
       ? `CASE WHEN observation='agent_research'${field === "summary" ? " AND summarySource='user'" : ""} THEN '' ELSE ${field} END` : field);
     for (const word of parsed.words) {
-      if (/[^\x00-\x7f]/.test(word)) continue;
+      if (word.length >= 3 || /[^\x00-\x7f]/.test(word)) continue;
       where.push(`(${expressions.map((expression) => `instr(lower(${expression}), ?)>0`).join(" OR ")})`);
       params.push(...fields.map(() => word));
     }
@@ -703,7 +740,7 @@ export class BrowserMemory {
   }
 
   private compact(): void {
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum;");
   }
 
   private cancelJobs(ids?: Set<string>): void {

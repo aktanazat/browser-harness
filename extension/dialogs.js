@@ -19,7 +19,7 @@
   // through them), so a newer copy could not take them back. A newer
   // content.js therefore works with an older copy: its events only grow.
   if (window[KEY]) return;
-  const state = (window[KEY] = { armed: false, accept: false, text: null, catching: false });
+  const state = { armed: false, accept: false, text: null, catching: false };
   const native = {
     alert: window.alert, confirm: window.confirm, prompt: window.prompt, print: window.print, open: window.open, click: HTMLAnchorElement.prototype.click,
     caf: window.cancelAnimationFrame, clearTimeout: window.clearTimeout,
@@ -255,7 +255,7 @@
   // ends it. An entry is added once its status is known, then gets the
   // start of a text or JSON body, read from a copy of the response, so the
   // page gets its own untouched. A failure in here never reaches the page.
-  const net = (state.net = { on: true, log: [] });
+  const net = { on: true, log: [] };
   const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
   let nextRequest = 0;
   const LOG_MAX = 100;
@@ -272,10 +272,14 @@
   // kept", its page having polled a hundred times since.
   const KEPT_TEXT_MAX = 90_000;
   const KEPT_BUDGET = 2_000_000;
-  const kept = []; // { entry, text, truncated, arriving }
+  const kept = []; // { entry, text, truncated, arriving, cancel? }
   const trim = () => {
     let total = kept.reduce((n, k) => n + k.text.length, 0);
-    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) total -= kept.shift().text.length;
+    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) {
+      const old = kept.shift();
+      total -= old.text.length;
+      old.cancel?.();
+    }
   };
   const keep = (k) => {
     kept.push(k);
@@ -284,7 +288,7 @@
   };
   const listen = EventTarget.prototype.addEventListener;
   const Decoder = TextDecoder;
-  const textual = (type) => /^text\/|[/+]json\b/i.test(type ?? "");
+  const textual = (type) => !/^text\/event-stream(?:\s*;|$)/i.test(type ?? "") && /^text\/|[/+]json\b/i.test(type ?? "");
   const cut = (s, max) => (s.length > max ? s.slice(0, max) + "…" : s);
   const address = (url) => {
     let href = String(url);
@@ -319,9 +323,10 @@
     if (!record(entry, start) || !textual(res.headers.get("content-type"))) return;
     const reader = res.clone().body?.getReader();
     if (!reader) return;
-    const k = keep({ entry, text: "", truncated: false, arriving: true });
+    const k = keep({ entry, text: "", truncated: false, arriving: true, cancel: () => reader.cancel().catch(() => {}) });
     const decoder = new Decoder();
     const more = ({ done, value }) => {
+      if (!k.arriving || !kept.includes(k)) return;
       k.text += decoder.decode(value, { stream: !done });
       entry.body = cut(k.text.slice(0, BODY_MAX + 1), BODY_MAX);
       k.truncated = k.text.length > KEPT_TEXT_MAX;
@@ -334,49 +339,40 @@
       .catch(() => {})
       .finally(() => {
         k.arriving = false;
-        reader.cancel().catch(() => {});
+        const cancel = k.cancel;
+        k.cancel = undefined;
+        cancel();
       });
   };
   const XHR = XMLHttpRequest.prototype;
-  const plain = { fetch: window.fetch, open: XHR.open, send: XHR.send, setRequestHeader: XHR.setRequestHeader };
+  const plain = { fetch: window.fetch, open: XHR.open, send: XHR.send };
   const ours = {};
 
-  // The Authorization header the page's own requests last carried to each
-  // site (its origin), kept only in here: fetch (pageFetch in content.js)
-  // sends an agent's request to that site from here, with it. A site whose
-  // API takes a token its script keeps, not cookies, refused the agent's
-  // fetch otherwise: on 10-07 Robinhood answered 401 for the accounts a page
-  // signed in to it had just read.
-  const signIns = new Map(); // origin -> Authorization value
-  const signedIn = (url, headers) => {
-    try {
-      const value = new Headers(headers ?? undefined).get("authorization");
-      if (value) signIns.set(new URL(url, document.baseURI).origin, value);
-    } catch {}
-  };
   // Requests begun and not yet answered, with when each began, for an
   // action's receipt (below): a page still waiting on its own site is busy.
   const flying = new Map(); // entry -> Date.now() at its start
   ours.fetch = wrap(plain.fetch, (fetch, self, args) => {
     const start = performance.now();
     const pending = Reflect.apply(fetch, self, args);
+    if (!net.on) return pending;
     let entry;
     try {
       const [input, init] = args;
       const req = input instanceof Request ? input : null;
       entry = { kind: "fetch", url: address(req ? req.url : input), method: String(init?.method ?? req?.method ?? "GET").toUpperCase() };
-      signedIn(req ? req.url : input, init?.headers ?? req?.headers);
     } catch {
       return pending;
     }
     flying.set(entry, Date.now());
     return pending.then((res) => {
-      flying.delete(entry);
-      try { fetched(entry, start, res); } catch {}
+      if (flying.delete(entry)) {
+        try { fetched(entry, start, res); } catch {}
+      }
       return res;
     }, (e) => {
-      flying.delete(entry);
-      try { record({ ...entry, error: String(e) }, start, e?.name === "AbortError"); } catch {}
+      if (flying.delete(entry)) {
+        try { record({ ...entry, error: String(e) }, start, e?.name === "AbortError"); } catch {}
+      }
       throw e;
     });
   });
@@ -391,7 +387,7 @@
     const req = xhrs.get(xhr);
     if (!req || req.start === null) return;
     xhrs.delete(xhr);
-    flying.delete(req.entry);
+    if (!flying.delete(req.entry)) return;
     const { entry, start } = req;
     const answered = xhr.readyState === 4 && xhr.status > 0;
     if (answered) entry.status = xhr.status;
@@ -407,12 +403,12 @@
   ours.open = wrap(plain.open, (open, self, args) => {
     try { ended(self); } catch {}
     const out = Reflect.apply(open, self, args);
-    try { xhrs.set(self, { entry: { kind: "xhr", url: address(args[1]), method: String(args[0]).toUpperCase() }, start: null, url: String(args[1]) }); } catch {}
+    try { xhrs.set(self, { entry: { kind: "xhr", url: address(args[1]), method: String(args[0]).toUpperCase() }, start: null }); } catch {}
     return out;
   });
   ours.send = wrap(plain.send, (send, self, args) => {
     const req = xhrs.get(self);
-    if (!req || req.start !== null) return Reflect.apply(send, self, args);
+    if (!net.on || !req || req.start !== null) return Reflect.apply(send, self, args);
     try {
       if (!listening.has(self)) {
         listening.add(self);
@@ -434,13 +430,6 @@
       throw error;
     }
   });
-  ours.setRequestHeader = wrap(plain.setRequestHeader, (set, self, args) => {
-    try {
-      const req = xhrs.get(self);
-      if (req) signedIn(req.url, [[String(args[0]), String(args[1])]]);
-    } catch {}
-    return Reflect.apply(set, self, args);
-  });
 
   // A tab no agent works in keeps the page's own fetch and XMLHttpRequest:
   // start.js or content.js says so once the page reports in, and a copy the
@@ -450,66 +439,34 @@
     if (window.fetch === from.fetch) window.fetch = to.fetch;
     if (XHR.open === from.open) XHR.open = to.open;
     if (XHR.send === from.send) XHR.send = to.send;
-    if (XHR.setRequestHeader === from.setRequestHeader) XHR.setRequestHeader = to.setRequestHeader;
   };
-  state.logNet = () => swap(plain, ours);
-  document.addEventListener("__sh_net_off", () => {
-    net.on = false;
+  const setNet = (on) => {
+    net.on = on;
     net.log.length = 0;
     failures.length = 0;
+    for (const k of kept) k.cancel?.();
     kept.length = 0;
-    swap(ours, plain);
-  });
-  // New callers use a request ID; old ones can use an unambiguous address and time.
-  document.addEventListener("__sh_net_body_ask", (e) => {
-    let ask;
-    try { ask = JSON.parse(e.detail); } catch { return; }
+    flying.clear();
+    if (on) swap(plain, ours);
+    else swap(ours, plain);
+  };
+  document.addEventListener("__sh_net_off", () => setNet(false));
+  const readNetBody = (ask) => {
     let entry;
     if (typeof ask.request === "string") {
       entry = net.log.find((row) => row.request === ask.request);
     } else {
       for (const row of net.log) {
         if (row.url !== ask.url || row.t !== ask.t) continue;
-        if (entry) {
-          tell("__sh_net_body_answer", { error: "that address and time are ambiguous: read the network log again and use the request ID" });
-          return;
-        }
+        if (entry) return { error: "that address and time are ambiguous: read the network log again and use the request ID" };
         entry = row;
       }
     }
     const k = entry && kept.find((body) => body.entry === entry);
-    tell("__sh_net_body_answer", k
+    return k
       ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
-      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" });
-  });
-  // An agent's fetch to a site the page sent a sign-in header to (fetch_ask
-  // from pageFetch in content.js) goes from here with that header, unless
-  // it has its own. sent answers within the ask, so content.js knows to
-  // wait; the response follows. With no header for that site, nothing
-  // answers, and content.js fetches as before.
-  document.addEventListener("__sh_fetch_ask", (e) => {
-    let ask;
-    let headers;
-    try {
-      ask = JSON.parse(e.detail);
-      headers = new Headers(ask.headers ?? undefined);
-      const value = signIns.get(new URL(ask.url, document.baseURI).origin);
-      if (!value || headers.has("authorization")) return;
-      headers.set("authorization", value);
-    } catch {
-      return;
-    }
-    tell("__sh_fetch_answer", { id: ask.id, sent: true });
-    Reflect.apply(plain.fetch, window, [ask.url, { method: ask.method, headers, body: ask.body ?? undefined, credentials: "include" }])
-      .then(async (res) => {
-        const text = await res.text();
-        // the headers pageFetch in content.js keeps
-        const told = [...res.headers].filter(([name]) => /^(?:content-length|retry-after|(?:x-)?rate-?limit)/i.test(name));
-        return { status: res.status, url: res.url, type: res.headers.get("content-type"), headers: told, text: text.slice(0, ask.max), truncated: text.length > ask.max, total: text.length };
-      })
-      .catch((err) => ({ error: String(err && err.message || err) }))
-      .then((answer) => tell("__sh_fetch_answer", { id: ask.id, answer }));
-  });
+      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" };
+  };
   swap(plain, ours);
 
   // ---------- action receipts ----------
@@ -523,10 +480,12 @@
   // and the errors thrown in the recent ms before. The answer goes back
   // within the ask.
   const ERRORS_MAX = 20;
-  const errors = (state.errors = []); // { t, message }; console read shows them too (pageCapture in background.js)
+  const appendRecord = Function.call.bind(Array.prototype.push);
+  const removeFirstRecord = Function.call.bind(Array.prototype.shift);
+  const errors = []; // { t, message }; console read shows them too (pageCapture in background.js)
   const thrown = (message) => {
-    errors.push({ t: Date.now(), message: cut(message, 200) });
-    if (errors.length > ERRORS_MAX) errors.shift();
+    appendRecord(errors, { t: Date.now(), message: cut(message, 200) });
+    if (errors.length > ERRORS_MAX) removeFirstRecord(errors);
   };
   addEventListener("error", (e) => thrown(String(e.message)));
   // A script or style sheet that failed to load fires its error at its tag,
@@ -541,13 +500,18 @@
     try { why = e.reason instanceof Error ? e.reason.message : String(e.reason); } catch {}
     thrown(`unhandled rejection: ${why}`);
   });
-  const loads = new Map(); // image or WebSocket -> when its load or last send began
-  const heeded = new WeakSet();
+  const loads = new Map();
+  const loadKeys = new WeakMap();
+  const idle = new FinalizationRegistry((key) => loads.delete(key));
   const settles = (target, types) => {
-    loads.set(target, Date.now());
-    if (heeded.has(target)) return;
-    heeded.add(target);
-    for (const type of types) listen.call(target, type, () => loads.delete(target));
+    let key = loadKeys.get(target);
+    if (!key) {
+      key = {};
+      loadKeys.set(target, key);
+      idle.register(target, key);
+      for (const type of types) listen.call(target, type, () => loads.delete(key));
+    }
+    loads.set(key, Date.now());
   };
   const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
   Object.defineProperty(HTMLImageElement.prototype, "src", {
@@ -568,18 +532,64 @@
     let recent;
     try { ({ since, recent } = JSON.parse(e.detail)); } catch { return; }
     const from = since - (recent ?? 0);
+    const currentErrors = [], earlierErrors = [];
+    for (let i = 0; i < errors.length; i++) {
+      const { t, message } = errors[i];
+      if (t >= since) currentErrors[currentErrors.length] = message;
+      else if (recent && t >= from) earlierErrors[earlierErrors.length] = message;
+    }
     tell("__sh_receipt_answer", {
       requests: net.on ? net.log.filter((x) => x.t - x.ms >= since).map(({ method, url, status, error }) => ({ method, url, status, error })) : null,
       pending: net.on ? [...flying].filter(([, t]) => t >= since).map(([x]) => ({ method: x.method, url: x.url })) : null,
-      errors: errors.filter((x) => x.t >= since).map((x) => x.message),
+      errors: currentErrors,
       timers: [...timers.values()].filter((t) => t.set >= since).map((t) => Date.now() + t.due - performance.now()),
       loads: [...loads.values()].filter((t) => t >= since).length,
       ...(recent ? {
         earlier: {
           requests: failures.filter((x) => x.t >= from && x.t - x.ms < since).map(({ method, url, status, error }) => ({ method, url, status, error })),
-          errors: errors.filter((x) => x.t >= from && x.t < since).map((x) => x.message),
+          errors: earlierErrors,
         },
       } : {}),
     });
   });
+  const copies = (entries) => {
+    const out = [];
+    for (let i = 0; i < entries.length; i++) out[i] = { ...entries[i] };
+    return out;
+  };
+  const consoleLog = [];
+  let capturingConsole = false;
+  let consoleInstalled = false;
+  function captureConsole(cmd) {
+    if (cmd === "read") {
+      const uncaught = copies(errors).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
+      return { entries: [...uncaught, ...copies(consoleLog)].sort((a, b) => a.t - b.t).slice(-100) };
+    }
+    capturingConsole = cmd === "start";
+    consoleLog.length = 0;
+    if (capturingConsole && !consoleInstalled) {
+      consoleInstalled = true;
+      for (const level of ["log", "warn", "error"]) {
+        const orig = console[level];
+        console[level] = function (...args) {
+          if (capturingConsole) {
+            appendRecord(consoleLog, { level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
+            if (consoleLog.length > 500) removeFirstRecord(consoleLog);
+          }
+          return orig.apply(this, args);
+        };
+      }
+    }
+    return { ok: true };
+  }
+  Object.defineProperty(window, KEY, { value: Object.freeze({
+    net: Object.freeze({
+      get on() { return net.on; },
+      get log() { return copies(net.log); },
+    }),
+    get errors() { return copies(errors); },
+    setNet,
+    readNetBody,
+    captureConsole,
+  }) });
 })();

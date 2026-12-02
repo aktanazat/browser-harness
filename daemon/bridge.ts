@@ -161,9 +161,13 @@ const LATENCY_MS = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 // Minimal structural view of Bun's ServerWebSocket so the bridge stays
 // testable without a live server.
 export type ExtSocket = {
-  send(data: string): void;
+  send(data: string): void | number;
   close(code?: number, reason?: string): void;
 };
+
+function sendOn(sock: ExtSocket, data: string): boolean {
+  try { return sock.send(data) !== 0; } catch { return false; }
+}
 
 // start: whether a request may start a Safari the user quit (socket). Work
 // no caller asked for (sweeps, the keeper, the pages' polls) never may.
@@ -252,7 +256,7 @@ type Run = { misses: number; since: number; last: number; ids: Set<string>; tria
 // started and the code its last socket closed with, whether it wants
 // ticks, and the new ids a reload gave the tabs. A socket waiting to take
 // over is heard only once it has.
-type Said = { ua?: string; started?: number; closed?: number; code?: string; ticks: boolean; windowPlacement?: boolean; draftCheckpoint?: boolean; renumbered?: TabEvent };
+type Said = { ua?: string; started?: number; closed?: number; code?: string; ticks: boolean; windowPlacement?: boolean; draftCheckpoint?: boolean; renumbered?: Extract<TabEvent, { kind: "renumbered" }> };
 
 // The requests a tab's page answers, the tab first among their arguments:
 // its content script (relay), its own world's script (evalPage),
@@ -337,7 +341,6 @@ export class Bridge {
   // An unanswered owned open stays eligible for cleanup until its socket ends.
   private abandoned = new Map<string, Opening & { op: string; sock: ExtSocket }>();
   private ticker: Timer | undefined;
-  private waitingForPlacement = new Set<() => void>();
   private waiting = new Set<() => void>(); // requests waiting for a socket, and a reload for the next one
   private waitingForHello = new Set<() => void>();
   // Sockets that opened while another was connected, each waiting to learn
@@ -443,7 +446,7 @@ export class Bridge {
       const lost = this.lose(old);
       this.fail(lost, "restarted", undefined, "");
       this.dropped("restarted", undefined, lost);
-      try { old.close(); } catch {}
+      try { old.close(1001, "browser bridge replaced"); } catch {}
       note("connect", { replaced: true, ...(lost.length > 0 ? { unanswered: byOp(lost) } : {}) });
     } else note("connect");
     if (said) this.hello(said);
@@ -456,7 +459,6 @@ export class Bridge {
   private hello(said: Said) {
     this.extensionInfo = { ...this.extensionInfo, ua: said.ua, started: said.started, closed: said.closed, code: said.code, windowPlacement: said.windowPlacement, draftCheckpoint: said.draftCheckpoint };
     if (said.windowPlacement !== undefined) for (const wake of this.waitingForHello) wake();
-    if (said.windowPlacement) for (const wake of this.waitingForPlacement) wake();
     if (said.started === undefined) return;
     if (this.pageStarted !== undefined && said.started !== this.pageStarted) note("restarted", { started: new Date(said.started).toISOString() });
     this.pageStarted = said.started;
@@ -472,7 +474,11 @@ export class Bridge {
       resolve(false);
     }, this.aliveMs);
     this.pending.set(id, { resolve: () => resolve(true), reject: () => resolve(true), timer, sock });
-    sock.send(JSON.stringify({ id, op: "ping", args: [] }));
+    if (!sendOn(sock, JSON.stringify({ id, op: "ping", args: [] }))) {
+      clearTimeout(timer);
+      this.pending.delete(id);
+      resolve(false);
+    }
     return promise;
   }
 
@@ -508,6 +514,7 @@ export class Bridge {
     if (!active && !this.candidates.has(from)) return;
     const msg = asWire(raw);
     if (!msg) return;
+    if (msg.op === "ping") { sendOn(from, '{"op":"pong"}'); return; }
     if (msg.op === "hello" || msg.op === "ticks") {
       const said = this.said.get(from) ?? { ticks: false };
       if (msg.op === "hello") {
@@ -517,7 +524,7 @@ export class Bridge {
         said.code = typeof msg.code === "string" && /^(?:[1-9]\d*:)?[0-9a-f]{16}$/.test(msg.code) ? msg.code : undefined;
         said.windowPlacement = msg.windowPlacement === true;
         said.draftCheckpoint = msg.draftCheckpoint === true;
-        from.send(JSON.stringify({ op: "limit", bytes: MESSAGE_MAX }));
+        sendOn(from, JSON.stringify({ op: "limit", bytes: MESSAGE_MAX, pong: true }));
       } else said.ticks = msg.on === true;
       this.said.set(from, said);
       if (!active) return;
@@ -530,7 +537,11 @@ export class Bridge {
       const event = tabEvent(msg);
       if (!event) return;
       if (!active && event.kind === "renumbered") {
-        this.said.set(from, { ticks: false, ...this.said.get(from), renumbered: event });
+        const said = this.said.get(from) ?? { ticks: false };
+        if (said.renumbered) {
+          for (const [old, next] of event.tabs) said.renumbered.tabs.set(old, next);
+        } else said.renumbered = event;
+        this.said.set(from, said);
         return;
       }
       this.epoch++;
@@ -580,7 +591,7 @@ export class Bridge {
     this.pending.delete(key);
     clearTimeout(p.timer);
     // a typed refusal may name the address of the link it did not click
-    if (msg.error !== undefined) p.reject(answeredError(msg.failure === undefined ? String(msg.error) : redactUrl(String(msg.error)), msg.failure));
+    if (msg.error !== undefined) p.reject(answeredError(redactUrl(String(msg.error)), msg.failure));
     else p.resolve(msg.value);
     if (safariSilent && p.asked) this.unanswered(p.asked);
   }
@@ -615,14 +626,14 @@ export class Bridge {
   private async causeOf(sock: ExtSocket, code: number | undefined, reason: string): Promise<DropCause> {
     if (code === 1009 || reason === "Received too big message") return "too_large";
     if (this.reloaded.has(sock)) return "restarted";
-    if (code !== 1001 && code !== 1006) return "dropped";
+    if (code !== 1001 && code !== 1005 && code !== 1006) return "dropped";
     if (!await browserRunning().catch(() => true)) return "quit";
     return code === 1001 ? "restarted" : "dropped";
   }
 
   private ticks(on: boolean) {
     clearInterval(this.ticker);
-    this.ticker = on ? setInterval(() => this.sock?.send('{"op":"tick"}'), TICK_MS) : undefined;
+    this.ticker = on ? setInterval(() => { if (this.sock) sendOn(this.sock, '{"op":"tick"}'); }, TICK_MS) : undefined;
   }
 
   // The extension's socket, waiting for one when there is none. With the
@@ -645,10 +656,7 @@ export class Bridge {
       }
       await taken;
     }
-    if (this.sock && placement && this.extensionInfo?.windowPlacement !== true && start) {
-      await this.taken(PLACEMENT_CONNECT_MS, this.waitingForPlacement);
-    }
-    if (this.sock && hello && this.said.get(this.sock)?.windowPlacement === undefined && start) {
+    if (this.sock && start && (placement && this.extensionInfo?.windowPlacement === undefined || hello && this.said.get(this.sock)?.windowPlacement === undefined)) {
       await this.taken(PLACEMENT_CONNECT_MS, this.waitingForHello);
     }
     if (this.sock) {
@@ -779,7 +787,8 @@ export class Bridge {
     if (list) this.listing = asked;
     this.pending.set(id, { resolve: (v) => each((w) => w.resolve(v)), reject: (e) => each((w) => w.reject(e)), sock, asked });
     try {
-      sock.send(JSON.stringify({ id, op, args }));
+      if (sock.send(JSON.stringify({ id, op, args })) === 0)
+        throw new HarnessError("unavailable", "the browser bridge could not take the request", { effect: "none", retryable: true });
     } catch (e) {
       this.pending.delete(id);
       each((w) => w.reject(e instanceof Error ? e : new Error(String(e))));
@@ -878,9 +887,9 @@ export class Bridge {
   // Safari unloads the extension and loads it again (background.js): its
   // socket closes, failing what it was asked, and a new one connects.
   private askReload(sock: ExtSocket, why: string) {
+    if (!sendOn(sock, '{"op":"reload"}')) return;
     note("reload", { why });
     this.reloaded.set(sock, Date.now());
-    sock.send('{"op":"reload"}');
   }
 
   // Has the extension on sock reload (askReload) and waits for it to

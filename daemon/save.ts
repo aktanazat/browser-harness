@@ -1,6 +1,6 @@
 
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { mkdir, open, readdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { HarnessError } from "./failures.ts";
@@ -13,6 +13,7 @@ const HEAD_CHARS = 500;
 // Saved reads hold page text, signed-in sites' too: the saved folder keeps
 // a week of them.
 const KEPT_MS = 7 * 24 * 60 * 60_000;
+const KEPT_BYTES = 100 * 1024 ** 2;
 const SWEEP_MS = 60 * 60_000;
 
 export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
@@ -102,14 +103,31 @@ async function write(target: Target, url: string, file: File): Promise<string> {
   }
 }
 
+async function savedSize(path: string): Promise<number> {
+  const info = await lstat(path);
+  if (!info.isDirectory()) return info.size;
+  const sizes = await Promise.all((await readdir(path)).map(name => savedSize(join(path, name))));
+  return sizes.reduce((total, size) => total + size, 0);
+}
+
 async function pruneSaved(): Promise<void> {
   const names = await readdir(SAVED_DIR).catch(() => []);
-  const before = Date.now() - KEPT_MS;
-  await Promise.all(names.map(async (name) => {
+  const entries = (await Promise.all(names.map(async (name) => {
     const path = join(SAVED_DIR, name);
-    const s = await stat(path).catch(() => undefined);
-    if (s && s.mtimeMs < before) await unlink(path).catch(() => {});
-  }));
+    try {
+      return { path, at: (await lstat(path)).mtimeMs, bytes: await savedSize(path) };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+      throw error;
+    }
+  }))).filter(entry => entry !== undefined).sort((a, b) => a.at - b.at);
+  const before = Date.now() - KEPT_MS;
+  let bytes = entries.reduce((total, entry) => total + entry.bytes, 0);
+  for (const entry of entries) {
+    if (entry.at >= before && bytes <= KEPT_BYTES) break;
+    await rm(entry.path, { recursive: true, force: true });
+    bytes -= entry.bytes;
+  }
 }
 
 export async function startSavedCleanup(): Promise<() => Promise<void>> {

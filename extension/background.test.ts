@@ -120,12 +120,19 @@ class Clock {
 // open on it) answers nothing, a stuck one (a frame stuck loading) runs
 // no script, and a slow one (a Safari in a storm) runs each slowMs late.
 class Doc {
-  readonly world: Record<string, unknown> = { document: { querySelectorAll: () => [] }, __safariHarnessFrame: crypto.randomUUID().replaceAll("-", ""), innerWidth: 800, innerHeight: 600 };
+  readonly world: Record<string, unknown> = {
+    document: { querySelectorAll: () => [] },
+    __safariHarnessFrame: crypto.randomUUID().replaceAll("-", ""),
+    __safariHarnessFrameLink: crypto.randomUUID().replaceAll("-", ""),
+    innerWidth: 800, innerHeight: 600,
+  };
   readonly listeners: ((m: Msg) => Promise<Reply> | undefined)[] = [];
   readonly ran: string[] = [];
+  putPageWrapper?: () => void;
   readonly input = new Hook<[{ isTrusted: boolean }]>();
   readonly change = new Hook<[{ isTrusted: boolean }]>();
   held = false;
+  missingClick = false;
   stuck = false;
   slowMs = 0;
   // Safari lets the extension put no script in a blank tab, and says so.
@@ -138,6 +145,7 @@ class Doc {
   // the order the 11-11 timings point to.
   late = false;
   does: (op: string, msg: Msg) => unknown = () => ({ url: this.url });
+  evaluator?: { Function: unknown; document?: unknown; trustedTypes?: unknown };
   constructor(readonly url: string, readonly live = true) {}
 }
 
@@ -175,6 +183,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const onUpdated = new Hook<[number, { status?: string; url?: string }, { url: string }]>();
   const onActivated = new Hook<[{ tabId: number; windowId: number }]>();
   const onRemoved = new Hook<[number, { windowId: number; isWindowClosing: boolean }?]>();
+  const onReplaced = new Hook<[number, number]>();
   const heldCloses = new Set<number>();
   let picture: () => string | Promise<string> = () => `data:image/png;base64,${rasterData(rasterImage(8, 6, () => 9))}`;
   // Safari stops answering windows.getAll (stallWindows), or the extension's
@@ -304,7 +313,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       onRemoved,
       onCreated: hook(),
       onAttached: hook(),
-      onReplaced: hook(),
+      onReplaced,
       get: async (id: number) => {
         if (!tabs.has(id)) throw new Error(`No tab with id: ${id}.`);
         return row(tabOf(id));
@@ -344,8 +353,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
       // A tab goes to the end of another window, in front of none.
       move: async (id: number, { windowId }: { windowId: number }) => {
         const tab = tabOf(id);
+        const oldWindow = tab.window ?? 1;
         if (actives.get(tab.window ?? 1) === id) actives.delete(tab.window ?? 1);
         tab.window = windowId;
+        if (windowId !== oldWindow) browser.tabs.onAttached.fire(id, { newWindowId: windowId });
         return row(tab);
       },
       remove: async (id: number) => {
@@ -360,6 +371,10 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
         trips.push(frameId === 0 ? `message ${m.op}` : `message ${m.op} to frame ${frameId}`);
         if (!doc) return Promise.resolve(undefined);
         if (doc.held) return never();
+        if (doc.missingClick && m.op === "click") {
+          doc.missingClick = false;
+          return Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+        }
         for (const listener of doc.listeners) {
           const reply = listener(m);
           if (reply) return reply;
@@ -394,6 +409,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
             await promise;
           }
           if (files) {
+            if (files.includes("dialogs.js")) doc.putPageWrapper?.();
             copyIn(tab, doc, true, frameId);
             results.push({ frameId, result: null });
             continue;
@@ -404,7 +420,9 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
             if (doc.held) return never();
           }
           doc.world.length = frameId === 0 ? (tab.frames?.size ?? 0) : 0;
-          const result = doc.unreadable ? undefined : await new Function("window", "location", "innerWidth", "innerHeight", `return (${func})`)(doc.world, new URL(doc.url), doc.world.innerWidth, doc.world.innerHeight)(...args);
+          const result = doc.unreadable ? undefined : await new Function("window", "location", "innerWidth", "innerHeight", "Function", "document", "trustedTypes", `return (${func})`)(
+            doc.world, new URL(doc.url), doc.world.innerWidth, doc.world.innerHeight, doc.evaluator?.Function ?? Function, doc.evaluator?.document, doc.evaluator?.trustedTypes,
+          )(...args);
           // Safari may fail a script whose document went away while it ran.
           if (frameOf(frameId) !== doc) throw new Error("the frame's document went away");
           results.push({ frameId, result: result ?? null });
@@ -485,6 +503,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   const told: { op: string; [key: string]: unknown }[] = [];
   const sockets: Socket[] = [];
   const fixtureKey = randomBytes(32);
+  let heartbeat: (() => void) | undefined;
   class Socket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -498,6 +517,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     constructor(url: string) {
       this.clientNonce = new URL(url).searchParams.get("pair") ?? "";
       sockets.push(this);
+      void this.accepted.promise.catch(() => {});
     }
     async accept() {
       this.readyState = Socket.OPEN;
@@ -528,7 +548,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
   }
 
   new Function("browser", "WebSocket", "setTimeout", "clearTimeout", "setInterval", "Date", "console", "OffscreenCanvas", "FileReader", "fetch", "createImageBitmap", "getBridgeKey", SOURCE)(
-    browser, Socket, clock.setTimeout, clock.clearTimeout, () => 0, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
+    browser, Socket, clock.setTimeout, clock.clearTimeout, (beat: () => void) => { heartbeat = beat; return 0; }, class extends Date { constructor(value = clock.now) { super(value); } static now() { return clock.now; } }, { log: () => {} },
     RasterCanvas, RasterReader, async (url: string, init?: RequestInit) => {
       fetched.push(url);
       const response = responses.get(url);
@@ -570,6 +590,14 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     jar,
     fetched,
     sockets,
+    beat() { heartbeat?.(); },
+    async message(tab: Tab, frameId: number, packet: unknown) {
+      const sender = { tab: { id: tab.id, windowId: tab.window ?? 1 }, frameId };
+      for (const listener of onMessage.listeners) {
+        const result = listener(packet, sender);
+        if (result !== undefined) return await result;
+      }
+    },
     tickPort(tab: Tab, name: "ticks" | "deadline") {
       const received: number[] = [];
       const onDisconnect = hook();
@@ -645,12 +673,20 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     update(tab: Tab, info: { status?: string; url?: string }) {
       onUpdated.fire(tab.id, info, row(tab));
     },
+    move(tab: Tab, windowId: number) {
+      return browser.tabs.move(tab.id, { windowId });
+    },
     // The page changes, and Safari puts start.js in it, which reports in,
     // before the tab's new load is seen; in a tab agents work in,
     // background.js puts content.js in then.
     swap(tab: Tab, doc: Doc) {
       tab.doc = doc;
       startIn(tab, doc);
+    },
+    replace(tab: Tab, next: Tab) {
+      tabs.delete(tab.id);
+      if (actives.get(tab.window ?? 1) === tab.id) actives.set(tab.window ?? 1, next.id);
+      onReplaced.fire(next.id, tab.id);
     },
     // A page request as the daemon sends it (bridge.tab).
     ask(tab: Tab, op: string, args: unknown[] = []): Promise<Answer> {
@@ -794,7 +830,7 @@ test("only the borrowed deadlines that are still open receive daemon clock pulse
   expect(subscriptions()).toEqual([true, false]);
 });
 
-test("a WebKit tab read does not arm Safari's clock, but an independent deadline still receives a pulse", async () => {
+test("WebKit needs neither owned-tab nor borrowed-deadline clock pulses from Safari", async () => {
   const b = await start(undefined, undefined, undefined, true);
   const tab = b.open("https://fixture.invalid/quiet");
   await b.own(tab);
@@ -806,8 +842,70 @@ test("a WebKit tab read does not arm Safari's clock, but an independent deadline
   const deadline = b.tickPort(tab, "deadline");
   b.pulse();
   deadline.close();
-  expect(deadline.received).toEqual([1]);
+  expect(deadline.received).toEqual([]);
   expect(ticks.received).toEqual([]);
+  expect(b.told.filter((event) => event.op === "ticks")).toEqual([]);
+});
+
+test("WebKit records focus in the host session, not in the durable extension store", async () => {
+  const local = new Map<string, unknown>([["focusOrder", [90]]]);
+  const session = new Map<string, unknown>();
+  const b = await start(local, undefined, session, true);
+  b.focus(b.open("https://fixture.invalid/", true, 5));
+  await b.clock.advance(0);
+  expect(session.get("focusOrder")).toEqual([5]);
+  expect(local.get("focusOrder")).toEqual([90]);
+});
+
+test("overlapping actions in one tab are refused before delivery; a later action can run", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/");
+  const entered = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<{ ok: boolean }>();
+  let clicks = 0;
+  tab.doc.does = (op) => {
+    if (op !== "click") return { url: tab.doc.url };
+    if (++clicks > 1) return { ok: true };
+    entered.resolve();
+    return first.promise;
+  };
+  const pending = b.ask(tab, "click", ["first"]);
+  await entered.promise;
+  expect((await b.ask(tab, "click", ["second"])).failure).toEqual({ code: "unavailable", effect: "none" });
+  first.resolve({ ok: true });
+  expect((await pending).value).toEqual({ ok: true });
+  expect((await b.ask(tab, "click", ["third"])).value).toEqual({ ok: true });
+  expect(clicks).toBe(2);
+});
+
+test("a refused browser waits its full retry interval and abandons a stuck connection", async () => {
+  const b = await start();
+  b.sockets[0]!.close(4003);
+  b.beat();
+  b.wake();
+  await settle();
+  expect(b.sockets).toHaveLength(1);
+  await b.clock.advance(10_000);
+  expect(b.sockets).toHaveLength(2);
+  await b.clock.advance(10_000);
+  expect(b.sockets[1]!.readyState).toBe(3);
+  await b.clock.advance(500);
+  expect(b.sockets).toHaveLength(3);
+});
+
+test("only a daemon that negotiated heartbeats has to answer them", async () => {
+  const b = await start();
+  const open = b.sockets[0]!;
+  b.beat();
+  b.beat();
+  expect(open.readyState).toBe(1);
+  open.onmessage({ data: JSON.stringify({ op: "limit", bytes: 1024, pong: true }) });
+  b.beat();
+  open.onmessage({ data: JSON.stringify({ op: "pong" }) });
+  b.beat();
+  expect(open.readyState).toBe(1);
+  b.beat();
+  expect(open.readyState).toBe(3);
 });
 
 test("a page that answered once takes each next request in one trip", async () => {
@@ -817,6 +915,29 @@ test("a page that answered once takes each next request in one trip", async () =
   b.trips.length = 0;
   expect((await b.ask(tab, "tabInfo")).value).toEqual({ url: "https://example.com/" });
   expect(b.trips).toEqual(["message tabInfo"]);
+});
+
+test("a click that lost its reply after reaching the page is never replayed", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  await b.ask(tab, "tabInfo");
+  let clicks = 0;
+  tab.doc.does = () => {
+    if (++clicks === 1) throw new Error("The message port closed before a response was received.");
+    return { ok: true };
+  };
+  expect((await b.ask(tab, "click", ["1"])).error).toContain("message port closed");
+  expect(clicks).toBe(1);
+});
+
+test("a click can be sent once after a missing receiver confirms nothing took it", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  await b.ask(tab, "tabInfo");
+  tab.doc.missingClick = true;
+  tab.doc.does = () => ({ ok: true });
+  expect((await b.ask(tab, "click", ["1"])).value).toMatchObject({ ok: true });
+  expect(tab.doc.ran.filter((op) => op === "click")).toEqual(["click"]);
 });
 
 // A tab closed before an action was asked reached no page: the answer says
@@ -1004,7 +1125,7 @@ test("an action whose page navigates while it runs is not sent again", async () 
     b.navigate(tab, next);
     return never();
   };
-  expect((await b.ask(tab, "click", ["5"])).value).toEqual({ ok: true, navigated: { url: "https://example.org/", title: "" } });
+  expect(await b.ask(tab, "click", ["5"])).toMatchObject({ failure: { code: "effect_unknown", effect: "possibly_effected" } });
   expect(first.ran).toEqual(["click"]);
   expect(next.ran).toEqual([]);
 });
@@ -1050,6 +1171,64 @@ test("an eval interrupted by navigation fails without running again", async () =
   expect(answer.error).toContain("navigated while eval");
   expect(answer.value).toBeUndefined();
   expect(next.ran).toEqual([]);
+});
+
+test("a tab replacement interrupts an unanswered eval without replaying it in the replacement", async () => {
+  const b = await start();
+  const old = b.open("https://fixture.invalid/old");
+  const next = b.open("https://fixture.invalid/new");
+  const entered = Promise.withResolvers<void>();
+  old.doc.does = () => { entered.resolve(); return never(); };
+  const pending = b.ask(old, "eval", ["work()"]);
+  await entered.promise;
+  b.replace(old, next);
+  const answer = await pending;
+  expect(answer.error).toContain("navigated while eval");
+  expect(next.doc.ran).toEqual([]);
+});
+
+test("two tab replacements preserve both persisted aliases, and closing one removes only its alias", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep);
+  const a = b.open("https://fixture.invalid/a");
+  const b1 = b.open("https://fixture.invalid/b");
+  const nextA = b.open("https://fixture.invalid/aa");
+  const nextB = b.open("https://fixture.invalid/bb");
+  b.replace(a, nextA);
+  b.replace(b1, nextB);
+  await b.clock.advance(0);
+  expect(keep.get("tabAliases")).toEqual({ [a.id]: nextA.id, [b1.id]: nextB.id });
+  expect((await b.ask(a, "tabInfo")).value).toEqual({ url: nextA.doc.url });
+  expect((await b.ask(b1, "tabInfo")).value).toEqual({ url: nextB.doc.url });
+  b.close(nextA);
+  await b.clock.advance(0);
+  expect(keep.get("tabAliases")).toEqual({ [b1.id]: nextB.id });
+});
+
+test("one stalled storage read does not block subsequent replacement aliases", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep, { key: "tabAliases" });
+  const closed = b.open("https://fixture.invalid/closed");
+  const old = b.open("https://fixture.invalid/old");
+  const next = b.open("https://fixture.invalid/new");
+  b.close(closed);
+  await b.clock.advance(0);
+  b.replace(old, next);
+  await b.clock.advance(2_500);
+  expect(keep.get("tabAliases")).toEqual({ [old.id]: next.id });
+});
+
+test("adoption does not erase a replacement behind its older tab inventory", async () => {
+  const keep = new Map<string, unknown>();
+  const b = await start(keep);
+  const old = b.openFromBefore("https://fixture.invalid/old", 8);
+  old.doc.slowMs = 1_000;
+  const next = b.open("https://fixture.invalid/new");
+  await b.reloaded();
+  await b.clock.advance(0);
+  b.replace(old, next);
+  await b.clock.advance(1_000);
+  expect(keep.get("tabAliases")).toEqual(expect.objectContaining({ [old.id]: next.id }));
 });
 
 test("a mapped eval reports its document separately from its scalar result", async () => {
@@ -1289,6 +1468,21 @@ test.each(loads.flatMap(([tool, load]) => downloads.map((url) => [tool, url, loa
   expect(() => b.showing(file)).toThrow();
 });
 
+test.each([403, 405])("a possible download whose HEAD is refused with %s is not fetched or navigated", async (status) => {
+  const b = await start();
+  const url = "https://example.test/backup.zip";
+  const file = b.serveFile(url, {});
+  const methods: unknown[] = [];
+  b.respond(url, (options) => {
+    methods.push(options?.method);
+    return new Response(null, { status });
+  });
+  const window = await b.agentWindow();
+  expect((await b.request("tabs.open", [url, true, window])).value).toMatchObject({ url, file: "download" });
+  expect(methods).toEqual(["HEAD"]);
+  expect(() => b.showing(file)).toThrow();
+});
+
 // A page asked for first loads only once that fetch answers, and one whose
 // server does not answer it within FILE_PROBE_MS never loads.
 const ordinary = ["https://www.dropbox.com/home", "https://drive.google.com/drive/my-drive", "https://github.com/org/repo/releases", "https://example.com/search?q=download"];
@@ -1371,6 +1565,22 @@ test("a known page that stops answering fails at the ping time, not at the reque
   b.ask(tab, "tabInfo").then((a) => { answer = a; });
   await b.clock.advance(10000);
   expect(answer?.error).toStartWith("the page at https://example.com/ did not answer in 10 s");
+  expect(answer?.failure).toEqual({ code: "timeout", effect: "none" });
+});
+
+test("finishing a page request cancels the diagnostic ping still awaiting a reply", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  const reading = Promise.withResolvers<{ title: string }>();
+  tab.doc.does = () => reading.promise;
+  const pending = b.ask(tab, "tabInfo");
+  await b.clock.advance(0);
+  tab.doc.held = true;
+  await b.clock.advance(5000);
+  reading.resolve({ title: "Page" });
+  expect((await pending).value).toEqual({ title: "Page" });
+  await b.clock.advance(5000);
+  expect(b.told).not.toContainEqual(expect.objectContaining({ op: "note", kind: "silent", tab: tab.id }));
 });
 
 // On 09-30 an eval that scrolled and slept in a loop ran past its 30 s on a
@@ -1390,6 +1600,7 @@ test("an eval past its limit blames the code on a page that answers, and the pag
   expect(ran?.error).toMatch(/ran past 30 s/);
   expect(ran?.error).not.toMatch(/did not answer/);
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
+  expect(stuck?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
 });
 
 // On 10-23 a map's eval that awaited fetch() ran past its limit and was
@@ -1402,6 +1613,7 @@ test("an eval past its limit that awaited a fetch is told to bound the fetch, no
   b.ask(busy, "eval", ["const r = await fetch('/api/items'); return r.json()"]).then((a) => { ran = a; });
   await b.clock.advance(31_000);
   expect(ran?.error).toMatch(/ran past 30 s.*A fetch you awaited never answered: bound it with AbortSignal\.timeout/);
+  expect(ran?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
   expect(ran?.error).not.toMatch(/video/);
 });
 
@@ -1468,6 +1680,56 @@ test("a page-world eval answers its value, and past its limit blames the code on
   expect(ran?.error).toMatch(/ran past 30 s/);
   expect(ran?.error).not.toMatch(/did not answer/);
   expect(stuck?.error).toMatch(/did not answer in 10 s/);
+  expect(stuck?.failure).toEqual({ code: "timeout", effect: "possibly_effected" });
+});
+
+test("a policy that refuses TrustedScript reports evaluation did not run", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/policy");
+  tab.doc.evaluator = {
+    Function: function () { throw new TypeError("Trusted Types requires TrustedScript"); },
+    trustedTypes: { createPolicy() { throw new TypeError("this page refuses this Trusted Types policy"); } },
+  };
+  expect(await b.request("evalPage", [tab.id, "42", 0, 30_000])).toMatchObject({
+    error: "this page refuses this Trusted Types policy",
+    failure: { code: "eval_compile_refused", effect: "none" },
+  });
+});
+
+test.each([false, true])("an allowed script tag returns a pending value without adding a window property (Trusted Types: %s)", async (requireTrusted) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/script");
+  const { promise, resolve } = Promise.withResolvers<number>();
+  const entered = Promise.withResolvers<void>();
+  tab.doc.world.pendingAnswer = promise;
+  const before = Object.keys(tab.doc.world);
+  type FakeTag = { textContent: string; remove(): void };
+  const document = {
+    currentScript: null as FakeTag | null,
+    querySelectorAll: () => [{ nonce: "fixture-nonce" }],
+    createElement: () => ({ textContent: "", remove() {} }),
+    documentElement: {
+      append(tag: FakeTag) {
+        document.currentScript = tag;
+        try { new Function("window", "document", tag.textContent)(tab.doc.world, document); }
+        finally { document.currentScript = null; }
+        entered.resolve();
+      },
+    },
+  };
+  tab.doc.evaluator = {
+    document,
+    Function: function (source: string | object) {
+      if (requireTrusted && typeof source === "string") throw new TypeError("Trusted Types requires TrustedScript");
+      throw new EvalError("unsafe-eval refused by Content Security Policy");
+    },
+    trustedTypes: requireTrusted ? { createPolicy: () => ({ createScript: (source: string) => ({ toString: () => source }) }) } : undefined,
+  };
+  const pending = b.request("evalPage", [tab.id, "window.pendingAnswer // a trailing comment", 0, 30_000]);
+  await Promise.race([entered.promise, pending.then((answer) => { throw new Error(`evaluation ended early: ${answer.error}`); })]);
+  expect(Object.keys(tab.doc.world).filter((key) => !before.includes(key) && key !== "length")).toEqual([]);
+  resolve(42);
+  expect((await pending).value).toEqual({ ok: true, result: 42 });
 });
 
 test("page-world evaluation enforces the current document's draft-approval rule", async () => {
@@ -1485,8 +1747,8 @@ test("a stale ref, a cover's close controls, or a heal in an embedded frame name
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.com/embedded");
   const healed = { ref: "3", now: "9" };
-  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrame, x: 10, y: 20, healed } : { ok: true, healed };
-  tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, frame: tab.doc.world.__safariHarnessFrame, x: 10, y: 20 } : { url: tab.doc.url };
+  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrameLink, x: 10, y: 20, healed } : { ok: true, healed };
+  tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, frame: tab.doc.world.__safariHarnessFrameLink, x: 10, y: 20 } : { url: tab.doc.url };
   expect((await b.ask(tab, "click", ["f5:3"])).value).toEqual({ ok: true, healed: { ref: "f5:3", now: "f5:9" } });
   frame.does = () => ({ error: "stale ref 3; re-run snapshot" });
   expect((await b.ask(tab, "click", ["f5:3"])).error).toBe("stale ref f5:3; re-run snapshot");
@@ -1520,7 +1782,7 @@ test("a stitched snapshot uses one line budget and keeps only the printed refs a
   const b = await start();
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.net/embedded");
-  const token = frame.world.__safariHarnessFrame;
+  const token = frame.world.__safariHarnessFrameLink;
   tab.doc.does = () => ({ snapshot: `[1] iframe "Embed" @@frame:${token}@@\n[2] button "End"`, nodes: 2, truncated: false, url: tab.doc.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } });
   frame.does = (op, msg) => op === "snapshot"
     ? { snapshot: '[f5:1] button "First child"\n[f5:2] button "Second child"', nodes: 2, truncated: false, url: frame.url, last: 2, fingerprints: { 1: {}, 2: {} }, refLines: { 0: 1, 1: 2 } }
@@ -1541,8 +1803,8 @@ test.each(["snapshot", "extract"] as const)("%s reads healthy siblings before a 
   const frames = [first, second, third];
   first.does = action => action === op ? never() : { url: first.url };
   tab.doc.does = () => op === "snapshot"
-    ? { snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: 3, truncated: false }
-    : { text: "Top", truncated: false, frames: frames.map((doc, i) => ({ token: doc.world.__safariHarnessFrame, name: String(i) })) };
+    ? { snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrameLink}@@`).join("\n"), nodes: 3, truncated: false }
+    : { text: "Top", truncated: false, frames: frames.map((doc, i) => ({ token: doc.world.__safariHarnessFrameLink, name: String(i) })) };
   for (const [label, doc] of [["Second", second], ["Third", third]] as const) {
     doc.does = () => op === "snapshot" ? { snapshot: label, nodes: 1, truncated: false } : { text: label, truncated: false };
   }
@@ -1565,8 +1827,8 @@ test.each(["snapshot", "extract"] as const)("%s keeps deeply nested documents an
   const gone = b.frame(tab, 50, "https://fixture.invalid/gone");
   const sibling = b.frame(tab, 51, "https://fixture.invalid/sibling");
   const answer = (label: string, children: Doc[] = []) => op === "snapshot"
-    ? { snapshot: [label, ...children.map((d) => `iframe "Embedded" @@frame:${d.world.__safariHarnessFrame}@@`)].join("\n") }
-    : { text: label, ...(children.length && { frames: children.map((d) => ({ name: "Embedded", token: d.world.__safariHarnessFrame })) }) };
+    ? { snapshot: [label, ...children.map((d) => `iframe "Embedded" @@frame:${d.world.__safariHarnessFrameLink}@@`)].join("\n") }
+    : { text: label, ...(children.length && { frames: children.map((d) => ({ name: "Embedded", token: d.world.__safariHarnessFrameLink })) }) };
   for (const [i, doc] of levels.entries()) {
     const child = levels[i + 1];
     doc.does = () => answer(`Level ${i}`, i === 0 ? [gone, child, sibling] : child ? [child] : []);
@@ -1588,7 +1850,7 @@ test("a frame that fills the snapshot limit stops reads after one speculative si
   const b = await start();
   const tab = b.open("https://fixture.invalid/top");
   const frames = Array.from({ length: 10 }, (_, i) => b.frame(tab, i + 1, `https://fixture.invalid/frame/${i}`));
-  tab.doc.does = () => ({ snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrame}@@`).join("\n"), nodes: frames.length, truncated: false });
+  tab.doc.does = () => ({ snapshot: frames.map((doc, i) => `iframe "${i}" @@frame:${doc.world.__safariHarnessFrameLink}@@`).join("\n"), nodes: frames.length, truncated: false });
   for (const frame of frames) frame.does = (_op, message) => {
     const n = (message.args?.[0] as { maxNodes: number }).maxNodes;
     return { snapshot: Array.from({ length: n }, (_, i) => `Child ${i}`).join("\n"), nodes: n, truncated: true };
@@ -1613,7 +1875,7 @@ test("a frame click its parent page refuses before any event says nothing was se
   const b = await start();
   const tab = b.open("https://example.com/");
   const frame = b.frame(tab, 5, "https://example.com/embedded");
-  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrame, x: 10, y: 20 } : { ok: true };
+  frame.does = (op) => op === "clickProbe" ? { frame: frame.world.__safariHarnessFrameLink, x: 10, y: 20 } : { ok: true };
   tab.doc.does = (op) => op === "assertFrameClickable" ? { found: true, blocker: "that frame is covered by dialog \"Offer\"" } : { url: tab.doc.url };
   expect(await b.ask(tab, "click", ["f5:3"])).toMatchObject({ error: 'that frame is covered by dialog "Offer"', failure: { code: "stale_view", effect: "none" } });
   expect(frame.ran).toEqual(["clickProbe"]);
@@ -1667,6 +1929,83 @@ test("a snapshot identifies the same browser document and withholds identity dur
   expect(after.documentId).not.toBe(first.documentId);
 });
 
+test("a retained response is read and redacted only in its selected frame", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  const child = new Doc("https://fixture.example/frame");
+  tab.frames = new Map([[5, child]]);
+  const page = Symbol.for("browser-harness.page");
+  Object.defineProperty(tab.doc.world, page, { value: { readNetBody: () => ({ text: "parent response" }) } });
+  const response = { text: "child response", truncated: false, arriving: false };
+  Object.defineProperty(child.world, page, { value: { readNetBody: () => response } });
+  child.does = (op, msg) => {
+    if (op !== "redactNetBody") return null;
+    if (msg.args?.length === 0) return child.world.__safariHarnessFrame;
+    if ((msg.args?.[0] as { text?: string } | undefined)?.text !== response.text) return null;
+    return { body: { ...response, text: "child response with private text removed" } };
+  };
+  await expect(browser.request("relay", [tab.id, "netBody", [{ request: "fixture" }], 30_000, 5]))
+    .resolves.toMatchObject({ value: { ...response, text: "child response with private text removed" } });
+});
+
+test("navigation discards a retained response still being read from the prior document", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+    readNetBody: () => {
+      browser.update(tab, { status: "loading" });
+      return { text: "old body", truncated: false, arriving: false };
+    },
+  } });
+  tab.doc.does = (op, msg) => op === "redactNetBody" && msg.args?.length === 0 ? tab.doc.world.__safariHarnessFrame : { body: msg.args?.[0] };
+  await expect(browser.ask(tab, "netBody", [{ request: "fixture" }]))
+    .resolves.toMatchObject({ error: expect.stringContaining("document changed") });
+});
+
+test("failed page-world access does not return raw exception text in a network read", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+    readNetBody: () => { throw new Error("fixture private exception"); },
+  } });
+  tab.doc.does = () => tab.doc.world.__safariHarnessFrame;
+  await expect(browser.ask(tab, "netBody", [{ request: "fixture" }]))
+    .resolves.toMatchObject({ error: expect.stringContaining("reload it") });
+});
+
+test("console reads keep earlier uncaught errors and refuse to claim capture on an older page", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.test/");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: { errors: [{ message: "earlier fixture error", t: 10 }] } });
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({
+    value: { entries: [{ level: "error", text: "earlier fixture error", t: 10, uncaught: true }] },
+  });
+  await expect(browser.ask(tab, "console", [true])).resolves.toMatchObject({ error: expect.stringContaining("reload it") });
+  await expect(browser.ask(tab, "console", [false])).resolves.toMatchObject({ error: expect.stringContaining("stop capture") });
+});
+
+test("reading a missing console does not install a wrapper, but starting console capture does", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.test/");
+  let installed = 0;
+  let started = false;
+  tab.doc.putPageWrapper = () => {
+    installed++;
+    Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+      captureConsole(cmd: string) {
+        if (cmd === "read") return { entries: started ? [{ level: "warn", text: "fixture warning", t: 10 }] : [] };
+        started = cmd === "start";
+        return { ok: true };
+      },
+    } });
+  };
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({ value: { entries: [] } });
+  expect(installed).toBe(0);
+  await expect(browser.ask(tab, "console", [true])).resolves.toMatchObject({ value: { ok: true } });
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({ value: { entries: [{ text: "fixture warning" }] } });
+  expect(installed).toBe(1);
+});
+
 // On 10-07 Akyl's audit agents reloaded a page with goto and clicked a ref
 // from their snapshot of it, and each click failed as a stale ref
 // (partners, calendar, inbox).
@@ -1691,6 +2030,40 @@ test("an action whose ref went stale with a load goes again with that ref's fing
   expect(kept).toEqual([undefined, { url, last: 6, fingerprints: { 2: button("Save") } }]);
 });
 
+test.each([false, true])("a framed target can be placed only while its browser-reported document remains in the same place (changed: %s)", async (changed) => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/top");
+  const child = b.frame(tab, 5, "https://embedded.invalid/form");
+  tab.doc.world.__safariHarnessFrameLayout = () => ({ path: [], children: [1] });
+  child.world.__safariHarnessFrameLayout = () => ({ path: [0], children: [] });
+  const placed = { x: 40, y: 80, width: 30, height: 24, innerWidth: 800, innerHeight: 600 };
+  tab.doc.does = (op) => {
+    if (op !== "frameBox") return null;
+    if (changed) child.world.__safariHarnessFrameLayout = () => ({ path: [1], children: [] });
+    return placed;
+  };
+  expect(await b.message(tab, 5, {
+    __safariHarnessOffset: 1, token: child.world.__safariHarnessFrame,
+    box: { x: 5, y: 6, width: 30, height: 24 },
+  })).toEqual(changed ? null : placed);
+});
+
+test.each(["query", "root"] as const)("a narrowed snapshot by %s keeps the earlier full ref available after a reload", async (by) => {
+  const b = await start();
+  const url = "https://example.com/inbox";
+  const tab = b.open(url);
+  const button = (name: string) => ({ role: "button", name, tag: "button", near: "", count: 1 });
+  tab.doc.does = () => ({ url, snapshot: '[1] button "Archive"\n[2] button "Save"', last: 2, fingerprints: { 1: button("Archive"), 2: button("Save") } });
+  await b.ask(tab, "snapshot", [{}]);
+  tab.doc.does = () => ({ url, snapshot: '[2] button "Save"', last: 2, fingerprints: { 2: button("Save") } });
+  await b.ask(tab, "snapshot", [{ [by]: "Save" }]);
+  const fresh = new Doc(url);
+  fresh.does = (_op, m) => (m.kept as { fingerprints?: Record<string, { name: string }> } | undefined)?.fingerprints?.[1]?.name === "Archive"
+    ? { ok: true, clicked: "Archive" } : { error: "stale ref 1; re-run snapshot" };
+  b.navigate(tab, fresh);
+  expect((await b.ask(tab, "click", ["1"])).value).toEqual({ ok: true, clicked: "Archive" });
+});
+
 test("a tab that appears while a click runs is not the click's unless its page says one is coming", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");
@@ -1699,6 +2072,23 @@ test("a tab that appears while a click runs is not the click's unless its page s
   const answer = b.ask(tab, "click", ["1"]);
   await b.clock.advance(5000);
   expect(await answer).toEqual({ value: { ok: true } });
+});
+
+test("Harness Browser uses the browser's opener, not the page's report, for popup ownership", async () => {
+  const b = await start(undefined, undefined, undefined, true);
+  const opener = b.open("https://example.com/");
+  await b.own(opener);
+  const url = "https://example.com/report";
+  b.announce(opener, url);
+  const ordinary = b.create(undefined, false, opener.window, url);
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  const native = b.create(opener, false, opener.window, url);
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([
+    { op: "tab", kind: "popup", tab: native.id, opener: opener.id, url },
+  ]);
+  expect((await b.ask(ordinary, "tabInfo")).error).toBeUndefined();
 });
 
 test("a click whose page opens a tab reports it, whether Safari makes the tab before or after the page says so", async () => {
@@ -1730,7 +2120,7 @@ test("an announced popup with a different first address cannot claim a tab from 
   };
   const click = b.ask(opener, "click", ["1"]);
   await b.clock.advance(5000);
-  expect(await click).toEqual({ value: { ok: true, next: expect.stringContaining("real_input") } });
+  expect(await click).toEqual({ value: { ok: true, next: expect.stringContaining("before repeating") } });
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
 });
 
@@ -1782,16 +2172,65 @@ test("a redirected target-blank link can be paired in the opener's owned window"
   expect((await click).value).toMatchObject({ newTab: { url: "https://example.net/redirected" } });
 });
 
-test("an exact address can pair a popup in a different existing window", async () => {
+test.each([
+  ["hint before creation", false, true],
+  ["hint after creation", false, false],
+  ["browser reports the opener", true, true],
+] as const)("an exact address in another existing window needs the browser's opener: %s", async (_case, native, announceFirst) => {
   const b = await start();
-  const opener = b.open("https://example.com/");
+  const source = await b.agentWindow();
+  const opener = b.open("https://example.test/", true, source);
   await b.own(opener);
-  b.open("https://example.net/", true, 2);
-  b.announce(opener, "https://example.com/popup");
-  const popup = b.create(undefined, false, 2, "https://example.com/popup");
+  b.open("https://other.example.test/", true, 2);
+  const url = "https://example.test/popup";
+  let created: Tab | undefined;
+  opener.doc.does = () => {
+    if (announceFirst) b.announce(opener, url);
+    created = b.create(native ? opener : undefined, false, 2, url);
+    if (!announceFirst) b.announce(opener, url);
+    return { ok: true, expect: "tab" };
+  };
+  const answer = b.ask(opener, "click", ["1"]);
+  await b.clock.advance(5000);
+  expect(await answer).toEqual({ value: native
+    ? { ok: true, newTab: { id: created!.id, url, title: "" } }
+    : { ok: true, next: expect.stringContaining("before repeating") } });
+  const { value } = await b.request("tabs.list", []);
+  expect(value).toContainEqual(expect.objectContaining({ id: created!.id, windowId: 2 }));
+});
+
+test("moving a tab before its first address leaves it outside popup ownership", async () => {
+  const b = await start();
+  const window = await b.agentWindow();
+  const opener = b.open("https://example.test/", true, window);
+  await b.own(opener);
+  b.open("https://other.example.test/", true, 2);
+  const url = "https://example.test/popup";
+  const tab = b.create(undefined, true, window);
+  await b.move(tab, 2);
+  b.announce(opener, url);
+  b.navigate(tab, new Doc(url));
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  const { value } = await b.request("tabs.list", []);
+  expect(value).toContainEqual(expect.objectContaining({ id: tab.id, windowId: 2 }));
+});
+
+test("a popup that was born in a new window can still be identified when its address arrives late", async () => {
+  const b = await start();
+  const opener = b.open("https://example.test/", true, await b.agentWindow());
+  await b.own(opener);
+  const destination = "https://example.test/popup";
+  b.announce(opener, destination);
+  const popup = b.popupWindow("");
+  b.popupWindow("https://unrelated.example.test/first");
+  await b.clock.advance(2500);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  b.popupWindow("https://unrelated.example.test/second");
+  b.navigate(popup, new Doc(destination));
   await b.clock.advance(5000);
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([
-    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: "https://example.com/popup" },
+    { op: "tab", kind: "popup", tab: popup.id, opener: opener.id, url: destination },
   ]);
 });
 
@@ -1809,21 +2248,19 @@ test("a redirect is not inferred if another tab in the agent window is unowned",
   };
   const click = b.ask(opener, "click", ["1"]);
   await b.clock.advance(5000);
-  expect((await click).value).toEqual({ ok: true, next: expect.stringContaining("real_input") });
+  expect((await click).value).toEqual({ ok: true, next: expect.stringContaining("before repeating") });
   expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
   const { value } = await b.request("tabs.list", []);
   expect(value).toContainEqual(expect.objectContaining({ id: unrelated.id, windowId: window }));
 });
 
-// On 10-23 a click on a link that opens a window answered ok after 3 s
-// with nothing opened; real_input on the same ref opened it.
-test("a click whose page asks for a tab that never comes says to click it with real_input", async () => {
-  const b = await start();
+test.each([false, true])("an unconfirmed popup does not suggest repeating the click (Harness Browser: %s)", async (webkit) => {
+  const b = await start(undefined, undefined, undefined, webkit);
   const tab = b.open("https://example.com/");
   tab.doc.does = (op) => (op === "click" ? { ok: true, expect: "tab" } : {});
   const answer = b.ask(tab, "click", ["1"]);
   await b.clock.advance(5000);
-  expect(await answer).toEqual({ value: { ok: true, next: expect.stringContaining("real_input") } });
+  expect(await answer).toEqual({ value: { ok: true, next: "No new tab was confirmed. Check the current page before repeating the action." } });
 });
 
 test("a click the page refused before any event reaches the daemon with its failure", async () => {
@@ -2321,6 +2758,21 @@ test("an action whose page changes only its address's hash answers with that pag
   await b.clock.advance(0);
   expect(answer?.value).toMatchObject({ ok: true, effect: { added: 3 } });
   expect(tab.doc.ran).toEqual(["click"]);
+});
+
+test.each([false, true])("scripted navigation gets one full grace period (receipt already watched: %s)", async (watched) => {
+  const b = await start();
+  const tab = b.open("https://example.com/app");
+  const receipt = Promise.withResolvers<unknown>();
+  tab.doc.does = () => receipt.promise;
+  let answer: Answer | undefined;
+  b.ask(tab, "click", ["5"]).then((a) => { answer = a; });
+  await b.clock.advance(watched ? 300 : 0);
+  receipt.resolve({ ok: true, expect: "script", ...(watched ? { watchedFor: 300 } : {}) });
+  await b.clock.advance(watched ? 99 : 399);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(1);
+  expect(answer?.value).toEqual({ ok: true });
 });
 
 // 11-11: a back answered in 5 ms with no page (check-live), and the next
@@ -2878,12 +3330,13 @@ async function sheerid() {
   return { b, tab, form };
 }
 
-type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number; target?: boolean };
+type WaitSample = { local: { found: true; which?: string } | null; gone: boolean; gate: boolean; children: number; target?: boolean; required?: string[] };
 
 type WaitStateSender = { waitState(tab: Tab, frameId: number, monitor: { wait: string; token: string }, id: string, sample: WaitSample, initial: boolean): void };
 
 function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, initial: WaitSample) {
   let sample = initial;
+  let misses = 0;
   let watch: { id: string; monitor: { wait: string; token: string } } | undefined;
   const reply = Promise.withResolvers<unknown>();
   const publish = (first: boolean) => {
@@ -2891,7 +3344,7 @@ function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, 
   };
   doc.does = (op, msg) => {
     if (op === "waitStop") { reply.resolve({ found: false, meanwhile: ["the page did not change"] }); return { ok: true }; }
-    if (op === "waitSample") return msg.args?.[0] === watch?.id ? sample : null;
+    if (op === "waitSample") return misses-- > 0 ? null : msg.args?.[0] === watch?.id ? sample : null;
     if (op !== "wait") return { url: doc.url };
     const monitor = msg.args?.[3] as { wait: string; token: string } | undefined;
     if (!monitor) return frameId === 0 ? { found: initial.gone, already: true } : reply.promise;
@@ -2904,6 +3357,7 @@ function watchPageWait(b: WaitStateSender, tab: Tab, doc: Doc, frameId: number, 
       sample = { ...sample, ...next };
       if (announce) publish(false);
     },
+    missNextSample() { misses = 1; },
     fail() { reply.reject(new Error("the frame did not answer")); },
   };
 }
@@ -2949,6 +3403,45 @@ test("a wait for text to go holds while an embedded frame still shows it, and en
   child.update({ gone: true });
   await b.clock.advance(0);
   expect(answer).toEqual({ value: { found: true } });
+});
+
+test("absence checks again after a transient frame read misses without needing another page change", async () => {
+  const { b, tab, form } = await sheerid();
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: true, children: 1 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, children: 0 });
+  child.missNextSample();
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Loading" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(250);
+  expect(answer?.value).toMatchObject({ found: true });
+});
+
+test("absence ignores a frame known to show nothing but still checks visible children", async () => {
+  const { b, tab, form } = await sheerid();
+  const read = { local: { found: true as const }, gone: true, gate: true, children: 1 };
+  let required = ["0"];
+  tab.doc.world.__safariHarnessWaitInventory = () => ({ path: "", required, token: tab.doc.world.__safariHarnessFrame });
+  form.world.__safariHarnessWaitInventory = () => ({ path: "0", required: [], token: form.world.__safariHarnessFrame });
+  const top = watchPageWait(b, tab, tab.doc, 0, { ...read, required });
+  watchPageWait(b, tab, form, 5, { ...read, children: 0, required: [], gone: false });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Loading" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  required = [];
+  top.update({ required });
+  await b.clock.advance(0);
+  expect(answer?.value).toMatchObject({ found: true });
+});
+
+test("a look for a later wait still reaches the top page when a frame vanishes", async () => {
+  const { b, tab, form } = await sheerid();
+  tab.doc.does = () => ({ found: true });
+  form.does = () => { throw new Error("the embedded frame left before recording the baseline"); };
+  expect(await b.ask(tab, "wait", [null, { look: "baseline" }])).toMatchObject({ value: { found: true } });
 });
 
 test("an unreadable frame is not proof of absence; confirmed removal is", async () => {
@@ -3034,7 +3527,7 @@ test("a composite wait ends when its tab closes", async () => {
 test("extract reads an embedded frame shown in what it read, which the page cannot read itself, after the page's own text", async () => {
   const { b, tab, form } = await sheerid();
   tab.doc.does = (op) => (op === "extract"
-    ? { url: tab.doc.url, title: "Adorama", text: "", truncated: false, note: 'no line on the page contains "documents" (the page has 0 characters of text)', frames: [{ token: "sheerid", name: 'iframe "SheerID Verification Form"' }] }
+    ? { url: tab.doc.url, title: "Adorama", text: "", truncated: false, note: 'no line on the page contains "documents" (the page has 0 characters of text)', frames: [{ token: form.world.__safariHarnessFrameLink, name: 'iframe "SheerID Verification Form"' }] }
     : { url: tab.doc.url });
   form.does = () => ({ url: form.url, title: "SheerID", text: "Add documents", truncated: false });
   expect(await b.ask(tab, "extract", [{ query: "documents" }])).toEqual({
@@ -3046,7 +3539,7 @@ test("extract reads an embedded frame shown in what it read, which the page cann
 // too would click and scroll on the same call's time.
 test("extract that gathers reads an embedded frame plain", async () => {
   const { b, tab, form } = await sheerid();
-  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: "Thread", truncated: false, frames: [{ token: "sheerid", name: "frame" }] } : { url: tab.doc.url });
+  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: "Thread", truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
   const asked: unknown[] = [];
   form.does = (op, m) => {
     if (op === "extract") asked.push(m.args?.[0]);
@@ -3084,7 +3577,7 @@ test("extract of a page and its frames past the limit answers their text up to w
   const { b, tab, form } = await sheerid();
   const own = "a".repeat(15_000);
   const framed = "b".repeat(12_000);
-  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: own, truncated: false, frames: [{ token: "sheerid", name: "frame" }] } : { url: tab.doc.url });
+  tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: own, truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
   form.does = () => ({ url: form.url, title: "SheerID", text: framed, truncated: false });
   const whole = `${own}\n\nframe:\n${framed}`;
   expect(await b.ask(tab, "extract", [{ whole: 2_000_000 }])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole, truncated: true, total: whole.length } });
@@ -3167,6 +3660,20 @@ test.each([
   expect(result.source).toMatchObject({ url: tab.doc.url, title: "Private page", width: image.width, height: image.height, privacy: { masked: "fullPage" in options ? 2 : 1 } });
   expect(page.protected).toBe(false);
   expect(page.y).toBe(0);
+});
+
+test("a top-document crop still masks protected pixels when an unrelated frame cannot answer", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/");
+  shotPage(tab);
+  const other = b.frame(tab, 5, "https://embedded.invalid/no-body");
+  other.does = () => ({ error: "screenshot privacy: no document body yet" });
+  b.focus(tab);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (x, y) => x >= 2 && x < 4 && y >= 1 && y < 3 ? 249 : 9))}`);
+  const shot = await b.request("shot", [tab.id, { ref: "#part" }]);
+  expect(shot.error).toBeUndefined();
+  expect(Array.from(readRaster((shot.value as ShotResult).data).pixels)).not.toContain(249);
+  expect(other.ran).not.toContain("capturePrivacy");
 });
 
 test("a failed privacy inspection returns no picture and restores the selected tab", async () => {
@@ -3535,26 +4042,49 @@ test("a bounded full-page screenshot marks missing rows rather than claiming the
   expect(readRaster(result.data).height).toBe(61);
 });
 
-test("a failed frame crop restores the child frame's scroll position as well as the selected tab", async () => {
+test("a failed frame crop restores only the target frame and its scrolling ancestors", async () => {
   const b = await start();
-  const front = b.open("https://example.com/owner");
-  const tab = b.open("https://example.com/private");
+  const front = b.open("https://fixture.invalid/owner");
+  const tab = b.open("https://fixture.invalid/private");
   shotPage(tab);
-  const frame = b.frame(tab, 5, "https://frame.example/private");
-  frame.world.__safariHarnessFrame = "capture-frame";
-  const page = shotPage({ id: tab.id, doc: frame });
-  const does = frame.does;
-  frame.does = (op, msg) => {
-    if (op === "locate") {
-      does("eval", { id: "scroll", op: "eval", args: ["scrollTo({top:4})"] });
-      return { x: 1, y: 1, width: 4, height: 3, innerWidth: 8, innerHeight: 6 };
-    }
-    return does(op, msg);
+  const parent = b.frame(tab, 3, "https://outer.invalid/");
+  const target = b.frame(tab, 5, "https://inner.invalid/");
+  const sibling = b.frame(tab, 8, "https://unrelated.invalid/");
+  sibling.does = () => ({ error: "screenshot privacy: no document body yet" });
+  tab.doc.world.__safariHarnessFrameLayout = () => ({ path: [], children: [13, 18] });
+  parent.world.__safariHarnessFrameLayout = () => ({ path: [0], children: [35] });
+  target.world.__safariHarnessFrameLayout = () => ({ path: [0, 0], children: [] });
+  sibling.world.__safariHarnessFrameLayout = () => ({ path: [1], children: [] });
+  const outside = shotPage({ id: tab.id, doc: parent });
+  const inside = shotPage({ id: tab.id, doc: target });
+  const box = { x: 1, y: 1, width: 4, height: 3, innerWidth: 8, innerHeight: 6 };
+  const scroll = { id: "scroll", op: "eval", args: ["scrollTo({top:4})"] };
+  const top = tab.doc.does, outer = parent.does, inner = target.does;
+  tab.doc.does = (op, msg) => op === "frameBox" ? box : top(op, msg);
+  parent.does = (op, msg) => {
+    if (op !== "frameBox") return outer(op, msg);
+    outer("eval", scroll);
+    return box;
+  };
+  target.does = async (op, msg) => {
+    if (op !== "locate") return inner(op, msg);
+    const crop = (msg.args?.[1] as { crop: string }).crop;
+    const token = target.world.__safariHarnessFrame;
+    expect(await b.message(tab, 5, { __safariHarnessCropFrame: 1, crop, token })).toBe(true);
+    inner("eval", scroll);
+    outer("eval", scroll);
+    return b.message(tab, 5, { __safariHarnessOffset: 1, crop, token, box });
   };
   b.focus(front);
-  b.captureWith(() => { throw new Error("capture refused"); });
+  b.captureWith(() => {
+    expect(inside.y).toBe(4);
+    expect(outside.y).toBe(4);
+    throw new Error("capture refused");
+  });
   expect(await b.request("shot", [tab.id, { ref: "f5:1" }])).toEqual({ error: "capture refused" });
-  expect(page.y).toBe(0);
+  expect(inside.y).toBe(0);
+  expect(outside.y).toBe(0);
+  expect(sibling.ran).not.toContain("capturePrivacy");
   expect(b.active()).toBe(front.id);
 });
 
@@ -3668,6 +4198,7 @@ test("forget resynchronization does not immediately recapture the page and disco
   await b.clock.advance(2000);
   expect(b.told.filter((event) => event.op === "memory")).toEqual([]);
   b.disconnect();
+  await b.clock.advance(500);
   await b.reconnect();
   b.focus(tab);
   b.update(tab, { status: "complete" });

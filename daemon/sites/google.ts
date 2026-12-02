@@ -60,7 +60,7 @@ function tidy(text: string): string {
 
 // Plain text from a mail body or a document: blocks and <br> break lines,
 // list items get a dash, cells get a tab, runs of blank lines shrink to one.
-function htmlToText(html: string): string {
+export function htmlToText(html: string): string {
   const text = html
     .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "")

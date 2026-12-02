@@ -22,6 +22,7 @@ import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
 import { DAEMONS, MODE, WEBKIT } from "./front.ts";
+import { SELF_TEST_HEADER } from "./requests.ts";
 
 // The daemon of the browser this process drives (front.ts MODE), unless the
 // call is made inside onDaemon: a turn end looks for print sheets left in
@@ -32,6 +33,11 @@ export function onDaemon<T>(base: string, fn: () => T): T {
 }
 export function daemonHttp(): string {
   return pinned.getStore() ?? process.env.BROWSER_HARNESS_HTTP ?? `http://127.0.0.1:${DAEMONS[MODE].http}`;
+}
+
+const selfTests = new AsyncLocalStorage<true>();
+export function asSelfTest<T>(fn: () => T): T {
+  return selfTests.run(true, fn);
 }
 
 // Every daemon an agent's pages may be in: each browser's this Mac runs
@@ -137,9 +143,10 @@ export type Missed = "refused" | "restarting";
 // first finishes its calls in flight, for up to a minute.
 const BACK_MS: Record<Missed, number> = { refused: 15000, restarting: 75000 };
 
-async function attempt(url: string, base: string, body: string, effectful: boolean): Promise<Response | Missed> {
+async function attempt(url: string, base: string, body: string, effectful: boolean, signal?: AbortSignal): Promise<Response | Missed> {
   try {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
+    const headers = { "content-type": "application/json", ...(selfTests.getStore() ? { [SELF_TEST_HEADER]: "1" } : {}) };
+    const res = await fetch(url, { method: "POST", headers, body, signal });
     return res.status === 503 ? "restarting" : res;
   } catch (e) {
     if (connectionRefused(e)) return "refused";
@@ -147,17 +154,19 @@ async function attempt(url: string, base: string, body: string, effectful: boole
     // The daemon took the call and ended before it answered: the call may
     // have acted (a click, a submit), so it is not made again.
     const effect = effectful ? "possibly_effected" : "none";
+    if (signal?.aborted) throw new HarnessError("aborted", "the caller stopped waiting for the browser", { effect });
     if (code === "ECONNRESET") throw new HarnessError(effectful ? "effect_unknown" : "unavailable", "the browser daemon stopped before it answered (it crashed or was killed), so the call may have run; check the page before trying it again", { effect, next: "read the page before repeating the call" });
     throw new HarnessError("unavailable", `browser daemon not reachable at ${base} (${e instanceof Error ? e.message : String(e)}); check it with: browser status`, { effect, next: effectful ? "check browser status, then read the page before repeating the action" : "check browser status" });
   }
 }
 
 // Whether a daemon that is not stopping answers /health within ms.
-async function back(base: string, ms: number): Promise<boolean> {
+async function back(base: string, ms: number, signal?: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  while (!signal?.aborted && Date.now() < deadline) {
     try {
-      const health = (await (await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })).json()) as { stopping?: string };
+      const limit = AbortSignal.timeout(2000);
+      const health = (await (await fetch(`${base}/health`, { signal: signal ? AbortSignal.any([limit, signal]) : limit })).json()) as { stopping?: string };
       if (!health.stopping) return true;
     } catch {
       // not listening yet
@@ -169,8 +178,8 @@ async function back(base: string, ms: number): Promise<boolean> {
 
 // Whether the daemon answers again, not stopping, after it missed a request:
 // a deploy's restart may outlast launchd's, up to the 503 wait.
-export function daemonBack(base: string, missed: Missed): Promise<boolean> {
-  return back(base, Math.max(BACK_MS[missed], Math.min((deployingFor() ?? 0) * 1000, BACK_MS.restarting)));
+export function daemonBack(base: string, missed: Missed, signal?: AbortSignal): Promise<boolean> {
+  return back(base, Math.max(BACK_MS[missed], Math.min((deployingFor() ?? 0) * 1000, BACK_MS.restarting)), signal);
 }
 
 // A call that runs in this process (call.ts) makes daemon calls of its own
@@ -207,6 +216,10 @@ export function verbatim<T>(fn: () => T): T {
 // call (safari-cookies.ts), which only a caller may read. A sync that fails
 // leaves the call to go on, and says so once.
 const cookieSync = new Map<string, Promise<void>>();
+const COOKIE_SYNC_CALLS: Record<string, true> = {
+  open: true, goto: true, history: true, map: true, repl: true, run: true, search_page: true,
+  web_search: true, web_fetch: true, web_research: true, fetch: true, download: true,
+};
 let cookieSyncFailed = false;
 function syncCookies(base: string): Promise<void> {
   const pending = cookieSync.get(base);
@@ -230,38 +243,43 @@ export class InputRoutingUnsupported extends Error {}
 
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
-export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false): Promise<unknown> {
+export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false, options: { own?: boolean; signal?: AbortSignal; retry?: boolean } = {}): Promise<unknown> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const base = daemonHttp();
-  if (WEBKIT && pinned.getStore() === undefined && tool !== "cookies_import" && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
+  if (WEBKIT && pinned.getStore() === undefined && Object.hasOwn(COOKIE_SYNC_CALLS, tool) && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
   const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();
   const importing = tool === "cookies_import";
-  const key = !importing && asked === undefined && ownsCalls === undefined ? ownerKey() : undefined;
+  const self = !importing && options.own === true;
+  const key = !self && !importing && asked === undefined && ownsCalls === undefined ? ownerKey() : undefined;
   const lease = key === undefined ? undefined : await holdLease(key);
-  const own = !importing && (lease !== undefined || (ownsCalls !== undefined && asked === undefined));
+  const own = !importing && (self || lease !== undefined || (ownsCalls !== undefined && asked === undefined));
   const remote = process.env.BROWSER_HARNESS_REMOTE;
-  const caller = importing ? process.pid : lease ?? (remote ? undefined : (asked?.pid ?? ownsCalls ?? process.pid));
+  const caller = importing ? process.pid : remote ? undefined : self ? process.pid : lease ?? asked?.pid ?? ownsCalls ?? process.pid;
   const delegated = !remote && caller !== undefined && caller !== process.pid;
   const replWait = tool === "info" || tool === "eval" ? replWaits.getStore() : undefined;
   const body = JSON.stringify({ tool, args, caller, replWait, ...(delegated ? { transport: process.pid, lease: key, proof: asked?.proof } : {}), ...(task === undefined ? {} : { task }), ...(own ? { own: true } : {}), ...(model ? { model } : {}), ...(takesNews() ? {} : { news: false }), ...(verbatimCalls.getStore() ? { verbatim: true } : {}) });
   const effectful = affectsPage(tool, args);
   const sent = Date.now();
-  let res = await attempt(url, base, body, effectful);
+  signal?.throwIfAborted();
+  let res = await attempt(url, base, body, effectful, signal);
   const missed = typeof res === "string" ? res : undefined;
   let waited = 0;
-  if (missed !== undefined) {
-    if (await daemonBack(base, missed)) {
+  if (missed !== undefined && options.retry !== false) {
+    if (await daemonBack(base, missed, signal) && !signal?.aborted) {
       waited = Date.now() - sent;
-      res = await attempt(url, base, body, effectful);
+      res = await attempt(url, base, body, effectful, signal);
     }
   }
+  signal?.throwIfAborted();
   if (typeof res === "string") {
     const left = deployingFor();
     if (left !== undefined) throw new HarnessError("unavailable", `safari is restarting for a deploy; try again in ${left} s`, { effect: "none", retryable: true, next: `wait ${left} s, then make the call again` });
   }
   if (res === "refused") throw new HarnessError("unavailable", `browser daemon not reachable at ${base}; check it with: browser status (install it with: browser daemon install)`, { effect: "none", retryable: true, next: "check browser status and start the daemon if needed" });
-  if (res === "restarting") throw new HarnessError("unavailable", `the browser daemon at ${base} is restarting and did not answer again within ${BACK_MS.restarting / 1000} s; check it with: browser status`, { effect: "none", retryable: true, next: "wait for the daemon to finish restarting" });
+  if (res === "restarting") throw new HarnessError("unavailable", options.retry === false ? `the browser daemon at ${base} is restarting` : `the browser daemon at ${base} is restarting and did not answer again within ${BACK_MS.restarting / 1000} s; check it with: browser status`, { effect: "none", retryable: true, next: "wait for the daemon to finish restarting" });
   if (routeInput && res.status === 404 && await res.clone().text() === "not found") throw new InputRoutingUnsupported();
   const out = (await res.json()) as { ok: boolean; value?: unknown; error?: string; failure?: unknown; native?: { tab?: unknown; site?: unknown; origin?: unknown; effect?: unknown } };
   if (routeInput && out.ok && out.value === null && out.native?.effect === "none") {
@@ -274,7 +292,7 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   }
   if (!out.ok) {
     const failure = readFailure(out.failure);
-    if (failure) throw new HarnessError(failure.code, failure.message, { retryable: failure.retryable, effect: failure.effect, next: failure.next });
+    if (failure) throw new HarnessError(failure.code, failure.message, failure);
     throw new HarnessError("command_failed", out.error ?? "rpc failed", { effect: effectful ? "possibly_effected" : "none", next: effectful ? "read the page before repeating the action" : "check the error before trying again" });
   }
   return missed === undefined ? out.value : withQueued(out.value, waited, missed === "restarting" ? "the daemon restarting, as a deploy does" : "the daemon starting", sent);

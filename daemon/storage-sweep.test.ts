@@ -72,6 +72,33 @@ test("a dry run counts what the sweep would remove and removes nothing", () => {
   }
 });
 
+test("the sweep separates registrable sites and private hosting tenants", () => {
+  const data = mkdtempSync(join("/private/var/tmp", "storage-sites-"));
+  try {
+    const first = folder(data, "a", "1", "reader.news.co.uk", 10);
+    const second = folder(data, "a", "2", "reader.other.github.io", 10);
+    const own = folder(data, "a", "3", "cdn.mine.github.io", 10);
+    const result = sweepAgentStorage({ now: NOW, data, hosts: {
+      agent: new Map([["reader.news.co.uk", 1], ["reader.other.github.io", 1], ["cdn.mine.github.io", 1]]),
+      user: new Set(["mail.bbc.co.uk", "mine.github.io"]),
+    } });
+    expect(result).toEqual({ removed: 2, kept: 1 });
+    expect([first, second, own].map(existsSync)).toEqual([false, false, true]);
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
+test("missing stores and unreadable origins leave other storage intact", () => {
+  const data = mkdtempSync(join("/private/var/tmp", "storage-missing-"));
+  try {
+    const incomplete = join(data, "a", "incomplete");
+    mkdirSync(join(incomplete, "LocalStorage"), { recursive: true });
+    mkdirSync(join(incomplete, "origin"));
+    expect(sweepAgentStorage({ now: NOW, data, hosts: { agent: new Map(), user: new Set() } })).toEqual({ removed: 0, kept: 1 });
+    expect(existsSync(incomplete)).toBe(true);
+    expect(sweepAgentStorage({ data: join(data, "missing"), hosts: { agent: new Map(), user: new Set() } })).toEqual({ removed: 0, kept: 0 });
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
 test("the Safari storage sweep uses Safari history even when Harness Browser is selected", () => {
   const home = mkdtempSync(join(tmpdir(), "storage-mode-"));
   try {
@@ -99,6 +126,12 @@ test("the Safari storage sweep uses Safari history even when Harness Browser is 
       { from: at, to: at, urls: [agentUrl] },
       { from: late, to: late, urls: ["https://older.example/"] },
     ].map(load => JSON.stringify(load)).join("\n") + "\n");
+    const webkit = join(home, "Library/WebKit/at.aktan.browser-harness.webkit/WebsiteData/Default");
+    const webkitAgent = folder(webkit, "a", "1", "webkit.example", 10);
+    const webkitUser = folder(webkit, "a", "2", "mail.example", 10);
+    writeFileSync(join(stage, "loads-37336.jsonl"), [
+      { from: at, to: at, urls: ["https://webkit.example/", "https://mail.example/"] },
+    ].map(load => JSON.stringify(load)).join("\n") + "\n");
     const processResult = Bun.spawnSync([process.execPath, "-e",
       `import { weeklySweep } from ${JSON.stringify(join(import.meta.dir, "storage-sweep.ts"))}; weeklySweep(${late + 8 * DAY});`], {
       env: { ...process.env, HOME: home, BROWSER_HARNESS_MODE: "webkit" },
@@ -108,6 +141,7 @@ test("the Safari storage sweep uses Safari history even when Harness Browser is 
     expect(processResult.stderr.toString()).toBe("");
     expect(processResult.exitCode).toBe(0);
     expect([existsSync(mine), existsSync(user), existsSync(unknown), existsSync(older)]).toEqual([false, true, true, true]);
+    expect([existsSync(webkitAgent), existsSync(webkitUser)]).toEqual([false, true]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

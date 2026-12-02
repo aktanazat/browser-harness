@@ -143,6 +143,8 @@ test.each([
   ["https://shop.example", "https://evil.cybersource.com"],
   ["https://shop.example", "https://evil.shopifyinc.com"],
   ["https://shop.example", "https://checkout.pci.shopifyinc.com.evil.example"],
+  ["https://docs.google.com", "https://tenant.docs.google.com"],
+  ["https://github.io", "https://tenant.github.io"],
 ])("a checkout at %s with card fields at %s is refused, and no frame gets the card", async (topOrigin, origin) => {
   kept = [VISA];
   frames = [{ ...FRAMES[0], origin: topOrigin, fields: [] }, { ...FRAMES[1], origin }];

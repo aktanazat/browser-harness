@@ -14,6 +14,20 @@ enum Private {
     return selector
   }
 
+  static func probe(_ web: WKWebView) {
+    _ = require(web, "_setWindowOcclusionDetectionEnabled:")
+    _ = require(web, "_frames:")
+    _ = require(web, "_evaluateJavaScript:asAsyncFunction:withSourceURL:withArguments:forceUserGesture:inFrame:inWorld:completionHandler:")
+    _ = require(web.configuration.websiteDataStore.httpCookieStore, "_flushCookiesToDiskWithCompletionHandler:")
+  }
+
+  static func close(_ web: WKWebView) {
+    let selector = NSSelectorFromString("_close")
+    guard web.responds(to: selector) else { return }
+    typealias Call = @convention(c) (AnyObject, Selector) -> Void
+    unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector)
+  }
+
   // A window no screen shows still counts as shown, so its page keeps
   // drawing and its timers keep running.
   static func keepDrawing(_ web: WKWebView) {
@@ -55,9 +69,11 @@ enum Private {
       var complete = true
       func walk(_ node: AnyObject?) {
         guard let node = node as? NSObject else { complete = false; return }
-        if let info = node.value(forKey: "info") as? WKFrameInfo, let id = frameID(info) { out.append((info, id)) }
+        if let info = property(node, "info") as? WKFrameInfo, let id = frameID(info) { out.append((info, id)) }
         else { complete = false }
-        for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
+        if let children = property(node, "childFrames") as? [AnyObject] {
+          for child in children { walk(child) }
+        } else { complete = false }
       }
       walk(root)
       done(out, complete)
@@ -65,12 +81,18 @@ enum Private {
     unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector, block)
   }
 
+  private static func property(_ object: NSObject, _ name: String) -> Any? {
+    object.responds(to: NSSelectorFromString(name)) ? object.value(forKey: name) : nil
+  }
+
   static func frameID(_ info: WKFrameInfo) -> UInt64? {
-    (info.value(forKey: "_handle") as? NSObject)?.value(forKey: "frameID") as? UInt64
+    guard let handle = property(info, "_handle") as? NSObject else { return nil }
+    return property(handle, "frameID") as? UInt64
   }
 
   static func parentFrameID(_ info: WKFrameInfo) -> UInt64? {
-    (info.value(forKey: "_parentFrameHandle") as? NSObject)?.value(forKey: "frameID") as? UInt64
+    guard let handle = property(info, "_parentFrameHandle") as? NSObject else { return nil }
+    return property(handle, "frameID") as? UInt64
   }
 
   // Runs body as an async function in frame (nil: the main frame) and world,

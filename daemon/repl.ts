@@ -55,7 +55,7 @@ export type ReplResult = { output: string; error?: string; failure?: Failure; re
 // time limit is abandoned: its later calls are refused, and what it prints
 // stays its own; the session's next run waits for it, then answers what it
 // did instead of running (late) (AuditSafariHarness-13, -22).
-type Run = { out: string[]; acted: boolean; inflight: number; abandoned?: number; ended?: Promise<void>; late?: ReplResult };
+type Run = { out: string[]; acted: boolean; inflight: number; pending: Set<Promise<unknown>>; cleanup: Set<() => Promise<unknown>>; cancelled?: Promise<unknown>; finished?: true; abandoned?: number; late?: ReplResult };
 const runs = new AsyncLocalStorage<Run>();
 
 // The last expression comes back as { value } on an object with no
@@ -756,6 +756,7 @@ export class ReplSession {
   readonly cwd: string;
   closed = false;
   readonly #invoke: Invoke;
+  readonly #send: Invoke;
   readonly #owned = new Set<number>();
   readonly #ctx: vm.Context;
   readonly #g: Record<string, unknown>;
@@ -772,14 +773,12 @@ export class ReplSession {
   set #page(value: unknown) {
     this.#g.page = value;
   }
-  // The running run, whose output a print goes to; a print from a run
-  // abandoned at its time limit stays in its own (Run), and one from code
-  // left running by a run that ended goes to the current run, if any.
+  // Output belongs to the run that produced it, even after that run ended.
   #current: Run | undefined;
   #idle: string[] = [];
   get #out(): string[] {
     const run = runs.getStore();
-    return run?.abandoned !== undefined ? run.out : this.#current?.out ?? this.#idle;
+    return run?.out ?? this.#current?.out ?? this.#idle;
   }
   #chain: Promise<unknown> = Promise.resolve();
   // Which call of the session this is, and the address each tab its
@@ -795,23 +794,25 @@ export class ReplSession {
     this.cwd = opts.cwd ?? process.cwd();
     mkdirSync(this.cwd, { recursive: true });
     const send = opts.invoke ?? defaultInvoke;
-    // Each call of a run notes whether it may have changed a page, and a
-    // run abandoned at its time limit sends no more (Run).
+    this.#send = send;
     this.#invoke = async (tool, args, model) => {
       const run = runs.getStore();
       if (run?.abandoned !== undefined) throw new HarnessError("aborted", `this repl run passed its time limit ${Math.round((Date.now() - run.abandoned) / 1000)} s ago; its later calls are stopped, and ${tool} was not sent`, { effect: "none" });
+      if (run?.finished || run && this.closed) throw new HarnessError("aborted", `this repl run has ended; ${tool} was not sent`, { effect: "none" });
       const acting = run !== undefined && affectsPage(tool, args ?? {});
-      if (!acting) return send(tool, args, model);
-      run.inflight++;
+      if (acting) run.inflight++;
+      const sent = Promise.resolve().then(() => send(tool, args, model));
+      run?.pending.add(sent);
       try {
-        const value = await send(tool, args, model);
-        run.acted = true;
+        const value = await sent;
+        if (acting) run.acted = true;
         return value;
       } catch (e) {
-        if (failureOf(e, { effectful: true }).effect === "possibly_effected") run.acted = true;
+        if (acting && failureOf(e, { effectful: true }).effect === "possibly_effected") run.acted = true;
         throw e;
       } finally {
-        run.inflight--;
+        run?.pending.delete(sent);
+        if (acting) run.inflight--;
       }
     };
     this.#quiet = opts.quiet === true;
@@ -923,17 +924,17 @@ export class ReplSession {
         return failed("", new HarnessError("invalid_argument", errorText(again)));
       }
     }
-    const run: Run = { out: [], acted: false, inflight: 0 };
+    const run: Run = { out: [], acted: false, inflight: 0, pending: new Set(), cleanup: new Set() };
     this.#current = run;
     let timer: Timer | undefined;
     const timedOut = new Error(`timed out after ${Math.round(timeoutMs / 1000)} s; the code may still be running in this session: its later calls are stopped, and the session's next run answers what it did`);
     try {
-      await this.#refresh();
-      const running = runs.run(run, () => Promise.resolve(vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: timeoutMs, filename: "repl" }) as unknown));
       const limit = Promise.withResolvers<never>();
+      let running: Promise<unknown>;
       timer = setTimeout(() => {
         run.abandoned = Date.now();
         this.#abandoned = run;
+        run.cancelled = Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
         running.then((done) => {
           const value = valueOf(done);
           if (value !== undefined) run.out.push(show(value));
@@ -943,14 +944,27 @@ export class ReplSession {
         });
         limit.reject(timedOut);
       }, timeoutMs);
+      running = runs.run(run, async () => {
+        try {
+          await this.#refresh();
+          if (run.abandoned !== undefined) throw timedOut;
+          return await vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: timeoutMs, filename: "repl" }) as unknown;
+        } finally {
+          await Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
+          while (run.pending.size > 0) await Promise.allSettled([...run.pending]);
+          run.finished = true;
+        }
+      });
       const value = valueOf(await Promise.race([running, limit.promise]));
       if (value !== undefined) run.out.push(show(value));
       const output = await this.#flush(run.out, cut);
       return { output, ...(Object.keys(cut).length ? { redacted: cut } : {}) };
     } catch (e) {
       if (e === timedOut) {
+        await run.cancelled;
         const uncertain = run.acted || run.inflight > 0;
-        return failed(await this.#flush(run.out.splice(0), ERROR_LINES), new HarnessError("timeout", timedOut.message, uncertain ? { effect: "possibly_effected" } : { effect: "none", next: "wait for the run to end; the session's next run answers what it did" }));
+        const result = failed(await this.#flush(run.out.splice(0), cut, ERROR_LINES), new HarnessError("timeout", timedOut.message, uncertain ? { effect: "possibly_effected" } : { effect: "none", next: "wait for the run to end; the session's next run answers what it did" }));
+        return { ...result, ...(Object.keys(cut).length ? { redacted: cut } : {}) };
       }
       const where = scriptLines(code, js, e && typeof e === "object" && "stack" in e ? e.stack : undefined);
       const text = redactSecretText(errorText(e), cut);
@@ -1003,6 +1017,7 @@ export class ReplSession {
     if (this.tabs.length === 0) return;
     const pages = this.tabs.slice();
     const rows = await this.call("tab_metadata", { ids: pages.map((p) => p.id) }).catch(() => undefined);
+    if (runs.getStore()?.abandoned !== undefined || this.closed) return;
     if (!Array.isArray(rows)) return;
     const live = new Map((rows as TabMetadata[]).map((row) => [row.requested, row]));
     await Promise.all(pages.map(async (p) => {
@@ -1152,9 +1167,19 @@ export class ReplSession {
   async waitForPopup(page: Page, ms: number): Promise<Page> {
     if (page.popupWaiter) throw new Error("this page already has a popup wait");
     const since = Date.now();
+    const waitId = crypto.randomUUID();
     const reported = waitFor<Page>(ms, "browser-reported popup", (w) => { page.popupWaiter = w; });
     const armed = page.popupWaiter!;
-    void this.call("popup_wait", { tab: page.id, since, ms }).then((reply) => {
+    let cancelled: Promise<unknown> | undefined;
+    const cancel = () => cancelled ??= this.#send("popup_cancel", { tab: page.id, waitId, until: since + ms }).catch(() => {});
+    const stop = () => {
+      if (page.popupWaiter === armed) page.popupWaiter = null;
+      armed.reject(new HarnessError("aborted", "the popup wait ended with its REPL run", { effect: "none" }));
+      return cancel();
+    };
+    const run = runs.getStore();
+    run?.cleanup.add(stop);
+    void this.call("popup_wait", { tab: page.id, since, ms, waitId }).then((reply) => {
       const [popup] = reply as { tab: number; url: string }[];
       if (!popup || page.popupWaiter !== armed) return;
       page.popupWaiter = null;
@@ -1165,7 +1190,13 @@ export class ReplSession {
       page.popupWaiter = null;
       armed.reject(error instanceof Error ? error : new Error(String(error)));
     });
-    return reported;
+    try {
+      return await reported;
+    } finally {
+      run?.cleanup.delete(stop);
+      if (page.popupWaiter === armed) page.popupWaiter = null;
+      await cancel();
+    }
   }
 
   // A request from a page of this session, with that page's cookies: one on

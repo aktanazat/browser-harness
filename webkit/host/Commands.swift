@@ -1,5 +1,7 @@
 import AppKit
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 
 // The commands the bridge sends, named and shaped as WebDriver BiDi's where
@@ -24,18 +26,20 @@ extension Host {
         lastWindow = tab.clientWindow
         Wire.success(id)
       case "browsingContext.captureScreenshot": try screenshot(id, p)
+      case "webkit:registerScript":
+        let declaration = try string(p, "functionDeclaration")
+        let script = Host.cookieHash(Data(declaration.utf8))
+        registeredScripts[script] = declaration
+        Wire.success(id, ["script": script])
       case "script.addPreloadScript": Wire.success(id, ["script": try addPreload(p)])
-      case "script.callFunction": try call(id, declaration: string(p, "functionDeclaration"), p)
-      case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression")))", p)
+      case "script.callFunction": try call(id, declaration: declaration(p), p)
+      case "script.evaluate": try call(id, declaration: "() => (\(string(p, "expression"))\n)", p)
       case "webkit:refreshFrames":
         liveFrames(try tab(string(p, "context"))) { _ in Wire.success(id) }
       case "storage.getCookies": cookies(id)
       case "storage.setCookie":
         guard let c = p["cookie"] as? JSON else { throw CommandError("setCookie needs cookie") }
         setCookies(id, [c])
-      case "webkit:cookieNamespace":
-        guard let bundle = Bundle.main.bundleIdentifier else { throw CommandError("no persistent browser identity") }
-        Wire.success(id, ["namespace": bundle])
       case "webkit:cookieStore": cookieStoreIdentity(id)
       case "webkit:heldCookies":
         guard let stored = p["stored"] as? [JSON] else { throw CommandError("invalid Safari cookie check") }
@@ -83,7 +87,7 @@ extension Host {
         if p["show"] as? Bool == true { show(tab, presentation: presentation, takeOver: p["takeOver"] as? Bool == true) }
         else if p["show"] as? Bool == false, tab.presentation == presentation { hide(tab) }
         Wire.success(id, ["shown": tab.presentation == presentation])
-      case "webkit:input": try input(id, tab(string(p, "context")), p)
+      case "webkit:input": input(id, try tab(string(p, "context")), p)
       default: throw CommandError("unknown command \(method)")
       }
     } catch let e as CommandError {
@@ -101,7 +105,7 @@ extension Host {
   private func tree(root: String?, deep: Bool) -> [JSON] {
     let ids = root.map { [$0] } ?? order
     return ids.compactMap { tabs[$0] }.map { t in
-      var node: JSON = ["context": t.id, "url": t.web.url?.absoluteString ?? "about:blank", "parent": NSNull(), "clientWindow": t.clientWindow]
+      var node: JSON = ["context": t.id, "url": t.address?.absoluteString ?? "about:blank", "parent": NSNull(), "clientWindow": t.clientWindow]
       if let opener = t.opener { node["originalOpener"] = opener }
       node["children"] = deep ? children(of: t.id) : NSNull()
       return node
@@ -109,13 +113,18 @@ extension Host {
   }
 
   private func children(of context: String) -> [JSON] {
-    frames.filter { $0.value.parent == context }.keys.sorted().map { ["context": $0, "url": "about:blank", "children": children(of: $0)] }
+    frames.filter { $0.value.parent == context }.sorted { $0.key < $1.key }.map {
+      ["context": $0.key, "url": $0.value.url, "children": children(of: $0.key)]
+    }
   }
 
   private func create(_ p: JSON) throws -> Tab {
     let window: String
     if p["type"] as? String == "window" {
       window = newWindow()
+    } else if let name = p["clientWindow"] as? String {
+      guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
+      window = name
     } else if let ref = p["referenceContext"] as? String {
       window = try tab(ref).clientWindow
     } else {
@@ -129,6 +138,8 @@ extension Host {
     return tab
   }
 
+  private static let screenshotEncoding = DispatchQueue(label: "browser-harness.screenshot", qos: .userInitiated)
+
   private func screenshot(_ id: Int, _ p: JSON) throws {
     let tab = try tab(string(p, "context"))
     let jpeg = ((p["format"] as? JSON)?["type"] as? String) == "image/jpeg"
@@ -136,11 +147,16 @@ extension Host {
       guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
         return Wire.failure(id, "unable to capture screen: \(error?.localizedDescription ?? "no image")")
       }
-      let rep = NSBitmapImageRep(cgImage: cg)
-      guard let data = jpeg ? rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) : rep.representation(using: .png, properties: [:]) else {
-        return Wire.failure(id, "unable to encode the screenshot")
+      Self.screenshotEncoding.async {
+        let data = NSMutableData()
+        let format = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
+        guard let output = CGImageDestinationCreateWithData(data, format, 1, nil) else {
+          return Wire.failure(id, "unable to encode the screenshot")
+        }
+        CGImageDestinationAddImage(output, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
+        guard CGImageDestinationFinalize(output) else { return Wire.failure(id, "unable to encode the screenshot") }
+        Wire.success(id, ["data": data.base64EncodedString()])
       }
-      Wire.success(id, ["data": data.base64EncodedString()])
     }
   }
 
@@ -159,8 +175,14 @@ extension Host {
     }
   }
 
+  private func declaration(_ p: JSON) throws -> String {
+    guard let script = p["script"] as? String else { return try string(p, "functionDeclaration") }
+    guard let declaration = registeredScripts[script] else { throw CommandError("no such registered script") }
+    return declaration
+  }
+
   private func addPreload(_ p: JSON) throws -> String {
-    let declaration = try string(p, "functionDeclaration")
+    let declaration = try declaration(p)
     let sandbox = p["sandbox"] as? String
     let world = world(sandbox)
     let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
@@ -181,22 +203,26 @@ extension Host {
     let world = world(sandbox)
     let spec = try argumentSpec(p["arguments"] as? [JSON] ?? [], world: world, worldKey: sandbox ?? "page")
     let wait = p["awaitPromise"] as? Bool ?? true
+    let args = spec.enumerated().map { i, a -> String in
+      if let handler = a["handler"] as? String { return "(m) => window.webkit.messageHandlers[\(quoted(handler))].postMessage(m)" }
+      return "__values[\(i)]"
+    }.joined(separator: ", ")
+    let values = spec.map { $0["value"] ?? NSNull() }
     let body = """
-      const __args = JSON.parse(__spec).map((a) => a.type === "channel" ? ((m) => window.webkit.messageHandlers[a.handler].postMessage(m)) : a.value);
-      const __encode = (r) => typeof r === "string" ? ["string", r] : typeof r === "boolean" ? ["boolean", r] : typeof r === "number" ? ["number", r]
-        : r === undefined ? ["undefined"] : r === null ? ["null"] : ["object", String(r)];
+      const __encode = (r) => typeof r === "string" ? ["string", r] : typeof r === "boolean" ? ["boolean", r]
+        : typeof r === "number" ? ["number", r - r === 0 ? r : r !== r ? "NaN" : r > 0 ? "Infinity" : "-Infinity"]
+        : r === undefined ? ["undefined"] : r === null ? ["null"] : ["object", typeof r === "symbol" ? r.description : `${r}`];
       try {
-        const __r = (\(declaration))(...__args);
-        return JSON.stringify(__encode(\(wait ? "await __r" : "__r")));
+        const __r = (\(declaration)\n)(\(args));
+        return __encode(\(wait ? "await __r" : "__r"));
       } catch (e) {
-        return JSON.stringify(["exception", String(e)]);
+        return ["exception", `${e}`];
       }
       """
     let run = { (frame: WKFrameInfo?) in
-      Private.evaluate(tab.web, body, arguments: ["__spec": self.json(spec)], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
+      Private.evaluate(tab.web, body, arguments: ["__values": values], gesture: p["userActivation"] as? Bool == true, frame: frame, world: world) { value, error in
         if let error { return Wire.failure(id, Host.scriptError(error)) }
-        guard let text = value as? String, let data = text.data(using: .utf8), let r = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
-              let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
+        guard let r = value as? [Any], let kind = r.first as? String else { return Wire.failure(id, "the call returned nothing readable") }
         if kind == "exception" {
           return Wire.success(id, ["type": "exception", "exceptionDetails": ["text": r.count > 1 ? "\(r[1])" : "exception"]])
         }
@@ -242,23 +268,29 @@ extension Host {
   }
 
   private func cookieStoreIdentity(_ id: Int) {
+    guard let namespace = Bundle.main.bundleIdentifier else { return Wire.failure(id, "no persistent browser identity") }
     Task { @MainActor in
-      let matches = await store.allCookies().filter(Host.isStoreMarker)
-      if matches.count == 1, let value = matches.first?.value, UUID(uuidString: value) != nil {
-        Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
-        return
-      }
-      let value = UUID().uuidString
-      let properties: [HTTPCookiePropertyKey: Any] = [.name: Host.cookieStoreMarker, .value: value, .domain: Host.cookieStoreDomain,
-        .originURL: "https://\(Host.cookieStoreDomain)/", .path: "/", .secure: "TRUE", .expires: Date.distantFuture,
-        HTTPCookiePropertyKey("HttpOnly"): "TRUE", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict]
-      guard let marker = HTTPCookie(properties: properties) else { return Wire.failure(id, "unable to identify the browser cookie store") }
-      await store.setCookie(marker)
-      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist the browser cookie store identity") }
-      let verified = await store.allCookies().filter(Host.isStoreMarker)
-      guard verified.count == 1, verified.first?.value == value else { return Wire.failure(id, "the browser did not retain its cookie store identity") }
-      Wire.success(id, ["store": Host.cookieHash(Data(value.utf8))])
+      if cookieIdentity == nil { cookieIdentity = Task { @MainActor in await loadCookieStoreIdentity() } }
+      if let value = await cookieIdentity?.value { return Wire.success(id, ["namespace": namespace, "store": value]) }
+      cookieIdentity = nil
+      Wire.failure(id, "unable to identify and persist the browser cookie store")
     }
+  }
+
+  @MainActor private func loadCookieStoreIdentity() async -> String? {
+    let matches = await store.allCookies().filter(Host.isStoreMarker)
+    if matches.count == 1, let value = matches.first?.value, UUID(uuidString: value) != nil {
+      return Host.cookieHash(Data(value.utf8))
+    }
+    let value = UUID().uuidString
+    let props: [HTTPCookiePropertyKey: Any] = [.name: Host.cookieStoreMarker, .value: value, .domain: Host.cookieStoreDomain,
+      .originURL: "https://\(Host.cookieStoreDomain)/", .path: "/", .secure: "TRUE", .expires: Date.distantFuture,
+      HTTPCookiePropertyKey("HttpOnly"): "TRUE", .sameSitePolicy: HTTPCookieStringPolicy.sameSiteStrict]
+    guard let marker = HTTPCookie(properties: props) else { return nil }
+    await store.setCookie(marker)
+    guard await Private.flushCookies(store) else { return nil }
+    let verified = await store.allCookies().filter(Host.isStoreMarker)
+    return verified.count == 1 && verified.first?.value == value ? Host.cookieHash(Data(value.utf8)) : nil
   }
 
   private struct CookieKey: Hashable {
@@ -308,9 +340,10 @@ extension Host {
     Task { @MainActor in
       let before = await cookieIndex()
       let rows: [JSON] = set.enumerated().compactMap { index, row in
-        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie),
-              canReplaceCookie(before[CookieKey(cookie)], row["previous"] as? String) else { return nil }
-        return ["position": index, "signature": cookieIntent(cookie)]
+        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else { return nil }
+        let current = before[CookieKey(cookie)]
+        guard canReplaceCookie(current, row["previous"] as? String) else { return nil }
+        return ["position": index, "signature": cookieIntent(cookie), "requiresCurrent": current?.isEmpty == false]
       }
       Wire.success(id, ["rows": rows])
     }
@@ -348,30 +381,64 @@ extension Host {
       var applied: [JSON] = []
       var updates: [(Int, CookieKey, HTTPCookie)] = []
       var deletions: [(Int, CookieKey, String)] = []
+      var expired: [(Int, CookieKey, String)] = []
+      var toDelete: [HTTPCookie] = []
       for (index, row) in remove.enumerated() {
         guard let key = CookieKey(row), let digest = row["stored"] as? String else { continue }
         if let matches = before[key], matches.count == 1, let cookie = matches.first, fingerprint(cookie) == digest {
-          let current = await store.allCookies().filter { CookieKey($0) == key }
-          if current.count == 1, let existing = current.first, fingerprint(existing) == digest { await store.deleteCookie(existing) }
+          toDelete.append(cookie)
         }
         deletions.append((index, key, digest))
       }
       for (index, row) in set.enumerated() {
-        guard let props = row["cookie"] as? JSON, let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else { continue }
+        guard let props = row["cookie"] as? JSON else { continue }
+        let previous = row["previous"] as? String
+        guard let cookie = makeCookie(props), !Host.isStoreMarker(cookie) else {
+          let earlier = CookieKey(props).flatMap { before[$0] }
+          let keep = previous.map { digest in earlier?.contains { fingerprint($0) == digest } == true } ?? false
+          applied.append(keep ? ["position": index, "preservePrevious": true] : ["position": index])
+          continue
+        }
         let key = CookieKey(cookie)
-        if !canReplaceCookie(before[key], row["previous"] as? String) {
+        let current = before[key]
+        if let expires = cookie.expiresDate, expires <= Date() {
+          if let previous, current?.contains(where: { fingerprint($0) == previous }) == true {
+            if current?.count == 1, let existing = current?.first { toDelete.append(existing) }
+            expired.append((index, key, previous))
+          } else {
+            applied.append(["position": index])
+          }
+          continue
+        }
+        if !canReplaceCookie(current, previous) ||
+           (row["requiresCurrent"] as? Bool == true && current?.isEmpty != false) {
           applied.append(["position": index])
         } else if row["signature"] as? String == cookieIntent(cookie) {
           updates.append((index, key, cookie))
-          await store.setCookie(cookie)
+        } else if before[key]?.isEmpty != false && row["previous"] != nil {
+          applied.append(["position": index])
         }
       }
-      guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist Safari cookie changes") }
-      let after = await cookieIndex()
+      let changed = !updates.isEmpty || !toDelete.isEmpty
+      if changed {
+        await withTaskGroup(of: Void.self) { group in
+          for cookie in toDelete { group.addTask { @MainActor in await self.store.deleteCookie(cookie) } }
+          for (_, _, cookie) in updates { group.addTask { @MainActor in await self.store.setCookie(cookie) } }
+        }
+        guard await Private.flushCookies(store) else { return Wire.failure(id, "unable to persist Safari cookie changes") }
+      }
+      let after = changed ? await cookieIndex() : before
       for (index, key, expected) in updates {
+        let previous = set[index]["previous"] as? String
         if let matches = after[key], matches.count == 1, let cookie = matches.first, matchesWrite(cookie, expected) {
           applied.append(["position": index, "digest": fingerprint(cookie)])
+        } else if let expires = expected.expiresDate, expires <= Date(),
+                  after[key]?.contains(where: { fingerprint($0) == previous }) != true {
+          applied.append(["position": index])
         }
+      }
+      for (index, key, expected) in expired where after[key]?.contains(where: { fingerprint($0) == expected }) != true {
+        applied.append(["position": index])
       }
       let removed: [Int] = deletions.compactMap { (index, key, expected) in
         after[key]?.contains { fingerprint($0) == expected } == true ? nil : index
@@ -385,7 +452,7 @@ extension Host {
       Wire.success(id, ["cookies": list.filter { !Host.isStoreMarker($0) }.map { c -> JSON in
         var out: JSON = ["name": c.name, "value": ["type": "string", "value": c.value], "domain": c.domain, "path": c.path,
                          "httpOnly": c.isHTTPOnly, "secure": c.isSecure,
-                         "sameSite": c.sameSitePolicy == .sameSiteStrict ? "strict" : c.sameSitePolicy == .sameSiteLax ? "lax" : "default"]
+                         "sameSite": c.sameSitePolicy == nil ? "default" : self.sameSite(c)]
         if let d = c.expiresDate { out["expiry"] = Int(d.timeIntervalSince1970) }
         return out
       }])
@@ -417,14 +484,19 @@ extension Host {
       group.enter()
       store.setCookie(cookie) { group.leave() }
     }
-    group.notify(queue: .main) { Wire.success(id, ["set": made.count, "skipped": list.count - made.count]) }
+    group.notify(queue: .main) {
+      Task { @MainActor in
+        if !made.isEmpty, !(await Private.flushCookies(self.store)) { return Wire.failure(id, "unable to persist cookie writes") }
+        Wire.success(id, ["set": made.count, "skipped": list.count - made.count])
+      }
+    }
   }
 
   private func deleteCookies(_ id: Int, _ filter: JSON) {
     store.getAllCookies { list in
       let doomed = list.filter { c in
         !Host.isStoreMarker(c) && ((filter["name"] as? String).map { $0 == c.name } ?? true)
-          && (filter["domain"] as? String).map { $0 == c.domain } ?? true
+          && (filter["domain"] as? String).map { $0.caseInsensitiveCompare(c.domain) == .orderedSame } ?? true
           && (filter["path"] as? String).map { $0 == c.path } ?? true
       }
       let group = DispatchGroup()
@@ -432,7 +504,12 @@ extension Host {
         group.enter()
         self.store.delete(c) { group.leave() }
       }
-      group.notify(queue: .main) { Wire.success(id, ["deleted": doomed.count]) }
+      group.notify(queue: .main) {
+        Task { @MainActor in
+          if !doomed.isEmpty, !(await Private.flushCookies(self.store)) { return Wire.failure(id, "unable to persist cookie deletions") }
+          Wire.success(id, ["deleted": doomed.count])
+        }
+      }
     }
   }
 }

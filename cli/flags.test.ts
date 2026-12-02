@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { callTool as mcpCall } from "../daemon/mcp-tools.ts";
+import { onDaemon } from "../daemon/rpc.ts";
 
 // A command's flags become its tool's parameters. The daemon here records
 // what each call asked for.
@@ -16,7 +18,11 @@ const server = Bun.serve({
     if (tool === "click" && args.tab === 81) {
       const failure = args.ref === "21"
         ? { ok: false, code: "stale_view", retryable: true, effect: "none", message: "stale ref 21; re-run snapshot", next: "read a fresh snapshot of this tab before acting again." }
-        : { ok: false, code: "command_failed", retryable: false, effect: "possibly_effected", message: "the page did not answer", next: "inspect the error" };
+        : args.ref === "23"
+          ? { ok: false, code: "effect_unknown", retryable: false, effect: "possibly_effected", repeatHeld: true, message: "the previous action may already have happened", next: "read the tab" }
+          : args.ref === "24"
+            ? { ok: false, code: "effect_unknown", retryable: false, effect: "possibly_effected", message: "this call was not sent", next: "inspect the error" }
+            : { ok: false, code: "command_failed", retryable: false, effect: "possibly_effected", message: "the page did not answer", next: "inspect the error" };
       return Response.json({ ok: false, error: failure.message, failure });
     }
     if (tool === "snapshot" && args.tab === 81) return Response.json({ ok: true, value: { url: "https://example.test/form", title: "Form", nodes: 1, truncated: false, snapshot: '[34] button "Continue"' } });
@@ -64,6 +70,33 @@ test("a true or false after a flag that takes no value sets that flag and is not
   ]);
 });
 
+test("boolean switches do not swallow the next switch or its value", async () => {
+  calls.length = 0;
+  const script = join(home, "flag-script.js");
+  writeFileSync(script, "document.title");
+  expect((await safari(["eval", "--read", "--file", script, "--tab", "7"])).code).toBe(0);
+  expect((await safari(["snapshot", "--interactive", "--max", "200", "--tab", "7"])).code).toBe(0);
+  expect((await safari(["wait", "--ready", "--timeout", "5", "--tab", "7"])).code).toBe(0);
+  expect(calls).toMatchObject([
+    { tool: "eval", args: { expression: "document.title", read: true, tab: 7 } },
+    { tool: "snapshot", args: { interactive: true, maxNodes: 200, tab: 7 } },
+    { tool: "wait", args: { ready: true, ms: 5_000, tab: 7 } },
+  ]);
+  expect(await safari(["wait", "--ready", "--timeout", "Infinity", "--tab", "7"])).toMatchObject({ code: 2, err: expect.stringContaining("finite number") });
+  expect(calls).toHaveLength(3);
+});
+
+test("help switches use the tool's flag types and never consume the short flag as a value of a switch", async () => {
+  calls.length = 0;
+  for (const [cmd, flag] of [["eval", "--read"], ["wait", "--ready"], ["open", "--new"]]) {
+    expect(await safariOut([cmd, flag, "-h"])).toMatchObject({ code: 0, err: "", out: expect.stringContaining(`browser ${cmd}`) });
+  }
+  expect(await safariOut(["open", "--group", "--help"])).toMatchObject({ code: 0, err: "", out: expect.stringContaining("browser open") });
+  expect(calls).toEqual([]);
+  expect((await safariOut(["open", "https://example.test/group", "--group", "-h"])).code).toBe(0);
+  expect(calls).toMatchObject([{ tool: "open", args: { group: "-h" } }]);
+});
+
 // The page after an action, whole or for some words, comes in its answer
 // (PAGE in tools.ts). A word after a bare --snapshot stays the command's.
 test("--snapshot reads the page after an action whole, and --snapshot=<words> only its lines that have them", async () => {
@@ -94,6 +127,35 @@ test("a click refused before it reached the page prints the page under the refus
   expect(await safariOut(["click", "21", "--tab", "81", "-q"])).toMatchObject({ code: 1, out: "" });
   expect(await safariOut(["click", "22", "--tab", "81"])).toMatchObject({ code: 1, out: "", err: "error: the page did not answer" });
   expect(calls.map((c) => c.tool)).toEqual(["click", "click"]);
+});
+
+test("MCP includes a whole snapshot for stale actions and held repeats without resending", async () => {
+  calls.length = 0;
+  await onDaemon(server.url.origin, async () => {
+    await expect(mcpCall("click", { tab: 81, ref: "21" })).rejects.toMatchObject({
+      code: "stale_view", effect: "none", message: expect.stringContaining('[34] button "Continue"'),
+    });
+    await expect(mcpCall("click", { tab: 81, ref: "23" })).rejects.toMatchObject({
+      code: "effect_unknown", repeatHeld: true, message: expect.stringContaining('[34] button "Continue"'),
+    });
+    await expect(mcpCall("click", { tab: 81, ref: "24" })).rejects.toThrow(/^this call was not sent$/);
+  });
+  expect(calls.map((call) => call.tool)).toEqual(["click", "snapshot", "click", "snapshot", "click"]);
+  expect(calls.filter((call) => call.tool === "snapshot").map((call) => call.args)).toEqual([{ tab: 81, full: true }, { tab: 81, full: true }]);
+});
+
+test("page readers accept a standalone positional tab while wait keeps milliseconds", async () => {
+  calls.length = 0;
+  for (const tool of ["snapshot", "extract", "info", "shot"]) {
+    expect((await safariOut([tool, "713", "--json"])).code).toBe(0);
+    expect(calls.at(-1)).toMatchObject({ tool, args: { tab: 713 } });
+  }
+  const before = calls.length;
+  expect(await safariOut(["wait", "713", "--ready"])).toMatchObject({ code: 2, err: expect.stringContaining("--tab 713") });
+  expect(await safariOut(["info", "713", "--tab", "714"])).toMatchObject({ code: 2, err: expect.stringContaining("one tab id") });
+  expect(calls).toHaveLength(before);
+  expect((await safariOut(["wait", "500", "--tab", "713", "--json"])).code).toBe(0);
+  expect(calls.at(-1)).toMatchObject({ tool: "wait", args: { tab: 713, ms: 500 } });
 });
 
 // type replaces the field's text already; from 11-28 to 11-30 five calls

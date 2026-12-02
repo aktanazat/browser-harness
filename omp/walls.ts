@@ -6,8 +6,9 @@
 // wall gets the map command; and a run that ends with such a page unanswered
 // by Safari is sent back to it once.
 
-import { daemonHttp } from "../daemon/rpc.ts";
+import { quietly, rpc, withTask } from "../daemon/rpc.ts";
 import { cutFenced } from "../daemon/injection.ts";
+import { HarnessError } from "../daemon/failures.ts";
 import type { MapAnswer } from "../daemon/map.ts";
 import { standaloneBrowserCommand } from "./shell.ts";
 
@@ -287,15 +288,10 @@ function holdOf(page: MapPage | undefined, state: { kind: string; next: string }
 async function safariCopy(url: string, task: string | undefined, wait: Record<string, unknown> | undefined): Promise<Copy> {
   const waits = wait ?? (X_POST.test(url) ? { selector: "article" } : undefined);
   const args = { urls: [url], ...(waits ? { wait: waits } : {}) };
+  const signal = AbortSignal.timeout(COPY_MS);
   try {
-    const res = await fetch(`${daemonHttp()}/rpc`, {
-      method: "POST",
-      body: JSON.stringify({ tool: "map", args, caller: process.pid, own: true, news: false, ...(task === undefined ? {} : { task }) }),
-      signal: AbortSignal.timeout(COPY_MS),
-    });
-    const answer = (await res.json()) as { ok?: boolean; value?: MapAnswer; error?: string };
-    if (!answer.ok || !answer.value) return { text: `error: ${answer.error ?? `HTTP ${res.status}`}`, hold: THIN };
-    const page = answer.value.pages[0];
+    const answer = await withTask(task, () => quietly(() => rpc("map", args, false, false, { own: true, signal, retry: false }))) as MapAnswer;
+    const page = answer.pages[0];
     const { text, state } = readOfPage(page);
     const judged = state !== undefined && state.kind !== "unjudged";
     const loaded = !!page?.ok && !("challenge" in page && page.challenge?.where === "page") && (judged ? state.kind === "content" : text.trim().length >= COPY_CHARS);
@@ -304,14 +300,15 @@ async function safariCopy(url: string, task: string | undefined, wait: Record<st
     // graph, 36-57 ms and 33 MB more in every omp process at its start
     // (measured 10-23), for a path few runs take.
     const { formatResult, REPLY_CHARS } = await import("../daemon/tools.ts");
-    const whole = formatResult(answer.value);
+    const whole = formatResult(answer);
     if (whole.length <= REPLY_CHARS) return { text: whole, hold };
     const { saveAnswer } = await import("../daemon/save.ts");
     const path = await saveAnswer(whole);
-    const kept = cutFenced(formatResult(answer.value, REPLY_CHARS), REPLY_CHARS);
+    const kept = cutFenced(formatResult(answer, REPLY_CHARS), REPLY_CHARS);
     return { text: `${kept}\n…cut at ${kept.length} of ${whole.length} characters; the whole copy is in ${path}`, hold };
   } catch (e: unknown) {
-    if (e instanceof Error && e.name === "TimeoutError") return { text: `error: the browser gave no answer in ${COPY_MS / 1000} s; it may still be loading the page, and browser map ${url} answers from that read once it is done`, hold: THIN };
+    if (signal.aborted) return { text: `error: the browser gave no answer in ${COPY_MS / 1000} s`, hold: THIN };
+    if (e instanceof HarnessError && e.code !== "unavailable" && e.code !== "aborted") return { text: `error: ${e.message}`, hold: THIN };
     return { text: `error: the browser harness did not answer (${e instanceof Error ? e.message : String(e)})`, hold: THIN };
   }
 }
@@ -352,7 +349,7 @@ export function newRun(session: string) {
 type SafariCall = { tool: string; input: Record<string, unknown>; text: string };
 
 // A Safari call, as an MCP tool, its xd:// device, or the browser CLI.
-function safariCall(toolName: string, input: Record<string, unknown>, text: string): SafariCall | undefined {
+async function safariCall(toolName: string, input: Record<string, unknown>, text: string): Promise<SafariCall | undefined> {
   if (toolName.startsWith("mcp__browser_")) return { tool: toolName.slice("mcp__browser_".length), input, text };
   if (toolName === "write" && typeof input.path === "string" && input.path.startsWith("xd://mcp__browser_")) {
     let args: Record<string, unknown> = {};
@@ -365,7 +362,7 @@ function safariCall(toolName: string, input: Record<string, unknown>, text: stri
     return { tool: input.path.slice("xd://mcp__browser_".length), input: args, text };
   }
   const command = toolName === "bash" && typeof input.command === "string" ? input.command : undefined;
-  const tool = command === undefined ? undefined : standaloneBrowserCommand(command);
+  const tool = command === undefined ? undefined : await standaloneBrowserCommand(command);
   return tool === undefined ? undefined : { tool: tool.replaceAll("-", "_"), input, text };
 }
 
@@ -433,7 +430,7 @@ export async function webResult(event: ToolResult, session: string | undefined, 
     if (session !== undefined) metWall(session, url, copy.hold);
     return { content: appended(event.content, copyLines(url, missed.why, copy)) };
   }
-  const call = safariCall(event.toolName, event.input, text);
+  const call = await safariCall(event.toolName, event.input, text);
   if (call !== undefined && session !== undefined) sawSafari(session, call);
   const command = event.toolName === "bash" ? event.input.command : event.toolName === "eval" ? event.input.code : undefined;
   const wall = typeof command === "string" && call === undefined ? shellWall(command, text) : undefined;

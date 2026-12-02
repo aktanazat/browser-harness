@@ -22,7 +22,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { basename } from "node:path";
 import { bridge, type Presentation } from "./bridge.ts";
 import { followTab } from "./continuity.ts";
-import { onRaised, WEBKIT } from "./front.ts";
+import { BROWSER_NAME, onRaised, WEBKIT } from "./front.ts";
 import { removeCapture, verifyEvidence } from "./evidence.ts";
 import { failedValue, failureOf, HarnessError } from "./failures.ts";
 import { affectsPage, inspectionAllowed } from "./lanes.ts";
@@ -137,7 +137,7 @@ export function openMissionHistory(path: string): void {
     historyError = undefined;
     for (const record of history.list()) for (const id of record.spaces) spaceAgents.set(id, record.id);
     void history.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
-    process.once("exit", flushHistory);
+    process.once("exit", flushHistoryOnExit);
   } catch {
     historyError = "History could not be opened.";
     console.error("[browser-harness] mission history could not be opened");
@@ -162,14 +162,31 @@ function flushHistory(): void {
   if (unsaved.size) remember();
 }
 
-function remember(agent?: Agent): void {
+function historySaveFailed(): false {
+  historyError = "History could not be saved.";
+  console.error("[browser-harness] mission history could not be saved");
+  return false;
+}
+
+export async function flushMissionHistory(): Promise<void> {
+  flushHistory();
+  await history.flush().catch(historySaveFailed);
+}
+
+function flushHistoryOnExit(): void {
+  flushHistory();
+  try { history.flushOnExit(); }
+  catch { historySaveFailed(); }
+}
+
+function remember(agent?: Agent): Promise<boolean> {
   if (agent) unsaved.add(agent);
   clearTimeout(flushing);
   flushing = undefined;
   const saving = [...unsaved];
   unsaved.clear();
   try {
-    history.save(...saving.map((a) => ({
+    const saved = history.save(...saving.map((a) => ({
       id: a.id, owner: a.owner ?? null, process: a.process ?? null,
       since: a.first, active: a.last, raised: a.raised, status: statusOf(a),
       ...(a.ended === undefined ? {} : { ended: a.ended }),
@@ -182,14 +199,19 @@ function remember(agent?: Agent): void {
       })),
     })));
     for (const a of saving) {
-      const retained = new Map(history.list(a.id)[0]?.calls.flatMap((c) => c.picture ? [[c.picture.id, c.picture] as const] : []) ?? []);
+      if (!a.calls.some((c) => c.picture)) continue;
+      const retained = history.pictures(a.id);
       for (const call of a.calls) if (call.picture) call.picture = retained.get(call.picture.id) ?? { id: call.picture.id, missing: "picture expired" };
     }
-    historyError = undefined;
-    void history.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
+    const store = history;
+    return saved.then(() => {
+      historyError = undefined;
+      void store.cleanup().catch(() => { historyError = "Expired pictures could not be removed."; });
+      return true;
+    }, historySaveFailed);
   } catch {
-    historyError = "History could not be saved.";
-    console.error("[browser-harness] mission history could not be saved");
+    historySaveFailed();
+    return Promise.resolve(false);
   }
 }
 
@@ -277,6 +299,7 @@ function prune(now: number) {
     a.unwatch?.();
     agents.delete(owner);
   }
+  for (const id of spaceAgents.keys()) if (spaceById(id) === undefined) spaceAgents.delete(id);
 }
 
 function statusOf(a: Agent): Status {
@@ -442,7 +465,7 @@ export async function finishNativeAction(tab: number, permit: string, uncertain:
   if (!view.stale && !view.all && !view.retries.size && !view.native.size) agent.views.delete(tab);
   if (!picture) delete call.picture;
   if (uncertain) {
-    remember(agent);
+    await remember(agent);
     void failureContextAfter(agent, call, tab, Date.now());
   } else {
     rememberSoon(agent);
@@ -450,7 +473,7 @@ export async function finishNativeAction(tab: number, permit: string, uncertain:
   if (picture) {
     await pictureAfter(agent, call, tab, uncertain);
     if (call.picture && "missing" in call.picture) {
-      if (uncertain) remember(agent);
+      if (uncertain) await remember(agent);
       else rememberSoon(agent);
     }
   }
@@ -491,7 +514,7 @@ async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = f
       return;
     }
     call.picture = { id, capture: summary, receipt, bytes: verified.image.byteLength };
-    remember(agent);
+    await remember(agent);
   } catch (e) {
     call.picture = { id, missing: failureOf(e, { effectful: false }).code === "privacy" ? "privacy guard refused capture" : "capture unavailable" };
     if (receipt) await removeCapture(receipt).catch(() => { historyError = "An unused picture could not be removed."; });
@@ -499,6 +522,7 @@ async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = f
 }
 
 async function failureContextAfter(agent: Agent, call: Call, tab: number | undefined, at: number): Promise<void> {
+  if (call.code === "invalid_argument" || call.code === "eval_compile_refused" || call.code === "stale_view" || call.code === "privacy") return;
   let page: unknown;
   let network: unknown[] | undefined;
   let errors: unknown[] | undefined;
@@ -507,13 +531,13 @@ async function failureContextAfter(agent: Agent, call: Call, tab: number | undef
   const readable = () => bridge.connected && current() && agent.hold === undefined && agent.stopped === undefined && agent.ended === undefined && tab !== undefined && followTab(tab) === tab;
   try {
     if (tab !== undefined && tab > 0 && readable()) {
-      const before = (await tabList(0))?.find((t) => t.id === tab)?.url;
+      const before = await tabUrl(tab, true);
       if (before && readable()) {
         const [net, logged] = (await Promise.allSettled([netRead({ tab }), consoleRead({ tab })])).map((result) => {
           const value: unknown = result.status === "fulfilled" ? result.value : undefined;
           return value && typeof value === "object" && "entries" in value && Array.isArray(value.entries) ? value.entries : undefined;
         });
-        const after = (await tabList(0))?.find((t) => t.id === tab)?.url;
+        const after = await tabUrl(tab, true);
         if (readable() && before === after) {
           page = unsecret(tab, before);
           network = net;
@@ -664,7 +688,7 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   }
   const reads = Object.hasOwn(READS_AGAIN, tool) ? `${READS_AGAIN[tool]}; otherwise ` : "";
   if (effectful && key !== undefined && (view?.all || view?.retries.has(key))) {
-    throw new HarnessError("effect_unknown", `${ALREADY}; ${reads}only a snapshot or extract of this tab releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { next: `${reads}snapshot or extract this tab with no query, root, selector or ref, not cut short, and check whether the action already happened` });
+    throw new HarnessError("effect_unknown", `${ALREADY}; ${reads}only a snapshot or extract of this tab releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { repeatHeld: true, next: `${reads}snapshot or extract this tab with no query, root, selector or ref, not cut short, and check whether the action already happened` });
   }
   // A map that runs one eval on each of its pages asked for every one of
   // them in one call: a page after one whose eval failed is not that page's
@@ -673,7 +697,7 @@ function checkAction(agent: Agent, tool: string, args: Record<string, unknown>, 
   const held = site === undefined ? undefined : agent.sites.get(site);
   const root = scope.getStore()?.root;
   if (held !== undefined && !(held.by === root && root.tool === "map")) {
-    throw new HarnessError("effect_unknown", `${ALREADY}, from another tab on ${origin}; ${reads}only a snapshot or extract of any tab on ${origin} releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { next: `${reads}snapshot or extract a tab on ${origin} with no query, root, selector or ref, not cut short, and check whether the action already happened (tabs lists them)` });
+    throw new HarnessError("effect_unknown", `${ALREADY}, from another tab on ${origin}; ${reads}only a snapshot or extract of any tab on ${origin} releases it, and only if it has no query, root, selector or ref and is not cut short (an extract whose whole text was saved counts)`, { repeatHeld: true, next: `${reads}snapshot or extract a tab on ${origin} with no query, root, selector or ref, not cut short, and check whether the action already happened (tabs lists them)` });
   }
   return { tab, effectful, key, site };
 }
@@ -700,7 +724,8 @@ async function execute<T>(agent: Agent, tool: string, args: Record<string, unkno
   const rawTab = tabOf(args.tab).tab;
   const origin = Object.hasOwn(SITE_WIDE, tool) && affectsPage(tool, args) ? await siteOf(tool, args, rawTab === undefined ? undefined : followTab(rawTab)) : undefined;
   const { tab, effectful, key, site } = checkAction(agent, tool, await withCode(tool, args), origin);
-  const picture = Object.hasOwn(PICTURE_ACTIONS, tool) || (tool === "real_input" && args.do === "type");
+  const picture = Object.hasOwn(PICTURE_ACTIONS, tool) ||
+    (tool === "real_input" && (args.do === "click" || args.do === "type" || args.do === "key" && args.key !== "cmd+a"));
   const revision = agent.revision;
   try {
     const value = await run();
@@ -1006,7 +1031,7 @@ async function historyRows(url: URL): Promise<Response> {
 async function historyPicture(url: URL): Promise<Response> {
   const mission = url.searchParams.get("id");
   const id = url.searchParams.get("picture");
-  const picture = mission ? history.list(mission)[0]?.calls.find((c) => c.picture?.id === id)?.picture : undefined;
+  const picture = mission && id ? history.picture(mission, id) : undefined;
   if (!picture || !("receipt" in picture)) return problem(404, "picture is not in retained history");
   try {
     await history.cleanup();
@@ -1132,7 +1157,7 @@ async function tabReopen(req: Request): Promise<Response> {
     return json({ ok: true, tab: tab.id, ...(tab.shown === undefined ? {} : { shown: tab.shown, ...(tab.shown || !keptTabProof(tab.id) ? {} : { kept: true }) }) });
   } catch (error) {
     if (error instanceof HarnessError && error.code === "stale_view") return problem(409, error.message);
-    return expiresAt <= Date.now() ? problem(410, "This page's five-minute recovery period has ended.") : problem(503, "Safari could not reopen this page. Try again.");
+    return expiresAt <= Date.now() ? problem(410, "This page's five-minute recovery period has ended.") : problem(503, `${BROWSER_NAME} could not reopen this page. Try again.`);
   }
 }
 
@@ -1206,7 +1231,7 @@ async function control(owner: number | undefined, action: unknown, from: string,
           }
           return problem(409, "An agent tab could not be shown.");
         }
-        remember(agent);
+        void remember(agent);
         note("user drives", { owner, from, tab });
         return Response.json({ ok: true, status: statusOf(agent), tab });
       } finally {
@@ -1237,8 +1262,8 @@ async function control(owner: number | undefined, action: unknown, from: string,
       note("agent stopped", { owner, from });
       break;
   }
-  remember(agent);
-  if (action === "inspect_on" && historyError) return problem(503, "Inspect-only is active, but its setting could not be saved.");
+  const saved = await remember(agent);
+  if (action === "inspect_on" && !saved) return problem(503, "Inspect-only is active, but its setting could not be saved.");
   return Response.json({ ok: true, status: statusOf(agent) });
 }
 
@@ -1316,6 +1341,7 @@ h1 { margin: 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; letter-sp
 h2 { margin: 2.5rem 0 0.4rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
 p { margin: 0; }
 header p { margin-top: 0.3rem; color: var(--muted); text-wrap: pretty; }
+header .dashboard-links { display: flex; gap: 0.8rem; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; margin-top: 1.75rem; }
 .status { font-size: 1.1rem; font-weight: 650; }
 .go { color: var(--go); }
@@ -1378,6 +1404,7 @@ header p a, .tasks a, .windows h3 a, .foot a { display: inline-flex; min-height:
 const SCRIPT = String.raw`
 "use strict";
 {
+  const browserName = ${JSON.stringify(BROWSER_NAME)};
   const data = document.body.dataset;
   const overview = data.kind === "agents";
   const windowsLink = document.querySelector("[data-windows]");
@@ -1447,7 +1474,7 @@ const SCRIPT = String.raw`
   }
 
   function raised(a) {
-    return a.raised === 0 ? "" : "brought Safari to the front " + a.raised + (a.raised === 1 ? " time" : " times");
+    return a.raised === 0 ? "" : "brought " + browserName + " to the front " + a.raised + (a.raised === 1 ? " time" : " times");
   }
 
   function actionsOf(a) {
@@ -1555,7 +1582,7 @@ const SCRIPT = String.raw`
       });
       const out = await res.json().catch(() => ({}));
       row.reopened = res.ok && out.ok === true;
-      if (!row.reopened) say(out.error || "Safari could not reopen this page. Try again.");
+      if (!row.reopened) say(out.error || browserName + " could not reopen this page. Try again.");
       else if (out.shown === false) say(out.kept ? "Page reopened. Find it under Kept pages." : "Page reopened, but Harness Browser could not show it.");
     } catch {
       say("The harness is not answering.");
@@ -1658,14 +1685,14 @@ const SCRIPT = String.raw`
     setText(byId("who"), (a.inspectionOnly ? "Inspect only · " : "") + (a.owner === null ? who(a) + ": nothing can pause them." : who(a) + (over ? ", worked for " + span(a.active - a.since) : ", at work for " + span(s.now - a.since)) + (raised(a) ? ", " + raised(a) : "")));
     draw(byId("controls"), a.id + "|" + actionsOf(a).join(), () => buttons(a, { id: data.id, secret: a.controlSecret }, ""));
     setText(byId("picture-note"), a.controls ? "Pictures save locally and may briefly select the tab." : "");
-    draw(byId("tabs"), JSON.stringify(s.tabs), () => (!s.tabs ? [make("li", "empty", "Safari is not connected.")] : s.tabs.length ? s.tabs.map(tabRow) : [make("li", "empty", "None besides this page.")]));
+    draw(byId("tabs"), JSON.stringify(s.tabs), () => (!s.tabs ? [make("li", "empty", browserName + " is not connected.")] : s.tabs.length ? s.tabs.map(tabRow) : [make("li", "empty", "None besides this page.")]));
     draw(byId("calls"), JSON.stringify(a.calls), () => (a.calls.length ? a.calls.map(callRow) : [make("li", "empty", "No calls yet.")]));
   }
 
   // One row per agent, kept across polls with its parts changed in place,
   // so its links and buttons stay put while it works.
   const rows = new Map();
-  const none = make("li", "empty", "No agent has used Safari in the last hour.");
+  const none = make("li", "empty", "No agent activity in the last hour.");
 
   function agentRow(a, now) {
     const key = a.id || String(a.owner);
@@ -1738,7 +1765,7 @@ const SCRIPT = String.raw`
   function renderWindows(windows) {
     const list = byId("windows");
     if (windows === null) {
-      list.replaceChildren(make("li", "empty", "Safari's windows are unavailable. Try again."));
+      list.replaceChildren(make("li", "empty", "Windows are unavailable. Try again."));
       return;
     }
     const shown = new Set(windows.map((window) => window.id));
@@ -1933,8 +1960,9 @@ function agentsPage(): Response {
   const secret = secretOf(`agents:${randomUUID()}`);
   agentPages.set(secret, new Map([...agents].map(([owner, agent]) => [owner, agent.id])));
   if (agentPages.size > 32) agentPages.delete(agentPages.keys().next().value!);
-  return page("Agents in Safari", `data-kind="agents" data-secret="${secret}"`, [
-    `<header><h1>Agents in Safari</h1><p><a href="/memory">Memory</a> · <a href="/agents/history">History</a></p></header>`,
+  const title = `Agents in ${BROWSER_NAME}`;
+  return page(title, `data-kind="agents" data-secret="${secret}"`, [
+    `<header><h1>${title}</h1><p class="dashboard-links"><a href="/memory">Memory</a><a href="/agents/history">History</a></p></header>`,
     `<p id="note" class="note" aria-live="polite"></p>`,
     `<section aria-labelledby="windows-title"><h2 id="windows-title">Windows</h2><ul id="windows" class="agents windows"></ul></section>`,
     `<section aria-labelledby="recent-title"><h2 id="recent-title" tabindex="-1">Recently closed</h2><ul id="recent-tabs" class="rows recent"></ul></section>`,
@@ -1951,6 +1979,8 @@ function refused(req: Request, url: URL): Response {
   return new Response("forbidden", { status: 403 });
 }
 
+const historyTitle = `${BROWSER_NAME} history`;
+
 const ROUTES: Record<string, (req: Request, url: URL) => Response | Promise<Response>> = {
   "GET /space": (_req, url) => spacePage(url),
   "GET /space/state": (_req, url) => spaceState(url),
@@ -1958,8 +1988,8 @@ const ROUTES: Record<string, (req: Request, url: URL) => Response | Promise<Resp
   "GET /agents": () => agentsPage(),
   "GET /agents.json": async () => json(await overview()),
   "GET /agents/picture": (_req, url) => historyPicture(url),
-  "GET /agents/history": (_req, url) => page("Safari history", `data-kind="history" data-id="${html(url.searchParams.get("id") ?? "")}"`, [
-    `<header><h1>Safari history</h1><p><a href="/agents">Active tasks</a></p></header>`,
+  "GET /agents/history": (_req, url) => page(historyTitle, `data-kind="history" data-id="${html(url.searchParams.get("id") ?? "")}"`, [
+    `<header><h1>${historyTitle}</h1><p><a href="/agents">Active tasks</a></p></header>`,
     `<p id="note" class="note" aria-live="polite"></p>`,
     `<ul id="history" class="agents"></ul>`,
   ].join("")),

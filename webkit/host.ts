@@ -18,25 +18,42 @@ export class Host {
   readonly #pending = new Map<number, Pending>();
   readonly #listeners = new Set<(event: HostEvent) => void>();
   #seq = 0;
+  #closing = false;
   readonly closed: Promise<string>;
 
   private constructor(readonly app: Subprocess<"pipe", "pipe", "inherit">, readonly userAgent: string, lines: AsyncIterable<Wire>) {
     this.closed = (async () => {
-      for await (const m of lines) this.#receive(m);
-      for (const p of this.#pending.values()) p.reject(new Error("Harness Browser closed"));
-      this.#pending.clear();
-      return `Harness Browser exited (${await app.exited})`;
+      let reason = "Harness Browser closed";
+      try {
+        for await (const m of lines) this.#receive(m);
+      } catch (e) {
+        reason = `Harness Browser transport failed: ${e instanceof Error ? e.message : String(e)}`;
+        app.kill();
+      } finally {
+        this.#closing = true;
+        for (const p of this.#pending.values()) p.reject(new Error(reason));
+        this.#pending.clear();
+      }
+      const code = await app.exited;
+      return reason === "Harness Browser closed" ? `Harness Browser exited (${code})` : reason;
     })();
   }
 
   // Starts the app and waits for its ready line, which names the Safari
   // version it presents itself as.
-  static async launch(app = APP): Promise<Host> {
-    const child = spawn([`${app}/Contents/MacOS/Harness Browser`], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-    const lines = readLines(child.stdout)[Symbol.asyncIterator]();
-    const first = await lines.next();
-    const ready = first.value as Wire | undefined;
-    if (first.done || ready?.method !== "webkit:ready") throw new Error(`Harness Browser did not start (exit ${await child.exited})`);
+  static async launch(app = APP, { ephemeral = false } = {}): Promise<Host> {
+    const child = spawn([`${app}/Contents/MacOS/Harness Browser`, ...(ephemeral ? ["--ephemeral"] : [])], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const lines = readLines(child.stdout);
+    let ready: Wire;
+    try {
+      const first = await lines.next();
+      if (first.done || first.value.method !== "webkit:ready") throw new Error("ready message missing");
+      ready = first.value;
+    } catch (e) {
+      child.kill();
+      await lines.return(undefined);
+      throw new Error(`Harness Browser did not start (exit ${await child.exited})`, { cause: e });
+    }
     const offered = ready.params?.userAgentApplication;
     const name = typeof offered === "string" ? offered : "";
     const userAgent = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ${name}`;
@@ -56,11 +73,19 @@ export class Host {
   }
 
   call<T>(method: string, params: object = {}): Promise<T> {
+    if (this.#closing) return Promise.reject(new Error("Harness Browser closed"));
     const id = ++this.#seq;
     const { promise, resolve, reject } = Promise.withResolvers<T>();
     this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-    this.app.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-    this.app.stdin.flush();
+    try {
+      if (this.app.stdin.write(`${JSON.stringify({ id, method, params })}\n`) <= 0) throw new Error("could not write the command");
+      const flushed = this.app.stdin.flush();
+      if (flushed instanceof Promise) void flushed.catch((e: unknown) => { if (this.#pending.delete(id)) reject(e); });
+      else if (flushed < 0) throw new Error("could not flush the command");
+    } catch (e) {
+      this.#pending.delete(id);
+      reject(e);
+    }
     return promise;
   }
 
@@ -70,20 +95,40 @@ export class Host {
   }
 
   async close(): Promise<void> {
-    this.app.stdin.end();
-    await this.app.exited;
+    if (!this.#closing) {
+      this.#closing = true;
+      this.app.stdin.end();
+    }
+    await this.closed;
   }
 }
 
 async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<Wire> {
   const decoder = new TextDecoder();
-  let buffer = "";
+  let parts: string[] = [];
   for await (const chunk of stream) {
-    buffer += decoder.decode(chunk, { stream: true });
-    for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-      const line = buffer.slice(0, at);
-      buffer = buffer.slice(at + 1);
-      if (line) yield JSON.parse(line) as Wire;
+    const text = decoder.decode(chunk, { stream: true });
+    let start = 0;
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", start)) {
+      const line = text.slice(start, at);
+      start = at + 1;
+      if (parts.length) {
+        parts.push(line);
+        const complete = parts.join("");
+        parts = [];
+        yield wireMessage(complete);
+      } else if (line) yield wireMessage(line);
     }
+    if (start < text.length) parts.push(text.slice(start));
   }
+  if (parts.length || decoder.decode()) throw new Error("incomplete message");
+}
+
+function wireMessage(line: string): Wire {
+  try {
+    const value = JSON.parse(line) as Wire | null;
+    if (value && (value.type === "event" && typeof value.method === "string" ||
+        typeof value.id === "number" && (value.type === "success" || value.type === "error"))) return value;
+  } catch {}
+  throw new Error("invalid message");
 }

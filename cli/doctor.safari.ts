@@ -22,7 +22,7 @@ function healthy(): Probes {
     remoteAutomation: async () => false,
     freeBytes: async () => 150e9,
     swapMb: async () => 0,
-    alerts: () => ({ on: true, lastAt: Date.now() }),
+    alerts: () => ({ on: true, lastAt: Date.now(), launchdAt: Date.now() }),
     deploying: () => undefined,
   };
 }

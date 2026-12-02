@@ -25,9 +25,11 @@ function onSite(url: string, site: string): boolean {
 
 type Collected = { url: string; captcha: boolean; results: SearchResult[] };
 
+const QUIET_MS = 400;
+
 // Runs in the results page (search-tabs.ts). Bing streams its organic
 // results in after the page is readable: the read waits for the pager (the
-// list's end), or for the count to hold 1.5 s, 6 s at most. Result links go
+// list's end), or for the count to hold steady. Result links go
 // through Bing's /ck/a redirect, whose u parameter is "a1" and the address
 // in base64url. Bing reloaded a results page as itself with rdr=1 in
 // Ladybird (11-29), never in Safari's engine, which both browsers the
@@ -41,7 +43,7 @@ export const COLLECT = `(async () => {
     if (document.querySelector(challenge + ", #b_results > li.b_pag, #b_results > li.b_no")) break;
     const n = document.querySelectorAll("#b_results > li.b_algo").length;
     if (n !== last) { last = n; since = Date.now(); }
-    else if (n > 0 && Date.now() - since > 1500) break;
+    else if (n > 0 && Date.now() - since >= ${QUIET_MS}) break;
   }
   const out = { url: location.href, captcha: !!document.querySelector(challenge), results: [] };
   if (out.captcha) return out;
@@ -72,7 +74,7 @@ export const COLLECT = `(async () => {
 })()`;
 
 // Bing's news, image and video results pages, read the way COLLECT reads its
-// web results: wait for the cards to stop arriving (1 s still, 5 s at most),
+// web results: wait for the cards to stop arriving, up to 5 s,
 // then take each card's own data. Measured on 11-30 in Harness Browser:
 // news cards carry data-url, data-title and data-author, their age in a
 // span's aria-label ("9 days ago"); image tiles a JSON m attribute (purl
@@ -88,7 +90,7 @@ const settle = (cards: string) => `
     if (document.querySelector(challenge)) break;
     const n = document.querySelectorAll(${JSON.stringify(cards)}).length;
     if (n !== last) { last = n; since = Date.now(); }
-    else if (n > 0 && Date.now() - since > 1000) break;
+    else if (n > 0 && Date.now() - since >= ${QUIET_MS}) break;
   }
   const out = { url: location.href, captcha: !!document.querySelector(challenge), results: [] };
   if (out.captcha) return out;

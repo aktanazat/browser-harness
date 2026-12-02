@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeHash } from "../daemon/codehash.ts";
@@ -136,6 +136,26 @@ test("a routine that makes more calls than the log keeps logs the first ones, sa
   expect(lines.filter((l) => / tabs .*ok \d+ ms$/.test(l)).length).toBeLessThan(450);
   expect(lines).toHaveLength(lines.filter((l) => / tabs /.test(l)).length + 2);
   expect(lines.at(-1)).toBe("Summary: the model's closing words.");
+});
+
+test("a completed routine keeps its newest twenty run logs and trims its launchd output in place", async () => {
+  const name = "retention";
+  const logs = join(home, "Library/Logs/browser-harness/routines");
+  mkdirSync(logs, { recursive: true });
+  const old = Array.from({ length: 25 }, (_, i) => `${name}-2020-01-${String(i + 1).padStart(2, "0")}T00-00-00-000Z-1234abcd.log`);
+  for (const file of old) writeFileSync(join(logs, file), "past output");
+  const other = join(logs, `${name}-other-2020-01-01T00-00-00-000Z-1234abcd.log`);
+  writeFileSync(other, "other routine");
+  const output = join(logs, `${name}.launchd.log`);
+  writeFileSync(output, `${"old line\n".repeat(140000)}newest launchd line\n`);
+  const inode = statSync(output).ino;
+  await run(name, []);
+  expect(old.map(file => existsSync(join(logs, file)))).toEqual([...Array(6).fill(false), ...Array(19).fill(true)]);
+  expect(readdirSync(logs).filter(file => file.startsWith(`${name}-`) && file !== `${name}-other-2020-01-01T00-00-00-000Z-1234abcd.log`)).toHaveLength(20);
+  expect(readFileSync(other, "utf8")).toBe("other routine");
+  expect(statSync(output).ino).toBe(inode);
+  expect(statSync(output).size).toBeLessThanOrEqual(1024 ** 2);
+  expect(readFileSync(output, "utf8")).toEndWith("newest launchd line\n");
 });
 
 // A script routine runs a saved repl script with no model.
