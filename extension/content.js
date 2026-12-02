@@ -2653,10 +2653,26 @@
   // Each dialog is reported to this world and returned with the action
   // that raised it.
   const dialogLog = [];
+  let dialogSeen = 0;
   let dialogPolicy = null; // { accept, text } once the extension armed this tab
+  function dialogReport(detail) {
+    if (typeof detail !== "string") return null;
+    try {
+      const { type, message, answer, url } = JSON.parse(detail);
+      if (typeof message !== "string" || typeof url !== "string") return null;
+      const valid = type === "confirm" ? typeof answer === "boolean"
+        : type === "prompt" ? answer === null || typeof answer === "string"
+        : (type === "alert" || type === "print") && answer === null;
+      return valid ? { type, message: message.slice(0, 500), answer, url } : null;
+    } catch {
+      return null;
+    }
+  }
   document.addEventListener("__sh_dialog_seen", (e) => {
-    if (typeof e.detail !== "string") return;
-    try { dialogLog.push(JSON.parse(e.detail)); } catch {}
+    const report = dialogReport(e.detail);
+    if (!report) return;
+    dialogSeen++;
+    dialogLog.push(report);
     if (dialogLog.length > 50) dialogLog.shift();
   }, { signal: life.signal });
   function armDialogs(armed, policy) {
@@ -5838,7 +5854,7 @@
     const url = location.href;
     const focus = focusedNow();
     const boxes = deepQueryAll(DIALOG_BOXES).filter(isVisible);
-    const raised = dialogLog.length;
+    const raised = dialogSeen;
     // the page's lines now, so the receipt can say which the action brought
     // up: on 10-02 TikTok answered a scripted Next only in a toast
     const shown = linesOf(pageText());
@@ -5939,7 +5955,7 @@
           else if (heard.pending.length || heard.loads || loading.size || heard.timers.some((due) => due <= start + RECEIPT_SPAN.patience)) stirred = now;
           else stirred ??= start;
           if (first === start && !busy && !added && !removed && !changed.size &&
-              location.href === url && focusedNow() === focus && dialogLog.length === raised &&
+              location.href === url && focusedNow() === focus && dialogSeen === raised &&
               !targets.some((t) => t.el.isConnected && t.before.join("\n") !== stateOf(t.el).join("\n")) &&
               !(heard?.requests ?? []).some((e) => keepRequest(e, location.href))) first = null;
         }
@@ -5982,7 +5998,7 @@
             states: targets.filter((t) => t.el.isConnected)
               .map((t) => ({ who: named(t.el), before: t.before, after: stateOf(t.el) }))
               .filter((s) => s.before.join("\n") !== s.after.join("\n")),
-            dialog: dialogLog.length > raised ? dialogLog[dialogLog.length - 1].type : box ? named(box) : null,
+            dialog: dialogSeen > raised ? dialogLog.at(-1).type : box ? named(box) : null,
             said: newLines(shown, linesOf(pageText())).slice(0, SAID_MAX).map((l) => clip(l, 200)),
             page: location.href,
             requests: heard?.requests ?? null,
@@ -6711,12 +6727,13 @@
   // its result.
   let dialogUsers = 0;
   function withDialogs(run) {
-    const seen = dialogLog.length;
+    const seen = dialogSeen;
     if (++dialogUsers === 1 && !dialogPolicy) armDialogs(true, null);
     const done = (value) => {
       if (--dialogUsers === 0 && !dialogPolicy) armDialogs(false, null);
-      const raised = dialogLog.slice(seen);
-      return raised.length && value && typeof value === "object" && typeof value.error !== "string" ? { ...value, dialogs: raised } : value;
+      const raised = dialogSeen - seen;
+      if (!raised || !value || typeof value !== "object" || typeof value.error === "string") return value;
+      return { ...value, dialogs: dialogLog.slice(-raised) };
     };
     let out;
     try {

@@ -368,6 +368,21 @@ test("a malformed diagnostic cannot replace a later usable page report or cause 
   expect(read({ ...valid, errors: [1] }, { ...valid, earlier: { requests: [null], errors: [] } })).toBeUndefined();
 });
 
+test("dialog diagnostics retain only valid records and known fields", () => {
+  const start = CONTENT.indexOf("  function dialogReport(");
+  const end = CONTENT.indexOf("  document.addEventListener", start);
+  const read = new Function(`${CONTENT.slice(start, end)}\nreturn dialogReport;`)();
+  const confirmation = { type: "confirm", message: "Stay here?", answer: false, url: "https://example.test/" };
+  expect(read(JSON.stringify({ ...confirmation, extra: "not a dialog field" }))).toEqual(confirmation);
+  const prompt = { ...confirmation, type: "prompt", answer: "fixture reply" };
+  expect(read(JSON.stringify(prompt))).toEqual(prompt);
+  const print = { ...confirmation, type: "print", message: "", answer: null };
+  expect(read(JSON.stringify(print))).toEqual(print);
+  for (const invalid of [null, [], { ...confirmation, type: "other" }, { ...confirmation, answer: "no" }, { ...confirmation, message: 7 }]) {
+    expect(read(JSON.stringify(invalid))).toBeNull();
+  }
+});
+
 test("an accessibility click reports after 300 ms from the click rather than the later receipt call", async () => {
   const helpers = CONTENT.slice(CONTENT.indexOf("  function releasePress("), CONTENT.indexOf("  function pressMark("));
   const start = CONTENT.indexOf("  async function pressDone(");

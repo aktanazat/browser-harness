@@ -151,4 +151,24 @@ benchRows("a click's watch", [
       })()`], answer: { value: { result: [expect.objectContaining({ type: "confirm", message: "Leave this page?", answer: false })] } } },
     ],
   },
+  {
+    name: "a click reports its confirmation after older dialogs fill the history",
+    page,
+    steps: [
+      { pageEval: `(() => {
+        const fill = document.body.appendChild(document.createElement("button"));
+        fill.textContent = "Fill past dialog history";
+        fill.onclick = () => { for (let i = 0; i < 50; i++) window.confirm("Earlier confirmation"); };
+        const latest = document.body.appendChild(document.createElement("button"));
+        latest.textContent = "Ask again";
+        latest.onclick = () => window.confirm("This action only");
+        return true;
+      })()`, answer: { value: true } },
+      { op: "click", args: ["Fill past dialog history"] },
+      { op: "click", args: ["Ask again"], answer: { value: {
+        dialogs: [expect.objectContaining({ type: "confirm", message: "This action only", answer: false })],
+        receipt: { dialog: "confirm" },
+      } } },
+    ],
+  },
 ]);
