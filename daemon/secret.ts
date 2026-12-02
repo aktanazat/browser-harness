@@ -357,7 +357,13 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   const mailable = byMail && (host !== undefined || sender !== undefined);
   if (source !== "mail") {
     try {
-      texts = codeTexts({ since: start - BEFORE_MS });
+      texts = codeTexts({
+        since: start - BEFORE_MS,
+        format: (handle) => {
+          if (!host || !(sender === undefined ? listed.some((number) => fromSender(handle, number)) : byPhone(sender) && fromSender(handle, sender))) return undefined;
+          return site?.domain === "google.com" ? "google" : "presented";
+        },
+      });
     } catch (e) {
       if (!mailable) throw e;
       problems.push(e instanceof Error ? e.message : String(e));
