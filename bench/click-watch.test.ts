@@ -96,6 +96,39 @@ benchRows("a click's watch", [
     })()`], answer: { value: { result: { ok: true, live: 0, events: ["error", "load"] } } } }],
   },
   {
+    name: "an action watches each shadow root once and hears changes inside a root attached to an existing host",
+    page,
+    steps: [{ op: "eval", timeout: 3000, args: [`(async () => {
+      const body = document.body;
+      const existing = body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+      const attachedLater = body.appendChild(document.createElement("div"));
+      const button = body.appendChild(document.createElement("button"));
+      button.textContent = "Show deferred result";
+      const observe = MutationObserver.prototype.observe;
+      let late;
+      let showResult;
+      const watched = new Map();
+      MutationObserver.prototype.observe = function (target, options) {
+        const result = observe.call(this, target, options);
+        if (target === existing || target === late) {
+          watched.set(target, (watched.get(target) || 0) + 1);
+          if (target === late && watched.get(target) === 1) queueMicrotask(showResult);
+        }
+        return result;
+      };
+      button.onclick = () => {
+        late = attachedLater.attachShadow({ mode: "open" });
+        const out = late.appendChild(document.createElement("p"));
+        showResult = () => { out.textContent = "Result inside the deferred root"; };
+        button.setAttribute("aria-expanded", "true");
+      };
+      try {
+        const { value } = await window.__safariHarnessRun({ op: "click", args: ["Show deferred result"] });
+        return { existing: watched.get(existing), late: watched.get(late), said: value.receipt.said };
+      } finally { MutationObserver.prototype.observe = observe; }
+    })()`], answer: { value: { result: { existing: 1, late: 1, said: ["Result inside the deferred root"] } } } }],
+  },
+  {
     name: "completing a hover does not disarm another action's pending dialog",
     page,
     steps: [

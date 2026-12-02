@@ -5744,19 +5744,25 @@
   // the changes the page made (madeByPage), and the whole batch.
   function watchPage(seen, inline = false) {
     const opts = { childList: true, subtree: true, characterData: true, attributes: true };
+    const observed = new WeakSet();
+    const observe = (root) => {
+      if (observed.has(root)) return;
+      observer.observe(root, opts);
+      observed.add(root);
+    };
     // a change inside a shadow root reaches only an observer on that root
     const watch = () => {
-      for (const r of shadowRoots()) observer.observe(r, opts);
+      for (const r of shadowRoots()) observe(r);
       if (inline) for (const body of waitTree()?.bodies ?? []) {
-        observer.observe(body, opts);
-        for (const r of shadowRoots(body)) observer.observe(r, opts);
+        observe(body);
+        for (const r of shadowRoots(body)) observe(r);
       }
     };
     const observer = new MutationObserver((records) => {
       watch();
       seen(records.filter(madeByPage), records);
     });
-    observer.observe(document.documentElement, opts);
+    observe(document.documentElement);
     watch();
     return observer;
   }
