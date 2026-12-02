@@ -62,6 +62,18 @@ test("a step naming a tab the run closed fails with the step that closed it, and
   expect(t.calls.map(([tool]) => tool)).toEqual(["close", "open"]);
 });
 
+test("an effectful step naming a tab the run closed fails with effect none and is not sent", async () => {
+  const t = tools();
+  const run = await runSteps([{ tool: "close", args: { tab: 7 } }, { tool: "open", args: { url: "https://shop.example/" } }, { tool: "click", args: { tab: 7, ref: "1" } }], t.call);
+  expect(run.steps[2]).toMatchObject({
+    step: 3,
+    tool: "click",
+    error: expect.stringMatching(/\btab 7\b.*\bstep 1\b/),
+    failure: { ok: false, code: "command_failed", effect: "none", retryable: false },
+  });
+  expect(t.calls.map(([tool]) => tool)).toEqual(["close", "open"]);
+});
+
 test("close and keep still run after a step fails, on the run's tab", async () => {
   const t = tools();
   const run = await runSteps([{ tool: "open", args: { url: "https://shop.example/" } }, { tool: "click", args: { ref: "4" } }, { tool: "extract" }, { tool: "keep" }], t.call);

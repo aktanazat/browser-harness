@@ -21,7 +21,7 @@ import { HarnessError, NativeInputRequired, readFailure } from "./failures.ts";
 import { affectsPage, withQueued } from "./lanes.ts";
 import { sessionTask } from "./session-task.ts";
 import { holdLease, ownerKey } from "./lease.ts";
-import { BROWSER_NAME, DAEMONS, MODE, WEBKIT } from "./front.ts";
+import { BROWSER_NAME, DAEMONS, isFixturePort, MODE, WEBKIT } from "./front.ts";
 import { SELF_TEST_HEADER } from "./requests.ts";
 
 // The daemon of the browser this process drives (front.ts MODE), unless the
@@ -241,13 +241,19 @@ function syncCookies(base: string): Promise<void> {
 
 export class InputRoutingUnsupported extends Error {}
 
+function shouldSyncCookies(base: string, tool: string): boolean {
+  if (!WEBKIT || pinned.getStore() !== undefined || !Object.hasOwn(COOKIE_SYNC_CALLS, tool) || process.env.BROWSER_HARNESS_REMOTE) return false;
+  const port = Number(URL.parse(base)?.port);
+  return Number.isInteger(port) && !isFixturePort(port);
+}
+
 // model: the call is one a model wrote, which the daemon checks and
 // watches (guard.ts).
 export async function rpc(tool: string, args: Record<string, unknown> = {}, model = false, routeInput = false, options: { own?: boolean; signal?: AbortSignal; retry?: boolean } = {}): Promise<unknown> {
   const { signal } = options;
   signal?.throwIfAborted();
   const base = daemonHttp();
-  if (WEBKIT && pinned.getStore() === undefined && Object.hasOwn(COOKIE_SYNC_CALLS, tool) && !process.env.BROWSER_HARNESS_REMOTE) await syncCookies(base);
+  if (shouldSyncCookies(base, tool)) await syncCookies(base);
   const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();

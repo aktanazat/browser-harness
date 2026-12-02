@@ -5326,8 +5326,8 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
       const live = (t: unknown) => t !== undefined && !closed.has(String(t));
       const tab = args.tab ?? opened.findLast(live) ?? (live(named) ? named : undefined);
       const shut = args.tab === undefined ? undefined : closed.get(String(args.tab));
-      if (args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new HarnessError("invalid_argument", `step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`, { effect: "none" });
-      if (shut !== undefined) throw new HarnessError("invalid_argument", `tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`, { effect: "none" });
+      if (args.tab === undefined && fileStep !== undefined && !Object.hasOwn(TIDY, tool)) throw new HarnessError("command_failed", `step ${fileStep} opened a file, not a page, so no tab holds it: name the tab this step uses`, { effect: "none" });
+      if (shut !== undefined) throw new HarnessError("command_failed", `tab ${tab} was closed in step ${shut}; name a tab still open, or open the page again`, { effect: "none" });
       const next = planned[i + 1];
       const acting = acts(tool, args);
       if (tab !== undefined && acting && next?.tool === "wait" && (next.args.text !== undefined || next.args.any !== undefined) && String(next.args.tab ?? tab) === String(tab)) {

@@ -175,7 +175,7 @@ export async function syncSafariCookies(base?: string): Promise<ImportResult> {
       if (attempt > 0) throw new Error("Safari's cookies changed during the read");
     }
     const cookies = parseBinaryCookies(snapshot);
-    const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }));
+    const result = await onDaemon(base, () => rpc("cookies_import", { cookies, stamp }, false, false, { retry: false }));
     if (!result || typeof result !== "object" || !("imported" in result) || typeof result.imported !== "number") throw new Error("Harness Browser did not acknowledge the cookie import");
     return { imported: result.imported, ...("unresolved" in result && typeof result.unresolved === "number" ? { unresolved: result.unresolved } : {}),
       ...("unchanged" in result && result.unchanged === true ? { unchanged: true } : {}) };
