@@ -12,6 +12,8 @@
   const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
   const HARNESS_CFG = api.runtime?.harnessConfig;
   const EVT = HARNESS_CFG?.evtPrefix || "__sh_";
+  const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const LEAF_TAGS = new Set(["SELECT", "TEXTAREA", "IMG", "svg", "INPUT"]);
 
   let refSeq = handed?.refSeq ?? 0;
   const refMap = new Map(handed?.refMap); // ref -> element
@@ -188,7 +190,8 @@
   function unseenBox(el, style, bounds) {
     const frame = el.tagName === "IFRAME" || el.tagName === "FRAME";
     const shut = style.overflowX !== "visible" && style.overflowY !== "visible" && style.display !== "inline" && style.display !== "contents";
-    const placed = style.position !== "static";
+    const placed = style.position === "absolute" || style.position === "fixed" ||
+      (style.position !== "static" && (style.left !== "auto" || style.right !== "auto" || style.top !== "auto" || style.bottom !== "auto" || parseFloat(style.marginLeft) < 0 || parseFloat(style.marginTop) < 0));
     const clipped = style.clipPath && style.clipPath !== "none";
     const transformed = style.transform !== "none" || (style.scale && style.scale !== "none");
     const indented = parseFloat(style.textIndent) < 0;
@@ -365,15 +368,22 @@
     return name && suffix ? `${name} ${suffix}` : name;
   }
 
+  function labelledByText(el, labelledby = el.getAttribute("aria-labelledby")) {
+    if (!labelledby) return "";
+    return labelledby.split(/\s+/)
+      .map((id) => el.getRootNode().getElementById(id))
+      .filter(Boolean)
+      .map((n) => textOf(n, 80, true))
+      .filter(Boolean)
+      .join(" ");
+  }
+
   // The name an element states itself: aria-labelledby, aria-label, an image's alt, or a field's label. null when its name comes.
   function ownName(el, withQuestion = true) {
     const labelledby = el.getAttribute("aria-labelledby");
     if (labelledby && labelledby !== el.parentElement?.closest("[role=row]")?.getAttribute("aria-labelledby")) {
-      const parts = labelledby.split(/\s+/)
-        .map((id) => el.getRootNode().getElementById(id))
-        .filter(Boolean)
-        .map((n) => textOf(n, 80, true));
-      if (parts.some(Boolean)) return parts.filter(Boolean).join(" ");
+      const joined = labelledByText(el, labelledby);
+      if (joined) return joined;
     }
     const label = el.getAttribute("aria-label");
     if (label) return label.trim();
@@ -471,6 +481,17 @@
     if (el.getAttribute("aria-expanded") === "true") s.push("expanded");
     if (el.getAttribute("aria-checked") === "true" || el.checked === true) s.push("checked");
     if (el.getAttribute("aria-selected") === "true" || el.selected === true) s.push("selected");
+    const ariaCurrent = el.getAttribute("aria-current");
+    if (ariaCurrent && ariaCurrent !== "false") s.push(ariaCurrent === "true" ? "current" : `current=${ariaCurrent}`);
+    const ariaSort = el.getAttribute("aria-sort");
+    if (ariaSort === "ascending" || ariaSort === "descending") s.push(`sort=${ariaSort}`);
+    if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" && el.tagName !== "SELECT") {
+      const now = el.getAttribute("aria-valuenow");
+      if (now !== null && now !== "") {
+        const max = el.getAttribute("aria-valuemax");
+        s.push(max !== null && max !== "" ? `value=${now}/${max}` : `value=${now}`);
+      }
+    }
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
       if (el.getRootNode().activeElement === el) s.push("focused");
       // A typed field's kind tells the format it takes, and a value cut at 40 says how long it is.
@@ -1103,15 +1124,16 @@
     const walk = (el, parent, named, inItem, inHand, muted = false, afloat = false, parentVis = ROOT_VISUAL) => {
       // Never drawn, hidden or not: showHidden would print a page's script
       // source and style rules as its text.
-      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) return;
-      const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
+      if (SKIP_TAGS.has(el.tagName)) return;
+      const view = el.ownerDocument.defaultView || window;
+      const style = view.getComputedStyle(el);
       const vis = stepVisual(style, parentVis);
       const clear = transparent(el, style, vis);
       // showHidden keeps what the page hides (a collapsed menu, a closed
       // dialog), for reading; such an element cannot be clicked until shown.
       if (!opts.showHidden) {
         if (style.display === "none" || (clear && !standIn(el) && !labelDraws(el))) return;
-        if (style.position === "fixed" && (el.getClientRects().length === 0 || putAway(el.getBoundingClientRect(), el.ownerDocument.defaultView || window))) return;
+        if (style.position === "fixed" && (el.getClientRects().length === 0 || putAway(el.getBoundingClientRect(), view))) return;
       }
       // A child of a hidden element can show itself with visibility.
       const hidden = !opts.showHidden && style.visibility !== "visible";
@@ -1159,7 +1181,7 @@
           return add(t);
         }
       };
-      if (!/^(SELECT|TEXTAREA|IMG|svg|INPUT)$/.test(el.tagName)) {
+      if (!LEAF_TAGS.has(el.tagName)) {
         const d = style.display;
         const block = !d.startsWith("inline") && d !== "contents";
         const edge = d === "table-cell" ? CELL : BREAK;
@@ -1303,14 +1325,19 @@
       const kids = node.kids;
       // links that only show a picture, when a text link in the same block
       // goes to the same place
-      const textHrefs = new Set();
-      const scan = (n, d) => {
-        for (const k of elementKids(n)) {
-          if (k.actionable && k.fromText && hrefOf(k)) textHrefs.add(hrefOf(k));
-          if (d < 2 && !k.actionable) scan(k, d + 1);
-        }
+      let textHrefs = null;
+      const getTextHrefs = () => {
+        if (textHrefs) return textHrefs;
+        textHrefs = new Set();
+        const scan = (n, d) => {
+          for (const k of elementKids(n)) {
+            if (k.actionable && k.fromText && hrefOf(k)) textHrefs.add(hrefOf(k));
+            if (d < 2 && !k.actionable) scan(k, d + 1);
+          }
+        };
+        scan(node, 0);
+        return textHrefs;
       };
-      scan(node, 0);
       for (let i = 0; i < kids.length && !truncated;) {
         const c = kids[i];
         if (typeof c !== "object") {
@@ -1342,7 +1369,7 @@
         if (!c.actionable && !c.name && (c.role === "form" || c.role === "region")) { render(c, depth); continue; }
         if (sameAsField(c) || (c.role === "label" && !c.name && !hittable(c.el))) { render(c, depth); continue; }
         if (!c.actionable && c.role === "img" && node.actionable) continue;
-        if (c.actionable && c.fromPic && hrefOf(c) && textHrefs.has(hrefOf(c))) continue;
+        if (c.actionable && c.fromPic && hrefOf(c) && getTextHrefs().has(hrefOf(c))) continue;
         if (opts.interactive && !c.actionable && c.role !== "heading") { render(c, depth + 1); continue; }
         const ek = elementKids(c);
         const texts = allText(c);
@@ -4958,16 +4985,40 @@
   function tableOf(el) {
     if (el.tagName === "TABLE") {
       if (el.matches("[role=presentation],[role=none]") || el.querySelector("table") || !drawn(el)) return null;
-      const rows = [...el.rows];
+      const rows = [...el.rows].filter(drawn);
       const thead = rows.filter((row) => row.parentElement.tagName === "THEAD").length;
       const head = thead || (rows.length > 1 && [...rows[0].cells].every((c) => c.tagName === "TH") ? 1 : 0);
       return asTable(el.caption ? cellText(el.caption) : "", spanGrid(rows), head);
     }
     if (!el.matches(TABLE_ROLES) || !drawn(el)) return null;
-    const rows = [...el.querySelectorAll("[role=row]")].filter((row) => row.closest(TABLE_ROLES) === el)
-      .map((row) => [...row.querySelectorAll(CELL_ROLES)].filter((c) => c.closest("[role=row]") === row));
-    const head = rows.length > 1 && rows[0].length && rows[0].every((c) => c.getAttribute("role") === "columnheader") ? 1 : 0;
-    return asTable(el.getAttribute("aria-label") || "", rows.map((cells) => cells.map(cellText)), head);
+    const rows = [...el.querySelectorAll("[role=row]")].filter((row) => row.closest(TABLE_ROLES) === el && row.getAttribute("aria-hidden") !== "true" && drawn(row))
+      .map((row) => [...row.querySelectorAll(CELL_ROLES)].filter((c) => c.closest("[role=row]") === row && c.getAttribute("aria-hidden") !== "true" && drawn(c)))
+      .filter((cells) => cells.length > 0);
+    let head = 0;
+    while (head < rows.length - 1 && rows[head].every((c) => c.getAttribute("role") === "columnheader")) head++;
+    return asTable(labelledByText(el) || el.getAttribute("aria-label") || "", ariaSpanGrid(rows), head);
+  }
+
+  function ariaSpanGrid(rows) {
+    const MAX_COLS = 256;
+    const grid = rows.map(() => []);
+    rows.forEach((cells, r) => {
+      let c = 0;
+      for (const cell of cells) {
+        const colIdx = parseInt(cell.getAttribute("aria-colindex") ?? "", 10);
+        if (Number.isInteger(colIdx) && colIdx >= 1 && colIdx <= MAX_COLS) c = Math.max(c, colIdx - 1);
+        while (grid[r][c] !== undefined) c++;
+        if (c >= MAX_COLS) continue;
+        const text = cellText(cell);
+        const rawDown = parseInt(cell.getAttribute("aria-rowspan") ?? "", 10);
+        const rawAcross = parseInt(cell.getAttribute("aria-colspan") ?? "", 10);
+        const down = Math.min(Number.isInteger(rawDown) && rawDown >= 1 ? rawDown : 1, rows.length - r);
+        const across = Math.min(Number.isInteger(rawAcross) && rawAcross >= 1 ? rawAcross : 1, MAX_COLS - c);
+        for (let dr = 0; dr < down; dr++) for (let dc = 0; dc < across; dc++) grid[r + dr][c + dc] = text;
+        c += across;
+      }
+    });
+    return grid;
   }
 
   // A cell that spans rows or columns fills each slot it covers, so every

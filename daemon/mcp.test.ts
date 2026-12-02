@@ -16,9 +16,12 @@ async function toolList(): Promise<unknown> {
   throw new Error(`no tool list in: ${out.slice(0, 200)}`);
 }
 
-test("the MCP tool list stays small", async () => {
-  const bytes = new TextEncoder().encode(JSON.stringify(await toolList())).length;
+test("the MCP tool list stays small and every parameter defines type or oneOf", async () => {
+  const tools = (await toolList()) as { name: string; inputSchema: { properties: Record<string, { type?: string; oneOf?: unknown[] }> } }[];
+  const bytes = new TextEncoder().encode(JSON.stringify(tools)).length;
   expect(bytes).toBeLessThanOrEqual(TOOL_LIST_MAX_BYTES);
+  const missing = tools.flatMap((t) => Object.entries(t.inputSchema.properties).filter(([, p]) => !p.type && !p.oneOf).map(([k]) => `${t.name}.${k}`));
+  expect(missing).toEqual([]);
 });
 
 // On 09-30 (01a0f145) omp refused real_input {action: "click"} for want of
@@ -76,4 +79,75 @@ test("a nested run is rejected before any outer step acts", async () => {
   expect(reply.result.isError).toBe(true);
   expect(reply.result.content[0]?.text).toContain("a run cannot contain another run");
   expect(reply.result.content[0]?.text).toContain("stopped: the 1 other step did not run");
+});
+
+test("MCP tools/call emits notifications/progress when _meta.progressToken is set", async () => {
+  const server = Bun.spawn(["bun", `${import.meta.dir}/mcp.ts`], {
+    env: { ...process.env, BROWSER_HARNESS_REMOTE: "1" },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  server.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "run", arguments: { steps: [{ tool: "not-a-safari-tool" }] }, _meta: { progressToken: "tok-9" } },
+  }) + "\n");
+  server.stdin.end();
+  const [out, err, exit] = await Promise.all([new Response(server.stdout).text(), new Response(server.stderr).text(), server.exited]);
+  expect(exit).toBe(0);
+  expect(err).toBe("");
+  const lines = out.trim().split("\n").map((l) => JSON.parse(l) as { method?: string; id?: number; params?: { progressToken?: string } });
+  const notes = lines.filter((m) => m.method === "notifications/progress");
+  expect(notes.length).toBeGreaterThanOrEqual(1);
+  expect(notes.every((n) => n.params?.progressToken === "tok-9")).toBe(true);
+  expect(lines.at(-1)?.id).toBe(9);
+});
+
+test("MCP notifications/cancelled aborts in-flight HTTP RPC and omits stale response", async () => {
+  let reqAborted = false;
+  const abortedSignal = Promise.withResolvers<void>();
+  const rpcStarted = Promise.withResolvers<void>();
+  const dummy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/health") return Response.json({ ok: true, code: "mismatch-skip" });
+      rpcStarted.resolve();
+      req.signal.addEventListener("abort", () => {
+        reqAborted = true;
+        abortedSignal.resolve();
+      }, { once: true });
+      return new Promise(() => {});
+    },
+  });
+  const server = Bun.spawn(["bun", `${import.meta.dir}/mcp.ts`], {
+    env: { ...process.env, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${dummy.port}` },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    server.stdin.write(JSON.stringify({
+      jsonrpc: "2.0", id: 42, method: "tools/call",
+      params: { name: "tabs", arguments: {} },
+    }) + "\n");
+    server.stdin.flush();
+    await Promise.race([rpcStarted.promise, Bun.sleep(2000)]);
+    server.stdin.write(JSON.stringify({
+      jsonrpc: "2.0", method: "notifications/cancelled",
+      params: { requestId: 42, reason: "user cancelled" },
+    }) + "\n");
+    server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 43, method: "ping" }) + "\n");
+    server.stdin.end();
+    const [out, exit] = await Promise.all([new Response(server.stdout).text(), server.exited]);
+    await Promise.race([abortedSignal.promise, Bun.sleep(500)]);
+    expect(exit).toBe(0);
+    expect(reqAborted).toBe(true);
+    const msgs = out.trim().split("\n").map((l) => JSON.parse(l) as { id?: number });
+    expect(msgs.some((m) => m.id === 42)).toBe(false);
+    expect(msgs.some((m) => m.id === 43)).toBe(true);
+  } finally {
+    dummy.stop(true);
+  }
 });

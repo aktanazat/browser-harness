@@ -2316,7 +2316,8 @@ async function handle(msg) {
       const known = await fileFirst(url);
       const navigate = api.harness?.navigate && !known && url && url !== "about:blank";
       const fastRead = openOpts?.fastRead === true;
-      const tab = await createInAgentWindow(windowId, { url: navigate ? undefined : known || !url ? "about:blank" : url, active: !background, ...(fastRead ? { fastRead: true } : {}) }, (placed) => {
+      const ephemeralStore = openOpts?.ephemeralStore === true;
+      const tab = await createInAgentWindow(windowId, { url: navigate ? undefined : known || !url ? "about:blank" : url, active: !background, ...(fastRead ? { fastRead: true } : {}), ...(ephemeralStore ? { ephemeralStore: true } : {}) }, (placed) => {
         if (url === "about:blank" && blankTab(placed)) return;
         if (ready.get(placed.id) !== true) ready.set(placed.id, false);
         drive(placed.id);

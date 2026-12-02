@@ -29,11 +29,11 @@ export const COLLECT = `(async () => {
   const until = Date.now() + 6000;
   let last = -1, since = Date.now();
   while (Date.now() < until) {
-    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
     if (document.querySelector(challenge + ", #b_results > li.b_pag, #b_results > li.b_no")) break;
     const n = document.querySelectorAll("#b_results > li.b_algo").length;
     if (n !== last) { last = n; since = Date.now(); }
     else if (n > 0 && Date.now() - since >= ${QUIET_MS}) break;
+    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
   }
   const out = { url: location.href, captcha: !!document.querySelector(challenge), results: [] };
   if (out.captcha) return out;
@@ -69,11 +69,11 @@ const settle = (cards: string) => `
   const until = Date.now() + 5000;
   let last = -1, since = Date.now();
   while (Date.now() < until) {
-    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
     if (document.querySelector(challenge)) break;
     const n = document.querySelectorAll(${JSON.stringify(cards)}).length;
     if (n !== last) { last = n; since = Date.now(); }
     else if (n > 0 && Date.now() - since >= ${QUIET_MS}) break;
+    await (typeof sh === "undefined" ? new Promise((r) => setTimeout(r, 150)) : sh.wait(150));
   }
   const out = { url: location.href, captcha: !!document.querySelector(challenge), results: [] };
   if (out.captcha) return out;

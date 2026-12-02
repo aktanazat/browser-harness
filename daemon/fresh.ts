@@ -6,7 +6,12 @@ import { codeHash } from "./codehash.ts";
 import type * as Own from "./mcp-tools.ts";
 import { daemonHttp } from "./rpc.ts";
 
-export type McpTools = Pick<typeof Own, "listTools" | "callTool" | "closeSession">;
+export type McpCallOptions = { signal?: AbortSignal; onProgress?: (progress: number, total?: number, message?: string) => void };
+export type McpTools = {
+  listTools: typeof Own.listTools;
+  closeSession: typeof Own.closeSession;
+  callTool: (name: string, args: Record<string, unknown>, opts?: McpCallOptions) => ReturnType<typeof Own.callTool>;
+};
 
 // This server's own release, fixed as it starts: a deploy moves the
 // current link, never a release under it.

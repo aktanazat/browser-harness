@@ -516,7 +516,7 @@ const SCRIPT = String.raw`
     byId("saved").setAttribute("aria-busy", "true");
     try {
       const response = await fetch(address, { cache: "no-store", mode: "same-origin", credentials: "same-origin", signal: controller.signal,
-        ...(etag ? { headers: { "if-none-match": etag } } : {}) });
+        headers: { "x-memory-token": document.body.dataset.token ?? "", ...(etag ? { "if-none-match": etag } : {}) } });
       if (response.status === 304 && etag) {
         if (number === requestNumber) noteRefresh();
         return;
@@ -705,6 +705,8 @@ const HEADERS = {
   "content-security-policy": `default-src 'none'; script-src ${cspHash(SCRIPT)}; style-src ${cspHash(STYLE)}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
   "referrer-policy": "same-origin",
   "cache-control": "no-store",
 };

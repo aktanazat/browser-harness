@@ -225,8 +225,11 @@ extension Host {
       }
       done(.success(t))
     }
+    let ephemeralStore = p["ephemeralStore"] as? Bool == true
     if p["fastRead"] as? Bool == true {
-      createFastReadTab(clientWindow: window, opener: nil, done: finish)
+      createFastReadTab(clientWindow: window, opener: nil, ephemeralStore: ephemeralStore, done: finish)
+    } else if ephemeralStore {
+      finish(makeTab(clientWindow: window, opener: nil, configuration: ephemeralConfiguration(fastRead: false)))
     } else {
       finish(makeTab(clientWindow: window, opener: nil))
     }

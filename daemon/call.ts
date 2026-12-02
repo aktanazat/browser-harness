@@ -10,6 +10,7 @@ import { learnAgentAction } from "./playbooks.ts";
 import { HarnessError, NativeInputRequired } from "./failures.ts";
 
 // model: the call counts as the model's own, as invoke's does.
+export type InvokeOptions = { signal?: AbortSignal; onProgress?: (progress: number, total?: number, message?: string) => void };
 export type Invoke = (tool: string, args: Record<string, unknown>, model?: boolean) => Promise<unknown>;
 
 const CALLER_NAMES = Object.keys(CALLER_TOOLS);
@@ -42,10 +43,10 @@ function nativePlan(tool: string, args: Record<string, unknown>): NativePlan | u
 }
 
 // model: the call is one a model wrote.
-export async function invoke(tool: string, args: Record<string, unknown>, model = false, real = false, approved?: EnvironmentFill): Promise<unknown> {
+export async function invoke(tool: string, args: Record<string, unknown>, model = false, real = false, approved?: EnvironmentFill, opts?: InvokeOptions): Promise<unknown> {
   const name = nameIn([...DAEMON_NAMES, ...CALLER_NAMES], tool) ?? tool;
   const normalized = model ? checkCall(STEP_TOOLS, tool, args, true).args : args;
-  const run = () => invokeInner(tool, args, model, real, approved);
+  const run = () => invokeInner(tool, args, model, real, approved, opts);
   return (model && name !== "run" && name !== "playbooks") || name === "close" || name === "keep"
     ? await learnAgentAction(name, normalized, run, rpc, real)
     : await run();
@@ -63,22 +64,25 @@ export async function pageAfterRefusal(error: unknown, tool: string, args: Recor
   return invoke("snapshot", { tab, full: true }, true).catch(() => undefined);
 }
 
-async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill): Promise<unknown> {
+async function invokeInner(tool: string, args: Record<string, unknown>, model: boolean, real: boolean, approved?: EnvironmentFill, opts?: InvokeOptions): Promise<unknown> {
+  opts?.signal?.throwIfAborted();
   // Model runs stay here so each step checks the site's real-input mark, even without real: true (EOIR, 09-30).
-  if ((model && nameIn(DAEMON_NAMES, tool) === "run") || callerSteps(tool, args)) return runSteps(args.steps, (t, a) => invoke(t, a, model, args.real === true), (t, a) => checkStep(STEP_TOOLS, t, a), args.tab);
+  if ((model && nameIn(DAEMON_NAMES, tool) === "run") || callerSteps(tool, args)) {
+    return runSteps(args.steps, (t, a) => invoke(t, a, model, args.real === true, undefined, opts), (t, a) => checkStep(STEP_TOOLS, t, a), args.tab, opts);
+  }
   const coded = secretType(tool, args);
   const plan = model && !coded ? nativePlan(tool, args) : undefined;
   let routed: Routed | undefined = plan && real ? { ...plan, why: "sent as real input: the run has real: true" } : undefined;
   if (!routed && !coded && nameIn(CALLER_NAMES, tool) === undefined) {
-    if (!plan) return rpc(tool, args, model);
+    if (!plan) return rpc(tool, args, model, false, { signal: opts?.signal });
     try {
-      return await rpc(String(plan.args.do), args, model, true);
+      return await rpc(String(plan.args.do), args, model, true, { signal: opts?.signal });
     } catch (error) {
       if (error instanceof NativeInputRequired) {
         routed = { ...plan, args: { ...plan.args, tab: error.tab, routeOrigin: error.origin }, why: `sent as real input: ${error.site} is marked for it (learn)` };
       } else if (error instanceof InputRoutingUnsupported) {
-        const site = await rpc("real_site", { tab: plan.args.tab });
-        if (typeof site !== "string") return rpc(tool, args, model);
+        const site = await rpc("real_site", { tab: plan.args.tab }, false, false, { signal: opts?.signal });
+        if (typeof site !== "string") return rpc(tool, args, model, false, { signal: opts?.signal });
         routed = { ...plan, why: `sent as real input: ${site} is marked for it (learn)` };
       } else throw error;
     }

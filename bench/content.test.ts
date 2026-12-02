@@ -2581,4 +2581,43 @@ benchRows("Extension audit regressions in WebKit", [
       { op: "eval", args: ["window.slackTraversed"], answer: { value: { result: 0 } } },
     ],
   },
+  {
+    name: "snapshot surfaces aria-current, aria-sort, and aria-valuenow/valuemax states",
+    page: "blank.html",
+    steps: [
+      {
+        pageEval: `(document.body.innerHTML = '<nav><a href="/step2" aria-current="page">Step 2</a></nav><div role="table"><div role="row"><div role="columnheader" aria-sort="ascending" tabindex="0">Date</div></div></div><div role="slider" aria-label="Volume" aria-valuenow="40" aria-valuemax="100" tabindex="0"></div>', true)`,
+      },
+      {
+        op: "snapshot",
+        answer: {
+          value: {
+            snapshot: expect.stringMatching(/link "Step 2" \/step2 \{current=page\}[\s\S]*columnheader "Date" \{sort=ascending\}[\s\S]*slider "Volume" \{value=40\/100\}/),
+          },
+        },
+      },
+    ],
+  },
+  {
+    name: "extract as table filters hidden HTML rows and supports ARIA captions, multi-row headers, and aria-colindex/span",
+    page: "blank.html",
+    steps: [
+      {
+        pageEval: `(document.body.innerHTML = '<table><thead><tr><th>Item</th><th>Qty</th></tr></thead><tbody><tr style="display:none"><td>Hidden</td><td>9</td></tr><tr><td>Visible</td><td>2</td></tr></tbody></table><h2 id="grid-cap">Quarterly Revenue</h2><div role="grid" aria-labelledby="grid-cap"><div role="row"><span role="columnheader" aria-colindex="1" aria-rowspan="2">Metric</span><span role="columnheader" aria-colindex="2" aria-colspan="2">Total</span></div><div role="row"><span role="columnheader" aria-colindex="2">Q1</span><span role="columnheader" aria-colindex="3">Q2</span></div><div role="row"><span role="gridcell" aria-colindex="1">Rev</span><span role="gridcell" aria-colindex="3">20</span></div></div>', true)`,
+      },
+      {
+        op: "extract",
+        args: [{ as: "table" }],
+        answer: {
+          value: {
+            tables: [
+              { kind: "table", headers: ["Item", "Qty"], rows: [["Visible", "2"]] },
+              { kind: "table", caption: "Quarterly Revenue", headers: ["Metric", "Total / Q1", "Total / Q2"], rows: [["Rev", "", "20"]] },
+            ],
+            truncated: false,
+          },
+        },
+      },
+    ],
+  },
 ]);

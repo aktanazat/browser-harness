@@ -8,7 +8,7 @@ import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import * as dispatch from "./tools.ts";
 import { HarnessError } from "./failures.ts";
 import { currentOwner, runAs } from "./owner.ts";
-import { answer, answered, apiKey, apiRoute, ask, askHistory, decodeBytes, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, savedFacts, search, withText } from "./web-api.ts";
+import { answer, answered, apiKey, apiRoute, ask, askHistory, decodeBytes, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, research, savedFacts, search, stopHaikuWorker, withText } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -180,6 +180,7 @@ async function withVault(script: string, run: () => Promise<unknown>): Promise<v
   try {
     await run();
   } finally {
+    stopHaikuWorker();
     process.env.PATH = path;
   }
 }
@@ -576,4 +577,57 @@ test("plainFetch decompresses gzip, deflate, and br responses and caps decompres
   const capped = await plainFetch(new URL("https://example.com/big"), undefined, async () => mkResponse(big, "gzip"));
   expect(capped.truncated).toBe(true);
   expect(capped.plain?.length).toBe(4 * 1024 * 1024);
+});
+
+test("persistent Haiku worker reuses one child process across consecutive calls", async () => {
+  const workerScript = `#!/bin/sh
+exec ${JSON.stringify(process.execPath)} -e '
+let b = "";
+const d = new TextDecoder();
+for await (const c of Bun.stdin.stream()) {
+  b += d.decode(c, { stream: true });
+  let i;
+  while ((i = b.indexOf("\\n")) >= 0) {
+    const l = b.slice(0, i).trim();
+    b = b.slice(i + 1);
+    if (!l) continue;
+    const m = JSON.parse(l);
+    if (m.cancel) continue;
+    process.stdout.write(JSON.stringify({ id: m.id, status: 200, body: JSON.stringify({ content: [{ type: "text", text: "PID:" + process.pid }], usage: { input_tokens: 1, output_tokens: 1 } }) }) + "\\n");
+  }
+}
+'
+`;
+  await withVault(workerScript, async () => {
+    const first = await answer("what is WAL", SOURCES());
+    const second = await answer("what is WAL again", SOURCES());
+    expect(first.answer).toMatch(/^PID:\d+$/);
+    expect(second.answer).toBe(first.answer);
+  });
+});
+
+test("research deduplicates queries and starts primary search concurrently with planning", async () => {
+  const searches: string[] = [];
+  const callSpy = spyOn(dispatch, "callTool").mockImplementation(async (name, args) => {
+    if (name === "search_page") {
+      const q = new URL(String(args.url)).searchParams.get("q") ?? "";
+      searches.push(q);
+      return { url: String(args.url), captcha: false, results: [{ title: "WAL Article", url: `${base}/article`, snippet: "write-ahead logging" }] };
+    }
+    return {};
+  });
+  const says = `#!/bin/sh
+sleep 0.05
+printf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ queries: ["WHAT IS WAL", "", "wal benchmarks"] }) }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'
+`;
+  try {
+    await withVault(says, async () => {
+      const out = await research("what is wal");
+      expect(out.queries).toEqual(["what is wal", "wal benchmarks"]);
+      expect(searches).toEqual(["what is wal", "wal benchmarks"]);
+      expect(out.report).toBeTruthy();
+    });
+  } finally {
+    callSpy.mockRestore();
+  }
 });

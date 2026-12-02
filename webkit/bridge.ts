@@ -621,11 +621,12 @@ class Browser {
   }
 
   // A new tab, in a new window or beside the active tab of one.
-  async create(where: number | "new", background: boolean, fastRead = false): Promise<Tab> {
+  async create(where: number | "new", background: boolean, fastRead = false, ephemeralStore = false): Promise<Tab> {
     const name = typeof where === "number" ? await this.clientWindow(where) : undefined;
     if (typeof where === "number" && name === undefined) throw new Error(`No window with id: ${where}.`);
     const { context } = await this.host.call<{ context: string }>("browsingContext.create", {
-      type: where === "new" ? "window" : "tab", background, ...(name ? { clientWindow: name } : {}), ...(fastRead ? { fastRead: true } : {}),
+      type: where === "new" ? "window" : "tab", background, ...(name ? { clientWindow: name } : {}),
+      ...(fastRead ? { fastRead: true } : {}), ...(ephemeralStore ? { ephemeralStore: true } : {}),
     });
     // Its contextCreated may come after the reply.
     if (!this.#tabOf.has(context)) {
@@ -918,9 +919,9 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         }
         return result;
       },
-      async create(props: { url?: string; active?: boolean; windowId?: number; fastRead?: boolean }) {
+      async create(props: { url?: string; active?: boolean; windowId?: number; fastRead?: boolean; ephemeralStore?: boolean }) {
         const windowId = props.windowId ?? (b.windows.has(b.lastFocused) ? b.lastFocused : [...b.windows.keys()][0]);
-        const tab = await b.create(windowId ?? "new", props.active === false, props.fastRead === true);
+        const tab = await b.create(windowId ?? "new", props.active === false, props.fastRead === true, props.ephemeralStore === true);
         const context = tab.context;
         if (props.active !== false) {
           b.markActive(tab);

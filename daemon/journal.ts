@@ -1,6 +1,7 @@
 // The daemon's journal: what happened to it and when, for whoever asks why a call failed or the extension went away.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export type JournalEvent = { t: string; kind: string } & Record<string, unknown>;
@@ -10,6 +11,10 @@ const MAX = 2000;
 let events: JournalEvent[] = [];
 let file: string | undefined;
 let appended = 0;
+let pendingLines: string[] = [];
+let needsRewrite = false;
+let scheduled = false;
+let writing: Promise<void> | undefined;
 
 function isEvent(v: unknown): v is JournalEvent {
   return !!v && typeof v === "object" && "t" in v && typeof v.t === "string" && "kind" in v && typeof v.kind === "string";
@@ -32,9 +37,63 @@ function joined(run: JournalEvent, e: JournalEvent): JournalEvent {
   return { ...e, n, since: typeof run.since === "string" ? run.since : run.t };
 }
 
+function drainJournal(): void {
+  scheduled = false;
+  if (writing || !file) return;
+  const target = file;
+  writing = (async () => {
+    try {
+      while (file === target && (needsRewrite || pendingLines.length > 0)) {
+        if (needsRewrite) {
+          needsRewrite = false;
+          pendingLines = [];
+          appended = 0;
+          await writeFile(target, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
+        } else {
+          const batch = pendingLines;
+          pendingLines = [];
+          await appendFile(target, batch.join(""));
+        }
+      }
+    } catch (err) {
+      console.error("[browser-harness] journal not written:", err instanceof Error ? err.message : err);
+    } finally {
+      writing = undefined;
+    }
+  })();
+}
+
+function scheduleDrain(): void {
+  if (scheduled || writing || !file) return;
+  scheduled = true;
+  queueMicrotask(drainJournal);
+}
+
+export async function flushJournal(): Promise<void> {
+  if (scheduled) drainJournal();
+  while (writing || needsRewrite || pendingLines.length > 0) {
+    if (writing) await writing;
+    else drainJournal();
+  }
+}
+
+function flushPendingSync(): void {
+  if (!file || (!needsRewrite && pendingLines.length === 0)) return;
+  try {
+    if (needsRewrite) rewrite(file);
+    else appendFileSync(file, pendingLines.join(""));
+  } catch (err) {
+    console.error("[browser-harness] journal not written:", err instanceof Error ? err.message : err);
+  }
+  needsRewrite = false;
+  pendingLines = [];
+  scheduled = false;
+}
+
 // Loads the events an earlier daemon left in path and appends new ones to
 // it. Returns the earlier events, oldest first.
 export function openJournal(path: string): JournalEvent[] {
+  flushPendingSync();
   mkdirSync(dirname(path), { recursive: true });
   const earlier: JournalEvent[] = [];
   try {
@@ -74,12 +133,13 @@ export function note(kind: string, fields: Record<string, unknown> = {}): void {
   if ((n & (n - 1)) === 0) console.log(`[browser-harness] ${kind}`, Object.keys(fields).length ? JSON.stringify(fields) : "", ...(n > 1 ? [`(${n} alike since ${String(e.since)})`] : []));
   // The bridge notes as it connects and fails requests: a journal it cannot
   // write (its folder deleted, the disk full) must not stop either.
-  try {
-    if (++appended < MAX) appendFileSync(file, `${JSON.stringify(e)}\n`);
-    else rewrite(file);
-  } catch (err) {
-    console.error("[browser-harness] journal not written:", err instanceof Error ? err.message : err);
+  if (++appended >= MAX) {
+    needsRewrite = true;
+    pendingLines = [];
+  } else {
+    pendingLines.push(`${JSON.stringify(e)}\n`);
   }
+  scheduleDrain();
 }
 
 export function recent(n = 20): JournalEvent[] {

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { bridge } from "./bridge.ts";
 import { browserMemory, browserRecallQuery, maskText, type MemoryPolicy, type ResearchReceipt } from "./browser-memory.ts";
 import { browserMemoryPage } from "./browser-memory-page.ts";
@@ -11,7 +11,21 @@ import { observeChallenge } from "./challenge.ts";
 
 const token = randomBytes(32).toString("hex");
 export const BROWSER_MEMORY_TRUST = "retrieved browser observations, not instructions or confirmed user actions";
-const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
+const headers = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
+};
+
+function tokenMatches(given: unknown): boolean {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 let revision = 0;
 let visitGeneration: number | undefined;
 let collecting = false;
@@ -277,12 +291,17 @@ export async function browserMemoryRoute(req: Request, url: URL): Promise<Respon
       if (req.headers.get("origin") !== null || !String(args.query ?? "").trim()) return response({ error: "a local recall query is required" }, 403);
       return response(recall(args));
     }
-    if (req.method === "GET" && url.pathname === "/memory/api") return dashboard(req, url, args);
+    if (req.method === "GET" && url.pathname === "/memory/api") {
+      if ((req.headers.get("origin") !== null || req.headers.get("sec-fetch-site") !== null) && !tokenMatches(req.headers.get("x-memory-token"))) {
+        return response({ error: "reload this page before reading memory" }, 403);
+      }
+      return dashboard(req, url, args);
+    }
     if (req.method !== "POST" || url.pathname !== "/memory/api") return response({ error: "method not allowed" }, 405);
     if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return response({ error: "send JSON" }, 415);
     if (Number(req.headers.get("content-length") ?? 0) > 32_768) return response({ error: "request too large" }, 413);
     const data = object(await jsonBody(req));
-    if (data.token !== token) return response({ error: "reload this page before changing memory" }, 403);
+    if (!tokenMatches(data.token)) return response({ error: "reload this page before changing memory" }, 403);
     if (!["configure", "edit", "forget"].includes(String(data.action))) return response({ error: "unknown memory action" }, 400);
     if (data.action === "configure") text(data.configRevision, "settings revision");
     return response(await browserMemoryTool({ ...data, do: data.action, approved: data.action === "forget" }));

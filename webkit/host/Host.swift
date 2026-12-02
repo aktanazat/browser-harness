@@ -446,10 +446,21 @@ final class Host: NSObject {
     return tab
   }
 
-  func createFastReadTab(clientWindow: String, opener: String?, done: @escaping (Tab) -> Void) {
+  func ephemeralConfiguration(fastRead: Bool) -> WKWebViewConfiguration {
+    let base = (fastRead && fastReadRuleList != nil) ? fastReadConfiguration : configuration
+    let cfg = base.copy() as! WKWebViewConfiguration
+    cfg.userContentController = base.userContentController
+    cfg.websiteDataStore = .nonPersistent()
+    return cfg
+  }
+
+  func createFastReadTab(clientWindow: String, opener: String?, ephemeralStore: Bool = false, done: @escaping (Tab) -> Void) {
     let spawn = { [weak self] in
       guard let self else { return }
-      done(self.makeTab(clientWindow: clientWindow, opener: opener, configuration: self.fastReadRuleList != nil ? self.fastReadConfiguration : nil))
+      let config = ephemeralStore
+        ? self.ephemeralConfiguration(fastRead: true)
+        : (self.fastReadRuleList != nil ? self.fastReadConfiguration : nil)
+      done(self.makeTab(clientWindow: clientWindow, opener: opener, configuration: config))
     }
     if fastReadReady { spawn() } else { fastReadWaiters.append(spawn) }
   }

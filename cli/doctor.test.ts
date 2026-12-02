@@ -52,3 +52,30 @@ test.each([undefined, 1234])("doctor distinguishes launchd alert readiness from 
   if (launchdAt === undefined) expect(alerts?.fix).toContain("Automation");
   else expect(alerts?.detail).toContain("confirmed delivery from launchd");
 });
+
+test.each([
+  ["https://mac.ts.net:8447\n|-- / proxy http://127.0.0.1:37335\n", "fail"],
+  ["https://mac.ts.net:8447\n|-- / proxy http://localhost:37333\n", "fail"],
+  ["https://mac.ts.net:8451\n|-- / proxy http://127.0.0.1:37334\n|-- /screen/ proxy http://127.0.0.1:8792\n", "ok"],
+] as const)("doctor tailnet exposure flags proxied daemon WS ports (%s -> %s)", async (serveStatus, expected) => {
+  const checks = await doctor({
+    browserRunning: async () => true,
+    health: async () => ({ bridgePairing: "paired", extension: { connected: true, stuck: false, timeouts: {} } }),
+    launchd: async () => true,
+    extensionKeys: async () => ({}),
+    tabs: async () => 1,
+    roundTrip: async () => 0,
+    messages: async () => {},
+    passwords: async () => ({}),
+    safaridriverMcp: async () => false,
+    remoteAutomation: async () => false,
+    freeBytes: async () => 1e12,
+    swapMb: async () => undefined,
+    alerts: () => ({ on: true, lastAt: 1, launchdAt: 1 }),
+    deploying: () => undefined,
+    tailscaleServe: async () => serveStatus,
+  });
+  const exposure = checks.find((c) => c.name === "tailnet exposure");
+  expect(exposure?.status).toBe(expected);
+  if (expected === "fail") expect(exposure?.fix).toContain("tailscale serve --https=");
+});

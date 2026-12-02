@@ -111,6 +111,15 @@ export async function tabUrl(tab: number, fresh = false): Promise<string | undef
 }
 
 const routedInput = new AsyncLocalStorage<{ origin?: string; tab?: number }>();
+const callSignals = new AsyncLocalStorage<AbortSignal | undefined>();
+
+export function withCallSignal<T>(signal: AbortSignal | undefined, fn: () => T): T {
+  return callSignals.run(signal, fn);
+}
+
+function currentCallSignal(): AbortSignal | undefined {
+  return callSignals.getStore();
+}
 
 export function routeModelInput<T>(call: () => Promise<T>): Promise<T> {
   return routedInput.run({}, call);
@@ -285,8 +294,10 @@ function daemonPage(address: string): boolean {
 }
 
 // A window that closed since its space last found it fails the open.
-async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false, fastRead = false): Promise<TabInfo> {
-  const openArgs = fastRead ? [address, background, space.window, owned, { fastRead: true }] : [address, background, space.window, owned];
+async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false, fastRead = false, ephemeralStore = false): Promise<TabInfo> {
+  const openOpts = { ...(fastRead ? { fastRead: true } : {}), ...(ephemeralStore ? { ephemeralStore: true } : {}) };
+  const extra = Object.keys(openOpts).length > 0 ? [openOpts] : [];
+  const openArgs = [address, background, space.window, owned, ...extra];
   let t: TabInfo;
   try {
     t = (await bridge.request("tabs.open", openArgs)) as TabInfo;
@@ -294,7 +305,7 @@ async function openIn(group: string | undefined, space: Space, address: string, 
     if (!(e instanceof Error) || !/Window not found|is not an agent window/i.test(e.message)) throw e;
     if (/is not an agent window/.test(e.message)) await refusedSpace(space);
     space = await spaceWindow(group, space, isolated);
-    const retryArgs = fastRead ? [address, background, space.window, owned, { fastRead: true }] : [address, background, space.window, owned];
+    const retryArgs = [address, background, space.window, owned, ...extra];
     t = (await bridge.request("tabs.open", retryArgs)) as TabInfo;
   }
   return t;
@@ -2038,9 +2049,21 @@ async function blankHint(tab: number, end: number): Promise<string> {
 
 // Waits until the page shows what the wait asks for (ms is then the timeout, at most WAIT_MAX_MS)
 export async function wait(opts: { tab?: number; ms?: number; selector?: string; text?: string; any?: string[]; gone?: string; url?: string; quiet?: boolean; changed?: boolean; ready?: boolean; visible?: string; front?: boolean; look?: string; after?: string; requireLook?: boolean; [MAP_WAIT_CHECK]?: MapWaitCheck }) {
+  const signal = currentCallSignal();
+  if (signal?.aborted) throw new HarnessError("aborted", "the caller stopped waiting for the browser", { effect: "none" });
+  const abortP = signal ? Promise.withResolvers<never>() : undefined;
+  abortP?.promise.catch(() => {});
+  let cancelWait: (() => void) | undefined;
+  const onAbort = () => {
+    cancelWait?.();
+    abortP?.reject(new HarnessError("aborted", "the caller stopped waiting for the browser", { effect: "none" }));
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const raceAbort = <T>(p: Promise<T>): Promise<T> => (abortP ? Promise.race([p, abortP.promise]) : p);
   // The wait's time runs from the call, finding the user's front tab in it.
   const start = Date.now();
-  if (opts.look !== undefined) return relay(await resolveTab(opts.tab), "wait", [null, { look: opts.look }]);
+  try {
+  if (opts.look !== undefined) return await raceAbort(relay(await raceAbort(resolveTab(opts.tab)), "wait", [null, { look: opts.look }]));
   const named = waitsOnPage(opts);
   const asked = opts.ms === undefined ? 10000 : num(opts.ms, "ms");
   // On screen, the tab holds the user's screen all the while: 30 s at most.
@@ -2052,10 +2075,10 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   // null: Safari listed no tabs by the limit
   const listed = Promise.withResolvers<null>();
   const listing = setTimeout(() => listed.resolve(null), start + limit - Date.now());
-  const tab = await Promise.race([resolveTab(opts.tab), listed.promise]).finally(() => clearTimeout(listing));
+  const tab = await raceAbort(Promise.race([resolveTab(opts.tab), listed.promise])).finally(() => clearTimeout(listing));
   if (tab === null) return named ? { ok: false, found: false, unanswered: true, waitedMs: Date.now() - start, hint: UNANSWERED, ...cut } : { ok: true, waitedMs: Date.now() - start, ...cut };
   if (!named && opts.front) {
-    await Bun.sleep(Math.max(0, start + limit - Date.now()));
+    await raceAbort(Bun.sleep(Math.max(0, start + limit - Date.now())));
     return { ok: true, ...cut };
   }
   // when a wait on the page answers, its reads of the tab done (STOPPED_MS)
@@ -2067,6 +2090,7 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     stopped = true;
     relay(tab, "waitStop", [id]).catch(() => {});
   };
+  cancelWait = stop;
   const spec = { text: opts.text, any: opts.any, gone: opts.gone, url: opts.url, ready: opts.ready, visible: opts.visible, quiet: opts.quiet === true || !named, ...(opts.changed === true ? { changed: true } : {}), ...(opts.after === undefined ? {} : { after: opts.after, ...(opts.requireLook && { requireLook: true }) }) };
   const seen = relay(tab, "wait", [opts.selector ?? null, spec, id], limit + 5000) as Promise<Seen>;
   // A page that answers only after the limit (it navigated, and the new page
@@ -2087,11 +2111,11 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   let waiting = true;
   if (inspect && blocked) {
     const check = async () => {
-      if (!waiting || late) return;
+      if (!waiting || late || signal?.aborted) return;
       const observed = await observeChallenge(tab).catch(() => undefined);
-      if (!waiting || late) return;
+      if (!waiting || late || signal?.aborted) return;
       const wall = observed && await inspect({ url: redactUrl(observed.top.url), title: observed.top.title, text: observed.top.text, challenge: observed.found?.challenge }).catch(() => undefined);
-      if (!waiting || late) return;
+      if (!waiting || late || signal?.aborted) return;
       if (wall) {
         blocked.resolve({ wall });
         try {
@@ -2105,7 +2129,7 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
   }
   try {
     const seenOrTime = seen.catch((e) => { if (late || !named) return timeUp.promise; throw e; });
-    const answered = await (blocked ? Promise.race([seenOrTime, timeUp.promise, blocked.promise]) : Promise.race([seenOrTime, timeUp.promise]));
+    const answered = await raceAbort(blocked ? Promise.race([seenOrTime, timeUp.promise, blocked.promise]) : Promise.race([seenOrTime, timeUp.promise]));
     waiting = false;
     if (answered && "wall" in answered) {
       stop();
@@ -2118,14 +2142,14 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     const quietOnly = opts.quiet === true && !waitsOnPage({ ...opts, quiet: false });
     // A page that answers found in the second after the limit shows what
     // the wait asked for: it was found, late.
-    const drew = !(met && quietOnly) || (await drawnBy(tab, start + limit, end));
+    const drew = !(met && quietOnly) || (await raceAbort(drawnBy(tab, start + limit, end)));
     const found = met && drew;
     const waitedMs = Date.now() - start;
     if (found) return { ok: true, found, waitedMs, ...(which === undefined ? {} : { which }), ...(already ? { already } : {}), ...(added === undefined ? {} : { added }), ...(hint === undefined ? {} : { hint }) };
     const words = (opts.text !== undefined || opts.any !== undefined) && opts.selector === undefined && opts.gone === undefined && opts.url === undefined && opts.quiet !== true && opts.changed !== true;
     const missed = opts.after === undefined ? NEVER_SHOWN : "none of those words appeared after the preceding action; meanwhile says what changed while waiting";
     // what the tab shows, each read left out when it has no answer by the end
-    const [now, shown, blank] = await Promise.all([by(tabDetails(tab), end), by(challengeNamed(tab), end), drew ? by(relay(tab, "eval", [DRAWN]), end).then((a) => (a && typeof a === "object" && "result" in a && a.result === false ? SHOWS_NOTHING : undefined)) : blankHint(tab, end)]);
+    const [now, shown, blank] = await raceAbort(Promise.all([by(tabDetails(tab), end), by(challengeNamed(tab), end), drew ? by(relay(tab, "eval", [DRAWN]), end).then((a) => (a && typeof a === "object" && "result" in a && a.result === false ? SHOWS_NOTHING : undefined)) : blankHint(tab, end)]));
     seenLater(tab, now?.url, shown);
     const challenge = shown?.challenge;
     const hints = [hint, words ? missed : undefined, opts.changed === true ? NOTHING_NEW : undefined, blank].filter((h) => h !== undefined);
@@ -2138,6 +2162,9 @@ export async function wait(opts: { tab?: number; ms?: number; selector?: string;
     waiting = false;
     clearTimeout(inspecting);
     clearTimeout(timer);
+  }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -3171,6 +3198,7 @@ export async function dialogs(opts: { tab?: number; do?: string; text?: string }
 
 type Param = {
   type?: "string" | "number" | "boolean" | "array" | "object";
+  oneOf?: { type: string }[];
   nullable?: true;
   description: string;
   enum?: string[];
@@ -3190,7 +3218,8 @@ export type Tool = {
   run: (a: Record<string, unknown>) => Promise<unknown>;
 };
 
-export const TAB: Param = { description: 'open id, "latest", or "front"' };
+const NUM_OR_STR = [{ type: "number" }, { type: "string" }];
+export const TAB: Param = { oneOf: NUM_OR_STR, description: 'tab id, "latest", "front"' };
 const CODE_SOURCE = { type: "string", enum: ["sms", "mail", "page", "passwords"], description: "code source" } satisfies Param;
 const CLI_CODE_SOURCE = { ...CODE_SOURCE, enum: [...CODE_SOURCE.enum, "env"] } satisfies Param;
 const TYPE_CODE_SOURCE: Param = {
@@ -3202,25 +3231,25 @@ const TYPE_CODE_SOURCE: Param = {
   },
 };
 // Where a sent code may come from (secret.ts): type's and real_input's.
-export const CODE_SENDER: Param = { type: "string", description: "{{code}}: only codes from this number, address, or domain, one the site's guide or page names; its texts need not name the site" };
-export const CODE_ACCOUNT: Param = { description: "{{code}}: the Gmail account mailed codes come to: 0 (default), 1, or its address" };
+export const CODE_SENDER: Param = { type: "string", description: "{{code}}: sender/domain from guide or page" };
+export const CODE_ACCOUNT: Param = { oneOf: NUM_OR_STR, description: "{{code}}: Gmail account index or address" };
 // close, activate, and window act only on a tab the agent opened
 const OWN_TAB: Param = { type: "number", description: "tab id from open" };
-const FRESH: Param = { type: "boolean", description: "load a site that showed a check in the last 10 min anyway" };
+const FRESH: Param = { type: "boolean", description: "reload despite recent check" };
 // A site kit's request that only reads, so asking it twice is asking once:
 // it takes no lane, and a lost answer holds no retry (lanes.ts).
-const READ: Param = { type: "boolean", description: "the request only reads; it may run twice" };
+const READ: Param = { type: "boolean", description: "read-only request; safe to retry" };
 // The same for eval's code, which an agent marks itself.
-const READ_CODE: Param = { type: "boolean", description: "code only reads or measures: a failure holds nothing; never if it clicks, types, or submits" };
-export const REF: Param = { description: "snapshot ref, CSS, visible text" };
+const READ_CODE: Param = { type: "boolean", description: "read-only JS (never mutates)" };
+export const REF: Param = { oneOf: NUM_OR_STR, description: "ref, CSS, or text" };
 // A point of the tab's viewport in CSS px, as the page's clientX and
 // clientY count it: click's x and y, and real_input's (input.ts).
-export const X: Param = { type: "number", description: "page x, without ref" };
-export const Y: Param = { type: "number", description: "page y, without ref" };
+export const X: Param = { type: "number", description: "viewport x" };
+export const Y: Param = { type: "number", description: "viewport y" };
 // An action's snapshot: true answers with the page it led to; words, with only the lines that have them, as snapshot's query keeps.
-const PAGE: Param = { description: "also read: true, query, {query,root,diff,updates,since}", validate: pageRead };
-const SAVE: Param = { description: "true or absolute path; returns path,size,500-char start" };
-const FIELDS: Param = { description: 'row keys: ["price","date"]; {"price":"span.price"} picks a column' };
+const PAGE: Param = { oneOf: [{ type: "boolean" }, { type: "string" }, { type: "object" }], description: "post-snapshot: true, query, opts", validate: pageRead };
+const SAVE: Param = { oneOf: [{ type: "boolean" }, { type: "string" }], description: "true or path" };
+const FIELDS: Param = { oneOf: [{ type: "array" }, { type: "object" }], description: '["k"] or {"k":"css"}' };
 
 // With snapshot an action also returns the page it led to, read as snapshot reads it.
 const SETTLE_MS = 3000;
@@ -3500,8 +3529,8 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   run: {
-    desc: 'Validate then run steps until error. Action text waits count new lines. A step without tab gets the latest opened or named. {"steps":[{"tool":"open","args":{"url":"https://example.com"}},{"tool":"extract"}]}',
-    params: { steps: { type: "array", items: { type: "object", properties: { tool: { type: "string" }, args: { type: "object" } }, required: ["tool"] }, description: "{tool, args} objects; args as that tool takes them" } },
+    desc: 'Run steps sequentially until error; missing tab uses latest opened/named. [{"tool":"open","args":{"url":"..."}},{"tool":"extract"}]',
+    params: { steps: { type: "array", items: { type: "object", properties: { tool: { type: "string" }, args: { type: "object" } }, required: ["tool"] }, description: "{tool, args} steps" } },
     required: ["steps"],
     // real: true sends the steps' click and type on a ref as real input;
     // such a run goes step by step from the caller (call.ts).
@@ -3528,9 +3557,9 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   open: {
-    desc: 'Open a URL and wait until it is readable; pass its id as tab to later calls. tab "front": the user\'s front tab, when he asks about it.',
-    params: { url: { type: "string", description: "address" }, background: { type: "boolean", description: "keep the current tab in front" }, group: { type: "string", description: "task name: a window of its own" }, keep: { type: "boolean", description: "leave it open for the user" }, new: { type: "boolean", description: "else your tab on its site is reused" }, fresh: FRESH, snapshot: PAGE },
-      unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, ephemeral: { type: "boolean", description: "internal: a map reader's temporary tab" }, fastRead: { type: "boolean", description: "internal: block images/fonts/media/trackers via WKContentRuleList" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
+    desc: 'Open URL; pass returned id as tab. tab "front": user\'s front tab when asked.',
+    params: { url: { type: "string", description: "address" }, background: { type: "boolean", description: "keep current tab in front" }, group: { type: "string", description: "task window name" }, keep: { type: "boolean", description: "keep open for user" }, new: { type: "boolean", description: "open new tab instead of reusing site tab" }, fresh: FRESH, snapshot: PAGE },
+      unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, ephemeral: { type: "boolean", description: "internal: a map reader's temporary tab" }, fastRead: { type: "boolean", description: "internal: block images/fonts/media/trackers via WKContentRuleList" }, ephemeralStore: { type: "boolean", description: "internal: non-persistent WKWebsiteDataStore (zero cookies)" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
     required: ["url"],
     run: async (a) => {
       const address = webAddress(a.url);
@@ -3543,7 +3572,8 @@ export const TOOLS: Record<string, Tool> = {
       const learnable = fromModel() && a.background === true;
       const ephemeral = a.ephemeral === true;
       const fastRead = WEBKIT && a.fastRead === true;
-      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true && !ephemeral ? await reuseTab(address, space, again, learnable) : undefined;
+      const ephemeralStore = WEBKIT && a.ephemeralStore === true;
+      const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true && !ephemeral && !ephemeralStore ? await reuseTab(address, space, again, learnable) : undefined;
       if (reused) {
         const { tab: t, was } = reused;
         try {
@@ -3554,7 +3584,7 @@ export const TOOLS: Record<string, Tool> = {
           loading.delete(t.id);
         }
       }
-      const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep, false, fastRead);
+      const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep, false, fastRead, ephemeralStore);
       loading.add(t.id);
       try {
         let kept;
@@ -3600,7 +3630,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   // A tab Safari no longer has is refused, as activate refuses it.
   keep: {
-    desc: "Leave a tab you opened open for the user when your turn ends: a page he asked to see, or a form waiting on his answer. Your other tabs close then.",
+    desc: "Keep your tab open after turn ends (user view or form waiting on input); other tabs close.",
     params: { tab: OWN_TAB },
     required: ["tab"],
     run: async (a) => {
@@ -3635,13 +3665,13 @@ export const TOOLS: Record<string, Tool> = {
     desc: "Page refs for actions; frame refs f3:12. =[15]: [15]'s URL. Read again after acting.",
     params: {
       tab: TAB,
-      query: { type: "string", description: "only lines containing this text" },
-      root: { description: "CSS selector or ref of the region", validate: snapshotRoot },
+      query: { type: "string", description: "only lines matching text" },
+      root: { oneOf: NUM_OR_STR, description: "CSS selector or ref of region", validate: snapshotRoot },
       maxNodes: { type: "number", description: "line limit, default 600" },
-      diff: { type: "boolean", description: "only lines changed since this tab's last snapshot" },
+      diff: { type: "boolean", description: "only changed lines since last snapshot" },
       updates: { type: "boolean", description: "Full/delta/unchanged; keep revision", validate: checkSnapshotUpdates },
       since: { type: "string", description: "Prior update.revision", validate: checkSnapshotSince },
-      full: { type: "boolean", description: "whole page, not just what changed" },
+      full: { type: "boolean", description: "whole page, not delta" },
       interactive: { type: "boolean", description: "only lines with refs" },
       save: SAVE,
     },
@@ -3650,7 +3680,7 @@ export const TOOLS: Record<string, Tool> = {
     run: saving("snapshot", async (a) => withNotes(await snapshot({ ...a, ...(a.root === undefined ? {} : { root: snapshotRoot(a.root) }), ...(a.save ? { full: true } : {}) } as SnapshotOptions))),
   },
   click: {
-    desc: "Click a ref (or x/y). Reports navigated, newTab if a tab opened (yours to close), or its effect on the page.",
+    desc: "Click ref or x/y. Reports navigated, newTab, or DOM effect.",
     params: { tab: TAB, ref: REF, x: X, y: Y, dismiss: { type: "boolean", description: "close covering dialog/toast first" }, snapshot: PAGE },
     unlisted: { noWaitAfter: { type: "boolean", description: "with ref: answer once the click ran, without watching what it changed; a snapshot may show the page before the click's effect" } },
     required: ["tab"],
@@ -3660,8 +3690,8 @@ export const TOOLS: Record<string, Tool> = {
     }),
   },
   type: {
-    desc: "Set ref's text; append keeps it. Never returns text. {{code}} fills unseen codes, texted or mailed; secret page reads from, scoped by from_selector.",
-    params: { tab: TAB, ref: REF, text: { type: "string", description: "text to enter" }, append: { type: "boolean", description: "keep the existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab for secret page" }, from_selector: { type: "string", description: "CSS selecting one email for secret page" }, snapshot: PAGE },
+    desc: "Type into ref (append keeps text). Never returns text. {{code}} fills SMS/mail/page OTPs (from/from_selector scopes page source).",
+    params: { tab: TAB, ref: REF, text: { type: "string", description: "text" }, append: { type: "boolean", description: "append to existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab" }, from_selector: { type: "string", description: "CSS selector in source tab" }, snapshot: PAGE },
     unlisted: { secret: TYPE_CODE_SOURCE, approvedOrigin: { type: "string", description: "internal: HTTPS origin approved for this fill" }, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
     required: ["tab", "ref", "text"],
     run: action(async (a) => {
@@ -3670,7 +3700,7 @@ export const TOOLS: Record<string, Tool> = {
     }),
   },
   press: {
-    desc: "Press a key (Enter, Tab, Escape, ArrowDown) or combo (Cmd+K) on a ref or the focused element. Enter in a one-line field submits its form.",
+    desc: "Press key (Enter, Tab, Escape, ArrowDown) or combo (Cmd+K) on ref or focus.",
     params: { tab: TAB, ref: REF, key: { type: "string", description: "key name" }, snapshot: PAGE },
     unlisted: { noWaitAfter: { type: "boolean", description: "answer once the key was pressed, without watching what it changed; a snapshot may show the page before its effect" } },
     required: ["tab", "key"],
@@ -3680,39 +3710,39 @@ export const TOOLS: Record<string, Tool> = {
     }),
   },
   refill: {
-    desc: "Put back form fields saved before a click or Enter sent the form on, after the page emptied them.",
+    desc: "Restore form fields cleared after submit/navigation.",
     params: { tab: TAB, snapshot: PAGE },
     required: ["tab"],
     run: action((a) => refill(a.tab)),
   },
   select: {
-    desc: "Choose a dropdown option by label or value. Without an option, list options without opening the dropdown.",
-    params: { tab: TAB, ref: REF, option: { type: "string", description: "option label or value" }, snapshot: PAGE },
+    desc: "Pick dropdown option by label or value; omit option to list.",
+    params: { tab: TAB, ref: REF, option: { type: "string", description: "label or value" }, snapshot: PAGE },
     unlisted: { noWaitAfter: { type: "boolean", description: "with option: answer once it was chosen, without watching what it changed; a snapshot may show the page before its effect" } },
     required: ["tab", "ref"],
     run: action((a) => select(a as { tab: number; ref: string; option?: string; noWaitAfter?: boolean })),
   },
   hover: {
-    desc: "Hover a ref, for menus that open on mouse-over (not ones driven only by CSS :hover).",
+    desc: "Hover ref for JS mouseover menus.",
     params: { tab: TAB, ref: REF, snapshot: PAGE },
     required: ["tab", "ref"],
     run: action((a) => hover(a as { tab: number; ref: string })),
   },
   upload: {
-    desc: "Attach local files to a file input; ref may be the upload area. find lists the user's matching files to pick from; it attaches nothing.",
-    params: { tab: TAB, ref: REF, paths: { type: "array", items: { type: "string" }, description: "absolute file paths" }, find: { type: "string", description: "words to search his files for" }, snapshot: PAGE },
+    desc: "Attach local files to file input/dropzone; find searches user files without attaching.",
+    params: { tab: TAB, ref: REF, paths: { type: "array", items: { type: "string" }, description: "absolute paths" }, find: { type: "string", description: "file search terms" }, snapshot: PAGE },
     required: ["tab"],
     run: action((a) => upload(a as { tab: number; ref?: string; paths?: string[]; find?: string })),
   },
   history: {
-    desc: "Go back, go forward, or reload.",
-    params: { tab: TAB, do: { type: "string", enum: HISTORY, description: "which" }, snapshot: PAGE },
+    desc: "Back, forward, or reload.",
+    params: { tab: TAB, do: { type: "string", enum: HISTORY, description: "action" }, snapshot: PAGE },
     required: ["tab", "do"],
     run: action((a) => history(a as { tab: number; do: string })),
   },
   eval: {
-    desc: "Run JS/await in DOM or site world (page:true). Prefer extract {query} over stale selectors. sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait. Split work over timeoutMs.",
-    params: { tab: TAB, expression: { type: "string", description: "JS (or file: path)" }, file: { type: "string" }, page: { type: "boolean", description: "run in the page's own world" }, reader: { type: "string", description: "a script saved with learn, instead" }, timeoutMs: { type: "number", description: "default 30000, at most 300000" }, read: READ_CODE, save: SAVE },
+    desc: "Run JS/await in DOM or page world (page:true). sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait.",
+    params: { tab: TAB, expression: { type: "string", description: "JS (or file)" }, file: { type: "string" }, page: { type: "boolean", description: "page world" }, reader: { type: "string", description: "saved site reader" }, timeoutMs: { type: "number", description: "default 30s, max 300s" }, read: READ_CODE, save: SAVE },
     required: ["tab"],
     validate: (a) => {
       const given = [a.expression, a.file, a.reader].filter((v) => v !== undefined).length;
@@ -3731,26 +3761,26 @@ export const TOOLS: Record<string, Tool> = {
     }),
   },
   fetch: {
-    desc: "Request a URL with the page's cookies; returns status, type, and text.",
-    params: { tab: TAB, url: { type: "string", description: "address" }, method: { type: "string", description: "default GET" }, body: { type: "string", description: "request body" }, maxBytes: { type: "number", description: "default 50000" }, save: SAVE },
+    desc: "HTTP request with tab cookies; returns status, type, text.",
+    params: { tab: TAB, url: { type: "string", description: "address" }, method: { type: "string", description: "default GET" }, body: { type: "string", description: "body" }, maxBytes: { type: "number", description: "default 50000" }, save: SAVE },
     unlisted: { headers: { type: "object", description: "request headers" }, base64: { type: "boolean", description: "body as base64" }, read: READ },
     required: ["tab", "url"],
     run: saving("fetch", (a) => pageFetch(a as { tab?: number; url: string; method?: string; headers?: Record<string, string>; body?: string; maxBytes?: number; base64?: boolean })),
   },
   download: {
-    desc: "Save the file a ref's link or button downloads, a url (tab optional), or the file tab shows, into ~/Downloads; returns its path.",
-    params: { tab: TAB, ref: REF, url: { type: "string", description: "instead of ref" }, urls: { type: "array", items: { type: "string" }, description: "several; out: a folder" }, out: { type: "string", description: "path; /tmp/… for files you only read" } },
+    desc: "Save download from ref, url(s), or file tab to ~/Downloads (or out); returns path.",
+    params: { tab: TAB, ref: REF, url: { type: "string", description: "URL instead of ref" }, urls: { type: "array", items: { type: "string" }, description: "batch URLs (out: dir)" }, out: { type: "string", description: "path (/tmp/… for temp reads)" } },
     run: (a) => (a.urls === undefined ? download(a as { tab?: number; ref?: string; url?: string; out?: string }).catch(downloadHint) : downloadAll(a as { tab?: number; urls: unknown; out?: string })),
   },
   dialog: {
-    desc: "Alerts, confirms, and prompts come back with the action that raised them; confirm and prompt are dismissed unless you accept. read lists recent ones.",
-    params: { tab: TAB, do: { type: "string", enum: ["read", "accept", "dismiss"], description: "accept or dismiss from now on" }, text: { type: "string", description: "prompt answer" } },
+    desc: "Set alert/confirm/prompt policy (default dismiss) or read recent dialogs.",
+    params: { tab: TAB, do: { type: "string", enum: ["read", "accept", "dismiss"], description: "default read" }, text: { type: "string", description: "prompt text" } },
     required: ["tab"],
     run: (a) => dialogs(a as { tab?: number; do?: string; text?: string }),
   },
   extract: {
-    desc: "Main text, or a CSS selector's. expand clicks Load more; scroll gathers a feed.",
-    params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "only lines with this text, page-wide" }, maxBytes: { type: "number", description: "default 20000" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table: tables/cards as JSON rows; chat: who said what; images: full-size URLs" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
+    desc: "Main text or selector. expand clicks Load more; scroll gathers feed.",
+    params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "filter matching lines" }, maxBytes: { type: "number", description: "default 20000" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table/chat/images format" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
     unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" }, site_reader: { type: "boolean", description: "internal: a model's map reads with the page's site reader" }, maxScrolls: { type: "number", description: "cap scroll steps" }, gatherMs: { type: "number", description: "internal: gather timeout in ms" } },
     required: ["tab"],
     run: saving("extract", async (a) => extract(a as { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown })),
@@ -3770,28 +3800,28 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   map: {
-    desc: `Read up to ${MAP_MAX_URLS} pages in background tabs: extract, snapshot, eval or fetch. Failed/blocked pages stay in results; tabs close.`,
+    desc: `Read <=${MAP_MAX_URLS} pages in background tabs (extract/snapshot/eval/fetch); tabs close.`,
     params: {
-      urls: { type: "array", items: { type: "string" }, description: "addresses, as strings" },
+      urls: { type: "array", items: { type: "string" }, description: "addresses" },
       what: { type: "string", enum: ["extract", "snapshot", "eval", "fetch"], description: "default extract" },
-      wait: { type: "object", description: "before each page: wait options" },
+      wait: { type: "object", description: "wait options per page" },
       expression: { type: "string", description: "JS for eval" },
-      reader: { type: "string", description: "named site reader for eval" },
-      file: { type: "string", description: "for eval: code's path" },
-      read: { type: "boolean", description: "for eval: as eval's read" },
+      reader: { type: "string", description: "site reader for eval" },
+      file: { type: "string", description: "code path for eval" },
+      read: { type: "boolean", description: "read-only eval" },
       selector: { type: "string", description: "for extract" },
-      query: { type: "string", description: "only lines containing this" },
+      query: { type: "string", description: "lines matching text" },
       maxBytes: { type: "number" },
       as: { type: "string", enum: ["text", "table", "chat", "images"] },
       fields: FIELDS,
       expand: { type: "boolean", description: "click Load more" },
       scroll: { type: "boolean", description: "scroll feed" },
-      maxScrolls: { type: "number", description: "cap scroll steps" },
-      concurrency: { type: "number", description: "default 4 (max), the agent's tab limit" },
-      save: { description: "true or an absolute folder: a file per page" },
-      follow: { type: "object", description: `links matching CSS or /regex/, max ${MAP_MAX_URLS}` },
-      pages: { type: "number", description: "listing pages to read, each" },
-      fresh: { type: "boolean", description: "ignore this task's reads of the last 10 min" },
+      maxScrolls: { type: "number", description: "max scroll steps" },
+      concurrency: { type: "number", description: "default 4 (max)" },
+      save: { oneOf: [{ type: "boolean" }, { type: "string" }], description: "true or folder path" },
+      follow: { type: "object", description: `CSS or /regex/ links, max ${MAP_MAX_URLS}` },
+      pages: { type: "number", description: "listing pages per URL" },
+      fresh: { type: "boolean", description: "ignore recent cached reads" },
     },
     required: ["urls"],
     // The model's map call was checked (guard.ts); its opens, waits, reads,
@@ -3809,25 +3839,25 @@ export const TOOLS: Record<string, Tool> = {
   },
   info: { desc: "URL, title, load state, and scroll position of a tab.", params: { tab: TAB }, required: ["tab"], run: (a) => tabInfo({ tab: a.tab as number | undefined }) },
   wait: {
-    desc: "Wait for text/selector/any/gone/URL/changed/quiet; ms defaults 10s, max 110s; ms alone waits up to ms for quiet. Miss returns changes.",
+    desc: "Wait for text/selector/any/gone/URL/changed/quiet (default 10s, max 110s). Miss reports changes.",
     params: {
       tab: TAB,
       text: { type: "string", description: "visible text" },
       selector: { type: "string", description: "CSS selector" },
-      any: { type: "array", items: { type: "string" }, description: "texts; the first shown ends it", validate: (value) => {
+      any: { type: "array", items: { type: "string" }, description: "first matching text", validate: (value) => {
         if (!Array.isArray(value) || !value.length || value.some((text) => typeof text !== "string")) throw new HarnessError("invalid_argument", "any must be a list of texts");
       } },
       gone: { type: "string", description: "text to disappear" },
-      url: { type: "string", description: "part of the URL (a|b: either), or /regex/", validate: (value) => {
+      url: { type: "string", description: "URL substring (a|b) or /regex/", validate: (value) => {
         const url = str(value, "url");
         try { urlMatch("", url); } catch (e) {
           throw new HarnessError("invalid_argument", `url ${url} is not a valid /regex/: ${e instanceof Error ? e.message : String(e)}`);
         }
       } },
-      quiet: { type: "boolean", description: "no change or request to its site for 0.5 s" },
-      changed: { type: "boolean", description: "new lines since last look (added)" },
-      ms: { type: "number", description: "timeout" },
-      front: { type: "boolean", description: "keep the tab on screen meanwhile" },
+      quiet: { type: "boolean", description: "idle DOM/requests for 0.5s" },
+      changed: { type: "boolean", description: "new lines since last look" },
+      ms: { type: "number", description: "timeout ms" },
+      front: { type: "boolean", description: "keep tab in front" },
       snapshot: PAGE,
     },
     required: ["tab"],
@@ -3866,8 +3896,8 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => handoffWait(await resolveTab(a.tab), a.why === undefined ? undefined : str(a.why, "why"), { ms: num(a.ms, "ms"), away: a.away === true, ...(a.alerted === undefined ? {} : { alerted: str(a.alerted, "alerted") }), ...(a.id === undefined ? {} : { id: num(a.id, "id") }), ...(a.until === undefined ? {} : { until: str(a.until, "until") }), ...(a.background === true ? { background: true as const } : {}) }),
   },
   net: {
-    desc: "Fetch/XHR requests since page load, in all frames, each with its body's start. start clears; stop ends. pages: JSON list's next pages.",
-    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "url part (a|b: either), or /regex/" }, urls: { type: "boolean", description: "a line each, no bodies" }, body: { description: "request ID (preferred), current index, or url part: its whole body" }, pages: { type: "number", description: "max 20" }, continue: { type: "string", description: "handle to read on" } },
+    desc: "Fetch/XHR requests since load across frames. start clears; stop ends; pages reads paginated JSON feeds.",
+    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "URL part (a|b) or /regex/" }, urls: { type: "boolean", description: "one line each, no bodies" }, body: { oneOf: NUM_OR_STR, description: "request ID, index, or URL part: body" }, pages: { type: "number", description: "max 20" }, continue: { type: "string", description: "pagination handle" } },
     unlisted: { maxBytes: { type: "number", description: "rows kept in the reply, default 20000; past it the whole is saved" } },
     required: ["tab"],
     run: async (a) => {
@@ -3888,8 +3918,8 @@ export const TOOLS: Record<string, Tool> = {
     run: (a) => capture({ start: consoleStart, read: consoleRead }, a),
   },
   cookies: {
-    desc: "Cookie values are secrets. do: set adds one (not HttpOnly); clear removes only the selected origin's storage and hostname's cookies.",
-    params: { tab: TAB, url: { type: "string", description: "another site's URL" }, do: { type: "string", enum: ["read", "set", "clear"] }, name: { type: "string", description: "to set" }, value: { type: "string", description: "to set" } },
+    desc: "Read/set/clear origin cookies & storage (secrets).",
+    params: { tab: TAB, url: { type: "string", description: "other site URL" }, do: { type: "string", enum: ["read", "set", "clear"] }, name: { type: "string", description: "cookie name" }, value: { type: "string", description: "cookie value" } },
     unlisted: { domain: { type: "string", description: "to set" }, path: { type: "string", description: "to set" }, expires: { type: "number", description: "to set, seconds since 1970" } },
     required: ["tab"],
     run: (a) => {
@@ -3899,20 +3929,20 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   shot: {
-    desc: "Private PNG + receipt. ref crops; fullPage stitches; tiles retain originals.",
-    params: { tab: TAB, ref: REF, annotate: { type: "boolean", description: "draw ref labels" }, fullPage: { type: "boolean", description: "whole page" }, live: { type: "boolean", description: "keep animations; otherwise settle up to 1 s" }, tiles: { type: "boolean", description: "save overlapping pieces" }, tileHeight: { type: "number", description: "tile height in original px, default 1400" }, ifChanged: { type: "boolean", description: "Identical pixels: unchanged + previous (old receipt, no image)" }, out: { type: "string", description: "absolute PNG path" } },
+    desc: "Private PNG + receipt.",
+    params: { tab: TAB, ref: REF, annotate: { type: "boolean", description: "draw refs" }, fullPage: { type: "boolean", description: "full page" }, live: { type: "boolean", description: "skip settle wait" }, tiles: { type: "boolean", description: "tiled PNGs" }, tileHeight: { type: "number", description: "tile px, default 1400" }, ifChanged: { type: "boolean", description: "skip if pixels unchanged" }, out: { type: "string", description: "PNG path" } },
     required: ["tab"],
     run: (a) => screenshot(a as ScreenshotOptions),
   },
   shots: {
-    desc: "Private PNGs with receipts at each URL/width. Owned tabs close afterward; failed pages stay listed.",
-    params: { urls: { type: "array", items: { type: "string" }, description: "addresses" }, widths: { type: "array", items: { type: "number" }, description: "points, as [390, 1440]" }, out: { type: "string", description: "absolute PNG folder" }, fullPage: { type: "boolean", description: "whole pages" }, tiles: { type: "boolean", description: "save overlapping pieces" }, tileHeight: { type: "number", description: "tile height in original px, default 1400" } },
+    desc: "Private PNGs across URLs/widths; temp tabs close.",
+    params: { urls: { type: "array", items: { type: "string" }, description: "addresses" }, widths: { type: "array", items: { type: "number" }, description: "widths e.g. [390,1440]" }, out: { type: "string", description: "PNG dir" }, fullPage: { type: "boolean", description: "full pages" }, tiles: { type: "boolean", description: "tiled PNGs" }, tileHeight: { type: "number", description: "tile px, default 1400" } },
     required: ["urls", "widths", "out"],
     run: (a) => shots(a),
   },
   pdf: {
-    desc: "save prints the page to PDF; read returns a PDF's text (path, url, or the tab's PDF).",
-    params: { tab: TAB, do: { type: "string", enum: ["save", "read"], description: "default save" }, path: { type: "string", description: "PDF to read" }, url: { type: "string", description: "PDF address" }, out: { type: "string", description: "PDF path" } },
+    desc: "save renders page to PDF; read extracts PDF text.",
+    params: { tab: TAB, do: { type: "string", enum: ["save", "read"], description: "default save" }, path: { type: "string", description: "PDF path" }, url: { type: "string", description: "PDF URL" }, out: { type: "string", description: "output path" } },
     unlisted: { maxBytes: { type: "number", description: "text limit for read" } },
     run: (a) => pdf(a as { tab?: number; do?: string; path?: string; url?: string; out?: string }),
   },
@@ -3928,21 +3958,22 @@ export const TOOLS: Record<string, Tool> = {
   // The search and read any client gets (web-api.ts): MCP clients such as
   // Claude Code call these in place of their own web search and fetch.
   web_search: {
-    desc: "Web search through the owner's browser (Bing; Google when busy or for site: searches): titles, addresses, snippets. type news, images or videos searches those (ages, thumbnails, durations); library searches the pages agents already read, with no browser; gmail, slack, github, x (his X bookmarks), drive (Google Drive and Docs), calendar (Google Calendar), notion and imessage (his texts) search the owner's own accounts. read: n also returns the top n pages' text.",
-    params: { query: { type: "string", description: "search words; site:, inurl:, intitle:, filetype: go to Google" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"], description: "default web" }, count: { type: "number", description: "results, default 10; up to 10 for web, 30 for the others" }, read: { type: "number", description: "read the top n results too" }, answer: { type: "boolean", description: "also a short cited answer from the top 5 pages, written by Claude Haiku (about $0.002, 2-4 s more)" } },
+    desc: "Search web (Bing/Google), verticals (news/images/videos/library), or accounts (gmail/slack/github/x/drive/calendar/notion/imessage). read: n reads top n.",
+    params: { query: { type: "string", description: "search query (site:, inurl:, intitle:, filetype: use Google)" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"], description: "default web" }, count: { type: "number", description: "results, default 10 (max 10 web, 30 other)" }, read: { type: "number", description: "also read top n results" }, answer: { type: "boolean", description: "add cited Haiku answer from top 5 (~$0.002)" } },
     required: ["query"],
     run: async (a) => {
-      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true));
-      const { results, said, unanswered, skipped } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true);
+      const sig = currentCallSignal();
+      const found = await webSearch(str(a.query, "query"), a.count === undefined ? 10 : num(a.count, "count"), searchType(a.type, true), sig);
+      const { results, said, unanswered, skipped } = await answered(found, a.read === undefined ? 0 : num(a.read, "read"), a.answer === true, undefined, sig);
       const extra = unanswered ? `no answer: ${unanswered}` : skipped;
       return formatResults(found.engine, results, extra ? [...found.notes, extra] : found.notes, said);
     },
   },
   web_research: {
-    desc: "Research a question: plans searches from several sides, runs them with the question itself, reads the top 15 pages at once, and writes a cited brief of at most 450 words with Claude Haiku (about $0.003, 10-25 s). Use it for a question that needs several sources; web_search for one fact.",
-    params: { question: { type: "string", description: "the question, in plain words" } },
+    desc: "Multi-angle web search + top 15 pages + cited <=450-word Haiku brief (~$0.003, 10-25s). Use for multi-source synthesis; web_search for one fact.",
+    params: { question: { type: "string", description: "research question" } },
     required: ["question"],
-    run: async (a) => formatResearch(await research(str(a.question, "question"))),
+    run: async (a) => formatResearch(await research(str(a.question, "question"), currentCallSignal())),
   },
   // omp's web_search, which searches in its own process, asks this for the
   // answer to the results it found.
@@ -3967,17 +3998,17 @@ export const TOOLS: Record<string, Tool> = {
       });
       if (results.length === 0) throw new HarnessError("invalid_argument", "web_answer needs results with a title and url");
       const engine = typeof a.engine === "string" && a.engine ? a.engine : "given";
-      const { said, unanswered } = await answered({ query: str(a.query, "query"), engine, results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}), ...(a.snippetOnly === true ? { snippetOnly: true } : {}) }, 0, true);
+      const { said, unanswered } = await answered({ query: str(a.query, "query"), engine, results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}), ...(a.snippetOnly === true ? { snippetOnly: true } : {}) }, 0, true, undefined, currentCallSignal());
       if (!said) throw new HarnessError("unavailable", unanswered ?? "no answer");
       return { ...said, fenced: fencedAnswer(said) };
     },
   },
   web_fetch: {
-    desc: "A page's readable text by address: a plain request when the page allows, else Harness Browser with the owner's logins.",
+    desc: "Page readable text by URL (plain fetch when allowed, else Harness Browser with logins).",
     params: { url: { type: "string", description: "http or https address" }, maxBytes: { type: "number", description: "text limit, default 20000" } },
     required: ["url"],
     run: async (a) => {
-      const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"), "agent");
+      const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"), "agent", currentCallSignal());
       return { url: r.url, title: r.title, text: r.text, ...(r.truncated ? { truncated: true } : {}), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}) };
     },
   },
@@ -4153,8 +4184,8 @@ export const TOOLS: Record<string, Tool> = {
     },
   ),
   passwords: {
-    desc: "Never reveal or ask for secrets. Logins lists usernames; fill and code use saved logins. Change stages and fills a password. Confirm or discard checks the site's result in the original task and tab. Setup-code saves a QR code's key. Cards lists, card-fill fills, card-save saves. Status checks the vault.",
-    params: { do: { type: "string", enum: ["status", "logins", "fill", "code", "change", "confirm", "discard", "setup-code", "cards", "card-save", "card-fill", "card-rm"] }, tab: TAB, proposal: { type: "string", description: "confirm or discard: the proposal returned by change" }, username: { type: "string", description: "which login, if several" }, site: { type: "string", description: "logins: saved host; change: login host on an authorized reset form" }, shared: { type: "boolean", description: "change: one account on several sites" }, replace: { type: "boolean", description: "setup-code: replace a kept key" }, card: { type: "string", description: "label or last 4" } },
+    desc: "Logins/OTP/cards without revealing secrets. fill/code use logins; change/confirm/discard reset passwords; setup-code stores QR keys; cards/card-fill/card-save/card-rm manage cards; status checks vault.",
+    params: { do: { type: "string", enum: ["status", "logins", "fill", "code", "change", "confirm", "discard", "setup-code", "cards", "card-save", "card-fill", "card-rm"] }, tab: TAB, proposal: { type: "string", description: "change proposal" }, username: { type: "string", description: "login username" }, site: { type: "string", description: "login host" }, shared: { type: "boolean", description: "shared login across sites" }, replace: { type: "boolean", description: "replace stored key" }, card: { type: "string", description: "label or last 4" } },
     // what card-save saves, when the user gave the card in chat
     unlisted: { number: { type: "string", description: "card number" }, exp: { type: "string", description: "MM/YY" }, cvc: { type: "string", description: "security code" }, name: { type: "string", description: "name on the card" }, zip: { type: "string", description: "billing ZIP" } },
     required: ["do"],
@@ -4165,7 +4196,7 @@ export const TOOLS: Record<string, Tool> = {
     params: {
       site: { type: "string", description: "host or address" },
       fact: { type: "string", description: "max 300 chars" },
-      forget: { description: "note number, or reader name" },
+      forget: { oneOf: NUM_OR_STR, description: "note number or reader name" },
       reader: { type: "string", description: "script name" },
       expression: { type: "string", description: "the reader's JS" },
       page: { type: "boolean", description: "reader runs in the page's own world" },
@@ -4371,7 +4402,7 @@ export async function replyText(value: unknown): Promise<string> {
 
 // A model's call (its own, or a step of its run) is checked and watched (guard.ts)
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
-  const signal = signalOfMap(args);
+  const signal = signalOfMap(args) ?? currentCallSignal();
   mapAdmission(signal);
   let checked: Checked;
   try {
@@ -4381,10 +4412,11 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
     throw e;
   }
   if (checked.tool === "popup_cancel") return TOOLS.popup_cancel.run(checked.args);
+  const runInvoke = () => withCallSignal(signal, () => invokeTool(checked, model, news, signal));
   const owner = currentOwner();
-  if (checked.tool === "space" || calling.getStore()?.live) return invokeTool(checked, model, news, signal);
+  if (checked.tool === "space" || calling.getStore()?.live) return runInvoke();
   const arrived = Date.now();
-  if (owner === undefined) return queuing(arrived, () => invokeTool(checked, model, news, signal));
+  if (owner === undefined) return queuing(arrived, runInvoke);
   const task = currentTask();
   const key = taskKey(owner, task ?? null);
   let ended = 0;
@@ -4423,7 +4455,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   if (resumed) save();
   const call = { live: true, pending: settled.promise, tabs: new Set<HarnessTab>() };
   try {
-    return await calling.run(call, () => queuing(arrived, () => invokeTool(checked, model, news, signal), ended, "your last turn's tabs closing"));
+    return await calling.run(call, () => queuing(arrived, runInvoke, ended, "your last turn's tabs closing"));
   } finally {
     call.live = false;
     for (const tab of call.tabs) {
@@ -4616,7 +4648,13 @@ function stepOf(step: unknown): { tool: string; args: Record<string, unknown> } 
 const TIDY: Record<string, true> = { close: true, keep: true };
 
 // run: several tools in one call, so an agent can open, act, read, and close without a model turn between steps.
-export async function runSteps(steps: unknown, call: (tool: string, args: Record<string, unknown>) => Promise<unknown> = callTool, check: (tool: string, args: Record<string, unknown>) => Checked = (t, a) => checkStep(TOOLS, t, a), tab?: unknown): Promise<Steps> {
+export async function runSteps(
+  steps: unknown,
+  call: (tool: string, args: Record<string, unknown>) => Promise<unknown> = callTool,
+  check: (tool: string, args: Record<string, unknown>) => Checked = (t, a) => checkStep(TOOLS, t, a),
+  tab?: unknown,
+  opts?: { signal?: AbortSignal; onProgress?: (progress: number, total?: number, message?: string) => void },
+): Promise<Steps> {
   if (!Array.isArray(steps) || steps.length === 0) throw new HarnessError("invalid_argument", 'run needs steps: [{"tool": "open", "args": {"url": "…"}}, …]', { effect: "none" });
   // Catch a bad later step before an earlier one submits a form (09-30).
   const planned: Checked[] = [];
@@ -4643,6 +4681,13 @@ export async function runSteps(steps: unknown, call: (tool: string, args: Record
   for (const [i, step] of planned.entries()) {
     const { tool, args, notes } = step;
     if (failed && !Object.hasOwn(TIDY, tool)) continue;
+    if (opts?.signal?.aborted && !Object.hasOwn(TIDY, tool)) {
+      const err = new HarnessError("aborted", "the caller stopped waiting", { effect: "none" });
+      done.push({ step: i + 1, tool, error: err.message, failure: failureOf(err, { effectful: false }) });
+      failed = true;
+      continue;
+    }
+    opts?.onProgress?.(i, planned.length, tool);
     try {
       named = args.tab ?? named;
       const live = (t: unknown) => t !== undefined && !closed.has(String(t));

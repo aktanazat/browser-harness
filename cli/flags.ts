@@ -4,10 +4,10 @@ import { TOOLS, type Tool } from "../daemon/tools.ts";
 
 export const ALIAS: Record<string, string> = { focus: "activate", back: "history", forward: "history", reload: "history", clickat: "click", "history-search": "browsing_history", "browsing-history": "browsing_history" };
 // CLI switches not determined by a tool's parameter schema.
-const SWITCHES = new Set(["bg", "keep", "append", "clear", "snapshot", "approved", "clipboard", "diff", "updates", "ifChanged", "page", "annotate", "full", "live", "tiles", "history", "json", "list", "save", "all", "quiet", "changed", "showHidden", "base64", "front", "dry", "scheduled", "background", "raw", "id", "fresh", "deep", "digest", "end", "confirm", "close"]);
+const SWITCHES = new Set(["bg", "keep", "append", "clear", "snapshot", "approved", "clipboard", "diff", "updates", "ifChanged", "page", "annotate", "full", "live", "tiles", "history", "json", "list", "save", "all", "quiet", "changed", "showHidden", "base64", "front", "dry", "scheduled", "background", "raw", "id", "fresh", "deep", "digest", "end", "confirm", "close", "stats"]);
 export const COMMON_FLAGS = ["json", "host", "help", "tab", "save", "snapshot", "quiet", "owner"];
 export const COMMAND_FLAGS: Record<string, string[]> = {
-  tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"],
+  tabs: ["site"], open: ["bg", "id"], snapshot: ["max"], shot: ["full"], shots: ["full"], status: ["stats"],
   eval: ["file", "timeout", "raw"], type: ["env", "origin"], wait: ["timeout"], window: ["size"],
   run: ["steps-file"], repl: ["session", "list", "close", "file", "out"],
   imessage: ["from", "chat", "limit", "since", "days", "seconds", "out", "clipboard", "approve"],

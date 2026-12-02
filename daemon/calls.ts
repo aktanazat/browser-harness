@@ -1,6 +1,6 @@
 // The call log: a line for each call the daemon ran (/rpc in main.ts) and for each drop of the extension's link (bridge.ts)
 
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { appendFile, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { failedValue, failureOf, type Failure } from "./failures.ts";
@@ -17,7 +17,7 @@ const TRIM_EVERY = 1000;
 
 type Line = { t: string } & Record<string, unknown>;
 
-type Log = { path: string; appended: number; queued: string[]; trimming?: Promise<void> };
+type Log = { path: string; appended: number; queued: string[]; writing?: Promise<void>; trimming?: Promise<void> };
 let current: Log | undefined;
 
 // Appends to path from now on; anywhere else (tests) nothing is written.
@@ -71,11 +71,42 @@ function trim(log: Log): void {
       catch (error) { notWritten(error); }
     }
     log.trimming = undefined;
+    if (log.queued.length) startWrite(log);
+  })();
+}
+
+function startWrite(log: Log): void {
+  if (log.writing || log.trimming || log.queued.length === 0) return;
+  log.writing = (async () => {
+    try {
+      while (!log.trimming && log.queued.length > 0) {
+        const batch = log.queued;
+        log.queued = [];
+        try {
+          await appendFile(log.path, batch.join(""), { mode: 0o600 });
+          log.appended += batch.length;
+        } catch (error) {
+          notWritten(error);
+        }
+        if (log.appended >= TRIM_EVERY) {
+          trim(log);
+          return;
+        }
+      }
+    } finally {
+      log.writing = undefined;
+    }
   })();
 }
 
 export async function flushCalls(): Promise<void> {
-  await current?.trimming;
+  const log = current;
+  if (!log) return;
+  while (log.writing || log.trimming || log.queued.length > 0) {
+    if (log.trimming) await log.trimming;
+    else if (log.writing) await log.writing;
+    else startWrite(log);
+  }
 }
 
 // The log is written as calls answer and the link drops: a file it cannot
@@ -83,12 +114,8 @@ export async function flushCalls(): Promise<void> {
 function append(line: Line) {
   const log = current;
   if (!log) return;
-  const text = `${JSON.stringify(line)}\n`;
-  if (log.trimming) { log.queued.push(text); return; }
-  try {
-    appendFileSync(log.path, text, { mode: 0o600 });
-    if (++log.appended >= TRIM_EVERY) trim(log);
-  } catch (error) { notWritten(error); }
+  log.queued.push(`${JSON.stringify(line)}\n`);
+  if (!log.trimming && !log.writing) startWrite(log);
 }
 
 // A call /rpc answered: when it came and how long it took, whose it was.
@@ -125,7 +152,7 @@ type CallCounts = { calls: number; failures: Record<string, number> };
 export async function lastDay(): Promise<{ since: string; drops: Record<string, number>; selfTests: CallCounts } & CallCounts> {
   const since = new Date(Date.now() - DAY_MS).toISOString();
   const log = current;
-  await log?.trimming;
+  await flushCalls();
   const live: CallCounts = { calls: 0, failures: {} };
   const selfTests: CallCounts = { calls: 0, failures: {} };
   const drops: Record<string, number> = {};

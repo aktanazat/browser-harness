@@ -174,7 +174,9 @@ export function verbatim<T>(fn: () => T): T {
 }
 
 // Harness Browser's pages are signed in as the user's Safari is.
+const COOKIE_SYNC_COOLDOWN_MS = 5000;
 const cookieSync = new Map<string, Promise<void>>();
+const lastCookieSync = new Map<string, number>();
 const COOKIE_SYNC_CALLS: Record<string, true> = {
   open: true, goto: true, history: true, map: true, repl: true, run: true, search_page: true,
   web_search: true, web_fetch: true, web_research: true, fetch: true, download: true,
@@ -188,8 +190,10 @@ function syncCookies(base: string): Promise<void> {
       if (!cookies.canSyncSafariCookies()) return;
       const result = await cookies.syncSafariCookies(base);
       if (result.unresolved) throw new Error(`${result.unresolved} Safari cookies could not be synchronized`);
+      lastCookieSync.set(base, Date.now());
     })
     .catch((e: unknown) => {
+      lastCookieSync.delete(base);
       if (!cookieSyncFailed) console.error(`[browser-harness] Safari's cookies did not reach Harness Browser: ${e instanceof Error ? e.message : String(e)}`);
       cookieSyncFailed = true;
     })
@@ -212,7 +216,11 @@ export async function rpc(tool: string, args: Record<string, unknown> = {}, mode
   const { signal } = options;
   signal?.throwIfAborted();
   const base = daemonHttp();
-  if (shouldSyncCookies(base, tool)) await syncCookies(base);
+  if (tool === "cookies" && args.do !== "read") lastCookieSync.delete(base);
+  const syncedAt = lastCookieSync.get(base);
+  if (shouldSyncCookies(base, tool) && (syncedAt === undefined || Date.now() - syncedAt >= COOKIE_SYNC_COOLDOWN_MS)) {
+    await syncCookies(base);
+  }
   const url = `${base}${routeInput ? "/rpc/input" : "/rpc"}`;
   const asked = asker.getStore();
   const task = currentTask();

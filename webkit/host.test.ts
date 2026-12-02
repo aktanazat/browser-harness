@@ -884,3 +884,44 @@ test("isolated Section 2.1 dialogs.js leaves globals native, hides pageKey and e
     await fixture.stop(true);
   }
 });
+
+test("ephemeralStore creates isolated non-persistent WKWebsiteDataStore tabs with zero cookie leakage", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return new Response("<!doctype html><title>Ephemeral</title>", { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const originUrl = `http://127.0.0.1:${fixture.port}/`;
+  const contexts: string[] = [];
+  const evalCtx = async (ctx: string, expression: string) =>
+    (await host.call<Remote>("script.evaluate", { expression, target: { context: ctx }, awaitPromise: true })).result?.value;
+  try {
+    const createAndLoad = async (ephemeralStore?: boolean) => {
+      const { context } = await host.call<{ context: string }>("browsingContext.create", {
+        type: "window", background: true, ...(ephemeralStore ? { ephemeralStore: true } : {}),
+      });
+      contexts.push(context);
+      const loaded = next((e) => e.method === "browsingContext.load" && e.params.context === context);
+      await host.call("browsingContext.navigate", { context, url: originUrl, wait: "commit" });
+      await loaded;
+      return context;
+    };
+    const std = await createAndLoad(false);
+    await evalCtx(std, 'document.cookie = "persist=1; path=/"');
+    expect(await evalCtx(std, "document.cookie")).toBe("persist=1");
+
+    const eph1 = await createAndLoad(true);
+    expect(await evalCtx(eph1, "document.cookie")).toBe("");
+    await evalCtx(eph1, 'document.cookie = "ephem=1; path=/"');
+    expect(await evalCtx(eph1, "document.cookie")).toBe("ephem=1");
+
+    const eph2 = await createAndLoad(true);
+    expect(await evalCtx(eph2, "document.cookie")).toBe("");
+    expect(await evalCtx(std, "document.cookie")).toBe("persist=1");
+  } finally {
+    for (const context of contexts) await host.call("browsingContext.close", { context }).catch(() => {});
+    await fixture.stop(true);
+  }
+});

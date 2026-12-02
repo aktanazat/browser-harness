@@ -370,3 +370,45 @@ test("a read holds its receipt without fetching the page signed out; save_source
   });
   expect(result.line).toBe(`memoryReceipt: ${result.receipt}`);
 });
+
+test("memory routes enforce timing-safe page token on POST and browser GET /memory/api with security headers", async () => {
+  const script = `
+import { browserMemory } from ${JSON.stringify(new URL("./browser-memory.ts", import.meta.url).href)};
+import { browserMemoryRoute, stopBrowserMemory } from ${JSON.stringify(new URL("./browser-memory-runtime.ts", import.meta.url).href)};
+browserMemory.configure({ researchEnabled: true, summarize: false });
+const pageUrl = new URL("http://127.0.0.1:37334/memory");
+const pageRes = await browserMemoryRoute(new Request(pageUrl), pageUrl);
+const html = await pageRes.text();
+const token = /data-token="([^"]+)"/.exec(html)?.[1] ?? "";
+const apiUrl = new URL("http://127.0.0.1:37334/memory/api");
+const browserNoToken = await browserMemoryRoute(new Request(apiUrl, { headers: { "sec-fetch-site": "same-origin" } }), apiUrl);
+const browserWithToken = await browserMemoryRoute(new Request(apiUrl, { headers: { "sec-fetch-site": "same-origin", "x-memory-token": token } }), apiUrl);
+const directLocal = await browserMemoryRoute(new Request(apiUrl), apiUrl);
+const postWrong = await browserMemoryRoute(new Request(apiUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "edit", id: "missing", token: "wrong" }) }), apiUrl);
+const postRight = await browserMemoryRoute(new Request(apiUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "forget", all: true, token }) }), apiUrl);
+console.log(JSON.stringify({
+  hasToken: token.length > 0,
+  xfo: pageRes.headers.get("x-frame-options"),
+  coop: pageRes.headers.get("cross-origin-opener-policy"),
+  corp: pageRes.headers.get("cross-origin-resource-policy"),
+  browserNoToken: browserNoToken.status,
+  browserWithToken: browserWithToken.status,
+  directLocal: directLocal.status,
+  postWrong: postWrong.status,
+  postRight: postRight.status,
+}));
+await stopBrowserMemory();
+process.exit(0);
+`;
+  expect(await readFixture("auth", script)).toEqual({
+    hasToken: true,
+    xfo: "DENY",
+    coop: "same-origin",
+    corp: "same-origin",
+    browserNoToken: 403,
+    browserWithToken: 200,
+    directLocal: 200,
+    postWrong: 403,
+    postRight: 200,
+  });
+});

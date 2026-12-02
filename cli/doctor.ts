@@ -68,6 +68,7 @@ export type Probes = {
   alerts: () => AlertHealth;
   // seconds a deploy that restarts the daemon still expects to take
   deploying: () => number | undefined;
+  tailscaleServe?: () => Promise<string | undefined>;
 };
 
 type Outcome<T> = { value: T } | { error: string };
@@ -157,7 +158,38 @@ const LIVE: Probes = {
   },
   alerts: alertHealth,
   deploying: deployingFor,
+  tailscaleServe: async () => {
+    const bin = Bun.which("tailscale") ?? (existsSync("/usr/local/bin/tailscale") ? "/usr/local/bin/tailscale" : "/opt/homebrew/bin/tailscale");
+    if (!existsSync(bin) && !Bun.which("tailscale")) return undefined;
+    try {
+      const p = Bun.spawn([bin, "serve", "status"], { stdout: "pipe", stderr: "pipe", timeout: FAST_MS });
+      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      return code === 0 ? out : undefined;
+    } catch {
+      return undefined;
+    }
+  },
 };
+
+function tailscaleServeCheck(got: Outcome<string | undefined> | undefined): Check {
+  const name = "tailnet exposure";
+  if (got === undefined || "error" in got || got.value === undefined || !got.value.trim() || /no serve config/i.test(got.value)) {
+    return { name, status: "skip", detail: "tailscale serve is not active" };
+  }
+  const text = got.value;
+  const exposed = Object.values(DAEMONS)
+    .map((d) => d.ws)
+    .filter((port) => new RegExp(`(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):${port}\\b`).test(text));
+  if (exposed.length > 0) {
+    return {
+      name,
+      status: "fail",
+      detail: `daemon WebSocket port(s) exposed via tailscale serve: ${exposed.join(", ")}`,
+      fix: "remove the proxy with: tailscale serve --https=<port> off",
+    };
+  }
+  return { name, status: "ok", detail: "no daemon WebSocket port is exposed via tailscale serve" };
+}
 
 function daemonCheck(health: Health | null, loaded: boolean, deploying: number | undefined): Check {
   if (health === null && deploying !== undefined) return { name: "daemon", status: "warn", detail: "restarting for a deploy", fix: `run browser doctor again in ${deploying} s` };
@@ -274,6 +306,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     WEBKIT ? undefined : Promise.all([outcome(probe.safaridriverMcp, by), probe.remoteAutomation()]),
     probe.freeBytes(),
     outcome(probe.swapMb, by),
+    probe.tailscaleServe ? outcome(probe.tailscaleServe, by) : undefined,
   ]);
   const [running, health] = await Promise.all([probe.browserRunning(), probe.health()]);
   const up = health !== null && !health.stopping;
@@ -285,7 +318,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
     const started = performance.now();
     return { tabs: await probe.tabs({ all: true }), ms: Math.round(performance.now() - started) };
   };
-  const [[loaded, keys, messages, safari, free, swap], tabs, passwords, trip] = await Promise.all([
+  const [[loaded, keys, messages, safari, free, swap, ts], tabs, passwords, trip] = await Promise.all([
     facts,
     connected && !extension?.stuck ? outcome(listed, by) : undefined,
     up ? outcome(probe.passwords, by) : undefined,
@@ -322,6 +355,7 @@ export async function doctor(probe: Probes = LIVE, { deep = false }: { deep?: bo
       ? { name: "disk", status: "fail", detail: `${(free / 1024 ** 3).toFixed(1)} GB free`, fix: "free up space: downloads, saved PDFs, and deploys need it" }
       : { name: "disk", status: "ok", detail: `${(free / 1024 ** 3).toFixed(1)} GB free` },
     swapCheck(swap),
+    tailscaleServeCheck(ts),
     laneCheck(safari),
   ];
 }

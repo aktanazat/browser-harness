@@ -10,9 +10,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
-import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, type TabInfo, type TurnPreparation } from "./tools.ts";
+import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, withCallSignal, type TabInfo, type TurnPreparation } from "./tools.ts";
 import { MAP_SIGNAL } from "./map.ts";
-import { note, openJournal, recent, trimLog } from "./journal.ts";
+import { flushJournal, note, openJournal, recent, trimLog } from "./journal.ts";
 import { flushCalls, lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { bridgeHash, codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
@@ -31,7 +31,7 @@ import { browserMemoryRoute, startBrowserMemory, stopBrowserMemory } from "./bro
 import { startSavedCleanup } from "./save.ts";
 import { sweepPlaybookLearning } from "./playbooks.ts";
 import { sweepDrafts } from "./drafts.ts";
-import { apiRoute, isApiPath, READER_HEADER } from "./web-api.ts";
+import { apiRoute, isApiPath, READER_HEADER, stopHaikuWorker } from "./web-api.ts";
 import { searchPageRoute } from "./search-page.ts";
 import { forgetCookieStore } from "./safari-cookies.ts";
 import { startPageCacheMaintenance } from "./page-store.ts";
@@ -279,6 +279,9 @@ const rpcServer = Bun.serve({
         if (!Array.isArray(tabs) || tabs.some((tab) => typeof tab?.id !== "number" || tab.partial)) return Response.json({ ok: false }, { status: 503 });
         return Response.json({ ok: true, browserTabs: tabs.length });
       }
+      const wantStats = url.searchParams.get("stats") === "1";
+      const mem = wantStats ? process.memoryUsage() : undefined;
+      const webkitStats = wantStats && MODE === "webkit" && bridge.connected ? await bridge.request("webkitStats", [], 3000).catch(() => null) : undefined;
       return Response.json({
         ok: true,
         pid: process.pid,
@@ -293,6 +296,7 @@ const rpcServer = Bun.serve({
         latency: bridge.latency(),
         tools: Object.keys(TOOLS),
         journal: recent(),
+        ...(mem ? { stats: { uptimeSec: Math.round(process.uptime()), rssMb: Math.round(mem.rss / 1048576), heapUsedMb: Math.round(mem.heapUsed / 1048576), ...(webkitStats && typeof webkitStats === "object" ? { webkit: webkitStats } : {}) } } : {}),
       });
     }
     if (url.pathname === "/calls") return Response.json(await lastDay());
@@ -373,7 +377,7 @@ const rpcServer = Bun.serve({
           }
         }
         const terminal = trustedOwner !== undefined && connected === pid && own !== true && task === undefined && await isTerminalLogin(trustedOwner);
-        const call = () => callTool(tool, tool === "map" ? { ...args, [MAP_SIGNAL]: req.signal } : args ?? {}, model === true, news !== false);
+        const call = () => withCallSignal(req.signal, () => callTool(tool, tool === "map" ? { ...args, [MAP_SIGNAL]: req.signal } : args ?? {}, model === true, news !== false));
         const dispatch = async () => {
           if (!routeInput) return call();
           try {
@@ -463,6 +467,7 @@ async function stop(reason: string, drainMs: number) {
     clearTimeout(timer);
   }
   note("stop", { reason, ...(busy ? { finished: busy - inFlight, cut: inFlight } : {}) });
+  stopHaikuWorker();
   await stopBrowserMemory();
   await stopPageCacheMaintenance?.();
   await (await savedCleanup)();
@@ -472,6 +477,7 @@ async function stop(reason: string, drainMs: number) {
   await rpcServer.stop(inFlight > 0);
   await flushCalls();
   await flushMissionHistory();
+  await flushJournal();
   process.exit(0);
 }
 

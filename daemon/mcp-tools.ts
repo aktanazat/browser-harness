@@ -87,15 +87,18 @@ export function listTools(): unknown[] {
 const RUN_STEP_TOOLS = { ...TOOLS, ...CALLER_TOOLS };
 
 // A call's answer as the client reads it; a failed call throws.
-export async function callTool(name: string, args: Record<string, unknown>): Promise<string> {
+export type CallOptions = { signal?: AbortSignal; onProgress?: (progress: number, total?: number, message?: string) => void };
+
+export async function callTool(name: string, args: Record<string, unknown>, opts?: CallOptions): Promise<string> {
+  opts?.signal?.throwIfAborted();
   const { __safariTask, __safariVerbatim } = args;
   const input = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
   const task = typeof __safariTask === "string" && __safariTask.trim() ? __safariTask : undefined;
   return withTask(task, async () => {
-    const run = () => invoke(name, input, true);
+    const run = () => invoke(name, input, true, false, undefined, opts);
     const value = name === "repl" ? await REPL_TOOL.run(checkCall({ repl: REPL_TOOL }, name, input, true).args)
       : await (__safariVerbatim === true ? verbatim(run) : run()).catch(async (error: unknown) => {
-        if (!(error instanceof HarnessError)) throw error;
+        if (!(error instanceof HarnessError) || opts?.signal?.aborted) throw error;
         const page = await pageAfterRefusal(error, name, input);
         if (page === undefined) throw error;
         throw new HarnessError(error.code, `${error.message}\n\nThe page now (tab ${input.tab}):\n${await replyText(page)}`, error);

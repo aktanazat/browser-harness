@@ -34,12 +34,12 @@ export function webKitInputTool(): Tool {
 }
 
 // Refuses real input that would send a Slack message from Slack's own page (slack-send.ts)
-async function slackSend(tab: number, a: Record<string, unknown>): Promise<void> {
+async function slackSend(tab: number, a: Record<string, unknown>): Promise<boolean> {
   const act: SlackAct | undefined = a.do === "click" ? { tool: "click" }
     : a.do === "key" && typeof a.key === "string" ? { tool: "press", key: a.key }
     : a.do === "type" && typeof a.text === "string" ? { tool: "type", text: a.send === undefined ? a.text : `${a.text}\n` }
     : undefined;
-  if (act === undefined) return;
+  if (act === undefined) return false;
   let host: string | undefined;
   try {
     const value = await rpc("tab_host", { tab });
@@ -49,12 +49,14 @@ async function slackSend(tab: number, a: Record<string, unknown>): Promise<void>
     const url = rowsOf(await rpc("tabs", { all: true })).find((row) => row.id === tab)?.url;
     host = URL.parse(url ?? "")?.hostname;
   }
+  if (host === undefined || !/(?:^|\.)slack\.com\.?$/i.test(host)) return false;
   await refuseSlackSend(host, act, async () => {
     if (a.ref !== undefined && a.do !== "key") return (await rpc("element", { tab, ref: a.ref, what: "attr", name: "data-qa" })) as string | null;
     const at = a.do === "click" ? `document.elementFromPoint(${Number(a.x)}, ${Number(a.y)})` : "document.activeElement";
     const r = (await rpc("eval", { tab, expression: qaAround(at), read: true })) as { result?: unknown };
     return typeof r.result === "string" ? r.result : null;
   });
+  return true;
 }
 
 // Waits in the page, up to ms, until it has seen more than `after` marks and, when focus is asked for, has keyboard focus.
@@ -177,7 +179,13 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   const point = a.ref === undefined;
   const what = point ? `${String(a.x)}, ${String(a.y)}` : String(a.ref);
   const locate = async () => ((await rpc("locate", point ? { tab, x: a.x, y: a.y } : { tab, ref: a.ref })) ?? {}) as Partial<Rect & { innerWidth: number; innerHeight: number; disabled: true }>;
-  let box = await locate();
+  const fetchArea = () => (native(tab, ["webarea"]).catch((e: unknown) => {
+    if (e instanceof Error && e.message.includes("no web page is showing")) {
+      throw new HarnessError("unavailable", `Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`, { effect: "none" });
+    }
+    throw e;
+  })) as Promise<Rect>;
+  let [box, area] = await Promise.all([locate(), fetchArea()]);
   for (const until = Date.now() + ENABLE_MS; box.disabled && Date.now() < until;) {
     await Bun.sleep(250);
     box = await locate();
@@ -192,12 +200,6 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   if ((!point && (width <= 0 || height <= 0)) || cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) {
     throw new HarnessError("stale_view", `${what} is not visible in the page's ${innerWidth}x${innerHeight} viewport, so the mouse cannot reach it`, { effect: "none" });
   }
-  const area = (await native(tab, ["webarea"]).catch((e: unknown) => {
-    if (e instanceof Error && e.message.includes("no web page is showing")) {
-      throw new HarnessError("unavailable", `Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`, { effect: "none" });
-    }
-    throw e;
-  })) as Rect;
   const scale = area.width / innerWidth;
   if (Math.abs(area.height / scale - innerHeight) > 2) {
     throw new HarnessError("unavailable", `Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, the user must answer it (handoff)`, { effect: "none" });
@@ -337,20 +339,20 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
 
 function inputTool(): Tool {
   return {
-    desc: "Native off-screen mouse and keyboard events in Harness Browser when scripted clicks or keys fail. {{code}} fills unseen codes.",
+    desc: "Native off-screen input in Harness Browser when scripted events fail. {{code}} fills OTPs.",
     params: {
       tab: TAB,
       do: { type: "string", enum: ["click", "type", "key"] },
       ref: REF,
-      text: { type: "string", description: "to type; a final line break sends it" },
-      send: { description: "Send button's ref, if the auto one misses" },
-      reply: { type: "number", description: "ms to wait for the answer to sent text" },
+      text: { type: "string", description: "text; trailing newline sends" },
+      send: { oneOf: [{ type: "number" }, { type: "string" }], description: "Send button ref" },
+      reply: { type: "number", description: "ms to wait for reply" },
       secret: TOOLS.type.params.secret,
       from: TOOLS.type.params.from,
       from_selector: TOOLS.type.params.from_selector,
-      key: { type: "string", description: "key name or combo" },
-      count: { type: "number", description: "2 or 3: double or triple click" },
-      holdMs: { type: "number", description: "0 to 10000: keep the button down this long (a press-and-hold human check)" },
+      key: { type: "string", description: "key name/combo" },
+      count: { type: "number", description: "2 or 3 clicks" },
+      holdMs: { type: "number", description: "hold duration 0-10000ms" },
     },
     unlisted: {
       secret: TOOLS.type.params.secret,
@@ -386,9 +388,9 @@ function inputTool(): Tool {
         state.document = initial.document;
         if (routeOrigin !== undefined) await rpc("resolve_tab", { tab, routeOrigin });
       }
-      await slackSend(tab, a);
+      const checkedSlack = await slackSend(tab, a);
       if (state.document !== undefined) {
-        await pageState(tab, { focus: false, after: -1, ms: 0, binding: { target: false, document: state.document } });
+        if (checkedSlack) await pageState(tab, { focus: false, after: -1, ms: 0, binding: { target: false, document: state.document } });
         requireNativeInputTurn(tab);
       }
       return deliveryState.run(state, async () => {

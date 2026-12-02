@@ -43,7 +43,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser mode [webkit|safari]               the browser calls use without --browser; with
                                              one, the default for every agent on this Mac
                                              from now on (never for one step: use --browser)
-  browser status                             daemon + extension health
+  browser status [--stats]                   daemon + extension health (--stats: memory, WebKit tabs/hibernation, latency)
   browser extension reload                   reload the extension by hand (calls reload
                                              a stuck one themselves); asks no password
   browser agents                             agents using the browser now, and the page
@@ -821,9 +821,11 @@ async function main() {
 
   // status: the daemon; its extension, stuck (connected, but its calls time out), connected, or disconnected.
   if (cmd === "status") {
-    type Health = { pid?: number; code?: string; root?: string; inFlight?: number; stopping?: string; extension: { connected?: boolean; stuck?: boolean; reloadIgnored?: boolean; sinceAnswerMs?: number | null; timeouts?: Record<string, number>; connectedAt?: number } | null; journal?: JournalEvent[] };
+    type WebKitStats = { tabs?: number; frames?: number; hibernated?: number; muted?: number; contentBlockingReady?: boolean };
+    type Health = { pid?: number; code?: string; root?: string; inFlight?: number; stopping?: string; extension: { connected?: boolean; stuck?: boolean; reloadIgnored?: boolean; sinceAnswerMs?: number | null; timeouts?: Record<string, number>; connectedAt?: number } | null; journal?: JournalEvent[]; latency?: unknown; stats?: { uptimeSec: number; rssMb: number; heapUsedMb: number; webkit?: WebKitStats } };
     type Upstream = { branch: string; ahead: number; master: string; at: string };
-    const h = await daemonJson<Health>("/health");
+    const showStats = hasFlag("stats", rest);
+    const h = await daemonJson<Health>(showStats ? "/health?stats=1" : "/health");
     const alerts = alertHealth();
     let upstream: Upstream | undefined;
     try {
@@ -851,6 +853,12 @@ async function main() {
         return `${parts.reduce((sum, [, n]) => sum + n, 0)}${parts.length ? ` (${parts.map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`;
       };
       console.log(`last 24 h: ${calls.calls} calls; failed: ${tally(calls.failures)}; the extension's link dropped: ${tally(calls.drops)}`);
+    }
+    if (showStats && h.stats) {
+      console.log(`daemon memory: ${h.stats.rssMb} MB RSS (${h.stats.heapUsedMb} MB heap), uptime ${h.stats.uptimeSec} s`);
+      const wk = h.stats.webkit;
+      if (wk) console.log(`webkit host: ${wk.tabs ?? 0} tab(s), ${wk.frames ?? 0} subframe(s), ${wk.hibernated ?? 0} hibernated, ${wk.muted ?? 0} muted, fastRead rules ${wk.contentBlockingReady ? "ready" : "loading"}`);
+      if (h.latency && typeof h.latency === "object" && Object.keys(h.latency).length > 0) console.log(`latency: ${JSON.stringify(h.latency)}`);
     }
     const since = Date.now() - 10 * 60_000;
     const events = (h.journal ?? []).filter((ev) => Object.hasOwn(EXTENSION_EVENTS, ev.kind) && Date.parse(ev.t) >= since).slice(-5);
