@@ -5819,6 +5819,7 @@
       observer.disconnect();
       return res;
     }
+    const watchingSince = performance.now();
     return new Promise((resolve) => {
       let open = true;
       let away = false;
@@ -5868,6 +5869,7 @@
         const box = deepQueryAll(DIALOG_BOXES).find((b) => isVisible(b) && !boxes.includes(b));
         resolve({
           ...res,
+          ...(res.expect === "script" ? { watchedFor: performance.now() - watchingSince } : {}),
           receipt: {
             added,
             removed,

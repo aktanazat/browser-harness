@@ -757,15 +757,15 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
       const repair = res.value.healed ?? healed;
       return { value: { draftOffer: { ...res.value.draftOffer, frame: frameId }, ...(repair === undefined ? {} : { healed: repair }) } };
     }
-    const { expect, ...value } = res.value;
+    const { expect, watchedFor, ...value } = res.value;
     if (healed && value.healed === undefined) value.healed = healed;
     // A copy that answers through executeScript (a page open since before
     // the extension reloaded) cannot message it, so the tab its link or
     // window.open is making is announced from its answer instead.
     if (expect === "tab" && opened === null && ways.get(tabId)?.get(frameId) === "script" &&
         Date.now() - (announced.get(tabId)?.at ?? -Infinity) >= POPUP_MS) announce(tabId, source.windowId);
-    const ms = START_MS[expect];
-    if (ms && opened === null && !navigated) {
+    const ms = START_MS[expect] - (expect === "script" && Number.isFinite(watchedFor) ? Math.max(0, watchedFor) : 0);
+    if (ms > 0 && opened === null && !navigated) {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, Math.min(ms, deadline - Date.now()));
         wake = () => { clearTimeout(timer); resolve(); };

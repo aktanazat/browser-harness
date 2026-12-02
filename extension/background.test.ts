@@ -2629,6 +2629,21 @@ test("an action whose page changes only its address's hash answers with that pag
   expect(tab.doc.ran).toEqual(["click"]);
 });
 
+test.each([false, true])("scripted navigation gets one full grace period (receipt already watched: %s)", async (watched) => {
+  const b = await start();
+  const tab = b.open("https://example.com/app");
+  const receipt = Promise.withResolvers<unknown>();
+  tab.doc.does = () => receipt.promise;
+  let answer: Answer | undefined;
+  b.ask(tab, "click", ["5"]).then((a) => { answer = a; });
+  await b.clock.advance(watched ? 300 : 0);
+  receipt.resolve({ ok: true, expect: "script", ...(watched ? { watchedFor: 300 } : {}) });
+  await b.clock.advance(watched ? 99 : 399);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(1);
+  expect(answer?.value).toEqual({ ok: true });
+});
+
 // 11-11: a back answered in 5 ms with no page (check-live), and the next
 // action reported the page the back went to as its own. The back's page had
 // just loaded, and by the timings the copy of content.js put in it as it
