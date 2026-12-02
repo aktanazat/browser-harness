@@ -9,6 +9,9 @@
   window.__safariHarnessInjected = claim;
   // This copy's life in the page: its page listeners end with it.
   const life = new AbortController();
+  const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
+  const HARNESS_CFG = api.runtime?.harnessConfig;
+  const EVT = HARNESS_CFG?.evtPrefix || "__sh_";
 
   let refSeq = handed?.refSeq ?? 0;
   const refMap = new Map(handed?.refMap); // ref -> element
@@ -1676,7 +1679,7 @@
     const stopNav = watchNavigation(onNav);
     addEventListener("submit", onSubmit, true);
     addEventListener("click", onClick, true);
-    document.addEventListener("__sh_popup", onPopup);
+    document.addEventListener(EVT + "popup", onPopup);
     let res;
     try {
       res = act();
@@ -1685,7 +1688,7 @@
       removeEventListener("submit", onSubmit, true);
       if (submit) EventTarget.prototype.removeEventListener.call(submit.target, "formdata", onFormData);
       removeEventListener("click", onClick, true);
-      document.removeEventListener("__sh_popup", onPopup);
+      document.removeEventListener(EVT + "popup", onPopup);
     }
     if (!res || res.error) return res;
     const expect = popped ? "tab"
@@ -2417,7 +2420,7 @@
       return null;
     }
   }
-  document.addEventListener("__sh_dialog_seen", (e) => {
+  document.addEventListener(EVT + "dialog_seen", (e) => {
     const report = dialogReport(e.detail);
     if (!report) return;
     dialogSeen++;
@@ -2425,8 +2428,9 @@
     if (dialogLog.length > 50) dialogLog.shift();
   }, { signal: life.signal });
   function armDialogs(armed, policy) {
+    if (HARNESS_CFG?.nativeDialogs) return;
     const detail = JSON.stringify({ armed, owned: !!policy, accept: !!(policy && policy.accept), text: policy && typeof policy.text === "string" ? policy.text : null });
-    document.dispatchEvent(new CustomEvent("__sh_dialog_policy", { detail }));
+    document.dispatchEvent(new CustomEvent(EVT + "dialog_policy", { detail }));
   }
   function setDialogs(policy) {
     if (policy) {
@@ -2440,11 +2444,11 @@
   // An owned tab takes the extension's ticks (see dialogs.js) over a port of its own.
   let tickPort = null;
   function takeTicks() {
-    if (tickPort) return;
+    if (HARNESS_CFG?.nativeTimers || tickPort) return;
     tickPort = api.runtime.connect({ name: "ticks" });
     syncDeadlinePort();
     tickPort.onMessage.addListener(() => {
-      document.dispatchEvent(new CustomEvent("__sh_tick"));
+      document.dispatchEvent(new CustomEvent(EVT + "tick"));
       if (document.hidden) for (const watch of deadlineWatchers) watch();
     });
     tickPort.onDisconnect.addListener(() => { tickPort = null; syncDeadlinePort(); });
@@ -2563,7 +2567,7 @@
 
   // A download the page makes from script (a blob or data link it clicks, or a window it opens) is caught in the page's own world.
   let pendingDownload = null;
-  document.addEventListener("__sh_download_seen", (e) => {
+  document.addEventListener(EVT + "download_seen", (e) => {
     if (pendingDownload === null || typeof e.detail !== "string") return;
     try {
       const candidate = JSON.parse(e.detail);
@@ -2578,14 +2582,14 @@
     tabSaid = Date.now();
     api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
   };
-  document.addEventListener("__sh_popup", (e) => announceTab(typeof e.detail === "string" ? e.detail : undefined), { signal: life.signal });
+  document.addEventListener(EVT + "popup", (e) => announceTab(typeof e.detail === "string" ? e.detail : undefined), { signal: life.signal });
   // A click on a link that opens another tab says so too, a real one included.
   addEventListener("click", (e) => {
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     if (link) setTimeout(() => { if (linkOutcome(e, link) === "tab") announceTab(link.href); });
   }, { capture: true, signal: life.signal });
   function catchDownloads(on) {
-    document.dispatchEvent(new CustomEvent("__sh_download_catch", { detail: on ? "1" : "0" }));
+    document.dispatchEvent(new CustomEvent(EVT + "download_catch", { detail: on ? "1" : "0" }));
   }
 
   // A link to this page itself ("#", or no address of its own) is a button the page's script runs.
@@ -4529,7 +4533,7 @@
     const stopNav = watchNavigation(stay);
     addEventListener("submit", stay);
     addEventListener("click", stay);
-    document.addEventListener("__sh_popup", popped);
+    document.addEventListener(EVT + "popup", popped);
     try {
       const res = act();
       return left ? { ...res, left } : res;
@@ -4537,7 +4541,7 @@
       stopNav();
       removeEventListener("submit", stay);
       removeEventListener("click", stay);
-      document.removeEventListener("__sh_popup", popped);
+      document.removeEventListener(EVT + "popup", popped);
     }
   }
 
@@ -5211,10 +5215,11 @@
             (r.earlier === undefined || r.earlier && requestRecords(r.earlier.requests) && errorLines(r.earlier.errors))) heard = r;
       } catch {}
     };
-    const answer = "__sh_receipt_answer";
+    const evt = typeof EVT === "string" ? EVT : "__sh_";
+    const answer = evt + "receipt_answer";
     document.addEventListener(answer, take);
     try {
-      document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: JSON.stringify({ since, recent }) }));
+      document.dispatchEvent(new CustomEvent(evt + "receipt_ask", { detail: JSON.stringify({ since, recent }) }));
       return heard;
     } finally {
       document.removeEventListener(answer, take);
@@ -6183,7 +6188,6 @@
     }
   }
 
-  const api = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
   // Answers one request from the extension.
   function answer(msg) {
     // the extension asks this first, to know a copy that answers is here
@@ -6248,11 +6252,11 @@
   api.runtime.sendMessage({ __safariHarnessReady: 1, token: frameToken }).then((r) => r, () => null).then((r) => {
     // A print the page raised as it loaded waits on this word (dialogs.js):
     // in a tab not the harness's, or with no extension to answer, it shows.
-    if (!r?.dialogs) document.dispatchEvent(new Event("__sh_dialog_known"));
+    if (!HARNESS_CFG?.nativeDialogs && !r?.dialogs) document.dispatchEvent(new Event(EVT + "dialog_known"));
     if (!r) return;
     window.__safariHarnessTab = r.tab;
     window.__safariHarnessWindow = r.window;
     if (r.dialogs) setDialogs(r.dialogs);
-    if (r.net === false) document.dispatchEvent(new Event("__sh_net_off"));
+    if (r.net === false) document.dispatchEvent(new Event(EVT + "net_off"));
   });
 })();

@@ -20,6 +20,8 @@ const ORIGIN = `safari-web-extension://${EXTENSION_ID}`;
 // The window property each frame's shim lives under: fresh each run, so a
 // page cannot have it ready.
 const KEY = `__wkh_${crypto.randomUUID().slice(0, 8)}`;
+const PAGE_KEY = `__wkhp_${crypto.randomUUID().replace(/-/g, "")}`;
+const EVT_PREFIX = `__wkhe_${crypto.randomUUID().replace(/-/g, "")}_`;
 // The BiDi sandbox realm the extension's isolated world is.
 const SANDBOX = "browser-harness";
 
@@ -55,10 +57,16 @@ function scriptValue(result: Remote): unknown {
   return JSON.parse(result.value);
 }
 
-// dialogs.js, in every frame's page world at document_start.
+// dialogs.js, in every frame's page world at document_start, isolated with lexical secrets.
 function pagePreload(dialogs: string): string {
   return `() => {
   try {
+    const __bhConfig = Object.freeze({
+      pageKey: ${JSON.stringify(PAGE_KEY)},
+      evtPrefix: ${JSON.stringify(EVT_PREFIX)},
+      nativeDialogs: true,
+      nativeTimers: true,
+    });
 ${dialogs}
   } catch (e) { console.error("[webkit] dialogs.js", e); }
 }`;
@@ -67,7 +75,7 @@ ${dialogs}
 // Every frame's shim in the extension's world: browser.runtime for
 // start.js and content.js, plus reports of the top frame's title.
 function shimPreload(start: string): string {
-  return `(send) => {
+  return `(send, rpc) => {
   const KEY = ${JSON.stringify(KEY)};
   if (Object.hasOwn(window, KEY)) return;
   const post = (m) => send(JSON.stringify(m));
@@ -97,7 +105,11 @@ function shimPreload(start: string): string {
   };
   const runtime = {
     id: ${JSON.stringify(EXTENSION_ID)},
+    harnessConfig: Object.freeze({ evtPrefix: ${JSON.stringify(EVT_PREFIX)}, nativeDialogs: true, nativeTimers: true }),
     sendMessage(msg) {
+      if (typeof rpc === "function") {
+        return rpc(JSON.stringify({ k: "msg", msg })).then((json) => (json === undefined || json === null ? undefined : JSON.parse(json)));
+      }
       const id = ++seq;
       return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); post({ k: "msg", id, msg }); });
     },
@@ -233,6 +245,9 @@ class Browser {
   #nextWin: number;
   #reserved: { tab: number; win: number };
   #nextFrame = new Map<number, number>();
+  #dialogSeq = 0;
+  #dialogLogs = new Map<number, { seq: number; item: unknown }[]>();
+  #armedDownloads = new Map<string, { resolve?: (v: unknown) => void; reject?: (e: Error) => void; done?: { ok: boolean; value?: unknown; error?: string } }>();
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
@@ -413,6 +428,40 @@ class Browser {
         if (tab !== undefined && typeof params.presentation === "string") this.events.presentationEnded.emit(tab, params.presentation, params.kind);
         return;
       }
+      case "webkit.dialogSeen": {
+        const tab = context === undefined ? undefined : this.#tabOf.get(context);
+        if (tab === undefined || !params.dialog) return;
+        const list = this.#dialogLogs.get(tab) ?? [];
+        list.push({ seq: ++this.#dialogSeq, item: params.dialog });
+        if (list.length > 50) list.shift();
+        this.#dialogLogs.set(tab, list);
+        return;
+      }
+      case "webkit.downloadFinished":
+      case "webkit.downloadFailed": {
+        const downloadId = params.downloadId;
+        if (typeof downloadId !== "string") return;
+        const entry = this.#armedDownloads.get(downloadId);
+        if (!entry) return;
+        if (method === "webkit.downloadFinished") {
+          const val = { path: params.path, name: params.name, size: params.size, mimeType: params.mimeType, url: params.url };
+          if (entry.resolve) {
+            this.#armedDownloads.delete(downloadId);
+            entry.resolve(val);
+          } else {
+            entry.done = { ok: true, value: val };
+          }
+        } else {
+          const err = String(params.reason ?? "WebKit could not finish the download");
+          if (entry.reject) {
+            this.#armedDownloads.delete(downloadId);
+            entry.reject(new Error(err));
+          } else {
+            entry.done = { ok: false, error: err };
+          }
+        }
+        return;
+      }
       case "script.message":
         return this.#message(params);
     }
@@ -451,6 +500,7 @@ class Browser {
     this.tabs.delete(tab.id);
     this.#nextFrame.delete(tab.id);
     this.#placedAt.delete(tab.id);
+    this.#dialogLogs.delete(tab.id);
     this.#tabOf.delete(tab.context);
     const left = [...this.tabs.values()].filter((t) => t.windowId === tab.windowId);
     if (this.active.get(tab.windowId) === tab.id) {
@@ -481,13 +531,62 @@ class Browser {
     if (!m || typeof m !== "object") return;
     const tab = this.tabs.get(frame.tabId);
     if (!tab) return;
-    if (m.k === "msg" && typeof m.id === "number") return this.events.message.emit(frame, m.id, m.msg);
+    const replyId = typeof params.replyId === "number" ? params.replyId : undefined;
+    if (m.k === "msg" && replyId !== undefined) return this.events.message.emit(frame, replyId, m.msg, true);
+    if (m.k === "msg" && typeof m.id === "number") return this.events.message.emit(frame, m.id, m.msg, false);
     if (m.k === "connect" || m.k === "portMsg" || m.k === "portClose") return this.events.port.emit(frame, m);
     if (m.k !== "page" || frame.frameId !== 0) return;
     if (typeof m.title === "string" && m.title !== tab.title) {
       tab.title = m.title;
       this.events.tabUpdated.emit(tab.id, { title: m.title }, this.tabObject(tab));
     }
+  }
+
+  dialogSeq(): number {
+    return this.#dialogSeq;
+  }
+
+  dialogsSince(tabId: number, since: number): unknown[] {
+    return (this.#dialogLogs.get(tabId) ?? []).filter((d) => d.seq > since).map((d) => d.item);
+  }
+
+  async armDownload(tabId: number, timeoutMs = 30000): Promise<{ downloadId: string }> {
+    const context = this.tab(tabId).context;
+    const res = await this.host.call<{ downloadId: string }>("webkit:armDownload", { context, timeoutMs });
+    this.#armedDownloads.set(res.downloadId, {});
+    return res;
+  }
+
+  waitDownload(downloadId: string, timeoutMs = 15000): Promise<unknown> {
+    const entry = this.#armedDownloads.get(downloadId);
+    if (!entry) return Promise.resolve(null);
+    if (entry.done) {
+      this.#armedDownloads.delete(downloadId);
+      return entry.done.ok ? Promise.resolve(entry.done.value) : Promise.reject(new Error(entry.done.error));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#armedDownloads.get(downloadId) === entry) {
+          this.#armedDownloads.delete(downloadId);
+          resolve(null);
+        }
+      }, timeoutMs);
+      entry.resolve = (v) => { clearTimeout(timer); resolve(v); };
+      entry.reject = (e) => { clearTimeout(timer); reject(e); };
+    });
+  }
+
+  async cancelDownload(tabId: number, downloadId?: string): Promise<void> {
+    if (downloadId) {
+      const entry = this.#armedDownloads.get(downloadId);
+      if (entry) {
+        this.#armedDownloads.delete(downloadId);
+        entry.resolve?.(null);
+      }
+    }
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    await this.host.call("webkit:cancelDownload", { context: tab.context, ...(downloadId ? { downloadId } : {}) }).catch(() => {});
   }
 
   // The app's name for window id, once a sync has heard of it.
@@ -522,11 +621,11 @@ class Browser {
   }
 
   // A new tab, in a new window or beside the active tab of one.
-  async create(where: number | "new", background: boolean): Promise<Tab> {
+  async create(where: number | "new", background: boolean, fastRead = false): Promise<Tab> {
     const name = typeof where === "number" ? await this.clientWindow(where) : undefined;
     if (typeof where === "number" && name === undefined) throw new Error(`No window with id: ${where}.`);
     const { context } = await this.host.call<{ context: string }>("browsingContext.create", {
-      type: where === "new" ? "window" : "tab", background, ...(name ? { clientWindow: name } : {}),
+      type: where === "new" ? "window" : "tab", background, ...(name ? { clientWindow: name } : {}), ...(fastRead ? { fastRead: true } : {}),
     });
     // Its contextCreated may come after the reply.
     if (!this.#tabOf.has(context)) {
@@ -601,7 +700,7 @@ class Browser {
     // A frame from before the preloads were added gets them now.
     if (r.type === "exception" && r.exceptionDetails.text.includes(`${KEY}:no-shim`)) {
       await this.callFunction({ ...preloads.page, target: { context: frame.context }, awaitPromise: false });
-      await this.callFunction({ ...preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false });
+      await this.callFunction({ ...preloads.shim, arguments: [{ type: "channel", value: { channel: "harness" } }, { type: "replyChannel", value: { channel: "harness" } }], target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false });
       r = await call();
     }
     if (r.type === "exception") throw new Error(r.exceptionDetails.text);
@@ -698,9 +797,12 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
 
   // Content scripts' runtime.sendMessage, answered by background.js's
   // onMessage listeners, the first that answers.
-  const onPageMessage = ((frame: Frame, id: number, msg: unknown) => {
+  const onPageMessage = ((frame: Frame, id: number, msg: unknown, isRpc = false) => {
     const tab = b.tabs.get(frame.tabId);
-    if (!tab) return;
+    if (!tab) {
+      if (isRpc) void b.host.call("webkit:messageReply", { replyId: id, ok: false, error: "Could not establish connection. Receiving end does not exist." }).catch(() => {});
+      return;
+    }
     const origin = /^https?:/.test(frame.url) ? URL.parse(frame.url)?.origin : undefined;
     const sender = { id: EXTENSION_ID, tab: b.tabObject(tab), frameId: frame.frameId, url: frame.url, origin };
     let answer: Promise<unknown> | undefined;
@@ -717,11 +819,13 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     void (answer ?? Promise.resolve(null)).then(
       (v) => [true, JSON.stringify(v === undefined ? null : v)] as const,
       (e) => [false, String(e?.message ?? e)] as const,
-    ).then(([ok, json]) => b.host.call("script.callFunction", {
-      functionDeclaration: `(id, ok, json) => window[${JSON.stringify(KEY)}]?.reply(id, ok, json)`,
-      arguments: [{ type: "number", value: id }, { type: "boolean", value: ok }, { type: "string", value: json }],
-      target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false,
-    })).catch(() => {});
+    ).then(([ok, json]) => isRpc
+      ? b.host.call("webkit:messageReply", { replyId: id, ok, ...(ok ? { value: json } : { error: json }) })
+      : b.host.call("script.callFunction", {
+          functionDeclaration: `(id, ok, json) => window[${JSON.stringify(KEY)}]?.reply(id, ok, json)`,
+          arguments: [{ type: "number", value: id }, { type: "boolean", value: ok }, { type: "string", value: json }],
+          target: { context: frame.context, sandbox: SANDBOX }, awaitPromise: false,
+        })).catch(() => {});
   }) as Listener;
   b.events.message.addListener(onPageMessage);
 
@@ -814,9 +918,9 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         }
         return result;
       },
-      async create(props: { url?: string; active?: boolean; windowId?: number }) {
+      async create(props: { url?: string; active?: boolean; windowId?: number; fastRead?: boolean }) {
         const windowId = props.windowId ?? (b.windows.has(b.lastFocused) ? b.lastFocused : [...b.windows.keys()][0]);
-        const tab = await b.create(windowId ?? "new", props.active === false);
+        const tab = await b.create(windowId ?? "new", props.active === false, props.fastRead === true);
         const context = tab.context;
         if (props.active !== false) {
           b.markActive(tab);
@@ -961,6 +1065,31 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     },
     // What only Harness Browser has (bridge header).
     harness: {
+      pageKey: PAGE_KEY,
+      dialogs(tabId: number, policy: { accept?: boolean; text?: string | null } | null) {
+        return b.host.call("webkit:dialogs", { context: b.tab(tabId).context, ...(policy ? { policy } : {}) });
+      },
+      dialogSeq: () => b.dialogSeq(),
+      dialogsSince: (tabId: number, since: number) => b.dialogsSince(tabId, since),
+      captureTab(tabId: number, opts: { format?: string; viewport?: unknown; masks?: unknown[]; crop?: unknown } = {}) {
+        return b.host.call<{ data: string; width: number; height: number }>("browsingContext.captureScreenshot", {
+          context: b.tab(tabId).context,
+          ...(opts.format === "jpeg" ? { format: { type: "image/jpeg" } } : {}),
+          ...(opts.viewport ? { viewport: opts.viewport } : {}),
+          ...(opts.masks?.length ? { masks: opts.masks } : {}),
+          ...(opts.crop ? { crop: opts.crop } : {}),
+        });
+      },
+      pdf(tabId: number, rect?: { x: number; y: number; width: number; height: number }) {
+        return b.host.call<{ data: string; bytes: number }>("webkit:pdf", { context: b.tab(tabId).context, ...(rect ? { rect } : {}) });
+      },
+      armDownload: (tabId: number, timeoutMs?: number) => b.armDownload(tabId, timeoutMs),
+      waitDownload: (downloadId: string, timeoutMs?: number) => b.waitDownload(downloadId, timeoutMs),
+      cancelDownload: (tabId: number, downloadId?: string) => b.cancelDownload(tabId, downloadId),
+      stats: () => b.host.call("webkit:stats"),
+      hibernate(tabId: number, hibernated: boolean) {
+        return b.host.call("webkit:hibernate", { context: b.tab(tabId).context, hibernated });
+      },
       async mainText(target: { tabId: number; frameIds: number[] }, func: (...args: never[]) => unknown, args: (boolean | number | string)[]) {
         const [frame] = b.targets(target);
         if (!frame) return null;
@@ -1101,7 +1230,7 @@ async function main() {
   const [page, shim] = await Promise.all([b.register(pagePreload(dialogs)), b.register(shimPreload(start))]);
   const preloads: Preloads = { page, shim };
   await host.call("script.addPreloadScript", page);
-  await host.call("script.addPreloadScript", { ...shim, arguments: [{ type: "channel", value: { channel: "harness" } }], sandbox: SANDBOX });
+  await host.call("script.addPreloadScript", { ...shim, arguments: [{ type: "channel", value: { channel: "harness" } }, { type: "replyChannel", value: { channel: "harness" } }], sandbox: SANDBOX });
 
   let current: Extension | null = null;
   let unload: (() => void) | null = null;

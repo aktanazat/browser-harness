@@ -824,3 +824,63 @@ test("fastRead tabs block image subresources via WKContentRuleList while keeping
     await fixture.stop(true);
   }
 });
+
+test("isolated Section 2.1 dialogs.js leaves globals native, hides pageKey and evtPrefix, and captures network logs", async () => {
+  const isoHost = await Host.launch(join(dir, "Harness Browser.app"), { ephemeral: true });
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === "/ping.json") return Response.json({ ok: true });
+      return new Response("<title>Section21</title>", { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  try {
+    const dialogsSrc = readFileSync(join(import.meta.dir, "../extension/dialogs.js"), "utf8");
+    const pageKey = "__wkhp_testsecret";
+    const evtPrefix = "__wkhe_testevt_";
+    await isoHost.call("script.addPreloadScript", {
+      functionDeclaration: `() => {
+        const __bhConfig = Object.freeze({ pageKey: ${JSON.stringify(pageKey)}, evtPrefix: ${JSON.stringify(evtPrefix)}, nativeDialogs: true, nativeTimers: true });
+        ${dialogsSrc}
+      }`,
+    });
+    const loaded = Promise.withResolvers<void>();
+    let ctx = "";
+    const off = isoHost.on((e) => {
+      if (e.method === "browsingContext.load" && e.params.context === ctx) { off(); loaded.resolve(); }
+    });
+    ctx = (await isoHost.call<{ context: string }>("browsingContext.create", { type: "window", background: true })).context;
+    await isoHost.call("browsingContext.navigate", { context: ctx, url: `http://127.0.0.1:${fixture.port}/`, wait: "commit" });
+    await loaded.promise;
+    const evalIso = async (expression: string) =>
+      (await isoHost.call<Remote>("script.evaluate", { expression, target: { context: ctx }, awaitPromise: true })).result?.value;
+    const probe = JSON.parse(String(await evalIso(`(async () => {
+      await fetch("/ping.json");
+      let legacyReceipt = null;
+      document.addEventListener("__sh_receipt_answer", (e) => { legacyReceipt = e.detail; }, { once: true });
+      document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: '{"since":0}' }));
+      return JSON.stringify({
+        legacySymbol: typeof window[Symbol.for("browser-harness.page")],
+        enumerableKeys: Object.keys(window).filter((k) => k.startsWith("__wkh")),
+        legacyReceipt,
+        alertNative: Function.prototype.toString.call(window.alert).includes("[native code]"),
+        timeoutNative: Function.prototype.toString.call(window.setTimeout).includes("[native code]"),
+        rafNative: Function.prototype.toString.call(window.requestAnimationFrame).includes("[native code]"),
+        netCount: window[${JSON.stringify(pageKey)}].net.log.length,
+        firstUrl: window[${JSON.stringify(pageKey)}].net.log[0]?.url ?? "",
+      });
+    })()`)));
+    expect(probe.legacySymbol).toBe("undefined");
+    expect(probe.enumerableKeys).toEqual([]);
+    expect(probe.legacyReceipt).toBeNull();
+    expect(probe.alertNative).toBe(true);
+    expect(probe.timeoutNative).toBe(true);
+    expect(probe.rafNative).toBe(true);
+    expect(probe.netCount).toBeGreaterThanOrEqual(1);
+    expect(probe.firstUrl).toContain("/ping.json");
+  } finally {
+    await isoHost.close();
+    await fixture.stop(true);
+  }
+});

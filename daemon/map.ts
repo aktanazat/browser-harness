@@ -9,7 +9,7 @@ import { SEARCH_GAP_MS, turnAt } from "./pace.ts";
 import { classifyPage, partialRead, type PageKind, type PageState } from "./page-state.ts";
 import { checked, keep, recall } from "./reads.ts";
 import { cutFenced, defused } from "./injection.ts";
-import { BROWSER_NAME } from "./front.ts";
+import { BROWSER_NAME, WEBKIT } from "./front.ts";
 
 export const MAP_MAX_URLS = 20;
 // No more at once than an agent's tab limit (AGENT_TAB_CAP in tools.ts),
@@ -674,15 +674,17 @@ function trackTab(warm: Warm, id: number | undefined): void {
 }
 
 // url in warm's tab: a goto where the reader's last page shows, a new tab for its first.
-async function load(url: string, { call, fresh }: Job, warm: Warm): Promise<Opened> {
+async function load(url: string, job: Job, warm: Warm): Promise<Opened> {
+  const { call, fresh } = job;
   const freshly = fresh ? { fresh: true } : {};
+  const fast = WEBKIT && (job.read === "snapshot" || (job.read === "extract" && job.args?.as !== "images"));
   if (warm.tab !== undefined) {
     const went = (await call("goto", { tab: warm.tab, url, ...freshly })) as Opened;
     trackTab(warm, went.id ?? warm.tab);
     if (warm.at === undefined || address(url) === warm.at || address(went.url) !== warm.at) return went;
     await shut(warm, call);
   }
-  const opened = (await call("open", { url, background: true, ephemeral: true, ...freshly })) as Opened;
+  const opened = (await call("open", { url, background: true, ephemeral: true, ...(fast ? { fastRead: true } : {}), ...freshly })) as Opened;
   trackTab(warm, opened.id);
   return opened;
 }

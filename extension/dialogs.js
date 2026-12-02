@@ -1,7 +1,11 @@
 // Safari Harness page-world script: runs in the page's own world at document_start in every frame, so it is in place before the.
 
 (() => {
-  const KEY = Symbol.for("browser-harness.page");
+  const CFG = typeof __bhConfig === "object" && __bhConfig ? __bhConfig : null;
+  const KEY = CFG ? CFG.pageKey : Symbol.for("browser-harness.page");
+  const EVT = CFG ? CFG.evtPrefix : "__sh_";
+  const NATIVE_DIALOGS = !!CFG?.nativeDialogs;
+  const NATIVE_TIMERS = !!CFG?.nativeTimers;
   // A page keeps the first copy for its life, through extension reloads.
   if (window[KEY]) return;
   const state = { armed: false, accept: false, text: null, catching: false };
@@ -10,71 +14,73 @@
     caf: window.cancelAnimationFrame, clearTimeout: window.clearTimeout,
     hidden: Object.getOwnPropertyDescriptor(Document.prototype, "hidden").get,
   };
-  const tell = (name, value) => document.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(value) }));
-  const seen = (type, message, answer) => tell("__sh_dialog_seen", { type, message: String(message ?? "").slice(0, 500), answer, url: location.href });
+  const tell = (name, value) => document.dispatchEvent(new CustomEvent(EVT + name, { detail: JSON.stringify(value) }));
+  const seen = (type, message, answer) => tell("dialog_seen", { type, message: String(message ?? "").slice(0, 500), answer, url: location.href });
 
-  window.alert = function (message) {
-    if (!state.armed) return native.alert.apply(this, arguments);
-    seen("alert", message, null);
-  };
-  window.confirm = function (message) {
-    if (!state.armed) return native.confirm.apply(this, arguments);
-    seen("confirm", message, state.accept);
-    return state.accept;
-  };
-  window.prompt = function (message, value) {
-    if (!state.armed) return native.prompt.apply(this, arguments);
-    const answer = state.accept ? (state.text ?? (value === undefined ? "" : String(value))) : null;
-    seen("prompt", message, answer);
-    return answer;
-  };
-  // A page may print as it loads, before the extension has said whose tab this is.
-  const PRINT_WAIT_MS = 3000;
-  let known = false;
-  let heldPrint = null;
-  const releasePrint = () => {
-    const print = heldPrint;
-    heldPrint = null;
-    if (!print) return;
-    if (state.armed) seen("print", "", null);
-    else print();
-  };
-  window.print = function () {
-    if (state.armed) {
-      seen("print", "", null);
-    } else if (known) {
-      return native.print.apply(this, arguments);
-    } else if (!heldPrint) {
-      heldPrint = () => native.print.call(this);
-      setTimeout(() => {
+  if (!NATIVE_DIALOGS) {
+    window.alert = function (message) {
+      if (!state.armed) return native.alert.apply(this, arguments);
+      seen("alert", message, null);
+    };
+    window.confirm = function (message) {
+      if (!state.armed) return native.confirm.apply(this, arguments);
+      seen("confirm", message, state.accept);
+      return state.accept;
+    };
+    window.prompt = function (message, value) {
+      if (!state.armed) return native.prompt.apply(this, arguments);
+      const answer = state.accept ? (state.text ?? (value === undefined ? "" : String(value))) : null;
+      seen("prompt", message, answer);
+      return answer;
+    };
+    // A page may print as it loads, before the extension has said whose tab this is.
+    const PRINT_WAIT_MS = 3000;
+    let known = false;
+    let heldPrint = null;
+    const releasePrint = () => {
+      const print = heldPrint;
+      heldPrint = null;
+      if (!print) return;
+      if (state.armed) seen("print", "", null);
+      else print();
+    };
+    window.print = function () {
+      if (state.armed) {
+        seen("print", "", null);
+      } else if (known) {
+        return native.print.apply(this, arguments);
+      } else if (!heldPrint) {
+        heldPrint = () => native.print.call(this);
+        setTimeout(() => {
+          known = true;
+          releasePrint();
+        }, PRINT_WAIT_MS);
+      }
+    };
+    addEventListener("beforeunload", (e) => { if (state.armed) e.stopImmediatePropagation(); }, true);
+    document.addEventListener(EVT + "dialog_policy", (e) => {
+      if (typeof e.detail !== "string") return;
+      try {
+        const p = JSON.parse(e.detail);
+        state.armed = !!p.armed;
+        state.accept = !!p.accept;
+        state.text = typeof p.text === "string" ? p.text : null;
+        if (p.owned) own();
         known = true;
         releasePrint();
-      }, PRINT_WAIT_MS);
-    }
-  };
-  addEventListener("beforeunload", (e) => { if (state.armed) e.stopImmediatePropagation(); }, true);
-  document.addEventListener("__sh_dialog_policy", (e) => {
-    if (typeof e.detail !== "string") return;
-    try {
-      const p = JSON.parse(e.detail);
-      state.armed = !!p.armed;
-      state.accept = !!p.accept;
-      state.text = typeof p.text === "string" ? p.text : null;
-      if (p.owned) own();
+      } catch {}
+    });
+    // The word that this tab is not the harness's (print, above).
+    document.addEventListener(EVT + "dialog_known", () => {
       known = true;
       releasePrint();
-    } catch {}
-  });
-  // The word that this tab is not the harness's (print, above).
-  document.addEventListener("__sh_dialog_known", () => {
-    known = true;
-    releasePrint();
-  });
+    });
+  }
 
   // ---------- downloads ----------
   const saves = (a) => a instanceof HTMLAnchorElement && (a.hasAttribute("download") || /^(blob|data):/.test(a.href));
-  const caught = (url, name) => tell("__sh_download_seen", { url, name: name || "" });
-  const popup = (url) => document.dispatchEvent(new CustomEvent("__sh_popup", { detail: url }));
+  const caught = (url, name) => tell("download_seen", { url, name: name || "" });
+  const popup = (url) => document.dispatchEvent(new CustomEvent(EVT + "popup", { detail: url }));
   // A link the page clicks from script, to open a tab, says so as window.open does.
   const opensTab = (a) => {
     const target = a.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
@@ -113,7 +119,7 @@
     popup(address);
     return native.open.apply(this, arguments);
   };
-  document.addEventListener("__sh_download_catch", (e) => { state.catching = e.detail === "1"; });
+  document.addEventListener(EVT + "download_catch", (e) => { state.catching = e.detail === "1"; });
 
   // ---------- keeping a harness tab running ----------
   // Safari draws nothing in a hidden tab, so frame callbacks never run, and within about 20 s it slows the tab's timers to under.
@@ -129,52 +135,8 @@
     map.delete(Number(args[0]));
     return Reflect.apply(clear, self, args);
   };
-  window.requestAnimationFrame = wrap(window.requestAnimationFrame, (raf, self, args) => {
-    const [callback] = args;
-    if (typeof callback !== "function") return Reflect.apply(raf, self, args);
-    const id = Reflect.apply(raf, self, [(t) => { if (frames.delete(id)) callback(t); }]);
-    frames.set(id, callback);
-    return id;
-  });
-  window.setTimeout = wrap(window.setTimeout, (set, self, args) => {
-    const [fn, ms, ...rest] = args;
-    if (typeof fn !== "function") return Reflect.apply(set, self, args);
-    const id = Reflect.apply(set, self, [() => { if (timers.delete(id)) fn.apply(window, rest); }, ms]);
-    timers.set(id, { fn, args: rest, due: performance.now() + Math.max(0, Number(ms) || 0), every: 0, set: Date.now() });
-    return id;
-  });
-  window.setInterval = wrap(window.setInterval, (set, self, args) => {
-    const [fn, ms, ...rest] = args;
-    if (typeof fn !== "function") return Reflect.apply(set, self, args);
-    const timer = { fn, args: rest, due: 0, every: Math.max(1, Number(ms) || 0), set: Date.now() };
-    timer.due = performance.now() + timer.every;
-    // A late native run right after a tick ran it would run it twice.
-    const id = Reflect.apply(set, self, [() => {
-      if (owned && native.hidden.call(document) && performance.now() < timer.due) return;
-      timer.due = performance.now() + timer.every;
-      fn.apply(window, rest);
-    }, ms]);
-    timers.set(id, timer);
-    return id;
-  });
-  window.cancelAnimationFrame = wrap(window.cancelAnimationFrame, forget(frames));
-  window.clearTimeout = wrap(window.clearTimeout, forget(timers));
-  window.clearInterval = wrap(window.clearInterval, forget(timers));
-
-  for (const [name, visible] of [["visibilityState", "visible"], ["hidden", false]]) {
-    const d = Object.getOwnPropertyDescriptor(Document.prototype, name);
-    Object.defineProperty(Document.prototype, name, { ...d, get: wrap(d.get, (get, self, args) => (owned ? visible : Reflect.apply(get, self, args))) });
-  }
-  addEventListener("visibilitychange", (e) => { if (owned && !announcing) e.stopImmediatePropagation(); }, true);
-
-  // Each callback runs in a task of its own, so the page's promises settle between them as they would.
-  const queue = [];
-  const runner = new MessageChannel();
-  runner.port1.onmessage = () => queue.shift()?.();
-  const soon = (run) => { queue.push(run); runner.port2.postMessage(null); };
-
   function own() {
-    if (owned) return;
+    if (owned || NATIVE_TIMERS) return;
     owned = true;
     if (!native.hidden.call(document)) return;
     // A page that paused itself while hidden resumes on this.
@@ -182,33 +144,78 @@
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
     announcing = false;
   }
+  if (!NATIVE_TIMERS) {
+    window.requestAnimationFrame = wrap(window.requestAnimationFrame, (raf, self, args) => {
+      const [callback] = args;
+      if (typeof callback !== "function") return Reflect.apply(raf, self, args);
+      const id = Reflect.apply(raf, self, [(t) => { if (frames.delete(id)) callback(t); }]);
+      frames.set(id, callback);
+      return id;
+    });
+    window.setTimeout = wrap(window.setTimeout, (set, self, args) => {
+      const [fn, ms, ...rest] = args;
+      if (typeof fn !== "function") return Reflect.apply(set, self, args);
+      const id = Reflect.apply(set, self, [() => { if (timers.delete(id)) fn.apply(window, rest); }, ms]);
+      timers.set(id, { fn, args: rest, due: performance.now() + Math.max(0, Number(ms) || 0), every: 0, set: Date.now() });
+      return id;
+    });
+    window.setInterval = wrap(window.setInterval, (set, self, args) => {
+      const [fn, ms, ...rest] = args;
+      if (typeof fn !== "function") return Reflect.apply(set, self, args);
+      const timer = { fn, args: rest, due: 0, every: Math.max(1, Number(ms) || 0), set: Date.now() };
+      timer.due = performance.now() + timer.every;
+      // A late native run right after a tick ran it would run it twice.
+      const id = Reflect.apply(set, self, [() => {
+        if (owned && native.hidden.call(document) && performance.now() < timer.due) return;
+        timer.due = performance.now() + timer.every;
+        fn.apply(window, rest);
+      }, ms]);
+      timers.set(id, timer);
+      return id;
+    });
+    window.cancelAnimationFrame = wrap(window.cancelAnimationFrame, forget(frames));
+    window.clearTimeout = wrap(window.clearTimeout, forget(timers));
+    window.clearInterval = wrap(window.clearInterval, forget(timers));
 
-  document.addEventListener("__sh_tick", () => {
-    if (!owned || !native.hidden.call(document)) return;
-    const now = performance.now();
-    const due = [...timers].filter(([, t]) => t.due <= now).sort((a, b) => a[1].due - b[1].due);
-    for (const [id, t] of due) {
-      soon(() => {
-        // cleared, or run by an overlapping tick, since it was queued
-        if (timers.get(id) !== t || t.due > performance.now()) return;
-        if (t.every) t.due = performance.now() + t.every;
-        else {
-          timers.delete(id);
-          native.clearTimeout.call(window, id);
-        }
-        t.fn.apply(window, t.args);
-      });
+    for (const [name, visible] of [["visibilityState", "visible"], ["hidden", false]]) {
+      const d = Object.getOwnPropertyDescriptor(Document.prototype, name);
+      Object.defineProperty(Document.prototype, name, { ...d, get: wrap(d.get, (get, self, args) => (owned ? visible : Reflect.apply(get, self, args))) });
     }
-    for (const id of [...frames.keys()]) {
-      soon(() => {
-        const callback = frames.get(id);
-        if (!callback) return;
-        frames.delete(id);
-        native.caf.call(window, id);
-        callback(now);
-      });
-    }
-  });
+    addEventListener("visibilitychange", (e) => { if (owned && !announcing) e.stopImmediatePropagation(); }, true);
+
+    // Each callback runs in a task of its own, so the page's promises settle between them as they would.
+    const queue = [];
+    const runner = new MessageChannel();
+    runner.port1.onmessage = () => queue.shift()?.();
+    const soon = (run) => { queue.push(run); runner.port2.postMessage(null); };
+
+    document.addEventListener(EVT + "tick", () => {
+      if (!owned || !native.hidden.call(document)) return;
+      const now = performance.now();
+      const due = [...timers].filter(([, t]) => t.due <= now).sort((a, b) => a[1].due - b[1].due);
+      for (const [id, t] of due) {
+        soon(() => {
+          // cleared, or run by an overlapping tick, since it was queued
+          if (timers.get(id) !== t || t.due > performance.now()) return;
+          if (t.every) t.due = performance.now() + t.every;
+          else {
+            timers.delete(id);
+            native.clearTimeout.call(window, id);
+          }
+          t.fn.apply(window, t.args);
+        });
+      }
+      for (const id of [...frames.keys()]) {
+        soon(() => {
+          const callback = frames.get(id);
+          if (!callback) return;
+          frames.delete(id);
+          native.caf.call(window, id);
+          callback(now);
+        });
+      }
+    });
+  }
 
   // ---------- network log ----------
   // A page may keep its own copy of fetch from its first script (CVS's insurance form did), so the log starts with the page.
@@ -390,7 +397,7 @@
     if (on) swap(plain, ours);
     else swap(ours, plain);
   };
-  document.addEventListener("__sh_net_off", () => setNet(false));
+  document.addEventListener(EVT + "net_off", () => setNet(false));
   const readNetBody = (ask) => {
     let entry;
     if (typeof ask.request === "string") {
@@ -459,7 +466,7 @@
     if (open && self.readyState === WebSocket.OPEN) settles(self, ["message", "close", "error"]);
     return result;
   });
-  document.addEventListener("__sh_receipt_ask", (e) => {
+  document.addEventListener(EVT + "receipt_ask", (e) => {
     let since;
     let recent;
     try { ({ since, recent } = JSON.parse(e.detail)); } catch { return; }
@@ -470,7 +477,7 @@
       if (t >= since) currentErrors[currentErrors.length] = message;
       else if (recent && t >= from) earlierErrors[earlierErrors.length] = message;
     }
-    tell("__sh_receipt_answer", {
+    tell("receipt_answer", {
       requests: net.on ? net.log.filter((x) => x.t - x.ms >= since).map(({ method, url, status, error }) => ({ method, url, status, error })) : null,
       pending: net.on ? [...flying].filter(([, t]) => t >= since).map(([x]) => ({ method: x.method, url: x.url })) : null,
       errors: currentErrors,

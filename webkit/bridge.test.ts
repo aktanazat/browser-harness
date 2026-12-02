@@ -34,6 +34,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
               if (method === "browsingContext.create") {
                 this.created = (this.created ?? 0) + 1;
                 const context = "new-" + this.created;
+                if (params.fastRead) console.log("created fastRead=" + params.fastRead);
                 const win = params.clientWindow ?? (params.type === "window" ? "window-" + (this.wins.length + 1) : "window-1");
                 if (!this.wins.some((w) => w.clientWindow === win)) this.wins.push({ clientWindow: win, active: false });
                 if (!params.background) for (const w of this.wins) w.active = w.clientWindow === win;
@@ -66,6 +67,7 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
                 return { script: "registered" };
               }
               if (method === "script.callFunction") {
+                if (params.functionDeclaration?.includes(".reply(")) throw new Error("unexpected script.callFunction reply fallback");
                 if (params.functionDeclaration && params.target?.context === "one") {
                   const changed = () => { throw new Error("page JSON is unavailable"); };
                   const fn = new Function("JSON", "return (" + params.functionDeclaration + ")")({ parse: changed, stringify: changed });
@@ -76,6 +78,21 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
                 return { type: "success", result: { type: "string", value: "true" } };
               }
               if (method === "webkit:cookieStore") return { namespace: "fixture", store: "${"a".repeat(64)}" };
+              if (method === "webkit:dialogs") return { dialogs: [], answer: params.policy?.accept ? "accept" : "dismiss" };
+              if (method === "webkit:pdf") return { data: "JVBERi0=", bytes: 5 };
+              if (method === "webkit:stats") return { tabs: 1, frames: 0, hibernated: 0, muted: 1, contentBlockingReady: true };
+              if (method === "webkit:armDownload") {
+                queueMicrotask(() => {
+                  this.receive({ method: "webkit.dialogSeen", params: { context: "one", dialog: { type: "alert", message: "hi", answer: null, url: "https://example.test/" } } });
+                  this.receive({ method: "script.message", params: { channel: "harness", replyId: 77, data: { type: "string", value: JSON.stringify({ k: "msg", msg: "ping-rpc" }) }, source: { context: "one" } } });
+                });
+                return { downloadId: "dl-1" };
+              }
+              if (method === "webkit:messageReply") {
+                console.log("messageReply:" + JSON.stringify(params));
+                return {};
+              }
+              if (method === "browsingContext.captureScreenshot") return { data: "iVBORw0=", width: 10, height: 10 };
               if (method === "storage.getCookies") return { cookies: [
                 { name: "scope", domain: ".EXAMPLE.TEST", path: "/private", value: {type: "string", value: "fixture"}, sameSite: "none" },
               ] };
@@ -322,6 +339,37 @@ test("bridge keeps windows.getLastFocused synchronized across window create, tab
     await browser.tabs.remove(w2.tabs[0].id);
     const f4 = (await browser.windows.getLastFocused()).id === tab1.windowId;
     console.log("lastFocused transitions " + JSON.stringify([f1, f2, f3, f4]));
+    process.exit(0);
+  });
+`));
+
+test("bridge exposes random pageKey, forwards fastRead and native harness ops, and answers replyChannel without script.callFunction", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("created fastRead=true");
+  expect(result.stdout).toContain('harnessSummary {"hasRandomKey":true,"pdfBytes":5,"muted":1,"shotW":10,"dialogAns":"accept","dlId":"dl-1"}');
+  expect(result.stdout).toContain('messageReply:{"replyId":77,"ok":true,"value":"{\\"pong\\":1}"}');
+  expect(result.stdout).toContain("dialogEvents 1");
+}, `
+  browser.runtime.onMessage.addListener(async (msg) => {
+    if (msg === "ping-rpc") return { pong: 1 };
+  });
+  browser.runtime.onStartup.addListener(async () => {
+    await browser.tabs.create({ fastRead: true });
+    const [tab] = await browser.tabs.query({});
+    const hasRandomKey = typeof browser.harness.pageKey === "string" && browser.harness.pageKey.startsWith("__wkhp_");
+    const since = browser.harness.dialogSeq();
+    const pdf = await browser.harness.pdf(tab.id);
+    const stats = await browser.harness.stats();
+    const shot = await browser.harness.captureTab(tab.id, { format: "png" });
+    const dlg = await browser.harness.dialogs(tab.id, { accept: true });
+    const arm = await browser.harness.armDownload(tab.id);
+    await new Promise((r) => setTimeout(r, 30));
+    const seen = browser.harness.dialogsSince(tab.id, since);
+    console.log("harnessSummary " + JSON.stringify({
+      hasRandomKey, pdfBytes: pdf.bytes, muted: stats.muted, shotW: shot.width, dialogAns: dlg.answer, dlId: arm.downloadId,
+    }));
+    console.log("dialogEvents " + seen.length);
     process.exit(0);
   });
 `));

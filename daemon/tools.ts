@@ -285,15 +285,17 @@ function daemonPage(address: string): boolean {
 }
 
 // A window that closed since its space last found it fails the open.
-async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false): Promise<TabInfo> {
+async function openIn(group: string | undefined, space: Space, address: string, background: boolean, owned: boolean, isolated = false, fastRead = false): Promise<TabInfo> {
+  const openArgs = fastRead ? [address, background, space.window, owned, { fastRead: true }] : [address, background, space.window, owned];
   let t: TabInfo;
   try {
-    t = (await bridge.request("tabs.open", [address, background, space.window, owned])) as TabInfo;
+    t = (await bridge.request("tabs.open", openArgs)) as TabInfo;
   } catch (e) {
     if (!(e instanceof Error) || !/Window not found|is not an agent window/i.test(e.message)) throw e;
     if (/is not an agent window/.test(e.message)) await refusedSpace(space);
     space = await spaceWindow(group, space, isolated);
-    t = (await bridge.request("tabs.open", [address, background, space.window, owned])) as TabInfo;
+    const retryArgs = fastRead ? [address, background, space.window, owned, { fastRead: true }] : [address, background, space.window, owned];
+    t = (await bridge.request("tabs.open", retryArgs)) as TabInfo;
   }
   return t;
 }
@@ -2842,6 +2844,8 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
     return saveFile(f, url, out, saveIn, opts.prefix);
   }
   const ref = String(opts.ref);
+  const armed = WEBKIT ? await bridge.request("download.arm", [tab, 30000]).catch(() => null) as { downloadId?: string } | null : null;
+  let nativeUsed = false;
   // Safari's folder does not identify which tab started a download.
   const saved = harnessTabs.has(tab) ? await watchDownloads(folder) : null;
   const stop = setTimeout(() => { relay(tab, "downloadStop", [ref]).catch(() => {}); }, 10000);
@@ -2849,6 +2853,18 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
     const f = await relay(tab, "download", [ref], 120000);
     return saveFile(isFile(f) ? f : await fileAfterClick(f), "", out, saveIn);
   } catch (e) {
+    if (armed?.downloadId && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
+      const native = await bridge.request("download.wait", [armed.downloadId, 15000]).catch(() => null) as { path?: string; name?: string; size?: number; mimeType?: string; url?: string } | null;
+      if (native?.path) {
+        nativeUsed = true;
+        try {
+          const bytes = await readFile(native.path);
+          return await saveFile({ name: native.name ?? "", type: native.mimeType ?? "", size: native.size ?? bytes.length, url: native.url ?? "", data: bytes.toString("base64") }, native.url ?? "", out, saveIn);
+        } finally {
+          await rm(dirname(native.path), { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
     if (saved && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
       const { downloaded, downloading } = await saved();
       const observed = [
@@ -2871,6 +2887,7 @@ export async function download(opts: { tab?: number; ref?: string; url?: string;
     }
   } finally {
     clearTimeout(stop);
+    if (armed?.downloadId && !nativeUsed) void bridge.request("download.cancel", [tab, armed.downloadId]).catch(() => {});
   }
 }
 
@@ -3032,6 +3049,22 @@ export async function pdf(opts: { tab?: number; do?: string; path?: string; url?
   if (opts.do !== undefined && opts.do !== "save") throw new HarnessError("invalid_argument", "do must be save or read");
   const asked = absoluteOut(opts.out);
   const tab = await resolveTab(opts.tab);
+  if (WEBKIT) {
+    const native = await bridge.request("pdf", [tab], 60000).catch((e: unknown) => {
+      if (e instanceof Error && /nothing answers pdf|native pdf unavailable|unknown/i.test(e.message)) return null;
+      throw e;
+    }) as { data?: string; bytes?: number; title?: string } | null;
+    if (native?.data) {
+      const out = asked ?? await scratchFile("safari-pdf-", `${(native.title || "page").replace(/[/\\:\0]/g, "_").slice(0, 80)}.pdf`);
+      await mkdir(dirname(out), { recursive: true });
+      const buf = Buffer.from(native.data, "base64");
+      await writeFile(out, buf);
+      const read = await pdfText(out, 2000).catch(() => null);
+      const pages = read?.pages ?? Math.max(1, (buf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length);
+      const firstLine = read?.text.split("\n").map((l) => l.trim()).find((l) => l !== "");
+      return { path: out, pages, bytes: buf.length, ...(firstLine ? { firstLine: firstLine.slice(0, 200) } : {}) };
+    }
+  }
   // Reading the page is an eval, which a page that navigates meanwhile
   // answers with where it went instead: the new page is read once more.
   const read = async () => {
@@ -3497,7 +3530,7 @@ export const TOOLS: Record<string, Tool> = {
   open: {
     desc: 'Open a URL and wait until it is readable; pass its id as tab to later calls. tab "front": the user\'s front tab, when he asks about it.',
     params: { url: { type: "string", description: "address" }, background: { type: "boolean", description: "keep the current tab in front" }, group: { type: "string", description: "task name: a window of its own" }, keep: { type: "boolean", description: "leave it open for the user" }, new: { type: "boolean", description: "else your tab on its site is reused" }, fresh: FRESH, snapshot: PAGE },
-      unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, ephemeral: { type: "boolean", description: "internal: a map reader's temporary tab" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
+      unlisted: { site: { type: "boolean", description: "a repl site global's own tab" }, ephemeral: { type: "boolean", description: "internal: a map reader's temporary tab" }, fastRead: { type: "boolean", description: "internal: block images/fonts/media/trackers via WKContentRuleList" }, again: { type: "array", items: { type: "number" }, description: "a script's tabs its session opened on this address in an earlier call (repl.ts)" } },
     required: ["url"],
     run: async (a) => {
       const address = webAddress(a.url);
@@ -3509,6 +3542,7 @@ export const TOOLS: Record<string, Tool> = {
       const again = Array.isArray(a.again) ? new Set(a.again.map((x) => num(x, "again"))) : undefined;
       const learnable = fromModel() && a.background === true;
       const ephemeral = a.ephemeral === true;
+      const fastRead = WEBKIT && a.fastRead === true;
       const reused = (fromModel() || again !== undefined) && a.new !== true && !a.keep && a.site !== true && !ephemeral ? await reuseTab(address, space, again, learnable) : undefined;
       if (reused) {
         const { tab: t, was } = reused;
@@ -3520,7 +3554,7 @@ export const TOOLS: Record<string, Tool> = {
           loading.delete(t.id);
         }
       }
-      const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep);
+      const t = await openIn(group, space, address, !!a.background, WEBKIT || !!a.background || !a.keep, false, fastRead);
       loading.add(t.id);
       try {
         let kept;

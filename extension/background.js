@@ -1580,9 +1580,10 @@ async function capture(tabId, op, args) {
   const kind = CAPTURE[op];
   drive(tabId);
   const cmd = op.endsWith("Read") ? "read" : args && args[0] ? "start" : "stop";
+  const pageKey = api.harness?.pageKey ?? "";
   if (kind === "console") {
     const readConsole = async () => {
-      const [res] = await api.scripting.executeScript({ target: { tabId }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
+      const [res] = await api.scripting.executeScript({ target: { tabId }, world: "MAIN", func: pageCapture, args: [kind, cmd, pageKey] });
       return res?.result;
     };
     const present = await readConsole();
@@ -1594,7 +1595,7 @@ async function capture(tabId, op, args) {
     if (!installed) throw new Error("this page cannot capture its console: reload it (history, do: reload), then start console capture again");
     return installed;
   }
-  const inFrames = () => api.scripting.executeScript({ target: { tabId, allFrames: true }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
+  const inFrames = () => api.scripting.executeScript({ target: { tabId, allFrames: true }, world: "MAIN", func: pageCapture, args: [kind, cmd, pageKey] });
   const logging = (results) => results.some((r) => r.frameId === 0 && r.result);
   let results = await inFrames();
   // Safari skipped the page's script (after a redirect): add it, to log
@@ -1614,7 +1615,7 @@ async function readNetBody(tabId, frameId, key, deadline) {
   if (!request && !(typeof key?.url === "string" && Number.isFinite(key.t))) {
     return { error: "a network body needs a request ID or a URL and timestamp" };
   }
-  const args = [request, request ? key.request : key.url, request ? 0 : key.t];
+  const args = [request, request ? key.request : key.url, request ? 0 : key.t, api.harness?.pageKey ?? ""];
   const absent = { error: "this page keeps no request bodies: reload it (history, do: reload), then use net again" };
   const changed = { error: "the document changed before its response could be read" };
   const redact = (args, frameToken) => toTab(tabId, "redactNetBody", args, timeLeft(deadline), frameId, null, false, deadline, frameToken);
@@ -1640,16 +1641,16 @@ async function readNetBody(tabId, frameId, key, deadline) {
   }
 }
 
-function pageNetBody(request, value, t) {
-  const body = window[Symbol.for("browser-harness.page")]?.readNetBody?.(request ? { request: value } : { url: value, t });
+function pageNetBody(request, value, t, pageKey) {
+  const body = window[pageKey || Symbol.for("browser-harness.page")]?.readNetBody?.(request ? { request: value } : { url: value, t });
   if (typeof body?.error === "string") return `e${body.error}`;
   if (typeof body?.text === "string") return `b${body.truncated ? 1 : 0}${body.arriving ? 1 : 0}${body.text}`;
   return null;
 }
 
 // Runs in the page, so it must be self-contained.
-function pageCapture(kind, cmd) {
-  const page = window[Symbol.for("browser-harness.page")];
+function pageCapture(kind, cmd, pageKey) {
+  const page = window[pageKey || Symbol.for("browser-harness.page")];
   if (kind === "net") {
     const net = page?.net;
     if (!net) return null;
@@ -1939,7 +1940,7 @@ async function prepareCropRoute(tabId, mark, id, token) {
   return true;
 }
 
-async function privateGrab(tabId, windowId, mark, secrets) {
+async function privateGrab(tabId, windowId, mark, secrets, cropBox = null) {
   let changed = false;
   const onUpdated = (id, info) => { if (id === tabId && (info.status === "loading" || info.url !== undefined)) changed = true; };
   const onActivated = (info) => { if (info.windowId === windowId && info.tabId !== tabId) changed = true; };
@@ -1960,6 +1961,16 @@ async function privateGrab(tabId, windowId, mark, secrets) {
     const active = async () => (await api.tabs.query({ active: true, windowId })).some((t) => t.id === tabId);
     if (changed || !(await active())) throw screenshotPrivacyError("the protected tab is no longer visible");
     const capturedAt = new Date().toISOString();
+    if (api.harness?.captureTab) {
+      const shot = await api.harness.captureTab(tabId, {
+        format: "png",
+        ...(state.regions.length ? { masks: state.regions, viewport } : {}),
+        ...(cropBox ? { viewport, crop: cropBox } : {}),
+      });
+      await protectedCapture(tabId, mark, "check", secrets);
+      if (changed || !(await active())) throw screenshotPrivacyError("the protected tab changed during capture");
+      return { png: shot.data, width: shot.width, height: shot.height, state, capturedAt, ...(cropBox ? { cropped: true } : {}) };
+    }
     const raw = await api.tabs.captureVisibleTab(windowId, { format: "png" });
     await protectedCapture(tabId, mark, "check", secrets);
     if (changed || !(await active())) throw screenshotPrivacyError("the protected tab changed during capture");
@@ -2059,18 +2070,19 @@ async function screenshotInWindow(tabId, windowId, opts) {
     };
     // A page that changed between masking and capture (a playing video, an
     // endless animation: SR-6) is tried once more with them paused.
+    const cropBox = !page && !opts.tiles && box ? box : null;
     const grab = async () => {
       await settle();
       let shot;
       try {
-        shot = await privateGrab(tabId, windowId, mark, secrets);
+        shot = await privateGrab(tabId, windowId, mark, secrets, cropBox);
       } catch (error) {
         // Each screen of a full shot gets its retry, with what plays on it paused.
         if (!String(error.message).startsWith("screenshot privacy: the page changed during capture")) throw error;
         stilled = true;
         await pageValue(tabId, "stillPage", [true]);
         await settle();
-        shot = await privateGrab(tabId, windowId, mark, secrets).catch((again) => {
+        shot = await privateGrab(tabId, windowId, mark, secrets, cropBox).catch((again) => {
           throw String(again.message).startsWith("screenshot privacy: the page changed during capture")
             ? screenshotPrivacyError("the page kept changing during capture, even with its video and animations paused; wait for it to settle, or read it as text")
             : again;
@@ -2157,14 +2169,20 @@ async function screenshotInWindow(tabId, windowId, opts) {
   const source = { ...first.state.source, capturedAt: first.capturedAt, width: first.width, height: first.height, privacy: { masked: shots.reduce((sum, shot) => sum + shot.state.masked, 0) } };
   const result = {};
   if (box) {
-    const whole = await canvasOf(first);
-    const sx = whole.width / source.viewport.width, sy = whole.height / source.viewport.height;
-    const x = Math.max(0, Math.floor(box.x * sx)), y = Math.max(0, Math.floor(box.y * sy));
-    const right = Math.min(whole.width, Math.ceil((box.x + box.width) * sx)), bottom = Math.min(whole.height, Math.ceil((box.y + box.height) * sy));
-    if (right <= x || bottom <= y) throw new Error("the screenshot target is outside the captured viewport");
-    canvas = new OffscreenCanvas(right - x, bottom - y);
-    canvas.getContext("2d").drawImage(whole, x, y, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-    source.crop = { x: x / sx, y: y / sy, width: canvas.width / sx, height: canvas.height / sy };
+    if (first.cropped) {
+      const dpr = source.viewport.devicePixelRatio;
+      const x0 = Math.max(0, Math.floor(box.x * dpr)), y0 = Math.max(0, Math.floor(box.y * dpr));
+      source.crop = { x: x0 / dpr, y: y0 / dpr, width: first.width / dpr, height: first.height / dpr };
+    } else {
+      const whole = await canvasOf(first);
+      const sx = whole.width / source.viewport.width, sy = whole.height / source.viewport.height;
+      const x = Math.max(0, Math.floor(box.x * sx)), y = Math.max(0, Math.floor(box.y * sy));
+      const right = Math.min(whole.width, Math.ceil((box.x + box.width) * sx)), bottom = Math.min(whole.height, Math.ceil((box.y + box.height) * sy));
+      if (right <= x || bottom <= y) throw new Error("the screenshot target is outside the captured viewport");
+      canvas = new OffscreenCanvas(right - x, bottom - y);
+      canvas.getContext("2d").drawImage(whole, x, y, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      source.crop = { x: x / sx, y: y / sy, width: canvas.width / sx, height: canvas.height / sy };
+    }
   } else if (page) {
     const scale = first.height / source.viewport.height;
     const last = shots[shots.length - 1];
@@ -2294,10 +2312,11 @@ async function handle(msg) {
     }
     case "tabs.open": {
       // owned: the daemon may close it, and its dialogs are answered here
-      const [url, background, windowId, owned = background] = args;
+      const [url, background, windowId, owned = background, openOpts] = args;
       const known = await fileFirst(url);
       const navigate = api.harness?.navigate && !known && url && url !== "about:blank";
-      const tab = await createInAgentWindow(windowId, { url: navigate ? undefined : known || !url ? "about:blank" : url, active: !background }, (placed) => {
+      const fastRead = openOpts?.fastRead === true;
+      const tab = await createInAgentWindow(windowId, { url: navigate ? undefined : known || !url ? "about:blank" : url, active: !background, ...(fastRead ? { fastRead: true } : {}) }, (placed) => {
         if (url === "about:blank" && blankTab(placed)) return;
         if (ready.get(placed.id) !== true) ready.set(placed.id, false);
         drive(placed.id);
@@ -2435,13 +2454,19 @@ async function handle(msg) {
       const version = memoryRevision;
       const reading = (domOp === "extract" || domOp === "snapshot") && !frameId && memoryPolicy.researchEnabled === true;
       const readArgs = (domOp === "extract" || domOp === "snapshot") ? [{ ...(domArgs?.[0] ?? {}), memoryResearch: reading }, ...(domArgs?.slice(1) ?? [])] : domArgs;
+      const watchDialogs = !!(api.harness?.dialogsSince && (["click", "clickAt", "draftClick", "draftEnter", "type", "typeApprovedSecret", "press", "select", "hover", "upload", "history", "download", "harvest", "refill"].includes(domOp) || (domOp === "extract" && (readArgs?.[0]?.expand === true || readArgs?.[0]?.scroll === true))));
+      const dialogSince = watchDialogs ? api.harness.dialogSeq() : 0;
       const run = async (ms) => {
         const res = await relayOp(tabId, domOp, readArgs, ms, frameId);
         if (res?.error) throw Object.assign(new Error(res.error), res.failure ? { failure: res.failure } : {});
         return res?.value;
       };
       if (domOp === "eval" && readArgs?.[1]) return sourcedEval(tabId, readArgs[1], timeoutMs, run);
-      const value = await run(timeoutMs);
+      let value = await run(timeoutMs);
+      if (watchDialogs && value && typeof value === "object" && !Array.isArray(value) && !value.dialogs) {
+        const raised = api.harness.dialogsSince(tabId, dialogSince);
+        if (raised.length) value = { ...value, dialogs: raised };
+      }
       if (!value || typeof value !== "object" || !Object.hasOwn(value, "memorySource")) return value;
       const { memorySource, ...result } = value;
       if (!reading || !await publicMemorySource(tabId, memorySource, version)) return result;
@@ -2508,6 +2533,7 @@ async function handle(msg) {
     case "dialogs": {
       const [tabId, policy] = args;
       if (policy) await store.set({ [`dialogs:${tabId}`]: policy });
+      if (api.harness?.dialogs) return api.harness.dialogs(tabId, policy || null);
       const res = await toTab(tabId, "dialogs", [policy || null]);
       if (res && res.error) throw new Error(res.error);
       return res && res.value;
@@ -2535,6 +2561,21 @@ async function handle(msg) {
     }
     case "shot":
       return screenshot(args[0], args[1] || {});
+    case "pdf": {
+      if (!api.harness?.pdf) throw new Error("native pdf unavailable");
+      const [tabId, rect] = args;
+      const tab = await api.tabs.get(tabId);
+      return { ...(await api.harness.pdf(tabId, rect)), title: tab.title || "" };
+    }
+    case "download.arm":
+      return api.harness?.armDownload ? api.harness.armDownload(args[0], args[1]) : null;
+    case "download.wait":
+      return api.harness?.waitDownload ? api.harness.waitDownload(args[0], args[1]) : null;
+    case "download.cancel":
+      if (api.harness?.cancelDownload) await api.harness.cancelDownload(args[0], args[1]);
+      return { ok: true };
+    case "webkitStats":
+      return api.harness?.stats ? api.harness.stats() : null;
     case "window.resizeOwned": {
       const [tabId, size, claim, isolated] = args;
       const t = await resizeTarget(tabId, claim);
@@ -2720,7 +2761,7 @@ async function ownTab(tabId) {
   const tab = await api.tabs.get(tabId).catch(() => null);
   if (load) await reportLoad(tabId, load);
   else if (tab?.status === "complete") loaded(tabId, tab.url);
-  if (tab && !blankTab(tab)) await toTab(tabId, "dialogs", [policy], 5000).catch(() => {});
+  if (tab && !blankTab(tab)) await (api.harness?.dialogs ? api.harness.dialogs(tabId, policy) : toTab(tabId, "dialogs", [policy], 5000)).catch(() => {});
 }
 
 // ---------- tabs gone ----------
