@@ -1,4 +1,4 @@
-import { afterAll } from "bun:test";
+import { afterAll, expect } from "bun:test";
 import { basename, join } from "node:path";
 import { benchRows } from "./bench.ts";
 
@@ -70,5 +70,52 @@ benchRows("a click's watch", [
     name: "a page whose world cannot tell its timers keeps the 2 s and reports a drawing 800 ms later",
     page: `${page}#old`,
     steps: [{ op: "click", args: ["Late 800"], answer: drew("Changed after 800 ms") }],
+  },
+  {
+    name: "a click releases both image listeners when its receipt is returned",
+    page,
+    steps: [{ op: "eval", timeout: 3000, args: [`(async () => {
+      const added = HTMLImageElement.prototype.addEventListener;
+      const imageListeners = [];
+      HTMLImageElement.prototype.addEventListener = function (type, fn, options) {
+        if (type === "load" || type === "error") imageListeners.push({ type, signal: options?.signal });
+        return added.call(this, type, fn, options);
+      };
+      try {
+        const button = document.createElement("button");
+        button.textContent = "Load image into page";
+        button.onclick = () => {
+          const img = document.createElement("img");
+          img.setAttribute("src", "/image?ms=100");
+          document.body.append(img);
+        };
+        document.body.append(button);
+        const reply = await window.__safariHarnessRun({ op: "click", args: ["Load image into page"] });
+        return { ok: reply.value.ok, live: imageListeners.filter(({ signal }) => !signal?.aborted).length, events: imageListeners.map(({ type }) => type).sort() };
+      } finally { HTMLImageElement.prototype.addEventListener = added; }
+    })()`], answer: { value: { result: { ok: true, live: 0, events: ["error", "load"] } } } }],
+  },
+  {
+    name: "completing a hover does not disarm another action's pending dialog",
+    page,
+    steps: [
+      { pageEval: `(() => {
+        const button = document.createElement("button");
+        button.id = "asks";
+        button.textContent = "Ask confirmation";
+        button.onclick = () => {
+          window.addEventListener("test-ask", () => window.confirm("Leave this page?"), { once: true });
+        };
+        document.body.append(button);
+        return true;
+      })()`, answer: { value: true } },
+      { op: "eval", timeout: 3000, args: [`(async () => {
+        const run = (op, ...args) => window.__safariHarnessRun({ id: op, op, args });
+        const waiting = run("click", "#asks");
+        await run("hover", "#asks");
+        window.dispatchEvent(new Event("test-ask"));
+        return (await waiting).value.dialogs;
+      })()`], answer: { value: { result: [expect.objectContaining({ type: "confirm", message: "Leave this page?", answer: false })] } } },
+    ],
   },
 ]);

@@ -223,6 +223,21 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", answer: { value: { snapshot: 'h2 "Ada Lovelace"\n[1] button "Follow"' } } }],
   },
   {
+    name: "a snapshot reads nested slot fallbacks and assigned controls once",
+    page: "shadow.html",
+    steps: [
+      { pageEval: `(() => {
+        const host = document.createElement("section");
+        host.innerHTML = '<button slot="action">Continue</button>';
+        host.attachShadow({ mode: "open" }).innerHTML =
+          '<slot name="absent"><p>Fallback words</p><slot name="action"><button>Unused fallback</button></slot></slot>';
+        document.body.replaceChildren(host);
+        return true;
+      })()`, answer: { value: true } },
+      { op: "snapshot", answer: { value: { snapshot: 'Fallback words\n[1] button "Continue"' } } },
+    ],
+  },
+  {
     name: "a snapshot names an image-only link by its picture's label, past an icon whose label is empty",
     page: "icon-links.html",
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] link "Cart"\n[2] link "Help"' } } }],

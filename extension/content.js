@@ -578,7 +578,10 @@
   // it. A closed root stays unreadable.
   function drawnChildren(el) {
     if (el.shadowRoot) return el.shadowRoot.childNodes;
-    if (el.tagName === "SLOT" && el.assignedNodes().length) return el.assignedNodes();
+    if (el.localName === "slot") {
+      const projected = el.assignedNodes?.({ flatten: true });
+      if (projected?.length) return projected;
+    }
     return el.childNodes;
   }
 
@@ -5754,6 +5757,8 @@
     let stirred = null;
     // what the page put in since the action that is still loading
     const loading = new Set();
+    const loadListeners = new AbortController();
+    const loadOptions = { once: true, signal: loadListeners.signal };
     const loads = (records) => {
       for (const r of records) {
         for (const n of r.addedNodes) {
@@ -5762,8 +5767,8 @@
             if (!el.matches(LOADS) || loading.has(el) || (el.tagName === "IMG" && el.complete)) continue;
             loading.add(el);
             const done = () => loading.delete(el);
-            el.addEventListener("load", done, { once: true });
-            el.addEventListener("error", done, { once: true });
+            el.addEventListener("load", done, loadOptions);
+            el.addEventListener("error", done, loadOptions);
           }
         }
       }
@@ -5856,6 +5861,7 @@
         stopNav();
         tally(observer.takeRecords().filter(madeByPage));
         observer.disconnect();
+        loadListeners.abort();
         if (away) return resolve({ ...res, expect: "load" });
         const heard = hear(start, RECENT_MS);
         const now = focusedNow();
@@ -6598,11 +6604,12 @@
 
   // Runs an op with dialogs armed, and returns the dialogs it raised with
   // its result.
+  let dialogUsers = 0;
   function withDialogs(run) {
     const seen = dialogLog.length;
-    if (!dialogPolicy) armDialogs(true, null);
+    if (++dialogUsers === 1 && !dialogPolicy) armDialogs(true, null);
     const done = (value) => {
-      if (!dialogPolicy) armDialogs(false, null);
+      if (--dialogUsers === 0 && !dialogPolicy) armDialogs(false, null);
       const raised = dialogLog.slice(seen);
       return raised.length && value && typeof value === "object" && typeof value.error !== "string" ? { ...value, dialogs: raised } : value;
     };
