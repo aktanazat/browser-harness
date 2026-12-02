@@ -31,3 +31,7 @@ const { pages, hasMore } = await n.recent({ since: new Date(Date.now() - 86_400_
 const { rows } = await n.queryDatabase("https://www.notion.so/Tasks-0123456789abcdef0123456789abcdef");
 console.log(rows.filter((r) => r.properties.Status !== "Done"));
 ```
+
+## Public `notion.site` pages
+- Public `*.notion.site` pages hydrate client-side 3–6 seconds after navigation; parallel cold opens can read `"Loading"` or empty text.
+- `map` automatically serializes `notion.site` / `notion.so` URLs on one tab and retries once after a short quiet settle when the initial read is loading or empty. For pages that stream blocks slowly, pass `wait: {"selector": ".notion-page-content"}` or `wait: {"quiet": true}`.

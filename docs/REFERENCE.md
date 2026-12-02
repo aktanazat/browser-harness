@@ -1405,10 +1405,18 @@ first line counts the pages read, those that loaded but hold no content
   See [Readers](#readers) for the reply fields and how to run a reader by name.
 - `maxBytes` sets how much of each page's text comes back (20,000
   characters unless set); a longer page's whole text goes to a file,
-  which its `value.saved` names. With `save`, each page's file holds its
-  whole read and `maxBytes` limits only the reply; `query` still keeps
-  only its lines. When the answer outgrows a reply, its list of pages
-  gives each page's whole size and file.
+  which its `value.saved` names. When the combined reply exceeds 30,000
+  characters and a page is cut to its share, its full read is also saved
+  and listed as `saved in <path>` in the header index. With `save`, each
+  page's file holds its whole read and `maxBytes` limits only the reply;
+  `query` still keeps only its lines.
+- `expand: true`, `scroll: true`, and `maxScrolls` (default `5` when
+  `scroll: true` in `map`) expand short "Show more" / "more replies"
+  controls and bounded feeds inside `map` without exhausting its 50 s budget.
+- Heavy stateful SPAs (`discord.com`, `notion.site`, `notion.so`,
+  `mail.proton.me`) are automatically serialized on one tab in `map` and
+  retried once after a short quiet settle when they first read as loading
+  or empty. Explicit `open` tabs are protected from `map` concurrency.
 - `wait`, as the `wait` tool takes it (`{"text": "Price"}`, `{"selector":
   ".listing"}`, `{"quiet": true}`), holds each read until its page shows
   that. Pass it for pages whose script draws what you read after they
@@ -2628,11 +2636,15 @@ without it.
 
 - `web_search {query, type?, count?, read?, answer?}` searches Bing through the
   browser (Google when Bing is busy; Google first for `site:`, `inurl:`,
-  `intitle:` and `filetype:` searches) and answers titles, page addresses
-  and snippets. Google's links are sealed `google.com/goto` links with the
-  site beside them; `web_fetch` opens one with a single request, unless
-  Google is verifying requests from this Mac. `read: n` also returns the
-  text of the top n results in the same call.
+  `intitle:`, `filetype:` and complex parenthesized/multi-`OR` boolean
+  queries) and answers titles, page addresses and snippets. Google's
+  links are sealed `google.com/goto` links with the site beside them;
+  `web_fetch` opens one with a single request, unless Google is verifying
+  requests from this Mac. `read: n` also returns the text of the top n
+  readable results, backfilling past bot-checked/failed candidates up to
+  `n + 5`. When results are empty or top results share zero keywords with
+  a multi-term query, `read: n` and `answer: true` skip fetching/Haiku and
+  return a simplification hint.
 - `type: "news"`, `"images"` or `"videos"` reads Bing's page of that kind
   (up to 30 results): news with its outlet, age and picture; images with
   the image's own address, its page and pixel size; videos with duration,
@@ -2684,8 +2696,9 @@ without it.
 
 - `web_fetch {url, maxBytes?}` returns a page's readable text: one plain
   request first (headings as `#`, list items as `-`; scripts, menus,
-  headers and footers left out), Harness Browser with the owner's logins
-  when the page needs scripts or answers thin.
+  headers and footers left out; `pypi.org/project/<pkg>/` uses PyPI's
+  JSON API directly), Harness Browser with the owner's logins when the
+  page needs scripts or answers thin.
 - MCP clients see it as a tool of the `browser` server; deny their own web
   fetch to make it the only one.
 
