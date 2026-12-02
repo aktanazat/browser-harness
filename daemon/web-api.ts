@@ -23,6 +23,9 @@ import type { SearchResult } from "./sites/google-search.ts";
 import type { SiteKit } from "./sites/kit.ts";
 import type { SearchType } from "./sites/web-search.ts";
 
+let zlibPromise: Promise<typeof import("node:zlib")> | undefined;
+const loadZlib = () => (zlibPromise ??= import("node:zlib"));
+
 const KEY_FILE = join(homedir(), ".local/share/browser-harness/search-api-key");
 const READ_MAX = 20_000;
 const FETCH_MS = 8_000;
@@ -75,7 +78,7 @@ function keyMatches(given: string | undefined, key: string): boolean {
 }
 
 export type Hit = SearchResult & { site: string };
-export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number; signedIn?: true };
+export type Searched = { query: string; engine: string; results: Hit[]; notes: string[]; ms: number; signedIn?: true; snippetOnly?: boolean };
 export type Read = { url: string; title: string; text: string; via: "plain" | "browser"; ms: number; truncated?: true; addressedToAI?: number };
 export type ReadHit = Hit & { text?: string; error?: string; addressedToAI?: number };
 
@@ -92,7 +95,7 @@ const pixelsSerp = (text: string | undefined) => {
   return s ? { original_width: s.width, original_height: s.height } : {};
 };
 
-type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[]; signedIn?: true }> };
+type Searcher = { search(q: string, o: { limit?: number; type?: SearchType }): Promise<{ engine: string; results: SearchResult[]; notes: string[]; signedIn?: true; snippetOnly?: boolean }> };
 let searcherPromise: Promise<Searcher> | undefined;
 type SearchOptions = Parameters<Searcher["search"]>[1];
 type AccountSearchSession = { load: Promise<{ kit: SiteKit; client: Searcher }>; end: () => void; busy: number; idle?: ReturnType<typeof setTimeout> };
@@ -157,13 +160,15 @@ export function searchType(value: unknown, agent = false): SearchType {
 
 // A web search answers up to 10 results, as one results page holds; a news,
 // image or video page holds about 30, and the library answers as many.
-export async function search(query: string, limit = 10, type: SearchType = "web"): Promise<Searched> {
+export async function search(query: string, limit = 10, type: SearchType = "web", signal?: AbortSignal): Promise<Searched> {
+  signal?.throwIfAborted();
   const t = Date.now();
   const q = query.trim();
   if (!q) throw new HarnessError("invalid_argument", "search needs a query");
   const opts = { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type };
   const found = type === "slack" || type === "x" || type === "notion" ? await searchAccountTabs(q, opts) : await (await searcher()).search(q, opts);
-  return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t, ...(found.signedIn ? { signedIn: true } : {}) };
+  signal?.throwIfAborted();
+  return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t, ...(found.signedIn ? { signedIn: true } : {}), ...(found.snippetOnly ? { snippetOnly: true } : {}) };
 }
 
 // ---- reading a page ----
@@ -241,10 +246,7 @@ export async function htmlText(html: string): Promise<{ title: string; text: str
         }
         const marks = `${e.getAttribute("class") ?? ""} ${e.getAttribute("id") ?? ""}`;
         if (!OPEN_ENDED[tag] && tag !== "a" && tag !== "body" && UNLIKELY.test(marks) && !LIKELY.test(marks) && until(e, () => { soft--; })) soft++;
-        if (tag === "main" || tag === "article" || role === "main") {
-          main++;
-          e.onEndTag(() => { main--; });
-        }
+        if ((tag === "main" || tag === "article" || role === "main") && until(e, () => { main--; })) main++;
         if (skip > 0) return;
         if (/^h[1-6]$/.test(tag)) push(`\n\n${"#".repeat(Number(tag[1]))} `);
         else if (tag === "li") push("\n- ");
@@ -276,15 +278,15 @@ function readAddress(url: URL): void {
   }
 }
 
-async function plainFetch(start: URL, signal?: AbortSignal) {
+export async function plainFetch(start: URL, signal?: AbortSignal, respond = publicResponse) {
   let url = start;
+  const timing = AbortSignal.timeout(FETCH_MS);
+  const fetchSignal = signal ? AbortSignal.any([signal, timing]) : timing;
   for (let hop = 0; ; hop++) {
     readAddress(url);
-    const timing = AbortSignal.timeout(FETCH_MS);
     let res;
     try {
-      res = await publicResponse(url, { "user-agent": UA, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "accept-encoding": "identity", [READER_HEADER]: "1" },
-        signal ? AbortSignal.any([signal, timing]) : timing);
+      res = await respond(url, { "user-agent": UA, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "accept-encoding": "gzip, deflate, br", [READER_HEADER]: "1" }, fetchSignal);
     } catch (e) {
       if (e instanceof NonPublicDestination) throw new HarnessError("blocked", "the reader can only connect to public web addresses");
       throw e;
@@ -299,36 +301,69 @@ async function plainFetch(start: URL, signal?: AbortSignal) {
       continue;
     }
     const type = res.headers["content-type"] ?? "";
-    if (status < 200 || status >= 300 || (res.headers["content-encoding"] && res.headers["content-encoding"] !== "identity")) {
+    const encoding = (res.headers["content-encoding"] ?? "identity").trim().toLowerCase() || "identity";
+    if (status < 200 || status >= 300 || (encoding !== "identity" && encoding !== "gzip" && encoding !== "x-gzip" && encoding !== "deflate" && encoding !== "br")) {
       res.destroy();
       return { url, type };
     }
+    const decompressor = encoding === "gzip" || encoding === "x-gzip"
+      ? (await loadZlib()).createGunzip()
+      : encoding === "deflate"
+        ? (await loadZlib()).createInflate()
+        : encoding === "br"
+          ? (await loadZlib()).createBrotliDecompress()
+          : undefined;
+    if (decompressor) res.on("error", (err) => { if (!decompressor.destroyed) decompressor.destroy(err); });
+    const source: AsyncIterable<Buffer> = decompressor ? res.pipe(decompressor) : res;
     const chunks: Buffer[] = [];
     let size = 0;
     let truncated = false;
-    for await (const chunk of res) {
-      const bytes = chunk as Buffer;
-      const room = BODY_MAX - size;
-      if (bytes.length > room) {
-        if (room) chunks.push(bytes.subarray(0, room));
-        size += room;
-        truncated = true;
-        break;
+    try {
+      for await (const chunk of source) {
+        const bytes = chunk as Buffer;
+        const room = BODY_MAX - size;
+        if (bytes.length > room) {
+          if (room) chunks.push(bytes.subarray(0, room));
+          size += room;
+          truncated = true;
+          break;
+        }
+        chunks.push(bytes);
+        size += bytes.length;
       }
-      chunks.push(bytes);
-      size += bytes.length;
+    } catch (e) {
+      if (fetchSignal.aborted) throw e;
+      return { url, type };
+    } finally {
+      res.on("error", () => {});
+      decompressor?.on("error", () => {});
+      res.destroy();
+      decompressor?.destroy();
     }
-    return { url, type, plain: decodeBytes(Buffer.concat(chunks, size), type), truncated };
+    return { url, type, plain: decodeBytes(Buffer.concat(chunks, size), type, truncated), truncated };
   }
+}
+
+function trimTrailingPartialUtf8(bytes: Uint8Array): Uint8Array {
+  let i = bytes.length - 1;
+  const min = Math.max(0, bytes.length - 3);
+  while (i >= min && (bytes[i]! & 0xc0) === 0x80) i--;
+  if (i < 0) return bytes;
+  const lead = bytes[i]!;
+  if ((lead & 0x80) === 0 || (lead & 0xc0) === 0x80) return bytes;
+  const expected = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 0;
+  return expected > bytes.length - i ? bytes.subarray(0, i) : bytes;
 }
 
 // The text in the page's own charset; undefined when this process cannot
 // decode it, so the browser reads it instead.
-function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
+export function decodeBytes(bytes: Uint8Array, type: string, truncated = false): string | undefined {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
   const charset = (/charset=["']?([\w-]+)/i.exec(type)?.[1] ?? /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ?? "utf-8").toLowerCase();
+  const utf8 = charset === "utf-8" || charset === "utf8";
+  const input = utf8 && truncated ? trimTrailingPartialUtf8(bytes) : bytes;
   try {
-    return new TextDecoder(charset, { fatal: charset === "utf-8" || charset === "utf8" }).decode(bytes);
+    return new TextDecoder(charset, { fatal: utf8 }).decode(input);
   } catch {
     return undefined;
   }
@@ -389,10 +424,11 @@ export async function read(
   const u = URL.parse(url);
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
   readAddress(u);
+  const startedPrivate = await explicitPrivateHost(u.hostname);
   max = Math.max(1, Math.min(200_000, Math.trunc(max)));
   const pypiResolve = deps?.pypi ?? pypiJsonUrl;
   const fetchPlain = deps?.fetch ?? plainFetch;
-  if (mode !== "signed-in" && !(mode === "agent" && explicitPrivateHost(u.hostname))) {
+  if (mode !== "signed-in" && !(mode === "agent" && startedPrivate)) {
     const pypi = pypiResolve(u);
     if (pypi) try {
       const got = await fetchPlain(pypi, signal);
@@ -439,6 +475,9 @@ export async function read(
   const final = URL.parse(v.url ?? u.href);
   if (!final || !/^https?:$/.test(final.protocol)) throw new HarnessError("blocked", "the page redirected outside the web");
   readAddress(final);
+  if (!startedPrivate && (await explicitPrivateHost(final.hostname))) {
+    throw new HarnessError("blocked", "the page redirected to a private web address");
+  }
   return { url: final.href, title: v.title ?? "", via: "browser", ms: Date.now() - t, ...cut(v.text ?? "", max), ...(v.truncated ? { truncated: true } : {}), ...(v.addressedToAI ? { addressedToAI: v.addressedToAI } : {}) };
 }
 
@@ -652,10 +691,10 @@ export function fencedAnswer(said: Answer): string {
 // The results with the top read pages' text, and the answer when asked: an
 // answer reads ANSWER_PAGES pages, of which only the top read keep text.
 // A failed answer leaves the results, with why in unanswered.
-// Results his gws login found (Gmail, Calendar, Drive) carry what an
-// answer needs in their snippets; their pages want a Google sign-in Harness
-// Browser does not keep, so an answer does not wait on reading them.
-const FROM_GWS = new Set(["gmail", "calendar", "drive"]);
+// Results his own accounts or messages found (Gmail, Calendar, Drive, iMessage)
+// carry what an answer needs in their snippets; their pages are local or want a
+// sign-in Harness Browser does not keep, so an answer does not wait on reading them.
+const SNIPPET_ONLY = new Set(["gmail", "calendar", "drive", "imessage"]);
 
 export async function answered(
   found: Searched,
@@ -675,7 +714,7 @@ export async function answered(
     }
   }
   const signal = signalOrReader instanceof AbortSignal ? signalOrReader : undefined;
-  const answerReads = ask && !FROM_GWS.has(found.engine) ? ANSWER_PAGES : 0;
+  const answerReads = ask && found.snippetOnly !== true && !SNIPPET_ONLY.has(found.engine) ? ANSWER_PAGES : 0;
   const pages = Math.min(found.results.length, Math.max(readCount, answerReads));
   if (pages === 0 && !ask) return { results: found.results };
   const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true, signalOrReader, maybeReader) : found.results;
@@ -714,14 +753,15 @@ const REPORT = [
 
 export type Research = { question: string; queries: string[]; report: string; sources: ReadHit[]; model: string; inputTokens: number; outputTokens: number; costUsd: number; ms: number; addressedToAI?: number };
 
-export async function research(question: string): Promise<Research> {
+export async function research(question: string, signal?: AbortSignal): Promise<Research> {
   const t = Date.now();
   const q = question.trim();
   if (!q) throw new HarnessError("invalid_argument", "research needs a question");
-  const plan = await haiku(PLAN, `Question: ${q}`, 200);
+  const plan = await haiku(PLAN, `Question: ${q}`, 200, signal);
   const planned = parsed<{ queries?: unknown }>(plan.text.replace(/^```(?:json)?\s*|\s*```$/g, ""))?.queries;
   const queries = [q, ...(Array.isArray(planned) ? planned.filter((p): p is string => typeof p === "string" && p.trim() !== "").map((p) => p.trim()) : [])].slice(0, RESEARCH_PLANNED + 1);
-  const searched = await Promise.allSettled(queries.map((query) => search(query, RESEARCH_PER_QUERY)));
+  const searched = await Promise.allSettled(queries.map((query) => search(query, RESEARCH_PER_QUERY, "web", signal)));
+  signal?.throwIfAborted();
   const lists = searched.flatMap((r) => (r.status === "fulfilled" ? [r.value.results] : []));
   if (lists.length === 0) throw searched[0]?.status === "rejected" ? searched[0].reason : new HarnessError("unavailable", "no search answered");
   // best first across the searches: each one's first result, then each one's second
@@ -738,10 +778,10 @@ export async function research(question: string): Promise<Research> {
     }
   }
   if (merged.length === 0) throw new HarnessError("not_content", "no search results found for that question; try simpler or broader terms");
-  const hits = await withText({ query: q, engine: "research", results: merged, notes: [], ms: 0 }, RESEARCH_PAGES, RESEARCH_PAGE_CHARS);
+  const hits = await withText({ query: q, engine: "research", results: merged, notes: [], ms: 0 }, RESEARCH_PAGES, RESEARCH_PAGE_CHARS, false, signal);
   const { trimmed, lastAttempted } = trimReads(hits, merged, RESEARCH_PAGES);
   const sources = trimmed.slice(0, Math.min(merged.length, Math.max(Math.min(RESEARCH_PAGES, merged.length), lastAttempted + 1))).map(shieldSource);
-  const brief = await haiku(REPORT, `Question: ${q}\n\nSources:\n\n${numbered(sources, RESEARCH_PAGE_CHARS)}`, RESEARCH_TOKENS);
+  const brief = await haiku(REPORT, `Question: ${q}\n\nSources:\n\n${numbered(sources, RESEARCH_PAGE_CHARS)}`, RESEARCH_TOKENS, signal);
   const places = placesIn(sources);
   return {
     question: q,
@@ -796,7 +836,7 @@ export type CalendarEvent = { summary: string; start: string; end?: string; loca
 // What to do with a question: a quick answer or a brief, the search that
 // answers it standing alone (a follow-up rewritten with what came before),
 // and where to search. A phone question stays private if planning fails.
-export async function plan(question: string, earlier: Turn[], personal: boolean, facts: string[] = []): Promise<Plan> {
+export async function plan(question: string, earlier: Turn[], personal: boolean, facts: string[] = [], signal?: AbortSignal): Promise<Plan> {
   const kinds = { ...PUBLIC, ...(personal ? PERSONAL : {}) };
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const system = [
@@ -818,7 +858,7 @@ export async function plan(question: string, earlier: Turn[], personal: boolean,
   const fallback: Plan = { route: "answer", query: question, type: "web" };
   try {
     const saved = facts.length ? `His saved facts:\n${fence(facts.map((f, i) => `${i + 1}. ${f}`).join("\n"))}\n\n` : "";
-    const said = await haiku(system, `${saved}${before ? `Earlier questions for context:\n${fence(before)}\n\n` : ""}Current question: ${question}`, 250);
+    const said = await haiku(system, `${saved}${before ? `Earlier questions for context:\n${fence(before)}\n\n` : ""}Current question: ${question}`, 250, signal);
     const got = parsed<{ route?: unknown; query?: unknown; type?: unknown; fact?: unknown; index?: unknown; to?: unknown; note?: unknown; event?: unknown }>(said.text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
     if (!got) throw new Error("the question planner did not return a plan");
     if (personal) {
@@ -829,8 +869,10 @@ export async function plan(question: string, earlier: Turn[], personal: boolean,
       const e = got.event as Record<string, unknown> | undefined;
       if (got.route === "calendar") {
         if (!e || typeof e.summary !== "string" || typeof e.start !== "string") throw new Error("the calendar plan has no start");
-        const date = e.allDay === true ? utcDay : Date.parse;
-        if (!Number.isFinite(date(e.start)) || (e.end !== undefined && (typeof e.end !== "string" || !(date(e.end) > date(e.start))))) {
+        const allDay = e.allDay === true;
+        const startMs = parseCalendarTime(e.start, allDay);
+        const endMs = e.end === undefined ? undefined : typeof e.end === "string" ? parseCalendarTime(e.end, allDay) : Number.NaN;
+        if (!Number.isFinite(startMs) || (e.end !== undefined && (!Number.isFinite(endMs!) || (allDay ? endMs! < startMs : endMs! <= startMs)))) {
           throw new HarnessError("invalid_argument", "the calendar event needs a valid start and an end after it");
         }
         return { route: "calendar", event: { summary: e.summary, start: e.start, ...(typeof e.end === "string" ? { end: e.end } : {}), ...(typeof e.location === "string" && e.location ? { location: e.location } : {}), ...(e.allDay === true ? { allDay: true } : {}) } };
@@ -1094,7 +1136,20 @@ async function draftEmail(to: { name: string; email: string }, subject: string, 
 
 // An all-day event's day is the date as written, not a moment: read in UTC,
 // so the day he is shown is the day added.
-const utcDay = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+function utcDay(iso: string): number {
+  const m = DAY_RE.exec(iso);
+  if (!m) return Number.NaN;
+  const y = Number(m[1]), mon = Number(m[2]), d = Number(m[3]);
+  const ms = Date.UTC(y, mon - 1, d);
+  const dt = new Date(ms);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mon - 1 && dt.getUTCDate() === d ? ms : Number.NaN;
+}
+function parseCalendarTime(iso: string, allDay: boolean): number {
+  if (allDay) return utcDay(iso);
+  if (DAY_RE.test(iso) && !Number.isFinite(utcDay(iso))) return Number.NaN;
+  return Date.parse(iso);
+}
 const whenOf = (e: CalendarEvent) =>
   e.allDay
     ? new Date(utcDay(e.start)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })
@@ -1115,7 +1170,8 @@ const sourcesLine = (sources: Asked["sources"]) => sources.map((s, i) => `${i + 
 // may search his accounts, read a page he shares, follow on from his
 // earlier questions, and go into his history; any other caller gets the
 // web and news only, and nothing of his.
-export async function ask(question: string, phone: boolean, force: "answer" | "research" | undefined, keyFile = KEY_FILE, photo?: Photo): Promise<Asked> {
+export async function ask(question: string, phone: boolean, force: "answer" | "research" | undefined, keyFile = KEY_FILE, photo?: Photo, signal?: AbortSignal): Promise<Asked> {
+  signal?.throwIfAborted();
   const t = Date.now();
   const q = question.trim();
   if (!q && !(phone && photo)) throw new HarnessError("invalid_argument", "ask needs a question");
@@ -1134,28 +1190,28 @@ export async function ask(question: string, phone: boolean, force: "answer" | "r
       done = plainly("action", `Added to your calendar: ${event.summary}, ${whenOf(event)}${event.location ? `, ${event.location}` : ""}.`);
     } else done = plainly("action", "Okay, I didn't add it.");
   } else if (phone && photo) {
-    const v = await haiku(VISION, [{ type: "image", source: { type: "base64", media_type: photo.media, data: photo.data } }, { type: "text", text: `Question: ${q || "What is this?"}` }], 300);
+    const v = await haiku(VISION, [{ type: "image", source: { type: "base64", media_type: photo.media, data: photo.data } }, { type: "text", text: `Question: ${q || "What is this?"}` }], 300, signal);
     const got = parsed<{ seen?: unknown; query?: unknown }>(v.text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
     const seen = typeof got?.seen === "string" ? got.seen : v.text;
     const query = typeof got?.query === "string" ? got.query.trim() : "";
     if (query) {
-      const found = await search(query, 5);
-      const { said, unanswered } = await answered({ ...found, query: `${q || "What is this?"} (The photo shows: ${seen})` }, 0, true);
+      const found = await search(query, 5, "web", signal);
+      const { said, unanswered } = await answered({ ...found, query: `${q || "What is this?"} (The photo shows: ${seen})` }, 0, true, undefined, signal);
       done = { kind: "photo", question: q || "What is this?", query, type: "web", answer: said ? `${seen}\n\n${said.answer}` : `${seen}\n\nNo answer from the web: ${unanswered}`, sources: found.results.map((r) => ({ title: r.title, url: r.url, site: r.site })), ...(said?.addressedToAI ? { addressedToAI: said.addressedToAI } : {}), costUsd: Number((v.costUsd + (said?.costUsd ?? 0)).toFixed(6)), ms: 0 };
     } else done = { ...plainly("photo", seen, Number(v.costUsd.toFixed(6))), question: q || "What is this?" };
   } else if (shared) {
     const asked = q.replace(shared, "").trim();
     const address = shared.replace(/[).,;]+$/, "");
     // the phone route is the one on his tailnet: no reading his home network
-    const page = await read(address, PAGE_CHARS).catch((e: unknown) => {
+    const page = await read(address, PAGE_CHARS, "public", signal).catch((e: unknown) => {
       if (e instanceof HarnessError && e.code === "blocked") throw new HarnessError("blocked", "the phone cannot read an address on your home network or a Browser Harness service");
       throw e;
     });
-    const said = await haiku(PAGE_SYSTEM, `Page: ${page.title} — ${page.url}\n\n${page.text}\n\n${asked ? `Question: ${asked}` : "Summarize this page."}`, 500);
+    const said = await haiku(PAGE_SYSTEM, `${fence(`Page: ${page.title} — ${page.url}\n\n${page.text}`)}\n\n${asked ? `Question: ${asked}` : "Summarize this page."}`, 500, signal);
     done = { kind: "page", question: q, query: asked, type: "web", answer: said.text, sources: [{ title: page.title || page.url, url: page.url, site: siteOf(page.url) }], ...(page.addressedToAI ? { addressedToAI: page.addressedToAI } : {}), costUsd: Number(said.costUsd.toFixed(6)), ms: 0 };
   } else {
     const facts = phone ? savedFacts(keyFile) : [];
-    const planned = await plan(q, earlier, phone, facts.map((f) => f.fact));
+    const planned = await plan(q, earlier, phone, facts.map((f) => f.fact), signal);
     if (planned.route === "remember") {
       await keepFacts(keyFile, (current) => [...current, { at: Date.now(), fact: planned.fact }]);
       done = plainly("memory", `Got it. I'll remember: ${planned.fact}`);
@@ -1168,7 +1224,7 @@ export async function ask(question: string, phone: boolean, force: "answer" | "r
       });
       done = plainly("memory", `Forgotten: ${gone.fact}`);
     } else if (planned.route === "recall") {
-      const said = await haiku(RECALL, `His saved facts:\n${fence(facts.map((f) => `- ${f.fact}`).join("\n"))}\n\nQuestion: ${q}`, 200);
+      const said = await haiku(RECALL, `His saved facts:\n${fence(facts.map((f) => `- ${f.fact}`).join("\n"))}\n\nQuestion: ${q}`, 200, signal);
       done = plainly("memory", said.text, Number(said.costUsd.toFixed(6)));
     } else if (planned.route === "email") {
       const to = await addressOf(planned.to);
@@ -1177,7 +1233,7 @@ export async function ask(question: string, phone: boolean, force: "answer" | "r
       else {
         const last = earlier.at(-1);
         const prior = last && !last.addressedToAI && (/\b(?:this|it|that|the answer)\b/i.test(q)) ? `\n\nEarlier answer for reference:\n${fence(last.a)}` : "";
-        const wrote = await haiku(EMAIL_SYSTEM, `To:\n${fence(to.name)}\nWhat he wants said: ${planned.note || q}${prior}`, 600);
+        const wrote = await haiku(EMAIL_SYSTEM, `To:\n${fence(to.name)}\nWhat he wants said: ${planned.note || q}${prior}`, 600, signal);
         const mail = parsed<{ subject?: unknown; body?: unknown }>(wrote.text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
         if (!mail || typeof mail.subject !== "string" || typeof mail.body !== "string") throw new HarnessError("unavailable", "the email could not be written; try asking again");
         await draftEmail(to, mail.subject, mail.body);
@@ -1191,12 +1247,12 @@ export async function ask(question: string, phone: boolean, force: "answer" | "r
     // a brief is asked for
     const route = force === "research" && planned.type in PERSONAL ? "answer" : (force ?? planned.route);
     if (route === "research") {
-      const r = await research(planned.query);
+      const r = await research(planned.query, signal);
       done = { kind: "research", question: q, query: planned.query, type: "web", answer: r.report, sources: r.sources.map((s) => ({ title: s.title, url: s.url, site: s.site })), ...(r.addressedToAI ? { addressedToAI: r.addressedToAI } : {}), costUsd: r.costUsd, ms: 0 };
     } else {
       // his accounts are searched by a few words; the answer is to his question
       const asked = planned.type in PERSONAL ? q : planned.query;
-      const { found, said, unanswered } = await search(planned.query, 5, planned.type).then((f) => answered({ ...f, query: asked }, 0, true).then((a) => ({ found: f, ...a })));
+      const { found, said, unanswered } = await search(planned.query, 5, planned.type, signal).then((f) => answered({ ...f, query: asked }, 0, true, undefined, signal).then((a) => ({ found: f, ...a })));
       done = { kind: "answer", question: q, query: planned.query, type: planned.type, answer: said?.answer ?? `No answer: ${unanswered}`, sources: found.results.map((r) => ({ title: r.title, url: r.url, site: r.site })), ...(said?.addressedToAI ? { addressedToAI: said.addressedToAI } : {}), costUsd: said?.costUsd ?? 0, ms: 0 };
     }
     }
@@ -1228,6 +1284,7 @@ export function formatResearch(r: Research): string {
 // Search results as a model reads them: numbered, address on its own
 // line, snippet, and any page text fenced as the page's; an answer first.
 export function formatResults(engine: string, results: ReadHit[], notes: string[], said?: Answer): string {
+  results = results.map(shieldSource);
   const places = results.reduce((n, r) => n + (r.addressedToAI ?? 0), 0);
   const rows = results.map((r, i) => [
     `${i + 1}. ${r.title}`,
@@ -1300,7 +1357,7 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     try {
       const bytes = await requestBytes(req, binary ? PHOTO_MAX : JSON_MAX);
       if (binary) photoBytes = bytes;
-      else {
+      else if (bytes.length > 0) {
         const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
         if (!value || typeof value !== "object" || Array.isArray(value)) return json({ error: "bad json" }, 400);
         body = value as Record<string, unknown>;
@@ -1314,83 +1371,84 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
   if (!phone && !keyMatches(given, key)) return json({ error: "invalid or missing API key" }, 401);
   const p = url.pathname;
   const q = url.searchParams;
+  const signal = req.signal;
   try {
     // the harness's own
     if (p === "/v1/search") {
-      const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10), searchType(q.get("type") ?? body?.type));
+      const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10), searchType(q.get("type") ?? body?.type), signal);
       const n = num(q.get("read") ?? body?.read, 0);
       const max = num(q.get("max") ?? body?.max, READ_MAX);
       const ask = String(q.get("answer") ?? body?.answer ?? "");
       if (ask === "1" || ask === "true") {
-        const { results, said, unanswered } = await answered(found, n, true, max);
+        const { results, said, unanswered } = await answered(found, n, true, max, signal);
         return json({ ...found, results, ...(said ? { answer: said } : {}), ...(unanswered ? { unanswered } : {}) });
       }
-      return json(n > 0 ? { ...found, results: await withText(found, n, max) } : found);
+      return json(n > 0 ? { ...found, results: await withText(found, n, max, false, signal) } : found);
     }
     // The phone's one way in (an iPhone Shortcut over the tailnet): plain
     // text Siri can read. research=0|1 forces a quick answer or a brief.
     if (p === "/v1/ask") {
       const asks = String(q.get("research") ?? body?.research ?? "");
       const force = asks === "1" || asks === "true" ? "research" : asks === "0" || asks === "false" ? "answer" : undefined;
-      const done = await ask(String(q.get("q") ?? body?.q ?? ""), phone, force, keyFile, photoBytes ? await jpegOf(photoBytes) : undefined);
+      const done = await ask(String(q.get("q") ?? body?.q ?? ""), phone, force, keyFile, photoBytes ? await jpegOf(photoBytes) : undefined, signal);
       return new Response(`${spoken(done)}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     if (p === "/v1/research") {
-      const r = await research(String(q.get("q") ?? body?.q ?? ""));
+      const r = await research(String(q.get("q") ?? body?.q ?? ""), signal);
       return json({ ...r, sources: r.sources.map(({ text: _text, ...hit }) => hit) });
     }
-    if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, READ_MAX)));
+    if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, READ_MAX), "public", signal));
     // Brave Search API: GET /res/v1/{web,news,images,videos}/search?q=&count=
     if (p === "/brave/res/v1/web/search") {
-      const found = await search(q.get("q") ?? "", num(q.get("count"), 10));
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 10), "web", signal);
       return json({ type: "search", query: { original: found.query }, web: { type: "search", results: found.results.map((r) => ({ type: "search_result", title: r.title, url: r.url, description: r.snippet, meta_url: { hostname: r.site } })) } });
     }
     if (p === "/brave/res/v1/news/search") {
-      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "news");
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "news", signal);
       return json({ type: "news", query: { original: found.query }, results: found.results.map((r) => ({ type: "news_result", title: r.title, url: r.url, description: r.snippet, ...(r.age ? { age: r.age } : {}), meta_url: { hostname: siteOf(r.url) }, ...(r.image ? { thumbnail: { src: r.image } } : {}) })) });
     }
     if (p === "/brave/res/v1/images/search") {
-      const found = await search(q.get("q") ?? "", num(q.get("count"), 30), "images");
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 30), "images", signal);
       return json({ type: "images", query: { original: found.query }, results: found.results.map((r) => ({ type: "image_result", title: r.title, url: r.url, source: r.site, thumbnail: { src: r.thumb ?? r.image }, properties: { url: r.image, ...pixels(r.size) } })) });
     }
     if (p === "/brave/res/v1/videos/search") {
-      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "videos");
+      const found = await search(q.get("q") ?? "", num(q.get("count"), 20), "videos", signal);
       return json({ type: "videos", query: { original: found.query }, results: found.results.map((r) => ({ type: "video_result", title: r.title, url: r.url, description: r.snippet, ...(r.age ? { age: r.age } : {}), meta_url: { hostname: siteOf(r.url) }, ...(r.image ? { thumbnail: { src: r.image } } : {}), video: { ...(r.duration ? { duration: r.duration } : {}), ...(r.views ? { views: r.views } : {}), ...(r.by ? { creator: r.by } : {}), publisher: r.site } })) });
     }
     // Tavily: POST /search {query, max_results, include_raw_content}, POST /extract {urls}
     if (p === "/tavily/search") {
-      const found = await search(String(body?.query ?? ""), num(body?.max_results, 5), body?.topic === "news" ? "news" : "web");
+      const found = await search(String(body?.query ?? ""), num(body?.max_results, 5), body?.topic === "news" ? "news" : "web", signal);
       const raw = body?.include_raw_content ? found.results.length : 0;
-      const { results: rows, said } = body?.include_answer ? await answered(found, raw, true, READ_MAX) : { results: raw ? await withText(found, raw, READ_MAX) : found.results, said: undefined };
-      const images = body?.include_images ? (await search(found.query, 5, "images")).results.flatMap((r) => (r.image ? [r.image] : [])) : [];
+      const { results: rows, said } = body?.include_answer ? await answered(found, raw, true, READ_MAX, signal) : { results: raw ? await withText(found, raw, READ_MAX, false, signal) : found.results, said: undefined };
+      const images = body?.include_images ? (await search(found.query, 5, "images", signal)).results.flatMap((r) => (r.image ? [r.image] : [])) : [];
       return json({ query: found.query, answer: said?.answer ?? null, images, results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null, ...(r.age ? { published_date: r.age } : {}) })), response_time: found.ms / 1000 });
     }
     if (p === "/tavily/extract") {
       const urls = Array.isArray(body?.urls) ? body.urls.map(String) : typeof body?.urls === "string" ? [body.urls] : [];
       if (urls.length > EXTRACT_URLS_MAX) throw new HarnessError("invalid_argument", `extract accepts at most ${EXTRACT_URLS_MAX} URLs`);
       type Outcome = { url: string; read?: Read; error?: string };
-      const done = await Promise.all(urls.map((u): Promise<Outcome> => read(u).then((r) => ({ url: u, read: r }), (e: unknown) => ({ url: u, error: e instanceof Error ? e.message : String(e) }))));
+      const done = await Promise.all(urls.map((u): Promise<Outcome> => read(u, READ_MAX, "public", signal).then((r) => ({ url: u, read: r }), (e: unknown) => ({ url: u, error: e instanceof Error ? e.message : String(e) }))));
       return json({ results: done.flatMap((d) => (d.read ? [{ url: d.read.url, raw_content: d.read.text }] : [])), failed_results: done.flatMap((d) => (d.read ? [] : [{ url: d.url, error: d.error }])) });
     }
     // Exa: POST /search {query, numResults, contents: {text}}, POST /contents {urls|ids}
     if (p === "/exa/search") {
-      const found = await search(String(body?.query ?? ""), num(body?.numResults, 10));
+      const found = await search(String(body?.query ?? ""), num(body?.numResults, 10), "web", signal);
       const contents = body?.contents && typeof body.contents === "object" ? (body.contents as Record<string, unknown>) : {};
       const wantText = (contents.text !== undefined && contents.text !== false) || body?.text === true;
-      const rows: ReadHit[] = wantText ? await withText(found, found.results.length, READ_MAX) : found.results;
+      const rows: ReadHit[] = wantText ? await withText(found, found.results.length, READ_MAX, false, signal) : found.results;
       return json({ requestId: crypto.randomUUID(), resolvedSearchType: "keyword", results: rows.map((r) => ({ id: r.url, url: r.url, title: r.title, ...(r.text !== undefined ? { text: r.text } : {}), summary: r.snippet })) });
     }
     if (p === "/exa/contents") {
       const urls = [...(Array.isArray(body?.urls) ? body.urls : []), ...(Array.isArray(body?.ids) ? body.ids : [])].map(String);
       if (urls.length > EXTRACT_URLS_MAX) throw new HarnessError("invalid_argument", `contents accepts at most ${EXTRACT_URLS_MAX} URLs`);
-      const done = await Promise.all(urls.map((u) => read(u).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
+      const done = await Promise.all(urls.map((u) => read(u, READ_MAX, "public", signal).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
       return json({ requestId: crypto.randomUUID(), results: done.flatMap(({ status: _, ...r }) => ("text" in r ? [r] : [])), statuses: done.map((d) => d.status) });
     }
     // SerpAPI: GET /search.json?q=&num=, tbm=nws|isch|vid for news, images, videos
     if (p === "/serpapi/search.json" || p === "/serpapi/search") {
       const tbm = q.get("tbm");
       const type: SearchType = tbm === "nws" ? "news" : tbm === "isch" ? "images" : tbm === "vid" ? "videos" : "web";
-      const found = await search(q.get("q") ?? "", num(q.get("num"), type === "web" ? 10 : 20), type);
+      const found = await search(q.get("q") ?? "", num(q.get("num"), type === "web" ? 10 : 20), type, signal);
       const head = { search_metadata: { status: "Success", total_time_taken: found.ms / 1000 }, search_parameters: { q: found.query, engine: "google", ...(tbm ? { tbm } : {}) } };
       if (type === "news") return json({ ...head, news_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, source: r.site, snippet: r.snippet, ...(r.age ? { date: r.age } : {}), ...(r.image ? { thumbnail: r.image } : {}) })) });
       if (type === "images") return json({ ...head, images_results: found.results.map((r, i) => ({ position: i + 1, title: r.title, link: r.url, source: r.site, original: r.image, thumbnail: r.thumb ?? r.image, ...pixelsSerp(r.size) })) });
@@ -1402,12 +1460,12 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const rest = new URLSearchParams(q);
       rest.delete("api_key");
       const query = rest.size ? `?${rest}` : "";
-      const r = await read(decodeURIComponent(p.slice(p.startsWith("/jina/r/") ? "/jina/r/".length : "/jina/".length)) + query);
+      const r = await read(decodeURIComponent(p.slice(p.startsWith("/jina/r/") ? "/jina/r/".length : "/jina/".length)) + query, READ_MAX, "public", signal);
       return new Response(`Title: ${r.title}\n\nURL Source: ${r.url}\n\nMarkdown Content:\n${r.text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     // Firecrawl: POST /v1/scrape {url}
     if (p === "/firecrawl/v1/scrape" || p === "/firecrawl/v2/scrape") {
-      const r = await read(String(body?.url ?? ""));
+      const r = await read(String(body?.url ?? ""), READ_MAX, "public", signal);
       return json({ success: true, data: { markdown: r.text, metadata: { title: r.title, sourceURL: r.url, url: r.url } } });
     }
     return json({ error: `no route ${p}` }, 404);

@@ -1,8 +1,9 @@
 import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tryLock } from "./flock.ts";
 import { PageStore } from "./page-store.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "page-store-"));
@@ -137,3 +138,24 @@ test("maintenance reports a WAL checkpoint held by a reader and can finish once 
     rmSync(home, { recursive: true, force: true });
   }
 }, { timeout: 8_000 });
+
+test("maintenance exits 0 cleanly without contending when another worker holds maintenance.lock", async () => {
+  const home = mkdtempSync(join(tmpdir(), "page-store-lock-"));
+  const directory = join(home, ".local/share/browser-harness/page-store");
+  const pages = new PageStore(directory);
+  const lockFd = openSync(join(directory, "maintenance.lock"), "a", 0o600);
+  try {
+    pages.put({ url: "https://example.com/locked", title: "Locked", text: "Page body during concurrent maintenance lock.", source: "reader" });
+    expect(await tryLock(lockFd)).toBe(true);
+    const worker = Bun.spawn([process.execPath, join(import.meta.dir, "page-store.ts")], {
+      env: { ...process.env, HOME: home }, stdout: "ignore", stderr: "pipe",
+    });
+    const [status, diagnostics] = await Promise.all([worker.exited, new Response(worker.stderr).text()]);
+    expect(diagnostics).toBe("");
+    expect(status).toBe(0);
+  } finally {
+    closeSync(lockFd);
+    pages.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

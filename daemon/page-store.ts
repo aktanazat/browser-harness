@@ -15,7 +15,19 @@ import type { Tool } from "./tools.ts";
 const DIRECTORY = join(homedir(), ".local/share/browser-harness/page-store");
 const DATABASE = "pages.sqlite";
 const MAINTENANCE_BUSY = 75;
+const RETRY_IDLE_MS = 10_000;
 let retryMaintenance: (() => void) | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleRetryMaintenance(): void {
+  if (!retryMaintenance) return;
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    retryMaintenance?.();
+  }, RETRY_IDLE_MS);
+  retryTimer.unref();
+}
 
 // A page's text kept, at most; past it the page is cut.
 const TEXT_MAX = 200_000;
@@ -112,7 +124,7 @@ function pruneCache(db: Database, now: number): void {
 
 export class PageStore {
   private readonly db: Database;
-  private writesUntilMaintenance = 0;
+  private writesUntilMaintenance = MAINTENANCE_WRITES;
 
   constructor(private readonly directory = DIRECTORY) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -127,17 +139,24 @@ export class PageStore {
       }
     }
     this.db = new Database(path, { readwrite: true, strict: true });
-    this.db.exec("PRAGMA busy_timeout=0; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=8388608; PRAGMA synchronous=NORMAL;");
-    this.db.exec(SCHEMA);
-    this.db.function("address_on_site", { deterministic: true }, addressOnSite);
+    try {
+      this.db.exec("PRAGMA busy_timeout=250; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=8388608; PRAGMA synchronous=NORMAL;");
+      this.db.exec(SCHEMA);
+      this.db.function("address_on_site", { deterministic: true }, addressOnSite);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   private maintain(now: number): void {
-    if (this.writesUntilMaintenance-- <= 0) {
+    if (this.writesUntilMaintenance <= 1) {
       pruneCache(this.db, now);
-      this.writesUntilMaintenance = MAINTENANCE_WRITES - 1;
+      this.writesUntilMaintenance = MAINTENANCE_WRITES;
+    } else {
+      this.writesUntilMaintenance--;
     }
-    if (this.directory === DIRECTORY) retryMaintenance?.();
+    if (this.directory === DIRECTORY) scheduleRetryMaintenance();
   }
 
   put(page: { url: string; title: string; text: string; source: string; readAt?: number }): boolean {
@@ -189,36 +208,48 @@ export class PageStore {
   }
 }
 
-function compactCache(): void {
+async function compactCache(): Promise<void> {
   const path = join(DIRECTORY, DATABASE);
   const folder = lstatSync(DIRECTORY, { throwIfNoEntry: false });
   if (!folder?.isDirectory() || folder.isSymbolicLink()) return;
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (!file?.isFile() || file.isSymbolicLink() || file.nlink !== 1) return;
-  const db = new Database(path, { readwrite: true, strict: true });
+  const lockPath = join(DIRECTORY, "maintenance.lock");
+  const lockInfo = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (lockInfo?.isSymbolicLink()) return;
+  const lockFd = openSync(lockPath, "a", 0o600);
   try {
-    db.exec("PRAGMA busy_timeout=3000;");
-    pruneCache(db, Date.now());
-    const mode = db.query<{ auto_vacuum: number }, []>("PRAGMA auto_vacuum").get()?.auto_vacuum;
-    db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
-    if (mode === 0) db.exec("VACUUM;");
-    else db.exec("PRAGMA incremental_vacuum;");
-    const checkpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get();
-    if (checkpoint?.busy) process.exitCode = MAINTENANCE_BUSY;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "SQLITE_BUSY") process.exitCode = MAINTENANCE_BUSY;
-    else throw error;
+    const { tryLock } = await import("./flock.ts");
+    if (!(await tryLock(lockFd))) return;
+    const db = new Database(path, { readwrite: true, strict: true });
+    try {
+      db.exec("PRAGMA busy_timeout=3000;");
+      pruneCache(db, Date.now());
+      const mode = db.query<{ auto_vacuum: number }, []>("PRAGMA auto_vacuum").get()?.auto_vacuum;
+      db.exec("PRAGMA auto_vacuum=INCREMENTAL;");
+      if (mode === 0) db.exec("VACUUM;");
+      else db.exec("PRAGMA incremental_vacuum;");
+      const checkpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get();
+      if (checkpoint?.busy) process.exitCode = MAINTENANCE_BUSY;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "SQLITE_BUSY") process.exitCode = MAINTENANCE_BUSY;
+      else throw error;
+    } finally {
+      db.close();
+    }
   } finally {
-    db.close();
+    closeSync(lockFd);
   }
 }
 
-if (import.meta.main) compactCache();
+if (import.meta.main) await compactCache();
 
 export function startPageCacheMaintenance(): () => Promise<void> {
   let child: ReturnType<typeof Bun.spawn> | undefined;
   const compact = () => {
     if (child || !existsSync(join(DIRECTORY, DATABASE))) return;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
     retryMaintenance = undefined;
     const current = child = Bun.spawn([process.execPath, import.meta.path], { stdout: "ignore", stderr: "ignore" });
     void current.exited.then((status) => {
@@ -232,6 +263,8 @@ export function startPageCacheMaintenance(): () => Promise<void> {
   compact();
   return async () => {
     clearInterval(timer);
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
     retryMaintenance = undefined;
     const current = child;
     if (!current) return;

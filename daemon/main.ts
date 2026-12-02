@@ -484,7 +484,7 @@ const rpcServer = Bun.serve({
   },
 });
 startBrowserMemory();
-const stopPageCacheMaintenance = MODE === "webkit" ? startPageCacheMaintenance() : undefined;
+const stopPageCacheMaintenance = startPageCacheMaintenance();
 
 console.log(`[browser-harness] extension ws :${WS_PORT}  rpc http :${HTTP_PORT}`);
 

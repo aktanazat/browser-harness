@@ -4470,6 +4470,8 @@ export const TOOLS: Record<string, Tool> = {
       query: { type: "string", description: "the search words" },
       results: { type: "array", description: "the search's results, best first: {title, url, snippet, site}" },
       signedIn: { type: "boolean", description: "the results came from the owner's own accounts: read their pages in the browser only" },
+      engine: { type: "string", description: "optional search engine name" },
+      snippetOnly: { type: "boolean", description: "answer directly from the results' snippets without reading their pages" },
     },
     required: ["query", "results"],
     hidden: true,
@@ -4482,7 +4484,8 @@ export const TOOLS: Record<string, Tool> = {
         }] : [];
       });
       if (results.length === 0) throw new HarnessError("invalid_argument", "web_answer needs results with a title and url");
-      const { said, unanswered } = await answered({ query: str(a.query, "query"), engine: "given", results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}) }, 0, true);
+      const engine = typeof a.engine === "string" && a.engine ? a.engine : "given";
+      const { said, unanswered } = await answered({ query: str(a.query, "query"), engine, results, notes: [], ms: 0, ...(a.signedIn === true ? { signedIn: true as const } : {}), ...(a.snippetOnly === true ? { snippetOnly: true } : {}) }, 0, true);
       if (!said) throw new HarnessError("unavailable", unanswered ?? "no answer");
       return { ...said, fenced: fencedAnswer(said) };
     },

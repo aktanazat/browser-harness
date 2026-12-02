@@ -275,6 +275,18 @@ async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?:
 
 const watchKey = (key: string) => createHash("sha256").update(key).digest("base64url");
 
+function canonicalKey(r: SearchResult): string {
+  if (r.key !== undefined) return r.key;
+  const u = URL.parse(r.url);
+  if (!u) return r.url;
+  if (u.hostname === "www.google.com" && u.pathname === "/goto") return `${r.site ?? u.hostname}|${r.title}`;
+  u.hash = "";
+  for (const k of [...u.searchParams.keys()]) {
+    if (k.toLowerCase().startsWith("utm_")) u.searchParams.delete(k);
+  }
+  return u.href;
+}
+
 // A search watch's run: the search's result keys (a result's address
 // unless it has its own key) are its reading, and a key no reading in the
 // series holds is new.
@@ -292,7 +304,8 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
     await kit.close().catch(() => {});
   }
   const seen = new Set(state.readings.flatMap((r) => Array.isArray(r.keys) ? r.keys : r.value.split("\n").map(watchKey)));
-  const keys = results.map((r) => watchKey(r.key ?? r.url));
+  const rawKeys = results.map(canonicalKey);
+  const keys = rawKeys.map(watchKey);
   const fresh = results.filter((_, i) => !seen.has(keys[i]));
   let note = state.readings.length === 0 ? `first run: recorded ${results.length} results` : fresh.length === 0 ? `nothing new in ${results.length} results` : `${fresh.length} new: ${fresh.map((r) => r.url).join(" ")}`;
   if (state.readings.length > 0 && fresh.length > 0) {
@@ -306,7 +319,7 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
     if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
     note += digest?.text ? "; sent the user a digest" : `; alerted the user${digest?.why ? ` (no digest: ${digest.why})` : ""}`;
   }
-  const value = results.map((r) => r.key ?? r.url).join("\n").slice(0, VALUE_MAX);
+  const value = rawKeys.join("\n").slice(0, VALUE_MAX);
   writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value, keys }].slice(-SERIES_MAX) }, OWNER_ONLY);
   return { code: 0, note };
 }

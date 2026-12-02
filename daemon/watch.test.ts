@@ -254,3 +254,24 @@ test("a digest whose pages had text addressed to AI agents is not sent; the titl
   expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/c; alerted the user (no digest: their pages had text addressed to AI agents)" });
   expect(texts).toEqual(['pg: 1 new for "postgres 19": Story c (news.example). https://news.example/c']);
 });
+
+test("canonicalKey deduplicates utm params, hashes, and sealed Google /goto results across runs", async () => {
+  let hits: { title: string; url: string; snippet: string; site?: string }[] = [];
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") return { url: String(args.url), captcha: false, results: hits };
+    throw new Error(`no ${tool} here`);
+  });
+  const watch: Watch = { search: "sqlite release", type: "news" };
+  hits = [
+    { title: "Release Notes", url: "https://sqlite.example/release?utm_source=feed&id=42#top", snippet: "" },
+    { title: "Sealed Item", url: "https://www.google.com/goto?token=one", snippet: "", site: "vendor.example" },
+  ];
+  expect(await runWatch("sq", watch)).toEqual({ code: 0, note: "first run: recorded 2 results" });
+  hits = [
+    { title: "Release Notes", url: "https://sqlite.example/release?id=42&utm_medium=social#bottom", snippet: "" },
+    { title: "Sealed Item", url: "https://www.google.com/goto?token=two", snippet: "", site: "vendor.example" },
+  ];
+  expect(await runWatch("sq", watch)).toEqual({ code: 0, note: "nothing new in 2 results" });
+  expect(texts).toEqual([]);
+});

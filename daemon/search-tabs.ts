@@ -111,14 +111,14 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
   const engine = engines.get(u.hostname) ?? { queue: Promise.resolve(), waiting: 0 };
   engines.set(u.hostname, engine);
   const asked = Date.now();
-  const startsAt = () => Math.max(nextTurn(u.hostname), engine.loading === undefined ? 0 : engine.loading + SEARCH_GAP_MS) + engine.waiting * SEARCH_GAP_MS;
+  const startsAt = (now = Date.now()) => Math.max(now, nextTurn(u.hostname), engine.loading === undefined ? 0 : engine.loading + SEARCH_GAP_MS) + engine.waiting * SEARCH_GAP_MS;
   const busy = (now: number): Busy => {
     const stalled = stalledSince(engine, now);
-    return stalled === undefined ? { busy: { at: startsAt() } } : { busy: { at: now + STALL_RETRY_MS, stalled } };
+    return stalled === undefined ? { busy: { at: startsAt(now) } } : { busy: { at: now + STALL_RETRY_MS, stalled } };
   };
   if (maxWait !== undefined) {
     if (stalledSince(engine, asked) !== undefined && (engine.waiting > 0 || engine.loading !== undefined)) return busy(asked);
-    if (startsAt() - asked > maxWait) return busy(asked);
+    if (startsAt(asked) - asked > maxWait) return busy(asked);
   }
   engine.waiting++;
   // A load ahead of it may hang for the extension's whole limit (52 s on
