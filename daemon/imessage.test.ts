@@ -91,3 +91,65 @@ test("separate address books keep duplicate names and resolve their own phone nu
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("history resolves a chat by contact name across shadowed address books and middle names", () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-imsg-lookup-"));
+  const fixture = (parts: string[], setup: (db: Database) => void) => {
+    const path = join(home, "Library", ...parts);
+    mkdirSync(dirname(path), { recursive: true });
+    using db = new Database(path);
+    setup(db);
+  };
+  try {
+    const book = ["Application Support", "AddressBook"];
+    // First card holds middle name; second source shadows the phone handle with an unrelated display label.
+    fixture([...book, "AddressBook-v22.abcddb"], (db) => {
+      db.exec(`
+        CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME, ZMIDDLENAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION);
+        CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER);
+        CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZADDRESS);
+        INSERT INTO ZABCDRECORD VALUES (1, 'Davis', 'Michael', 'Rens', NULL, NULL);
+        INSERT INTO ZABCDPHONENUMBER VALUES (1, '+1 (650) 555-0199');
+      `);
+    });
+    fixture([...book, "Sources", "shadow", "AddressBook-v22.abcddb"], (db) => {
+      db.exec(`
+        CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME, ZMIDDLENAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION);
+        CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER);
+        CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZADDRESS);
+        INSERT INTO ZABCDRECORD VALUES (1, 'Spam', NULL, 'Alias', NULL, NULL);
+        INSERT INTO ZABCDPHONENUMBER VALUES (1, '+1 (650) 555-0199');
+      `);
+    });
+    fixture(["Messages", "chat.db"], (db) => db.exec(`
+      CREATE TABLE chat (guid, chat_identifier, display_name, service_name, style);
+      CREATE TABLE handle (id);
+      CREATE TABLE chat_handle_join (chat_id, handle_id);
+      CREATE TABLE chat_message_join (chat_id, message_id, message_date);
+      CREATE TABLE message (guid, date, text, attributedBody, is_from_me, is_read, item_type, error, cache_has_attachments, handle_id, associated_message_type, associated_message_guid);
+      CREATE TABLE attachment (guid, transfer_name, mime_type, total_bytes, filename, transfer_state, hide_attachment);
+      CREATE TABLE message_attachment_join (message_id, attachment_id);
+      INSERT INTO chat VALUES ('iMessage;-;+16505550199', '+16505550199', NULL, 'iMessage', 45);
+      INSERT INTO handle VALUES ('+16505550199');
+      INSERT INTO chat_handle_join VALUES (1, 1);
+      INSERT INTO message VALUES ('m1', 1000000000, 'Hey Davis', NULL, 0, 1, 0, 0, 0, 1, 0, NULL);
+      INSERT INTO chat_message_join VALUES (1, 1, 1000000000);
+    `));
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "-e", `import { history } from ${JSON.stringify(import.meta.resolve("./imessage.ts"))};
+        const found = history({ chat: "Davis Rens" });
+        let miss = "";
+        try { history({ chat: "Nobody Here" }); } catch (e) { miss = e instanceof Error ? e.message : String(e); }
+        console.log(JSON.stringify({ chat: found.chat, texts: found.messages.map((m) => m.text), miss }));`],
+      env: { ...process.env, HOME: home },
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(JSON.parse(child.stdout.toString())).toEqual({
+      chat: "iMessage;-;+16505550199",
+      texts: ["Hey Davis"],
+      miss: 'no chat matches "Nobody Here"',
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

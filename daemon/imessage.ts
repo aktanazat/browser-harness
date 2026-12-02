@@ -116,10 +116,20 @@ function nameIndex(contacts: Contact[]): Map<string, string> {
   return index;
 }
 
+export function contactMatches(contact: Contact, query: string): boolean {
+  const lower = query.trim().toLowerCase();
+  if (!lower) return false;
+  if (contact.name.toLowerCase().includes(lower)) return true;
+  const tokens = lower.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return false;
+  const words = contact.name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return tokens.every((t) => words.some((w) => w.startsWith(t) || w.includes(t)));
+}
+
 export function contacts(opts: { name: string }): Contact[] {
-  const q = String(opts.name ?? "").trim().toLowerCase();
+  const q = String(opts.name ?? "").trim();
   if (!q) throw new Error("contacts needs name");
-  return loadContacts().filter((c) => c.name.toLowerCase().includes(q)).slice(0, 20);
+  return loadContacts().filter((c) => contactMatches(c, q)).slice(0, 20);
 }
 
 // ---------- chats ----------
@@ -169,7 +179,7 @@ const CHAT_COLS = "c.ROWID id, c.guid, c.chat_identifier ident, c.display_name d
 // (different numbers), the most recent one is theirs. Anything else ambiguous
 // is an error listing the candidates. `direct` leaves groups out unless named
 // by guid.
-function resolveChat(db: Database, q: string, names: Map<string, string>, direct = false): ChatRow {
+function resolveChat(db: Database, q: string, names: Map<string, string>, direct = false, book: Contact[] = []): ChatRow {
   const needle = String(q ?? "").trim();
   if (!needle) throw new Error("give a chat: its id from imessage_chats, a phone number, an email, or a contact name");
   const exact = db.query(`SELECT ${CHAT_COLS} FROM chat c WHERE c.guid = ?`).get(needle) as ChatRow | null;
@@ -187,8 +197,32 @@ function resolveChat(db: Database, q: string, names: Map<string, string>, direct
     all.filter((c) => c.style === 43 && isPerson(c)),
   ];
   const matches = tiers.find((t) => t.length) ?? [];
-  if (!matches.length) throw new Error(`no chat matches "${needle}"`);
   const label = (c: ChatRow) => describe(db, c, names).name;
+  if (!matches.length && book.length) {
+    const matchedContacts = book.filter((c) => contactMatches(c, needle));
+    const contactKeys = new Set<string>();
+    for (const c of matchedContacts) {
+      for (const h of [...c.phones, ...c.emails]) {
+        const hk = handleKey(h);
+        if (h.includes("@") || hk.length >= 7) contactKeys.add(hk);
+      }
+    }
+    if (contactKeys.size) {
+      const byHandle = (c: ChatRow) => who(c).some((h) => contactKeys.has(handleKey(h)));
+      const directHits = all.filter((c) => c.style !== 43 && byHandle(c));
+      const groupHits = all.filter((c) => c.style === 43 && byHandle(c));
+      const found = directHits.length ? directHits : groupHits;
+      if (found.length) {
+        const distinctNames = new Set(matchedContacts.map((c) => c.name.trim().toLowerCase()));
+        if (found.length === 1 || (found[0].style !== 43 && (distinctNames.size === 1 || found.every((c) => label(c) === label(found[0]))))) {
+          return found[0];
+        }
+        const list = found.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
+        throw new Error(`"${needle}" matches ${found.length} chats; pass one chat id: ${list}`);
+      }
+    }
+  }
+  if (!matches.length) throw new Error(`no chat matches "${needle}"`);
   if (matches.length === 1 || (matches[0].style !== 43 && matches.every((c) => label(c) === label(matches[0])))) return matches[0];
   const list = matches.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
   throw new Error(`"${needle}" matches ${matches.length} chats; pass one chat id: ${list}`);
@@ -306,8 +340,9 @@ export function history(opts: { chat: string; limit?: number; since?: number }) 
   const limit = Math.min(Math.max(Number(opts.limit ?? 30), 1), 200);
   const db = openChatDb();
   try {
-    const names = nameIndex(loadContacts());
-    const c = resolveChat(db, opts.chat, names);
+    const book = loadContacts();
+    const names = nameIndex(book);
+    const c = resolveChat(db, opts.chat, names, false, book);
     const cols = threadCols(db);
     const rows = db.query(`
       SELECT ${cols.select} FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
@@ -331,7 +366,7 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
     const names = nameIndex(book);
     // chat keeps one conversation's texts: on 10-07 and 10-12 agents named
     // one by number to search it, four times, and each call failed
-    const only = opts.chat === undefined ? undefined : resolveChat(db, opts.chat, names).id;
+    const only = opts.chat === undefined ? undefined : resolveChat(db, opts.chat, names, false, book).id;
     // `from` is a handle or a contact name; a name covers all of that contact's handles.
     const fromKeys = new Set<string>();
     if (from) {
@@ -830,14 +865,15 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
   const db = openChatDb();
   let draft: { to: string; chat: string | null; service: string; text: string; files: string[]; recent: { from: string; text: string }[] };
   try {
-    const names = nameIndex(loadContacts());
+    const book = loadContacts();
+    const names = nameIndex(book);
     let c: ChatRow | null = null;
     // A new conversation is allowed only to one explicit phone number or
     // email, and a bare one means that person, never a group they are in.
     const bare = oneHandle(to);
     const handleLike = bare && (to.includes("@") || handleKey(to).length >= 10);
     try {
-      c = resolveChat(db, to, names, bare);
+      c = resolveChat(db, to, names, bare, book);
     } catch (e) {
       if (!handleLike || !/^no chat matches/.test(String((e as Error).message))) throw e;
     }
