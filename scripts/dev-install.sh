@@ -54,10 +54,6 @@ APP="/Applications/Safari Harness.app"
 APPEX="$APP/Contents/PlugIns/Safari Harness Extension.appex"
 LOCK=/private/var/tmp/browser-harness-install.flock
 if [ "${1:-}" != "--with-install-lock" ]; then
-  if [ -d /private/var/tmp/browser-harness-install.lock ]; then
-    echo "an older installer holds its lock; no release changed" >&2
-    exit 1
-  fi
   exec_lock=0
   lockf -k -t 0 "$LOCK" /bin/bash "$0" --with-install-lock "$@" || exec_lock=$?
   [ "$exec_lock" != 75 ] || echo "another installer holds $LOCK; no release changed" >&2
@@ -74,9 +70,6 @@ TRANSITION="$DATA/deploy-transition.json"
 # Trash: six of 217 MB in 3.5 hours.
 BUILD="$HOME/Library/Caches/browser-harness/DerivedData"
 BUILD_MAX_KIB=$((1024 * 1024))
-# Old paths may still identify a live process or an installation needing upgrade.
-OLD="$HOME/.local/share/safari-harness"
-OLD_LOGS="$HOME/Library/Logs/safari-harness"
 # Harness Browser's bridge job (daemon/front.ts WEBKIT_BRIDGE), which
 # `browser daemon install` makes with its daemon's.
 WEBKIT_BRIDGE="at.aktan.browser-harness.webkit-bridge"
@@ -132,7 +125,7 @@ in_use() {
     [ -d "$r" ] || continue
     r="${r%/}"
     physical="$(cd "$r" && pwd -P)" || return 1
-    if grep -qF "$r" <<<"$processes" || grep -qF "$OLD/releases/$(basename "$r")" <<<"$processes" || grep -qF "$physical" <<<"$processes" || grep -qxF "n$physical" <<<"$files" || grep -qF "n$physical/" <<<"$files"; then
+    if grep -qF "$r" <<<"$processes" || grep -qF "$physical" <<<"$processes" || grep -qxF "n$physical" <<<"$files" || grep -qF "n$physical/" <<<"$files"; then
       basename "$r"
     fi
   done
@@ -175,63 +168,16 @@ strays() {
   done
 }
 require_current_layout() {
-  local path obsolete=""
-  for path in "$OLD" "$OLD_LOGS"; do
-    if [ -d "$path" ] && [ ! -L "$path" ]; then obsolete="$path"; break; fi
-  done
-  for path in "$JOBS"/at.aktan.safari-harness.*.plist "$JOBS"/dev.aktan.safari-harness.ladybird-bridge-*.plist; do
-    if [ -f "$path" ]; then obsolete="$path"; break; fi
-  done
-  if [ -f "$CURRENT/cli/safari.ts" ] || { [ -f "$CURRENT/daemon/front.ts" ] && ! grep -qs "DAEMONS" "$CURRENT/daemon/front.ts"; }; then
-    obsolete="$CURRENT"
-  fi
-  if [ -n "$obsolete" ]; then
-    echo "older Browser Harness installation at $obsolete; upgrade through release 9c42a38 by running its own scripts/dev-install.sh from a separate checkout; no release changed" >&2
-    exit 1
-  fi
   if [ -f "$JOBS/at.aktan.browser-harness.daemon.plist" ] && [ -z "$(job_mode at.aktan.browser-harness.daemon)" ]; then
     echo "the Safari daemon job names no browser; run browser daemon install safari before deploying; no release changed" >&2
     exit 1
   fi
 }
 
-# Ladybird Harness drove the agents' browser before Harness Browser: its
-# jobs held the ports Harness Browser's daemon takes, and its app showed
-# its windows on the user's screens. They go before any daemon starts.
-retire_ladybird() {
-  local plist label gone=""
-  for plist in "$JOBS"/at.aktan.browser-harness.daemon.ladybird.plist "$JOBS"/dev.aktan.browser-harness.ladybird-bridge-*.plist; do
-    [ -f "$plist" ] || continue
-    label="$(basename "$plist" .plist)"
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    rm -f "$plist"
-    gone=1
-  done
-  if pgrep -f "^/Applications/Ladybird Harness.app/Contents/MacOS/" >/dev/null; then
-    osascript -e 'tell application id "org.ladybird.Ladybird.Harness" to quit' >/dev/null 2>&1 || true
-    gone=1
-  fi
-  [ -z "$gone" ] || echo "retired Ladybird Harness: Harness Browser is the agents' browser now"
-}
-
-# Do not retire compatibility links while a process or the app still uses them.
-retire() {
-  local procs link
-  [ -L "$OLD" ] || [ -L "$HOME/.bun/bin/safari" ] || [ -L "$OLD_LOGS" ] || return 0
-  procs="$(ps -axww -o command=)"
-  if grep -qF -e "$OLD/" -e "$HOME/.bun/bin/safari" <<<"$procs"; then
-    echo "note: processes started before the rename still use $OLD; keeping the links"
-    return 0
-  fi
-  for link in "$OLD" "$OLD_LOGS" "$HOME/.bun/bin/safari"; do [ ! -L "$link" ] || rm "$link"; done
-  echo "retired the links from Safari Harness's old paths"
-}
-
 release_id() {
   case "$1" in
     releases/*) printf '%s' "${1#releases/}" ;;
     "$RELEASES"/*) printf '%s' "${1#"$RELEASES/"}" ;;
-    "$OLD/releases"/*) printf '%s' "${1#"$OLD/releases/"}" ;;
   esac
 }
 
@@ -519,7 +465,6 @@ else
     case "$release" in
       releases/*) live="${release#releases/}" ;;
       "$RELEASES"/*) live="${release#"$RELEASES/"}" ;;
-      "$OLD/releases"/*) live="${release#"$OLD/releases/"}" ;;
       *) echo "cannot identify the release in use: $release; no release changed" >&2; exit 1 ;;
     esac
     if ! [[ "$live" =~ ^[0-9a-fA-F]{4,64}$ ]] || ! live_full="$(git -C "$ROOT" rev-parse --verify --quiet "$live^{commit}")"; then
@@ -774,8 +719,6 @@ fi
 # sessions keep their loaded hook; agent_end alone is not task authority.
 if [ -d "$EXTENSIONS" ]; then
   [ "$(readlink "$EXTENSIONS/browser-harness" || true)" = "$CURRENT/omp" ] || ln -sfn "$CURRENT/omp" "$EXTENSIONS/browser-harness"
-  # Both hooks would load in new sessions; sessions that loaded it keep it.
-  [ ! -L "$EXTENSIONS/safari-harness" ] || rm "$EXTENSIONS/safari-harness"
 fi
 for plist in "$JOBS"/at.aktan.browser-harness.routine.*.plist; do
   [ -f "$plist" ] || continue
@@ -804,7 +747,6 @@ done
 want="$(bun "$REL/daemon/codehash.ts")"
 # The first WebKit installation changes the default only after its bridge answers.
 if [ -n "$bridge_change" ]; then printf '%s\n' "$$" >"$DATA/webkit-deploying"; fi
-[ -z "$WEBKIT_BASE" ] || retire_ladybird
 record_transition "daemon startup"
 while read -r m label base log <&3; do
   ran="$(job "$label")"
@@ -922,7 +864,6 @@ done
 rm -f "$TRANSITION"
 journaled=""
 checkpoints=""
-retire
 
 # Keep current, live releases and the newest KEEP others.
 if ! live="$(in_use)"; then
@@ -961,12 +902,6 @@ for cache in "$DATA"/deps/*; do
     [ "$(readlink "$modules" 2>/dev/null || true)" != "$cache/node_modules" ] || used=1
   done
   [ -n "$used" ] || rm -rf -- "$cache"
-done
-for stale in "$DATA/ladybird" "$DATA/retired-rollbacks-2026-11-30" "$DATA"/*-48336.* "$LOGS/daemon-ladybird.log" "$LOGS"/*-48336.*; do
-  [ -e "$stale" ] || continue
-  if grep -qF "$stale" <<<"$processes" || grep -qxF "n$stale" <<<"$files" || grep -qF "n$stale/" <<<"$files"; then continue; fi
-  if [[ "$stale" = *-48336.* ]] && lsof -nP -iTCP:48336 -sTCP:LISTEN >/dev/null 2>&1; then continue; fi
-  rm -rf -- "$stale"
 done
 if [ -d "$BUILD" ] && ! grep -qF "$BUILD" <<<"$processes" && ! grep -qF "n$BUILD" <<<"$files" &&
    [ "$(du -sk "$BUILD" | cut -f1)" -gt "$BUILD_MAX_KIB" ]; then

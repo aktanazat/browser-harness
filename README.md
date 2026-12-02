@@ -604,9 +604,6 @@ with on-device OCR, immutable receipts after output reuse, lossless overlapping
 pieces, a fresh view after takeover and access-wall classification. It
 closes its own tabs and server and prints the retained proof files.
 
-the bounded local attack scenarios use disposable homes and synthetic data:
-`bun qa/attacks/identity.ts` and `bun qa/attacks/limits.ts`.
-
 `bun test` also runs content.js in Safari's WebKit without Safari:
 `bench/*.test.ts` build `scripts/bench.swift` into `.build/` (rebuilt only
 when it changes), open each page in `bench/fixtures` in a web view no window

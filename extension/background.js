@@ -2514,8 +2514,8 @@ async function emptyStorage(expectedOrigin) {
 async function handle(msg) {
   const { op, args = [] } = msg;
   // A tab id from before the extension reloaded names its tab's new id.
-  // Every op with a number first takes a tab id, but these three.
-  if (typeof args[0] === "number" && op !== "daemonPort" && op !== "windows.focus" && op !== "windows.resolve") args[0] = await resolveTab(args[0]);
+  // Every op with a number first takes a tab id, but these two.
+  if (typeof args[0] === "number" && op !== "daemonPort" && op !== "windows.resolve") args[0] = await resolveTab(args[0]);
   switch (op) {
     case "memory.configure": {
       const [config, revision, captureCurrent = true] = args;
@@ -2730,11 +2730,6 @@ async function handle(msg) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
       connect();
-      return { ok: true };
-    }
-    case "windows.focus": {
-      const [windowId] = args;
-      await api.windows.update(windowId, { focused: true });
       return { ok: true };
     }
     // A tab's window: its size and state, which a press through Safari's

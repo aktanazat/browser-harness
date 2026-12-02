@@ -428,7 +428,7 @@ test("an answer to another kind leaves a stuck kind stuck, and a page or a site 
   pastGrace(bridge, ext.sock);
   await timesOut(bridge, "tabs.list", 5000);
   await timesOut(bridge, "tabs.list", 5000);
-  const focus = bridge.request("windows.focus", [1]);
+  const focus = bridge.request("tabs.activate", [1]);
   await settled();
   ext.answer(ext.asked[2].id, "focused");
   expect(await focus).toBe("focused");

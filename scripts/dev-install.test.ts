@@ -283,33 +283,6 @@ test("a descendant containing the selected and running releases reaches checkpoi
   expect(readlinkSync(current)).toBe(`releases/${short(installed)}`);
 });
 
-test("an installation from before the rename is refused without moving either data folder", () => {
-  const old = join(home, ".local/share/safari-harness");
-  renameSync(data, old);
-  const settings = '{"bundle":"org.ladybird.Ladybird.Harness"}';
-  writeFileSync(join(old, "browser.json"), settings);
-  mkdirSync(join(data, "tasks"), { recursive: true });
-  writeFileSync(join(data, "tasks", "session-a"), "[]");
-  mkdirSync(join(home, ".Trash"));
-  running(join(old, "releases", installed));
-  const result = invoke(descendant);
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("upgrade through release 9c42a38");
-  expect(readlinkSync(join(old, "current"))).toBe(`releases/${short(installed)}`);
-  expect(readFileSync(join(old, "browser.json"), "utf8")).toBe(settings);
-  expect(readFileSync(join(data, "tasks", "session-a"), "utf8")).toBe("[]");
-  expect(existsSync(current)).toBe(false);
-});
-
-test("a one-daemon installation is refused before touching its stored tab ownership", () => {
-  writeFileSync(join(current, "daemon/front.ts"), "export const MODE = 'ladybird';\n");
-  writeFileSync(join(data, "browser.json"), '{"mode":"ladybird"}');
-  writeFileSync(join(data, "tabs-37334.json"), '{"4":{"kept":true}}');
-  expectRefused(descendant, "upgrade through release 9c42a38");
-  expect(readFileSync(join(data, "tabs-37334.json"), "utf8")).toBe('{"4":{"kept":true}}');
-  expect(existsSync(join(data, "tabs-37336.json"))).toBe(false);
-});
-
 test("a per-browser installation with an old Safari job gets the current job repair", () => {
   const jobs = join(home, "Library/LaunchAgents");
   mkdirSync(jobs, { recursive: true });
@@ -804,18 +777,6 @@ test("a deploy of a commit on origin/master logs no warning and records that it 
   expect(JSON.parse(readFileSync(join(releases, short(descendant), ".upstream"), "utf8"))).toMatchObject({ ahead: 0 });
 });
 
-test("a deploy removes unused aliases left by the old installer", () => {
-  git("update-ref", "refs/remotes/origin/master", descendant);
-  const old = join(home, ".local/share/safari-harness");
-  const command = join(home, ".bun/bin/safari");
-  mkdirSync(join(home, ".bun/bin"), { recursive: true });
-  symlinkSync("browser-harness", old);
-  symlinkSync(join(current, "cli/browser.ts"), command);
-  expect(deployThrough(descendant)).toMatchObject({ code: 0, err: "" });
-  expect(() => lstatSync(old)).toThrow("ENOENT");
-  expect(() => lstatSync(command)).toThrow("ENOENT");
-});
-
 // I-3 (11-06): omp's entry for the harness had no timeout, so omp gave up on
 // calls at 30 s while they ran up to 120 s. Since 11-27 the entry is named
 // browser, and a deploy renames Safari Harness's safari entry to it.
@@ -957,24 +918,15 @@ test("a routine job upgrade waits for the running routine's lease", async () => 
   }
 });
 
-test("cleanup removes unused archives and legacy stores but preserves held paths and the current load journal", () => {
+test("cleanup removes unused archives while preserving the current load journal", () => {
   const apps = join(data, "apps");
   mkdirSync(apps);
   writeFileSync(join(apps, "orphan.zip"), "old app");
   writeFileSync(join(apps, "app-key.zip"), "current app");
-  const legacy = join(data, "ladybird");
-  mkdirSync(legacy);
-  writeFileSync(join(legacy, "stale"), "old browser");
-  const held = join(data, "retired-rollbacks-2026-11-30");
-  mkdirSync(held);
-  writeFileSync(join(data, "tabs-48336.json"), "old scratch daemon");
   writeFileSync(join(data, "loads-37336.jsonl"), "current journal");
-  const result = pruneSandbox(`lsof() { case "$*" in *-iTCP:48336*) return 1 ;; esac; printf 'p1\\nn%s\\n' ${JSON.stringify(held)}; }`);
+  const result = pruneSandbox();
   expect(result.code).toBe(0);
   expect(readdirSync(apps)).toEqual(["app-key.zip"]);
-  expect(existsSync(legacy)).toBe(false);
-  expect(existsSync(join(data, "tabs-48336.json"))).toBe(false);
-  expect(existsSync(held)).toBe(true);
   expect(readFileSync(join(data, "loads-37336.jsonl"), "utf8")).toBe("current journal");
 });
 

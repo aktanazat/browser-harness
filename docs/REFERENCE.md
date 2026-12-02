@@ -2983,10 +2983,6 @@ Touch ID, no Face ID, no window, at the Mac or away from it (his order,
   like the logins' copy, opens to anything running as him on this Mac;
   never read a card from it yourself.
 - `passwords {do: "card-rm", card: "Work"}` removes the saved card.
-- `bun scripts/import-cards.ts` moved the cards the keychain helper
-  (Safari Harness Cards) kept into the card vault. Its one Touch ID, at
-  the first card, was the last a card asks; a second run replaces rather
-  than doubles.
 
 ## fill
 
