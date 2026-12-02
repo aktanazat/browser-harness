@@ -16,7 +16,7 @@ mock.module("node:os", () => ({ ...originalOs, homedir: () => home }));
 // and record of codes typed, before the test puts this one in its place.
 const { bridge } = await import("./bridge.ts");
 const { invoke } = await import("./call.ts");
-const { logCall, openCalls } = await import("./calls.ts");
+const { flushCalls, logCall, openCalls } = await import("./calls.ts");
 const { connect } = await import("./fake-safari.ts");
 const { failureOf } = await import("./failures.ts");
 const { recent } = await import("./journal.ts");
@@ -192,6 +192,7 @@ test("a code texted after the call starts is typed, not one from minutes before,
   expect(await waited(invoke("type", CALL, true))).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
+  await flushCalls();
   const log = readFileSync(CALLS, "utf8");
   expect(log).toContain('"tool":"type"');
   expect(log).not.toContain(CODE);
@@ -303,6 +304,7 @@ test("a mailed code is typed in one call, not the mail's ZIP code, and its Gmail
   expect(fields).toEqual(typedCode(CODE));
   expect(gmailTabs.size).toBe(0);
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
+  await flushCalls();
   expect(readFileSync(CALLS, "utf8")).not.toContain(CODE);
 });
 
