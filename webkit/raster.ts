@@ -5,8 +5,8 @@
 
 import { endianness } from "node:os";
 import { promisify } from "node:util";
-import { crc32, deflate, inflateSync } from "node:zlib";
-import { rgbaBytes, SIGNATURE } from "../daemon/png.ts";
+import { crc32, deflate, inflate } from "node:zlib";
+import { rgbaBytesAsync, SIGNATURE } from "../daemon/png.ts";
 
 function chunk(type: string, body: Uint8Array): Buffer {
   const out = Buffer.alloc(12 + body.length);
@@ -18,6 +18,7 @@ function chunk(type: string, body: Uint8Array): Buffer {
 }
 
 const compress = promisify(deflate);
+const decompress = promisify(inflate) as (buf: Buffer, opts: { maxOutputLength: number }) => Promise<Buffer>;
 const littleEndian = endianness() === "LE";
 
 async function encodePng(width: number, height: number, data: Uint8ClampedArray): Promise<Buffer> {
@@ -39,7 +40,7 @@ export class ImageBitmap implements Pixels {
 }
 
 export async function createImageBitmap(blob: Blob): Promise<ImageBitmap> {
-  const { width, height, data } = rgbaBytes(Buffer.from(await blob.arrayBuffer()), { crc32, inflateSync });
+  const { width, height, data } = await rgbaBytesAsync(Buffer.from(await blob.arrayBuffer()), { crc32, inflate: decompress });
   return new ImageBitmap(width, height, data);
 }
 
@@ -67,6 +68,7 @@ class Context2D {
   }
 
   fillRect(x: number, y: number, w: number, h: number) {
+    if (w <= 0 || h <= 0) return;
     const hex = this.fillStyle.replace(/^#/, "");
     const full = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
     if (!/^[0-9a-f]{6}$/i.test(full)) throw new Error(`fillStyle ${this.fillStyle} is not supported`);

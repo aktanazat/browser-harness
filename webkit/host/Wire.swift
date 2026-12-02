@@ -9,7 +9,11 @@ import Foundation
 typealias JSON = [String: Any]
 
 enum Wire {
-  private static let writer = DispatchQueue(label: "browser-harness.wire")
+  private static let writer = DispatchQueue(label: "browser-harness.wire", autoreleaseFrequency: .workItem)
+
+  static func flush() {
+    writer.sync {}
+  }
   private static let out: FileHandle = {
     let fd = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0)
     guard fd >= 0, dup2(STDERR_FILENO, STDOUT_FILENO) >= 0 else {
@@ -27,12 +31,20 @@ enum Wire {
   }
 
   static func write(_ message: JSON) {
-    writer.sync {
+    writer.async {
       let options: JSONSerialization.WritingOptions = [.withoutEscapingSlashes]
       var data: Data
-      do {
-        data = try JSONSerialization.data(withJSONObject: message, options: options)
-      } catch {
+      if JSONSerialization.isValidJSONObject(message) {
+        do {
+          data = try JSONSerialization.data(withJSONObject: message, options: options)
+        } catch {
+          let reason = "answer could not be encoded"
+          log(reason)
+          guard let id = message["id"] as? Int,
+                let failure = try? JSONSerialization.data(withJSONObject: errorReply(id, reason), options: options) else { return }
+          data = failure
+        }
+      } else {
         let reason = "answer could not be encoded"
         log(reason)
         guard let id = message["id"] as? Int,
@@ -82,7 +94,10 @@ enum Wire {
         return true
       }) {
       }
-      DispatchQueue.main.async { exit(0) }
+      DispatchQueue.main.async {
+        Wire.flush()
+        exit(0)
+      }
     }
   }
 }

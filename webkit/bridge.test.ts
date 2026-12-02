@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OffscreenCanvas } from "./raster.ts";
 
 function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr: string; exitCode: number | null }) => void, background?: string) {
   const dir = mkdtempSync(join(tmpdir(), "webkit-state-"));
@@ -27,16 +28,37 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
             on(receive) { this.receive = receive; }
             async close() {}
             async call(method, params) {
+              this.wins ??= [{ clientWindow: "window-1", active: true }];
+              this.byCtx ??= { one: "window-1" };
               if (method === "browsingContext.getTree") return { contexts: [{ context: "one", url: "https://example.test/", parent: null, clientWindow: "window-1" }] };
               if (method === "browsingContext.create") {
                 this.created = (this.created ?? 0) + 1;
                 const context = "new-" + this.created;
-                this.receive({ method: "browsingContext.contextCreated", params: { context, clientWindow: params.clientWindow, url: "about:blank" } });
+                const win = params.clientWindow ?? (params.type === "window" ? "window-" + (this.wins.length + 1) : "window-1");
+                if (!this.wins.some((w) => w.clientWindow === win)) this.wins.push({ clientWindow: win, active: false });
+                if (!params.background) for (const w of this.wins) w.active = w.clientWindow === win;
+                this.byCtx[context] = win;
+                this.receive({ method: "browsingContext.contextCreated", params: { context, clientWindow: win, url: "about:blank" } });
                 return { context };
+              }
+              if (method === "browsingContext.activate") {
+                const win = this.byCtx[params.context];
+                if (win) for (const w of this.wins) w.active = w.clientWindow === win;
+                return {};
+              }
+              if (method === "browsingContext.close") {
+                const win = this.byCtx[params.context];
+                delete this.byCtx[params.context];
+                if (win && !Object.values(this.byCtx).includes(win)) {
+                  this.wins = this.wins.filter((w) => w.clientWindow !== win);
+                  if (this.wins.length && !this.wins.some((w) => w.active)) this.wins[this.wins.length - 1].active = true;
+                }
+                this.receive({ method: "browsingContext.contextDestroyed", params: { context: params.context } });
+                return {};
               }
               if (method === "browser.getClientWindows") {
                 console.log("native window inventory");
-                return { clientWindows: [{ clientWindow: "window-1", active: true }] };
+                return { clientWindows: this.wins.map((w) => ({ ...w })) };
               }
               if (method === "script.evaluate") return { type: "success", result: { value: "Fixture" } };
               if (method === "webkit:registerScript") {
@@ -273,5 +295,33 @@ test("an active-tab lookup in one window does not visit the other tabs", () => b
       Map.prototype.values = values;
       process.exit(0);
     }
+  });
+`));
+
+test("OffscreenCanvas fillRect ignores zero or negative width and height", () => {
+  const canvas = new OffscreenCanvas(2, 2);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ff0000";
+  ctx.fillRect(0, 0, 0, 2);
+  ctx.fillRect(0, 0, 2, -1);
+  expect([...canvas.data]).toEqual(Array(16).fill(0));
+});
+
+test("bridge keeps windows.getLastFocused synchronized across window create, tab activate, and close", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("lastFocused transitions [true,true,true,true]");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab1] = await browser.tabs.query({});
+    const w2 = await browser.windows.create({ focused: true });
+    const f1 = (await browser.windows.getLastFocused()).id === w2.id;
+    const f2 = (await browser.windows.create({ focused: false })).id !== (await browser.windows.getLastFocused()).id;
+    await browser.tabs.update(tab1.id, { active: true });
+    const f3 = (await browser.windows.getLastFocused()).id === tab1.windowId;
+    await browser.tabs.remove(w2.tabs[0].id);
+    const f4 = (await browser.windows.getLastFocused()).id === tab1.windowId;
+    console.log("lastFocused transitions " + JSON.stringify([f1, f2, f3, f4]));
+    process.exit(0);
   });
 `));

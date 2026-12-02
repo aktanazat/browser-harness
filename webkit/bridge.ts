@@ -333,10 +333,7 @@ class Browser {
         const win = id === undefined ? undefined : this.windows.get(id);
         if (!win) continue;
         if (w.width > 0) win.bounds = [w.x, w.y, w.width, w.height];
-        if (w.active && this.lastFocused !== win.id) {
-          this.lastFocused = win.id;
-          this.events.winFocus.emit(win.id);
-        }
+        if (w.active) this.focusWindow(win.id);
       }
     })().finally(() => { this.#syncing = undefined; });
     return this.#syncing;
@@ -381,15 +378,21 @@ class Browser {
     const first = new Map<number, number>();
     for (const tab of this.tabs.values()) if (!first.has(tab.windowId)) first.set(tab.windowId, tab.id);
     for (const [name, id] of this.#winOf) if (!first.has(id)) this.#winOf.delete(name);
+    let lostFocus = false;
     for (const id of this.windows.keys()) {
       const tab = first.get(id);
       if (tab === undefined) {
+        if (this.lastFocused === id) lostFocus = true;
         this.windows.delete(id);
         this.active.delete(id);
         this.events.winRemoved.emit(id);
       } else if (!this.active.has(id)) {
         this.active.set(id, tab);
       }
+    }
+    if (lostFocus) {
+      this.lastFocused = [...this.windows.keys()].pop() ?? -1;
+      this.events.winFocus.emit(this.lastFocused);
     }
   }
 
@@ -480,6 +483,10 @@ class Browser {
       this.windows.delete(win.id);
       for (const [name, id] of this.#winOf) if (id === win.id) this.#winOf.delete(name);
       this.events.winRemoved.emit(win.id);
+      if (this.lastFocused === win.id) {
+        this.lastFocused = [...this.windows.keys()].pop() ?? -1;
+        this.events.winFocus.emit(this.lastFocused);
+      }
     }
   }
 
@@ -508,6 +515,12 @@ class Browser {
     const named = () => [...this.#winOf].find(([, w]) => w === id)?.[0];
     if (named() === undefined) await this.syncWindows();
     return named();
+  }
+
+  focusWindow(id: number) {
+    if (!this.windows.has(id) || this.lastFocused === id) return;
+    this.lastFocused = id;
+    this.events.winFocus.emit(id);
   }
 
   markActive(tab: Tab) {
@@ -828,7 +841,10 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const windowId = props.windowId ?? (b.windows.has(b.lastFocused) ? b.lastFocused : [...b.windows.keys()][0]);
         const tab = await b.create(windowId ?? "new", props.active === false);
         const context = tab.context;
-        if (props.active !== false) b.markActive(tab);
+        if (props.active !== false) {
+          b.markActive(tab);
+          b.focusWindow(tab.windowId);
+        }
         if (props.url) {
           tab.url = props.url;
           tab.status = "loading";
@@ -842,6 +858,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         if (props.active) {
           await b.host.call("browsingContext.activate", { context: tab.context });
           b.markActive(tab);
+          b.focusWindow(tab.windowId);
         }
         return b.tabObject(tab);
       },
@@ -895,6 +912,7 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         } else {
           tab = await b.create("new", props.focused === false);
         }
+        if (props.focused !== false) b.focusWindow(tab.windowId);
         const context = tab.context;
         const url = Array.isArray(props.url) ? props.url[0] : props.url;
         if (url) {

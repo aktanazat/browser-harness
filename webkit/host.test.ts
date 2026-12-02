@@ -500,3 +500,57 @@ test("a cookie removed after preparation is not recreated by the pending import"
   const { cookies } = await host.call<{ cookies: Array<{ name: string }> }>("storage.getCookies");
   expect(cookies.map(({ name }) => name)).not.toContain(cookie.name);
 });
+
+test("script.callFunction formats thrown Symbols and null-prototype objects without crashing", async () => {
+  const context = await page("<p>hi</p>");
+  try {
+    const sym = await host.call<Remote>("script.callFunction", {
+      functionDeclaration: "() => { throw Symbol('boom'); }",
+      target: { context },
+    });
+    expect(sym).toEqual({ type: "exception", exceptionDetails: { text: "boom" } });
+    const nulled = await host.call<Remote>("script.callFunction", {
+      functionDeclaration: "() => { throw Object.create(null); }",
+      target: { context },
+    });
+    expect(nulled).toEqual({ type: "exception", exceptionDetails: { text: "thrown" } });
+    expect(await evaluate(context, "1 + 1")).toBe(2);
+  } finally {
+    await host.call("browsingContext.close", { context });
+  }
+});
+
+test("navigating from a fragment URL to its base URL reloads instead of resolving sameDocument", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response("<p id='part'>Fragment</p>", { headers: { "Content-Type": "text/html" } }),
+  });
+  const context = await page("<title>Before</title>");
+  try {
+    const url = `http://127.0.0.1:${fixture.port}/`;
+    await host.call("browsingContext.navigate", { context, url: `${url}#part`, wait: "commit" });
+    await evaluate(context, "window.originalDocument = document");
+    expect(await host.call("browsingContext.navigate", { context, url, wait: "commit" })).toMatchObject({ url, sameDocument: false });
+    expect(await evaluate(context, "window.originalDocument === undefined")).toBe(true);
+  } finally {
+    await host.call("browsingContext.close", { context });
+    await fixture.stop(true);
+  }
+});
+
+test("javascript: URLs fail cleanly when wait is set and downloadable responses interrupt offscreen navigations", async () => {
+  const fixture = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: () => new Response("PK\x03\x04payload", {
+      headers: { "Content-Type": "application/zip", "Content-Disposition": "attachment; filename=\"test.zip\"" },
+    }),
+  });
+  const context = await page("<title>Before</title>");
+  try {
+    await expect(host.call("browsingContext.navigate", { context, url: "javascript:1", wait: "commit" })).rejects.toThrow("javascript: URLs do not navigate");
+    expect(await host.call("browsingContext.navigate", { context, url: `http://127.0.0.1:${fixture.port}/dl`, wait: "commit" })).toEqual({ interrupted: true });
+  } finally {
+    await host.call("browsingContext.close", { context });
+    await fixture.stop(true);
+  }
+});

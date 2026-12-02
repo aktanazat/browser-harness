@@ -8,6 +8,7 @@ const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 
 // node:zlib loads with the first PNG decoded: every process that imports
 // tools.ts imports this file, and zlib costs 2 ms of each start (11-23).
 type PngCodec = Pick<typeof Zlib, "crc32" | "inflateSync">;
+type AsyncPngCodec = Pick<typeof Zlib, "crc32"> & { inflate: (buf: Buffer, opts: { maxOutputLength: number }) => Promise<Buffer> };
 const zlib = (): Promise<PngCodec> => import("node:zlib");
 export type Png = { width: number; height: number; depth: number; color: number; channels: number; stride: number; rows: Buffer; palette?: Buffer; transparency?: Buffer };
 
@@ -16,7 +17,7 @@ function paeth(a: number, b: number, c: number): number {
   const da = Math.abs(p - a), db = Math.abs(p - b), dc = Math.abs(p - c);
   return da <= db && da <= dc ? a : db <= dc ? b : c;
 }
-function png(bytes: Buffer, { crc32, inflateSync }: PngCodec, pixels = true): Png {
+function parsePngChunks(bytes: Buffer, crc32: PngCodec["crc32"]) {
   if (bytes.length > MAX_BYTES || bytes.length < 45 || !bytes.subarray(0, 8).equals(SIGNATURE)) throw new Error("capture is not a valid PNG");
   let width = 0, height = 0, depth = 0, color = -1, channels = 0;
   let palette: Buffer | undefined, transparency: Buffer | undefined;
@@ -60,9 +61,10 @@ function png(bytes: Buffer, { crc32, inflateSync }: PngCodec, pixels = true): Pn
   const stride = Math.ceil(width * channels * depth / 8) + 1;
   const expected = stride * height;
   if (expected > MAX_BYTES) throw new Error("PNG decoded data exceeds the byte limit");
-  let rows: Buffer;
-  try { rows = inflateSync(parts.length === 1 ? parts[0] : Buffer.concat(parts), { maxOutputLength: expected }); }
-  catch { throw new Error("PNG image data cannot be decoded"); }
+  return { width, height, depth, color, channels, stride, expected, palette, transparency, compressed: parts.length === 1 ? parts[0] : Buffer.concat(parts) };
+}
+function finishPng(parsed: ReturnType<typeof parsePngChunks>, rows: Buffer, pixels: boolean): Png {
+  const { width, height, depth, color, channels, stride, expected, palette, transparency } = parsed;
   if (rows.length !== expected) throw new Error("PNG decoded dimensions do not match its header");
   const unfilter = pixels || color === 3;
   const bpp = Math.max(1, channels * depth / 8);
@@ -85,6 +87,20 @@ function png(bytes: Buffer, { crc32, inflateSync }: PngCodec, pixels = true): Pn
     }
   }
   return image;
+}
+function png(bytes: Buffer, { crc32, inflateSync }: PngCodec, pixels = true): Png {
+  const parsed = parsePngChunks(bytes, crc32);
+  let rows: Buffer;
+  try { rows = inflateSync(parsed.compressed, { maxOutputLength: parsed.expected }); }
+  catch { throw new Error("PNG image data cannot be decoded"); }
+  return finishPng(parsed, rows, pixels);
+}
+async function pngAsync(bytes: Buffer, { crc32, inflate }: AsyncPngCodec, pixels = true): Promise<Png> {
+  const parsed = parsePngChunks(bytes, crc32);
+  let rows: Buffer;
+  try { rows = await inflate(parsed.compressed, { maxOutputLength: parsed.expected }); }
+  catch { throw new Error("PNG image data cannot be decoded"); }
+  return finishPng(parsed, rows, pixels);
 }
 function sample(image: Png, x: number, y: number, channel: number): number {
   const n = x * image.channels + channel;
@@ -113,8 +129,7 @@ function rgba(image: Png, x: number, y: number, out: Uint16Array): void {
 
 export { png, rgba, zlib };
 
-export function rgbaBytes(bytes: Buffer, codec: PngCodec): { width: number; height: number; data: Uint8ClampedArray } {
-  const image = png(bytes, codec);
+function decodeRgbaBytes(image: Png): { width: number; height: number; data: Uint8ClampedArray } {
   const { width, height, rows, stride } = image;
   const data = new Uint8ClampedArray(width * height * 4);
   if (image.color === 6 && image.depth === 8) {
@@ -130,4 +145,12 @@ export function rgbaBytes(bytes: Buffer, codec: PngCodec): { width: number; heig
     }
   }
   return { width, height, data };
+}
+
+export function rgbaBytes(bytes: Buffer, codec: PngCodec): { width: number; height: number; data: Uint8ClampedArray } {
+  return decodeRgbaBytes(png(bytes, codec));
+}
+
+export async function rgbaBytesAsync(bytes: Buffer, codec: AsyncPngCodec): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
+  return decodeRgbaBytes(await pngAsync(bytes, codec));
 }

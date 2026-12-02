@@ -179,7 +179,7 @@ extension Host {
       flags.insert(m.flag)
       key(tab, .flagsChanged, code: m.code, flags: flags, chars: "")
     }
-    let command = flags.contains(.command) ? editCommands[flags.contains(.shift) ? (plain ?? chars).uppercased() : (plain ?? chars).lowercased()] : nil
+    let command = flags.intersection([.command, .option, .control]) == [.command] ? editCommands[flags.contains(.shift) ? (plain ?? chars).uppercased() : (plain ?? chars).lowercased()] : nil
     let finish = {
       self.key(tab, .keyUp, code: code, flags: flags, chars: chars, plain: plain)
       for m in mods.reversed() {
@@ -255,7 +255,7 @@ extension Host {
     }
     let shift = mods.contains { $0.flag == .shift }
     let chars = shift ? (shiftedChars.first { $0.value == base }.map { String($0.key) } ?? String(base).uppercased()) : (alone ? String(ch) : String(base))
-    if tab.shownOver == nil, mods.contains(where: { $0.flag == .command }), ["c", "x", "v"].contains(base) {
+    if tab.shownOver == nil, mods.contains(where: { $0.flag == .command }), !mods.contains(where: { [.shift, .option, .control].contains($0.flag) }), ["c", "x", "v"].contains(base) {
       throw CommandError("the system clipboard is available only during a handoff")
     }
     press(tab, code: code, mods: mods, chars: chars, plain: String(base), next)
@@ -266,7 +266,7 @@ extension Host {
   private func type(_ tab: Tab, _ text: [Character], at i: Int, gap: Double, _ next: @escaping () -> Void) {
     guard i < text.count else { return next() }
     let ch = text[i]
-    let go = { self.later(tab, gap) { self.type(tab, text, at: i + 1, gap: gap, next) } }
+    let go: () -> Void = i + 1 < text.count ? { self.later(tab, gap) { self.type(tab, text, at: i + 1, gap: gap, next) } } : next
     switch ch {
     case "\n", "\r", "\r\n": press(tab, code: 36, mods: [], chars: "\r", go)
     case "\t": press(tab, code: 48, mods: [], chars: "\t", go)

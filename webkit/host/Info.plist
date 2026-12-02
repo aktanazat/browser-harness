@@ -20,5 +20,9 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Browser Harness allows websites to use your camera when you grant permission.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Browser Harness allows websites to use your microphone when you grant permission.</string>
 </dict>
 </plist>

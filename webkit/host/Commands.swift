@@ -138,7 +138,7 @@ extension Host {
     return tab
   }
 
-  private static let screenshotEncoding = DispatchQueue(label: "browser-harness.screenshot", qos: .userInitiated)
+  private static let screenshotEncoding = DispatchQueue(label: "browser-harness.screenshot", qos: .userInitiated, autoreleaseFrequency: .workItem)
 
   private func screenshot(_ id: Int, _ p: JSON) throws {
     let tab = try tab(string(p, "context"))
@@ -148,14 +148,16 @@ extension Host {
         return Wire.failure(id, "unable to capture screen: \(error?.localizedDescription ?? "no image")")
       }
       Self.screenshotEncoding.async {
-        let data = NSMutableData()
-        let format = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
-        guard let output = CGImageDestinationCreateWithData(data, format, 1, nil) else {
-          return Wire.failure(id, "unable to encode the screenshot")
+        autoreleasepool {
+          let data = NSMutableData()
+          let format = (jpeg ? UTType.jpeg : UTType.png).identifier as CFString
+          guard let output = CGImageDestinationCreateWithData(data, format, 1, nil) else {
+            return Wire.failure(id, "unable to encode the screenshot")
+          }
+          CGImageDestinationAddImage(output, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
+          guard CGImageDestinationFinalize(output) else { return Wire.failure(id, "unable to encode the screenshot") }
+          Wire.success(id, ["data": data.base64EncodedString()])
         }
-        CGImageDestinationAddImage(output, cg, jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary : nil)
-        guard CGImageDestinationFinalize(output) else { return Wire.failure(id, "unable to encode the screenshot") }
-        Wire.success(id, ["data": data.base64EncodedString()])
       }
     }
   }
@@ -216,7 +218,8 @@ extension Host {
         const __r = (\(declaration)\n)(\(args));
         return __encode(\(wait ? "await __r" : "__r"));
       } catch (e) {
-        return ["exception", `${e}`];
+        let msg = (() => { try { return typeof e === "symbol" ? (e.description || "Symbol") : String(e); } catch { return "thrown"; } })();
+        return ["exception", msg];
       }
       """
     let run = { (frame: WKFrameInfo?) in
@@ -246,7 +249,8 @@ extension Host {
   }
 
   func json(_ value: Any) -> String {
-    guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return "null" }
+    guard JSONSerialization.isValidJSONObject([value]),
+          let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return "null" }
     return String(decoding: data, as: UTF8.self)
   }
 
@@ -270,9 +274,10 @@ extension Host {
   private func cookieStoreIdentity(_ id: Int) {
     guard let namespace = Bundle.main.bundleIdentifier else { return Wire.failure(id, "no persistent browser identity") }
     Task { @MainActor in
-      if cookieIdentity == nil { cookieIdentity = Task { @MainActor in await loadCookieStoreIdentity() } }
-      if let value = await cookieIdentity?.value { return Wire.success(id, ["namespace": namespace, "store": value]) }
-      cookieIdentity = nil
+      let task = cookieIdentity ?? Task { @MainActor in await loadCookieStoreIdentity() }
+      cookieIdentity = task
+      if let value = await task.value { return Wire.success(id, ["namespace": namespace, "store": value]) }
+      if self.cookieIdentity == task { self.cookieIdentity = nil }
       Wire.failure(id, "unable to identify and persist the browser cookie store")
     }
   }
@@ -453,7 +458,7 @@ extension Host {
         var out: JSON = ["name": c.name, "value": ["type": "string", "value": c.value], "domain": c.domain, "path": c.path,
                          "httpOnly": c.isHTTPOnly, "secure": c.isSecure,
                          "sameSite": c.sameSitePolicy == nil ? "default" : self.sameSite(c)]
-        if let d = c.expiresDate { out["expiry"] = Int(d.timeIntervalSince1970) }
+        if let d = c.expiresDate, let secs = Int(exactly: d.timeIntervalSince1970.rounded(.towardZero)) { out["expiry"] = secs }
         return out
       }])
     }

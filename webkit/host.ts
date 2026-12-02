@@ -99,7 +99,14 @@ export class Host {
       this.#closing = true;
       this.app.stdin.end();
     }
-    await this.closed;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), 3000); });
+    const done = await Promise.race([this.closed.then(() => "closed" as const), timeout]);
+    if (timer) clearTimeout(timer);
+    if (done === "timeout") {
+      try { this.app.kill(); } catch {}
+      await this.closed;
+    }
   }
 }
 

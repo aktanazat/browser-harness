@@ -41,9 +41,12 @@ final class Tab {
     let url = web.url
     return url?.scheme == "about" ? localFile ?? url : url
   }
+  var downloadInterrupted = false
   var frameGeneration = 0
   var frameLookups: [Int: [([LiveFrame]) -> Void]] = [:]
   var frameRefreshPending = false
+  var nextFrameCallbacks: [([LiveFrame]) -> Void] = []
+  var processTerminations: [Date] = []
   var inputQueue: [(id: Int, params: JSON)] = []
   var activeInput: Int?
   // While shown for a handoff: the app the user had in front.
@@ -116,8 +119,13 @@ final class Host: NSObject {
     controller.add(self, contentWorld: Host.hostWorld, name: "webkitHostKey")
     installScripts()
     NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
-      guard (NSApp.keyWindow as? TabWindow)?.shown != true else { return }
-      (note.object as? NSMenu)?.cancelTracking()
+      let key = NSApp.keyWindow
+      let allowedKey = (key as? TabWindow)?.shown == true || (key?.sheetParent as? TabWindow)?.shown == true
+      let eventAllowed = (NSApp.currentEvent?.window as? TabWindow)?.shown != false
+      guard allowedKey && eventAllowed else {
+        (note.object as? NSMenu)?.cancelTracking()
+        return
+      }
     }
   }
 
@@ -211,13 +219,25 @@ final class Host: NSObject {
   func dropFrames(of tab: Tab) {
     tab.frameGeneration += 1
     tab.frameRefreshPending = false
+    let pending = tab.frameLookups
+    tab.frameLookups.removeAll()
+    let queued = tab.nextFrameCallbacks
+    tab.nextFrameCallbacks.removeAll()
+    for callbacks in pending.values {
+      for callback in callbacks { callback([]) }
+    }
+    for callback in queued { callback([]) }
     discardFrames(frames.filter { $0.value.tab == tab.id }.keys)
   }
 
   func liveFrames(_ tab: Tab, done: @escaping ([LiveFrame]) -> Void) {
     let generation = tab.frameGeneration
     if tab.frameLookups[generation] != nil {
-      tab.frameLookups[generation]?.append(done)
+      if tab.frameRefreshPending {
+        tab.nextFrameCallbacks.append(done)
+      } else {
+        tab.frameLookups[generation]?.append(done)
+      }
       return
     }
     tab.frameLookups[generation] = [done]
@@ -233,9 +253,13 @@ final class Host: NSObject {
         self.discardFrames(candidates.filter { !live.contains($0) })
       }
       for callback in callbacks { callback(list) }
-      if tab.frameRefreshPending {
+      if tab.frameRefreshPending || !tab.nextFrameCallbacks.isEmpty {
         tab.frameRefreshPending = false
-        self.liveFrames(tab) { _ in }
+        let queued = tab.nextFrameCallbacks
+        tab.nextFrameCallbacks = []
+        self.liveFrames(tab) { fresh in
+          for callback in queued { callback(fresh) }
+        }
       }
     }
   }
@@ -316,6 +340,7 @@ final class Host: NSObject {
     tab.web.navigationDelegate = nil
     tab.web.uiDelegate = nil
     tab.window.delegate = nil
+    if let sheet = tab.window.attachedSheet { tab.window.endSheet(sheet, returnCode: .cancel) }
     tab.web.stopLoading()
     hide(tab, ended: "closed", closing: true)
     Private.close(tab.web)
@@ -357,6 +382,7 @@ final class Host: NSObject {
       guard takeOver else { return }
       tab.presentation = presentation
       NSApp.activate(ignoringOtherApps: true)
+      if tab.window.isMiniaturized { tab.window.deminiaturize(nil) }
       tab.window.makeKeyAndOrderFront(nil)
       Wire.event("webkit.presentationEnded", ["context": tab.id, "presentation": previous, "kind": "takenOver"])
       return
@@ -378,6 +404,7 @@ final class Host: NSObject {
     tab.window.shown = true
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
+    if tab.window.isMiniaturized { tab.window.deminiaturize(nil) }
     tab.window.makeKeyAndOrderFront(nil)
   }
 
@@ -386,17 +413,18 @@ final class Host: NSObject {
   func hide(_ tab: Tab, ended: String? = nil, closing: Bool = false) {
     guard let over = tab.shownOver else { return }
     let presentation = tab.presentation
+    if let sheet = tab.window.attachedSheet { tab.window.endSheet(sheet, returnCode: .cancel) }
     tab.shownOver = nil
     tab.presentation = nil
     tab.window.sharingType = .none
     tab.window.shown = false
+    if !closing, tab.window.isMiniaturized { tab.window.deminiaturize(nil) }
     tab.window.orderOut(nil)
     if !closing {
       tab.window.collectionBehavior = Host.hiddenBehavior
       tab.window.styleMask = [.borderless]
       tab.window.setContentSize(sizes[tab.clientWindow] ?? Host.defaultSize)
       tab.window.setFrameOrigin(Host.away)
-      if tab.window.isMiniaturized { tab.window.deminiaturize(nil) }
       tab.window.orderFrontRegardless()
     }
     if !tabs.values.contains(where: { $0.shownOver != nil }) {
@@ -450,7 +478,8 @@ extension Host: WKScriptMessageHandler {
       guard message.name.hasPrefix("bidi_"), let context = context(of: message.frameInfo, in: tab) else { return }
       let text: String
       if let s = message.body as? String { text = s } else {
-        guard let data = try? JSONSerialization.data(withJSONObject: message.body, options: [.fragmentsAllowed]) else { return }
+        guard JSONSerialization.isValidJSONObject([message.body]),
+              let data = try? JSONSerialization.data(withJSONObject: message.body, options: [.fragmentsAllowed]) else { return }
         text = String(decoding: data, as: UTF8.self)
       }
       Wire.event("script.message", ["channel": String(message.name.dropFirst(5)), "data": ["type": "string", "value": text],
@@ -483,28 +512,38 @@ extension Host: WKNavigationDelegate {
 
   func navigate(_ id: Int, tab: Tab, url: URL, wait: Bool) {
     cancelNavigation(tab, "the navigation was replaced")
-    if !url.isFileURL && !Host.browserSchemes.contains(url.scheme?.lowercased() ?? "") {
+    tab.downloadInterrupted = false
+    let scheme = url.scheme?.lowercased() ?? ""
+    if !url.isFileURL && !Host.browserSchemes.contains(scheme) {
       return Wire.failure(id, "could not open the address: it requires an external application")
+    }
+    if scheme == "javascript" && wait {
+      return Wire.failure(id, "javascript: URLs do not navigate")
     }
     var before = wait ? navigationURL(tab.address) : nil
     var after = wait ? navigationURL(url) : nil
     let changedFragment = before?.fragment != after?.fragment
+    let hasAfterFragment = after?.fragment != nil
     if let before, before == after, before.fragment != nil, let actual = tab.web.url {
       Wire.success(id, ["url": actual.absoluteString, "sameDocument": true])
       return
     }
     before?.fragment = nil
     after?.fragment = nil
-    let sameDocument = changedFragment && before != nil && before == after
+    let sameDocument = changedFragment && hasAfterFragment && before != nil && before == after
     let navigation: WKNavigation?
     if url.isFileURL {
+      var bare = URLComponents(url: url, resolvingAgainstBaseURL: true)
+      bare?.fragment = nil
+      bare?.query = nil
       guard url.host == nil || url.host == "" || url.host == "localhost",
-            !url.path.isEmpty,
-            (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-            let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            let readingURL = bare?.url,
+            !readingURL.path.isEmpty,
+            (try? readingURL.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+            let bytes = try? Data(contentsOf: readingURL, options: .mappedIfSafe) else {
         return Wire.failure(id, "the file does not exist or is not a readable regular file")
       }
-      let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+      let mime = UTType(filenameExtension: readingURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
       tab.localFile = url
       navigation = tab.web.load(bytes, mimeType: mime, characterEncodingName: "UTF-8", baseURL: URL(string: "about:blank")!)
     } else {
@@ -562,8 +601,9 @@ extension Host: WKNavigationDelegate {
       Wire.event("browsingContext.navigationFailed", ["context": tab.id, "url": tab.address?.absoluteString ?? ""])
     }
     guard let reply = tab.navigationReply, let expected = reply.navigation, expected === navigation else { return }
-    if interrupted && tab.shownOver != nil {
+    if interrupted && tab.downloadInterrupted {
       // WebKit interrupts the provisional load when policy turns it into a download.
+      tab.downloadInterrupted = false
       tab.navigationReply = nil
       Wire.success(reply.id, ["interrupted": true])
     } else {
@@ -589,7 +629,11 @@ extension Host: WKNavigationDelegate {
       return decisionHandler(.cancel)
     }
     if action.targetFrame?.isMainFrame == true && scheme != "about" { tab.localFile = nil }
-    decisionHandler(action.shouldPerformDownload ? (shown ? .download : .cancel) : .allow)
+    if action.shouldPerformDownload {
+      tab.downloadInterrupted = true
+      return decisionHandler(shown ? .download : .cancel)
+    }
+    decisionHandler(.allow)
   }
 
   func webView(_ web: WKWebView, didReceive challenge: URLAuthenticationChallenge,
@@ -619,6 +663,7 @@ extension Host: WKNavigationDelegate {
       fields.addArrangedSubview(field)
       field.widthAnchor.constraint(equalToConstant: 240).isActive = true
     }
+    fields.setFrameSize(fields.fittingSize)
     alert.accessoryView = fields
     alert.window.initialFirstResponder = username
     alert.beginSheetModal(for: tab.window) { response in
@@ -630,7 +675,10 @@ extension Host: WKNavigationDelegate {
   }
 
   func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    decisionHandler(response.canShowMIMEType ? .allow : (navigatingTab(web)?.shownOver != nil ? .download : .cancel))
+    if response.canShowMIMEType { return decisionHandler(.allow) }
+    guard let tab = navigatingTab(web) else { return decisionHandler(.cancel) }
+    tab.downloadInterrupted = true
+    decisionHandler(tab.shownOver != nil ? .download : .cancel)
   }
 
   func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -648,8 +696,14 @@ extension Host: WKNavigationDelegate {
   }
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
-    if let tab = navigatingTab(web) { cancelNavigation(tab, "the page process closed") }
-    web.reload()
+    guard let tab = navigatingTab(web) else { return }
+    tab.navigation = nil
+    dropFrames(of: tab)
+    cancelNavigation(tab, "the page process closed")
+    let now = Date()
+    tab.processTerminations.removeAll { now.timeIntervalSince($0) > 10 }
+    tab.processTerminations.append(now)
+    if tab.processTerminations.count <= 2 { web.reload() }
   }
 }
 
@@ -738,7 +792,7 @@ extension Host: WKUIDelegate {
 
   func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping ([URL]?) -> Void) {
-    guard let tab = navigatingTab(web), tab.shownOver != nil else { return completionHandler(nil) }
+    guard let tab = navigatingTab(web), tab.shownOver != nil, tab.window.attachedSheet == nil else { return completionHandler(nil) }
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection
     panel.canChooseDirectories = parameters.allowsDirectories
@@ -752,10 +806,8 @@ extension Host: WKUIDelegate {
     decisionHandler(navigatingTab(web)?.shownOver != nil ? .prompt : .deny)
   }
 
-  // A right click's menu would track modally on no screen: the page still
-  // hears contextmenu, and no menu opens.
   @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
   func contextMenu(_ web: WKWebView, proposed: NSMenu, element: AnyObject, userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void) {
-    completionHandler(nil)
+    completionHandler(navigatingTab(web)?.shownOver != nil ? proposed : nil)
   }
 }
