@@ -724,7 +724,8 @@ async function execute<T>(agent: Agent, tool: string, args: Record<string, unkno
   const rawTab = tabOf(args.tab).tab;
   const origin = Object.hasOwn(SITE_WIDE, tool) && affectsPage(tool, args) ? await siteOf(tool, args, rawTab === undefined ? undefined : followTab(rawTab)) : undefined;
   const { tab, effectful, key, site } = checkAction(agent, tool, await withCode(tool, args), origin);
-  const picture = Object.hasOwn(PICTURE_ACTIONS, tool) || (tool === "real_input" && args.do === "type");
+  const picture = Object.hasOwn(PICTURE_ACTIONS, tool) ||
+    (tool === "real_input" && (args.do === "click" || args.do === "type" || args.do === "key" && args.key !== "cmd+a"));
   const revision = agent.revision;
   try {
     const value = await run();

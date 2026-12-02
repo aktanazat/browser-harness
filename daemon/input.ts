@@ -35,12 +35,12 @@ async function rpc(tool: string, args: Record<string, unknown> = {}): Promise<un
 }
 
 let daemonTool: Tool | undefined;
-export function webKitTypingTool(): Tool {
+export function webKitInputTool(): Tool {
   return daemonTool ??= {
     ...INPUT_TOOLS.real_input,
     hidden: true,
     run: async (args) => {
-      if (!WEBKIT || args.do !== "type") throw new HarnessError("invalid_argument", "the daemon only accepts WebKit typing here", { effect: "none" });
+      if (!WEBKIT) throw new HarnessError("invalid_argument", "the daemon only accepts Harness Browser native input here", { effect: "none" });
       return inDaemon.run(true, () => INPUT_TOOLS.real_input.run(args));
     },
   };
@@ -454,16 +454,17 @@ async function replyTo(tab: number, ms: number, start: number): Promise<object> 
 // A line break at the end of type's text sends what comes before it, as
 // Return does in a chat.
 const SENDS = /\r?\n$/;
+const invalidInput = (message: string) => new HarnessError("invalid_argument", message, { effect: "none" });
 
 // Keep native actions on one guarded path without listing another tool.
 const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<object>> = {
   click: async (tab, a) => {
     const count = a.count ?? 1;
-    if (count !== 1 && count !== 2 && count !== 3) throw new Error("count must be 1, 2, or 3");
+    if (count !== 1 && count !== 2 && count !== 3) throw invalidInput("count must be 1, 2, or 3");
     const button = a.button ?? "left";
-    if (button !== "left" && button !== "right") throw new Error("button must be left or right");
+    if (button !== "left" && button !== "right") throw invalidInput("button must be left or right");
     const holdMs = a.holdMs === undefined ? undefined : Number(a.holdMs);
-    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs > 10_000)) throw new Error("holdMs must be 0 to 10000 ms");
+    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs > 10_000)) throw invalidInput("holdMs must be 0 to 10000 ms");
     // A press is one click of the left button on an element: two in a row
     // are two clicks, never a double click, the right button's menu opens
     // on screen over the user's app, and a point is for what the tree
@@ -487,14 +488,14 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
   // (sent) and, with reply, what came back.
   type: async (tab, a) => {
     const text = a.text;
-    if (typeof text !== "string") throw new Error("type needs text");
+    if (typeof text !== "string") throw invalidInput("type needs text");
     const start = Date.now();
     // one kind of line break, as a textarea holds them
     const body = text.replace(SENDS, "").replace(/\r\n?/g, "\n");
-    if (a.send !== undefined && SENDS.test(text)) throw new Error("send clicks the page's Send button in place of Return: end text without a line break, or leave out send");
+    if (a.send !== undefined && SENDS.test(text)) throw invalidInput("send clicks the page's Send button in place of Return: end text without a line break, or leave out send");
     const sends = SENDS.test(text) || a.send !== undefined;
     if (a.reply !== undefined && !(sends && typeof a.reply === "number" && Number.isFinite(a.reply))) {
-      throw new Error("reply is how many ms to wait for an answer to text sent with send or a line break at its end");
+      throw invalidInput("reply is how many ms to wait for an answer to text sent with send or a line break at its end");
     }
     const append = a.append === true;
     const field = await markField(tab, a.ref, body, append);
@@ -553,7 +554,7 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
   },
   key: async (tab, a) => {
     const key = a.key;
-    if (typeof key !== "string") throw new Error("key needs key");
+    if (typeof key !== "string" || !key.trim()) throw invalidInput("key needs key");
     await inFront(tab, VIA_RPC, () => post(tab, ["key", key], true));
     return { ok: true };
   },
@@ -585,12 +586,12 @@ function inputTool(): Tool {
     required: ["tab", "do"],
     run: async (a) => {
       const act = typeof a.do === "string" ? REAL[a.do] : undefined;
-      if (!act) throw new Error("do must be click, type, or key");
+      if (!act) throw invalidInput("do must be click, type, or key");
       const point = a.x !== undefined || a.y !== undefined;
-      if (point && (a.do !== "click" || a.ref !== undefined)) throw new Error("x and y need click without ref");
-      if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw new Error("a point needs x and y, both finite numbers");
-      if (a.do === "click" && !point && a.ref === undefined) throw new Error("click needs ref, or x and y");
-      if (WEBKIT && a.do === "type" && !inDaemon.getStore()) return rpc("real_input", a);
+      if (point && (a.do !== "click" || a.ref !== undefined)) throw invalidInput("x and y need click without ref");
+      if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw invalidInput("a point needs x and y, both finite numbers");
+      if (a.do === "click" && !point && a.ref === undefined) throw invalidInput("click needs ref, or x and y");
+      if (WEBKIT && !inDaemon.getStore()) return rpc("real_input", a);
       // The daemon names the tab: it alone hears the new id a deploy gave a
       // tab the agent calls by its old one, and says so in replaced.
       const routeOrigin = typeof a.routeOrigin === "string" ? a.routeOrigin : undefined;
@@ -600,7 +601,7 @@ function inputTool(): Tool {
       const state: Delivery = { sent: false, routeOrigin };
       if (local) {
         const initial = await pageState(tab, { focus: false, after: -1, ms: 0, binding: { target: false } }).catch(() => undefined);
-        if (!initial?.document) throw new HarnessError("unavailable", "the browser did not identify the typing document; reload the browser extension and read the page again", { effect: "none" });
+        if (!initial?.document) throw new HarnessError("unavailable", "the browser did not identify the input document; reload the browser extension and read the page again", { effect: "none" });
         state.document = initial.document;
         if (routeOrigin !== undefined) await rpc("resolve_tab", { tab, routeOrigin });
       }

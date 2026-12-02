@@ -1088,10 +1088,12 @@ test("ordinary native completions batch history writes while uncertain outcomes 
   }
 });
 
-test("Harness Browser never dispatches input into a replacement document or repeats an unanswered click", async () => {
+test.each(["click", "key"] as const)("Harness Browser sends one daemon request per native %s, never into a replacement document or after a lost reply", async (kind) => {
   const a = agent();
   const tab = await open(a.pid, "https://native-receipt.example/");
-  const send = () => INPUT_TOOLS.real_input.run({ tab, do: "click", x: 140, y: 60 });
+  const params = kind === "click" ? { x: 140, y: 60 } : { key: "Enter" };
+  const input = [tab, kind, kind === "click" ? { ...params, count: 1, button: "left" } : params];
+  const send = () => INPUT_TOOLS.real_input.run({ tab, do: kind, ...params });
   const originalRelay = s.ops.relay;
   const originalInput = s.ops["native.input"];
   const effects: unknown[][] = [];
@@ -1112,24 +1114,88 @@ test("Harness Browser never dispatches input into a replacement document or repe
     return { ok: true };
   };
   const transport = spyOn(daemonRpc, "rpc").mockImplementation((tool, args = {}) => call(a.pid, tool, args));
+  const capture = spyOn(tools, "screenshot").mockRejectedValue(new HarnessError("privacy", "no picture here"));
   try {
     await expect(send()).rejects.toMatchObject({ code: "stale_view", effect: "none" });
     expect(effects).toEqual([]);
     replaced = false;
     await expect(send()).rejects.toMatchObject({ code: "effect_unknown", effect: "possibly_effected" });
-    const click = [tab, "click", { x: 140, y: 60, count: 1, button: "left" }];
-    expect(effects).toEqual([click]);
+    expect(effects).toEqual([input]);
     loseReply = false;
     await expect(send()).rejects.toMatchObject({ code: "effect_unknown" });
-    expect(effects).toEqual([click]);
+    expect(effects).toEqual([input]);
     await call(a.pid, "snapshot", { tab });
-    expect(await send()).toMatchObject({ ok: true, background: true });
-    expect(effects).toEqual([click, click]);
+    expect((await press(pageOf(tab), "pictures_on")).status).toBe(200);
+    expect(await send()).toMatchObject(kind === "click" ? { ok: true, background: true } : { ok: true });
+    expect(effects).toEqual([input, input]);
+    expect(transport.mock.calls.map(([tool]) => tool)).toEqual(Array(4).fill("real_input"));
+    expect(capture).toHaveBeenCalledTimes(1);
+    if (kind === "key") {
+      await call(a.pid, "real_input", { tab, do: "key", key: "cmd+a" });
+      expect(capture).toHaveBeenCalledTimes(1);
+    }
   } finally {
+    capture.mockRestore();
     transport.mockRestore();
     s.ops.relay = originalRelay;
     if (originalInput) s.ops["native.input"] = originalInput;
     else delete s.ops["native.input"];
+  }
+});
+
+test("an uncertain native click stops a queued key from reaching the browser", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://queued-native.example/");
+  const relay = s.ops.relay;
+  const request = bridge.request.bind(bridge);
+  const entered = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<never>();
+  const delivered: unknown[] = [];
+  s.ops.relay = (args) => {
+    if (args[0] === tab && args[1] === "tabInfo") return { viewport: { w: 1280, h: 800 } };
+    if (args[0] === tab && args[1] === "inputState") return { marks: 1, focus: true, document: "original" };
+    return relay(args);
+  };
+  const native = spyOn(bridge, "request").mockImplementation(async (...args) => {
+    if (args[0] !== "native.input" || args[1]?.[0] !== tab) return request(...args);
+    const action = args[1][1];
+    if (action === "webarea") return { x: 0, y: 0, width: 1280, height: 800 };
+    delivered.push(action);
+    if (action === "click") { entered.resolve(); return reply.promise; }
+    return { ok: true };
+  });
+  const click = call(a.pid, "real_input", { tab, do: "click", x: 140, y: 60 }).catch((error) => error);
+  let key: Promise<unknown> | undefined;
+  try {
+    await entered.promise;
+    key = call(a.pid, "real_input", { tab, do: "key", key: "Enter" }).catch((error) => error);
+    await settled();
+    expect(delivered).toEqual(["click"]);
+    reply.reject(new Error("no native reply"));
+    expect(await click).toMatchObject({ effect: "possibly_effected" });
+    expect(await key).toMatchObject({ code: "effect_unknown" });
+    expect(delivered).toEqual(["click"]);
+  } finally {
+    reply.reject(new Error("fixture closed"));
+    await Promise.all([click, key]);
+    s.ops.relay = relay;
+    native.mockRestore();
+  }
+});
+
+test("an invalid native click does not hold a subsequent click for inspection", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://invalid-native.example/");
+  const relay = s.ops.relay;
+  s.ops.relay = (args) => args[0] === tab && args[1] === "inputState"
+    ? { marks: 1, focus: true, document: "original" } : relay(args);
+  try {
+    await expect(call(a.pid, "real_input", { tab, do: "click", ref: "1", count: 4 }))
+      .rejects.toMatchObject({ code: "invalid_argument", effect: "none" });
+    expect(s.effects.filter((effect) => effect.tab === tab)).toEqual([]);
+    await expect(call(a.pid, "click", { tab, ref: "1" })).resolves.toMatchObject({ ok: true });
+  } finally {
+    s.ops.relay = relay;
   }
 });
 

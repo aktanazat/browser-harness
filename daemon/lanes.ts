@@ -18,7 +18,7 @@ const always = () => true;
 const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
   click: always,
   type: always,
-  real_input: (a) => a.do === "type",
+  real_input: always,
   press: always,
   select: (a) => a.option !== undefined,
   hover: always,
@@ -44,7 +44,7 @@ const ACTING: Record<string, (a: Record<string, unknown>) => boolean> = {
 // Whether a call changes its tab's page.
 export const acts = (tool: string, args: Record<string, unknown>) => Object.hasOwn(ACTING, tool) && ACTING[tool](args);
 
-const EXTRA_EFFECTS: Record<string, true> = { real_input: true, close: true, window: true, activate: true, select_tab: true, type_mark: true, press_mark: true };
+const EXTRA_EFFECTS: Record<string, true> = { close: true, window: true, activate: true, select_tab: true, type_mark: true, press_mark: true };
 
 export function affectsPage(tool: string, args: Record<string, unknown>): boolean {
   // A download clicks only by ref alone; by url, or of the file its tab

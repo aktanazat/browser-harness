@@ -99,7 +99,7 @@ extension Host {
       let count = p["count"] as? Int ?? 1
       guard (1...3).contains(count) else { throw CommandError("count must be 1, 2, or 3") }
       let right = (p["button"] as? String ?? "left") == "right"
-      let hold = p["holdMs"] as? Double ?? gapMs
+      let hold = p["holdMs"] as? Double ?? 10
       guard hold >= 0, hold <= 10_000 else { throw CommandError("holdMs must be 0 to 10000") }
       mouse(tab, .mouseMoved, at)
       clicks(tab, at, right: right, hold: hold, n: 1, of: count) {
