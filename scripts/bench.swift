@@ -111,6 +111,13 @@ let runtimeShim = #"""
     // As tabs.sendMessage: the first listener that returns a promise answers.
     window.__benchSend = async (json) => {
       const msg = JSON.parse(json);
+      if (msg.op === "netBody") {
+        const token = window.__safariHarnessFrame;
+        const body = await window.webkit.messageHandlers.benchNetBody.postMessage(msg.args[0]);
+        const res = await window.__safariHarnessRun({ ...msg, op: "redactNetBody", args: [body], frameToken: token });
+        const safe = res?.value?.body;
+        return JSON.stringify(safe?.error ? { id: msg.id, error: safe.error } : { id: msg.id, value: safe });
+      }
       for (const fn of listeners) {
         const out = fn(msg, {}, () => {});
         if (out === undefined) continue;
@@ -179,6 +186,7 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         scripts.add(self, contentWorld: world, name: "bench")
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchStart")
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchOffset")
+        scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchNetBody")
         scripts.add(self, contentWorld: .page, name: "bench")
         web.navigationDelegate = self
         configureScripts()
@@ -219,6 +227,7 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "benchStart", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "benchOffset", contentWorld: world)
+                scripts.removeScriptMessageHandler(forName: "benchNetBody", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: .page)
                 window.contentView = nil
                 window.close()
@@ -412,6 +421,17 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             Task { @MainActor in
                 do { replyHandler(try await offset(message) as Any? ?? NSNull(), nil) }
                 catch { replyHandler(nil, error.localizedDescription) }
+            }
+            return
+        }
+        if message.name == "benchNetBody" {
+            guard let key = message.body as? [String: Any] else { return replyHandler(nil, "missing request key") }
+            web.callAsyncJavaScript("return window[Symbol.for('browser-harness.page')]?.readNetBody?.(key);",
+                                    arguments: ["key": key], in: message.frameInfo, in: .page) { result in
+                switch result {
+                case .success(let value): replyHandler(value, nil)
+                case .failure(let error): replyHandler(nil, error.localizedDescription)
+                }
             }
             return
         }

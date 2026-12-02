@@ -5769,12 +5769,6 @@
   // dialog to its last button.
   const RECENT_MS = 120_000;
 
-  // Fetch one retained response from the page's own request log.
-  function netBody(key) {
-    return askPage("__sh_net_body_ask", "__sh_net_body_answer", key)
-      ?? { error: "this page keeps no request bodies: reload it (history, do: reload), then use net again" };
-  }
-
   // The control an action is about to use, and those whose state it
   // drives: the one around it that says whether it is expanded, the field a
   // label clicks, and whatever these control (aria-controls). Their states
@@ -6656,7 +6650,7 @@
     downloadStop: () => { pendingDownload?.(null); return { ok: true }; },
     element: elementInfo,
     lookalikes,
-    netBody,
+    redactNetBody: (body) => body === undefined ? frameToken : { body },
   };
   // Ops that may raise a dialog, and extract when it gathers (expand,
   // scroll): the page's dialogs are armed while they run.

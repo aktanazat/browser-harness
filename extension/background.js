@@ -288,7 +288,7 @@ function nextId() { nextId.n = (nextId.n || 0) + 1; return `r${nextId.n}`; }
 // (a redirect, or a chain of them), it is asked again of each new page. Any
 // other op may act on the page, so a navigation while it is pending is what
 // it caused: act reports that instead of sending it again (never act twice).
-const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "sendButton", "netBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
+const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "sendButton", "redactNetBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
 // extract with expand or scroll, and harvest, click and scroll the page as
 // they read it. One whose page goes on is not asked again of the new page,
 // which it would gather too: it fails, naming where the page went.
@@ -1272,6 +1272,7 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     return res;
   };
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
+  if (domOp === "netBody") return readNetBody(tabId, frameId, args?.[0], deadline);
   if (domOp === "typeApprovedSecret") return act(tabId, domOp, args, timeLeft(deadline), frameId, null, deadline);
   if (domOp === "tabIntent") {
     const top = await read(domOp, args);
@@ -1774,6 +1775,44 @@ async function capture(tabId, op, args) {
   if (cmd !== "read") return { ok: true };
   const entries = results.flatMap((r) => (Array.isArray(r.result) ? r.result.map((e) => (r.frameId ? { ...e, frame: r.frameId } : e)) : []));
   return { entries: entries.sort((a, b) => a.t - b.t).slice(-100) };
+}
+
+async function readNetBody(tabId, frameId, key, deadline) {
+  const request = typeof key?.request === "string";
+  if (!request && !(typeof key?.url === "string" && Number.isFinite(key.t))) {
+    return { error: "a network body needs a request ID or a URL and timestamp" };
+  }
+  const args = [request, request ? key.request : key.url, request ? 0 : key.t];
+  const absent = { error: "this page keeps no request bodies: reload it (history, do: reload), then use net again" };
+  const changed = { error: "the document changed before its response could be read" };
+  const redact = (args, frameToken) => toTab(tabId, "redactNetBody", args, timeLeft(deadline), frameId, null, false, deadline, frameToken);
+  const first = await redact([]);
+  const token = first?.value;
+  if (typeof token !== "string") return absent;
+  let moved = false;
+  const off = onNewDocument(tabId, frameId, () => { moved = true; });
+  try {
+    const target = { tabId, frameIds: [frameId] };
+    const result = await beforeDeadline(deadline, "network response", () => (api.harness?.mainText
+      ? api.harness.mainText(target, pageNetBody, args)
+      : api.scripting.executeScript({ target, world: "MAIN", func: pageNetBody, args }).then(([reply]) => reply?.result)).catch(() => null));
+    if (moved) return changed;
+    const captured = typeof result !== "string" ? null : result[0] === "e" ? { error: result.slice(1) }
+      : /^b[01][01]/.test(result) ? { truncated: result[1] === "1", arriving: result[2] === "1", text: result.slice(3) } : null;
+    if (!captured) return absent;
+    const safe = (await redact([captured], token))?.value?.body;
+    if (moved || !safe) return changed;
+    return typeof safe.error === "string" ? { error: safe.error } : { value: safe };
+  } finally {
+    off();
+  }
+}
+
+function pageNetBody(request, value, t) {
+  const body = window[Symbol.for("browser-harness.page")]?.readNetBody?.(request ? { request: value } : { url: value, t });
+  if (typeof body?.error === "string") return `e${body.error}`;
+  if (typeof body?.text === "string") return `b${body.truncated ? 1 : 0}${body.arriving ? 1 : 0}${body.text}`;
+  return null;
 }
 
 // Runs in the page, so it must be self-contained.

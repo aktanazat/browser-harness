@@ -1922,6 +1922,50 @@ test("a snapshot identifies the same browser document and withholds identity dur
   expect(after.documentId).not.toBe(first.documentId);
 });
 
+test("a retained response is read and redacted only in its selected frame", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  const child = new Doc("https://fixture.example/frame");
+  tab.frames = new Map([[5, child]]);
+  const page = Symbol.for("browser-harness.page");
+  Object.defineProperty(tab.doc.world, page, { value: { readNetBody: () => ({ text: "parent response" }) } });
+  const response = { text: "child response", truncated: false, arriving: false };
+  Object.defineProperty(child.world, page, { value: { readNetBody: () => response } });
+  child.does = (op, msg) => {
+    if (op !== "redactNetBody") return null;
+    if (msg.args?.length === 0) return child.world.__safariHarnessFrame;
+    if ((msg.args?.[0] as { text?: string } | undefined)?.text !== response.text) return null;
+    return { body: { ...response, text: "child response with private text removed" } };
+  };
+  await expect(browser.request("relay", [tab.id, "netBody", [{ request: "fixture" }], 30_000, 5]))
+    .resolves.toMatchObject({ value: { ...response, text: "child response with private text removed" } });
+});
+
+test("navigation discards a retained response still being read from the prior document", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+    readNetBody: () => {
+      browser.update(tab, { status: "loading" });
+      return { text: "old body", truncated: false, arriving: false };
+    },
+  } });
+  tab.doc.does = (op, msg) => op === "redactNetBody" && msg.args?.length === 0 ? tab.doc.world.__safariHarnessFrame : { body: msg.args?.[0] };
+  await expect(browser.ask(tab, "netBody", [{ request: "fixture" }]))
+    .resolves.toMatchObject({ error: expect.stringContaining("document changed") });
+});
+
+test("failed page-world access does not return raw exception text in a network read", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.com/report");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+    readNetBody: () => { throw new Error("fixture private exception"); },
+  } });
+  tab.doc.does = () => tab.doc.world.__safariHarnessFrame;
+  await expect(browser.ask(tab, "netBody", [{ request: "fixture" }]))
+    .resolves.toMatchObject({ error: expect.stringContaining("reload it") });
+});
+
 // On 10-07 Akyl's audit agents reloaded a page with goto and clicked a ref
 // from their snapshot of it, and each click failed as a stale ref
 // (partners, calendar, inbox).

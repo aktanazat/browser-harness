@@ -452,28 +452,22 @@
   };
   state.setNet = setNet;
   document.addEventListener("__sh_net_off", () => setNet(false));
-  // New callers use a request ID; old ones can use an unambiguous address and time.
-  document.addEventListener("__sh_net_body_ask", (e) => {
-    let ask;
-    try { ask = JSON.parse(e.detail); } catch { return; }
+  Object.defineProperty(state, "readNetBody", { value: (ask) => {
     let entry;
     if (typeof ask.request === "string") {
       entry = net.log.find((row) => row.request === ask.request);
     } else {
       for (const row of net.log) {
         if (row.url !== ask.url || row.t !== ask.t) continue;
-        if (entry) {
-          tell("__sh_net_body_answer", { error: "that address and time are ambiguous: read the network log again and use the request ID" });
-          return;
-        }
+        if (entry) return { error: "that address and time are ambiguous: read the network log again and use the request ID" };
         entry = row;
       }
     }
     const k = entry && kept.find((body) => body.entry === entry);
-    tell("__sh_net_body_answer", k
+    return k
       ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
-      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" });
-  });
+      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" };
+  } });
   swap(plain, ours);
 
   // ---------- action receipts ----------

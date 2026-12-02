@@ -2095,8 +2095,31 @@ benchRows("content.js in WebKit", [
     name: "a response body longer than the log's start comes back whole",
     page: "net-body.html",
     steps: [
+      { pageEval: `(() => {
+        window.observedBodyReplies = 0;
+        document.addEventListener("__sh_net_body_answer", () => window.observedBodyReplies++);
+        return true;
+      })()` },
       { op: "wait", args: [null, { text: "done" }] }, // both bodies read by the page
       { op: "netBody", args: [loggedAs(SMALL_BODY)], answer: { value: { text: SMALL_BODY, truncated: false, arriving: false } } },
+      { pageEval: "window.observedBodyReplies", answer: { value: 0 } },
+    ],
+  },
+  {
+    name: "a network response repeating protected input is redacted after the content script reloads",
+    page: "type.html",
+    steps: [
+      { op: "snapshot" },
+      { op: "type", args: ["1", "fixture-secret-text", { secret: true }], answer: { value: { ok: true } } },
+      { pageEval: `(() => {
+        Date.now = () => 1000;
+        const address = "data:text/plain,begin%3Afixture-secret-t%65xt%3Aend";
+        return fetch(address).then((response) => response.text()).then((text) => text === "begin:fixture-secret-text:end");
+      })()`, answer: { value: true } },
+      { takeover: true },
+      { op: "eval", args: [`(browser.runtime.sendMessage = () => Promise.reject(new Error("the extension reloaded")), true)`] },
+      { op: "netBody", args: [{ url: "data:text/plain,begin%3Afixture-secret-t%65xt%3Aend", t: 1000 }],
+        answer: { value: { text: "begin:...:end", truncated: false, arriving: false } } },
     ],
   },
   {
@@ -2116,19 +2139,22 @@ benchRows("content.js in WebKit", [
         pageEval: `(() => {
           const net = window[Symbol.for("browser-harness.page")].net;
           const entries = net.log.filter(row => row.url.startsWith("data:text/plain,same-"));
-          const response = key => {
-            let answer;
-            document.addEventListener("__sh_net_body_answer", event => { answer = JSON.parse(event.detail); }, { once: true });
-            document.dispatchEvent(new CustomEvent("__sh_net_body_ask", { detail: JSON.stringify(key) }));
-            return answer;
-          };
-          const pieces = entries.map(({ request }) => response({ request }).text?.split("-").at(-1)).sort();
-          const ambiguous = response({ url: entries[0].url, t: entries[0].t }).error;
-          net.log.length = 0;
-          return { pieces, ambiguous, expired: response({ request: entries[0].request }).error };
+          document.body.dataset.requestKeys = JSON.stringify(entries.map(({ request }) => ({ request })));
+          document.body.dataset.legacyKey = JSON.stringify({ url: entries[0].url, t: entries[0].t });
+          return true;
         })()`,
-        answer: { value: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous"), expired: expect.stringContaining("no longer kept") } },
+        answer: { value: true },
       },
+      { op: "eval", args: [`(async () => {
+        const read = key => __benchSend(JSON.stringify({ op: "netBody", args: [key] })).then(JSON.parse);
+        const answers = await Promise.all(JSON.parse(document.body.dataset.requestKeys).map(read));
+        const pieces = answers.map(({ value }) => value.text.split("-").at(-1)).sort();
+        const ambiguous = (await read(JSON.parse(document.body.dataset.legacyKey))).error;
+        return { pieces, ambiguous };
+      })()`], answer: { value: { result: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous") } } } },
+      { pageEval: "(window[Symbol.for('browser-harness.page')].net.log.length = 0, true)" },
+      { op: "eval", args: [`__benchSend(JSON.stringify({ op: "netBody", args: [JSON.parse(document.body.dataset.requestKeys)[0]] })).then((answer) => JSON.parse(answer).error)`],
+        answer: { value: { result: expect.stringContaining("no longer kept") } } },
     ],
   },
   {

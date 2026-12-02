@@ -44,6 +44,12 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
                 return { script: "registered" };
               }
               if (method === "script.callFunction") {
+                if (params.functionDeclaration && params.target?.context === "one") {
+                  const changed = () => { throw new Error("page JSON is unavailable"); };
+                  const fn = new Function("JSON", "return (" + params.functionDeclaration + ")")({ parse: changed, stringify: changed });
+                  const value = await fn(...params.arguments.map(({ value }) => value));
+                  return { type: "success", result: { type: "string", value } };
+                }
                 if (!params.script) throw new Error("file call needs its registered script");
                 return { type: "success", result: { type: "string", value: "true" } };
               }
@@ -191,6 +197,19 @@ test("repeated file injections reuse the same release script", () => bridgeFixtu
       const [shot] = await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
       console.log("injected: " + shot.result);
     }
+    process.exit(0);
+  });
+`));
+
+test("main-world network text comes back unchanged without using the page JSON functions", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("read body: b00fixture:line\\nline");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [{ id: tabId }] = await browser.tabs.query({});
+    const text = await browser.harness.mainText({ tabId, frameIds: [0] }, (prefix, value, end) => prefix + value + end, ["b00", "fixture:", "line\\nline"]);
+    console.log("read body: " + text.replaceAll("\\n", "\\\\n"));
     process.exit(0);
   });
 `));

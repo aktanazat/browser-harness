@@ -961,6 +961,17 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     },
     // What only Harness Browser has (bridge header).
     harness: {
+      async mainText(target: { tabId: number; frameIds: number[] }, func: (...args: never[]) => unknown, args: (boolean | number | string)[]) {
+        const [frame] = b.targets(target);
+        if (!frame) return null;
+        const reply = await b.callFunction({
+          functionDeclaration: func.toString(),
+          arguments: args.map((value) => ({ type: typeof value, value })),
+          target: { context: frame.context }, awaitPromise: true,
+        });
+        if (reply.type === "exception") throw new Error(reply.exceptionDetails.text);
+        return typeof reply.result.value === "string" ? reply.result.value : null;
+      },
       async tabInventory() {
         await b.syncWindows();
         const windows = [...b.windows.keys()];
