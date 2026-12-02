@@ -247,3 +247,31 @@ test("ordinary tab queries use the known placement while a focused-window query 
     process.exit(0);
   });
 `));
+
+test("an active-tab lookup in one window does not visit the other tabs", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("active lookup [true,0,0,0]");
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query();
+    await browser.tabs.create({ windowId: tab.windowId, active: false });
+    const values = Map.prototype.values;
+    let visited = 0;
+    Map.prototype.values = function* () {
+      for (const value of values.call(this)) {
+        if (value?.windowId === tab.windowId && typeof value?.context === "string") visited++;
+        yield value;
+      }
+    };
+    try {
+      const active = await browser.tabs.query({ active: true, windowId: tab.windowId, url: tab.url });
+      const miss = await browser.tabs.query({ active: true, windowId: tab.windowId, url: "https://other.example.test/" });
+      const empty = await browser.tabs.query({ active: true, windowId: tab.windowId + 1 });
+      console.log("active lookup " + JSON.stringify([active[0]?.id === tab.id, miss.length, empty.length, visited]));
+    } finally {
+      Map.prototype.values = values;
+      process.exit(0);
+    }
+  });
+`));

@@ -811,6 +811,11 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const focused = q.windowId === undefined && (q.currentWindow || q.lastFocusedWindow);
         if (focused) await b.syncWindows();
         const windowId = q.windowId ?? (focused ? b.lastFocused : undefined);
+        if (q.active === true && windowId !== undefined) {
+          const id = b.active.get(windowId);
+          const tab = id === undefined ? undefined : b.tabs.get(id);
+          return tab?.windowId === windowId && (q.url === undefined || tab.url === q.url) ? [b.tabObject(tab)] : [];
+        }
         const result: ReturnType<Browser["tabObject"]>[] = [];
         for (const t of b.tabs.values()) {
           if ((windowId !== undefined && t.windowId !== windowId) || (q.url !== undefined && t.url !== q.url)) continue;
