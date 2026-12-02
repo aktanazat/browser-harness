@@ -524,6 +524,7 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
 const CODE_HINT = /\b(code|verif\w*|passcode|otp|pin|log ?in|sign[- ]?in|2fa|one[- ]time|authenticat\w*)\b/gi;
 const CODE = /(?<![\p{L}\p{N}$€£¥.,#:/])(?<!\d-)(\d{3}[- ]\d{3}|\d{4,8})(?![\p{L}\p{N}%:/]|[.,-]\d)/gu;
 const CLAUSE_END = /[.!?;\n。！？؛]/u;
+const NEXT_LINE = /^[ \t]*:[ \t]*\r?\n[ \t]*$/;
 const STANDALONE = /^[ \t]*(\d{3}[- ]\d{3}|\d{6})[ \t]*$/gm;
 const PRESENTED = /【(\d{6})】|「(\d{6})」|«[ \t]*(\d{6})[ \t]*»/gu;
 const GOOGLE = /(?<![\p{L}\p{N}])G-(\d{6})(?![\p{L}\p{N}%:/]|[.,-]\d)/gu;
@@ -555,13 +556,16 @@ function smsCode(text: string, format?: SmsFormat): string | null {
     const dateYear = code.length === 4 && /(?:^|\s)\p{L}{3,}\.?\s+\d{1,2}\s+$/u.test(body.slice(0, start));
     for (const hint of hints) {
       const hintEnd = hint.index + hint[0].length;
-      if (hintEnd <= start && !CLAUSE_END.test(body.slice(hintEnd, start))) after.add(code);
-      else if (!dateYear && end <= hint.index && !CLAUSE_END.test(body.slice(end, hint.index))) before.add(code);
+      if (hintEnd <= start) {
+        const between = body.slice(hintEnd, start);
+        if (!CLAUSE_END.test(between) || NEXT_LINE.test(between)) after.add(code);
+      } else if (!dateYear && end <= hint.index && !CLAUSE_END.test(body.slice(end, hint.index))) before.add(code);
     }
   }
   if (!after.size) return onlyCode(before);
   const code = onlyCode(after);
-  return code && ![...before].some((other) => other !== code && other.length === code.length) ? code : null;
+  for (const other of before) if (other !== code) return null;
+  return code;
 }
 
 export function findCode(text: string): string | null {

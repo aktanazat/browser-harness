@@ -33,6 +33,7 @@ const OTHER = "777777";
 const CALL = { tab: 6001, ref: "1", text: "{{code}}" };
 const CALLS = join(home, "calls.jsonl");
 openCalls(CALLS);
+await flushCalls();
 
 const folder = join(home, "Library", "Messages");
 mkdirSync(folder, { recursive: true });
@@ -180,6 +181,7 @@ async function waited<T>(call: Promise<T>): Promise<T> {
     await settled();
     jest.advanceTimersByTime(100);
   }
+  await flushCalls();
   return call;
 }
 
@@ -192,7 +194,6 @@ test("a code texted after the call starts is typed, not one from minutes before,
   expect(await waited(invoke("type", CALL, true))).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
-  await flushCalls();
   const log = readFileSync(CALLS, "utf8");
   expect(log).toContain('"tool":"type"');
   expect(log).not.toContain(CODE);
@@ -238,16 +239,26 @@ test.each([
   text(message.replace(CODE, OTHER), Date.now() - 2_000, 2);
   text(`${message.replace(CODE, OTHER)}\n\n@other.example #${OTHER}`, Date.now() - 1_000);
   setTimeout(() => text(message), 3_000);
+  const loggedBefore = readFileSync(CALLS, "utf8").length;
   const result = await waited(invoke("type", { ...CALL, secret: "sms", sender: "63641" }, true));
   expect(result).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "text from 63641" });
   expect(fields).toEqual(typedCode(CODE));
   expect(JSON.stringify({ result, journal: recent(500) })).not.toContain(CODE);
-  await flushCalls();
-  expect(readFileSync(CALLS, "utf8")).not.toContain(CODE);
+  const log = readFileSync(CALLS, "utf8").slice(loggedBefore);
+  expect(log).toContain('"tool":"type"');
+  expect(log).not.toContain(CODE);
+});
+
+test("a site's named SMS can put its labeled code on the next line without a known sender", async () => {
+  text(`shop.example: Your verification code:\n${CODE}`, Date.now() - 1_000, 2);
+  await expect(waited(invoke("type", { ...CALL, secret: "sms" }, true)))
+    .resolves.toMatchObject({ ok: true, source: "text from 22395" });
+  expect(fields).toEqual(typedCode(CODE));
 });
 
 test.each([
   ["an order number", `Bestellung ${CODE} wurde versandt.`],
+  ["a verification code competing with a shorter account suffix", `${CODE} is your Google verification code for account ending 7284.`],
   ["a price and a date", "14.07.2026 — 5189,95 €."],
   ["two independently plausible tokens", `Für Ihr Google-Konto: G-${CODE} oder G-${OTHER}.`],
   ["two differently formatted candidates", `Für Ihr Google-Konto: G-${CODE} oder ${OTHER}.`],
@@ -353,7 +364,6 @@ test("a mailed code is typed in one call, not the mail's ZIP code, and its Gmail
   expect(fields).toEqual(typedCode(CODE));
   expect(gmailTabs.size).toBe(0);
   expect(JSON.stringify(recent(500))).not.toContain(CODE);
-  await flushCalls();
   expect(readFileSync(CALLS, "utf8")).not.toContain(CODE);
 });
 
