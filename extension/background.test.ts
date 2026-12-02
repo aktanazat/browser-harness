@@ -1990,6 +1990,23 @@ test("a tab that appears while a click runs is not the click's unless its page s
   expect(await answer).toEqual({ value: { ok: true } });
 });
 
+test("Harness Browser uses the browser's opener, not the page's report, for popup ownership", async () => {
+  const b = await start(undefined, undefined, undefined, true);
+  const opener = b.open("https://example.com/");
+  await b.own(opener);
+  const url = "https://example.com/report";
+  b.announce(opener, url);
+  const ordinary = b.create(undefined, false, opener.window, url);
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([]);
+  const native = b.create(opener, false, opener.window, url);
+  await b.clock.advance(5000);
+  expect(b.told.filter((m) => m.kind === "popup")).toEqual([
+    { op: "tab", kind: "popup", tab: native.id, opener: opener.id, url },
+  ]);
+  expect((await b.ask(ordinary, "tabInfo")).error).toBeUndefined();
+});
+
 test("a click whose page opens a tab reports it, whether Safari makes the tab before or after the page says so", async () => {
   const b = await start();
   const tab = b.open("https://example.com/");

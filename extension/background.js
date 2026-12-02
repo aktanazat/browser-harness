@@ -3638,6 +3638,7 @@ function readyUnlessLoading(t) {
 }
 
 function announce(opener, windowId, address) {
+  if (api.harness) return;
   const intent = { windowId, at: Date.now(), url: popupAddress(address) };
   announced.set(opener, intent);
   const matches = candidates(intent, opener).filter((entry) => matchesAddress(entry, intent));
@@ -3649,6 +3650,7 @@ api.runtime.onMessage.addListener((m, sender) => {
 });
 
 api.tabs.onCreated.addListener(async (t) => {
+  if (api.harness && t.openerTabId === undefined) return;
   const entry = { tab: t, windowId: t.windowId, at: Date.now(), url: popupAddress(t.pendingUrl) ?? popupAddress(t.url), eligible: false };
   if (t.openerTabId === undefined) unclaimed.set(t.id, entry);
   if (creating.size) await Promise.all(creating.keys());
