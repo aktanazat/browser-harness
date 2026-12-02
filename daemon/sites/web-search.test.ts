@@ -377,3 +377,34 @@ test("a calendar search answers each recurring event once, at its occurrence nea
     setSystemTime();
   }
 });
+
+test("complex boolean OR queries route to Google first while lowercase natural or stays on Bing", () => later(async () => {
+  const { loaded, google, kit } = safari();
+  google.blocked = false;
+  await webSearch(kit).search('("CuspAI" OR "BixBench") benchmark');
+  await webSearch(kit).search("Keel rent or buy");
+  expect(loaded).toEqual(["www.google.com", "www.bing.com"]);
+}));
+
+test("off-topic Bing results fall through to Google when open, and return as fallback if Google cannot answer", () => later(async () => {
+  const { loaded, google, kit } = safari();
+  google.blocked = false;
+  const fromGoogle = await webSearch(kit).search("CuspAI BixBench benchmark");
+  expect(fromGoogle).toMatchObject({
+    engine: "google",
+    results: TEN,
+    notes: ["Bing returned off-topic results; trying Google."],
+  });
+  expect(loaded).toEqual(["www.bing.com", "www.google.com"]);
+
+  google.blocked = true;
+  const fallback = await webSearch(kit).search("CuspAI proteomics benchmark");
+  expect(fallback).toMatchObject({
+    engine: "bing",
+    results: [{ url: "https://example.com/keel" }],
+    notes: [
+      "Bing returned off-topic results; trying Google.",
+      expect.stringMatching(/^Google asked for its human check; searches skip Google until /),
+    ],
+  });
+}));

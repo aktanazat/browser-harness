@@ -32,7 +32,7 @@ async function sh(cmd: string[], env: Record<string, string> = {}): Promise<Ran>
   return { code, out: out.trim(), err: err.trim() };
 }
 
-const cli = (args: string[], env: Record<string, string> = {}) => sh(["bun", join(ROOT, "cli/safari.ts"), ...args], env);
+const cli = (args: string[], env: Record<string, string> = {}) => sh(["bun", join(ROOT, "cli/browser.ts"), ...args], env);
 
 type Health = { pid: number; code: string; root: string; extension: { connected: boolean } };
 async function healthOf(base: string): Promise<Health> {

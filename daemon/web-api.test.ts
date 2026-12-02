@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as dispatch from "./tools.ts";
+import { HarnessError } from "./failures.ts";
 import { currentOwner, runAs } from "./owner.ts";
-import { answer, apiKey, apiRoute, ask, askHistory, htmlText, plan, read, savedFacts, search } from "./web-api.ts";
+import { answer, answered, apiKey, apiRoute, ask, askHistory, formatPypiJson, htmlText, plan, pypiJsonUrl, read, savedFacts, search, withText } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -30,6 +31,21 @@ beforeAll(() => {
       const path = new URL(req.url).pathname;
       if (path === "/article") return new Response(ARTICLE, { headers: { "content-type": "text/html" } });
       if (path === "/away") return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${server.port}/plain` } });
+      if (path === "/pypi/demo/json") {
+        return Response.json({
+          info: {
+            name: "demo",
+            version: "1.2.3",
+            summary: "Demo package",
+            requires_python: ">=3.10",
+            license: "MIT",
+            home_page: "https://demo.example",
+            project_urls: { Repository: "https://github.com/me/demo" },
+            requires_dist: ["httpx>=0.27", "pydantic>=2"],
+            description: "# Demo\n\nFull package readme.",
+          },
+        });
+      }
       return new Response("plain words", { headers: { "content-type": "text/plain" } });
     },
   });
@@ -340,4 +356,118 @@ test("every provider applies the public reader boundary, including body-key clie
   const exa = await (await call("/exa/contents", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ ids: [target] }) })).json();
   expect(exa).toMatchObject({ results: [], statuses: [{ id: target, status: "error" }] });
   expect(requests).toBe(before);
+});
+
+test("zero search results short-circuit answered and answer without invoking Haiku", async () => {
+  const sentinel = join(dir, "no-results-vault-called");
+  await withVault(`#!/bin/sh\ntouch "${sentinel}"\nexit 1\n`, async () => {
+    const out = await answered({ query: '("A" OR "B") "C"', engine: "bing", results: [], notes: [], ms: 10 }, 0, true);
+    expect(out.results).toEqual([]);
+    expect(out.said).toBeUndefined();
+    expect(out.unanswered).toContain("no search results");
+    const err = await answer("what is WAL", []).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HarnessError);
+    expect((err as HarnessError).code).toBe("not_content");
+    expect((err as HarnessError).message).toContain("no search results");
+  });
+  expect(existsSync(sentinel)).toBe(false);
+});
+
+test("off-topic web SERP results skip page reads and Haiku synthesis", async () => {
+  const sentinel = join(dir, "offtopic-vault-called");
+  let reads = 0;
+  const offTopic = Array.from({ length: 5 }, (_, i) => ({
+    title: `Best airline miles forum thread ${i}`,
+    url: `https://flyertalk.com/thread/${i}`,
+    snippet: "Earn points on credit cards and hotel stays.",
+  }));
+  await withVault(`#!/bin/sh\ntouch "${sentinel}"\nexit 1\n`, async () => {
+    const out = await answered(
+      { query: '("CuspAI" OR "BixBench") bio benchmark', engine: "bing", results: offTopic, notes: [], ms: 12 },
+      3,
+      true,
+      8000,
+      async () => {
+        reads++;
+        throw new Error("should not read off-topic page");
+      },
+    );
+    expect(reads).toBe(0);
+    expect(out.said).toBeUndefined();
+    expect(out.skipped).toContain("do not match");
+    expect(out.unanswered).toContain("do not match");
+    expect(out.results).toEqual(offTopic);
+  });
+  expect(existsSync(sentinel)).toBe(false);
+});
+
+test("withText and answered backfill past failed or bot-checked candidates while keeping rank order", async () => {
+  const hits = Array.from({ length: 6 }, (_, i) => ({
+    title: `CuspAI benchmark result ${i}`,
+    url: `https://bench.example/cuspai-${i}`,
+    snippet: `CuspAI benchmark notes ${i}`,
+  }));
+  const attempted: string[] = [];
+  const fakeReader = async (url: string) => {
+    attempted.push(url);
+    const idx = Number(url.split("-").at(-1));
+    if (idx < 2) throw new Error("bot check");
+    return { url, title: `CuspAI ${idx}`, text: `Full benchmark text ${idx}`, via: "plain" as const, ms: 5 };
+  };
+
+  const filled = await withText({ query: "CuspAI benchmark", engine: "bing", results: hits, notes: [], ms: 5 }, 2, 10_000, false, fakeReader);
+  expect(attempted.length).toBeLessThanOrEqual(5);
+  expect(filled.slice(0, 4).map((h) => [h.error, h.text])).toEqual([
+    ["bot check", undefined],
+    ["bot check", undefined],
+    [undefined, "Full benchmark text 2"],
+    [undefined, "Full benchmark text 3"],
+  ]);
+  expect(filled[5]?.text).toBeUndefined();
+  expect(filled[5]?.error).toBeUndefined();
+
+  const says = (reply: string) => `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: reply }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
+  await withVault(says("Synthesized from backfilled pages [3][4]."), async () => {
+    const out = await answered({ query: "CuspAI benchmark", engine: "bing", results: hits, notes: [], ms: 5 }, 2, true, 8000, fakeReader);
+    expect(out.said?.answer).toBe("Synthesized from backfilled pages [3][4].");
+    expect(out.results[0]?.error).toBe("bot check");
+    expect(out.results[1]?.error).toBe("bot check");
+    expect(out.results[2]?.text).toBe("Full benchmark text 2");
+    expect(out.results[3]?.text).toBe("Full benchmark text 3");
+    expect(out.results[4]?.text).toBeUndefined();
+  });
+});
+
+test("PyPI project URLs resolve to JSON API and read fast-paths via /pypi/<pkg>/json", async () => {
+  expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/"))?.href).toBe("https://pypi.org/pypi/demo/json");
+  expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/1.2.3/"))?.href).toBe("https://pypi.org/pypi/demo/1.2.3/json");
+  expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/#files"))?.href).toBe("https://pypi.org/pypi/demo/json");
+  expect(pypiJsonUrl(new URL("https://pypi.org/simple/demo/"))).toBeUndefined();
+  expect(pypiJsonUrl(new URL("https://example.com/project/demo/"))).toBeUndefined();
+
+  const formatted = formatPypiJson({
+    info: { name: "demo", version: "1.2.3", summary: "Demo package", license: "MIT", requires_dist: ["httpx>=0.27"], description: "Readme body" },
+  });
+  expect(formatted).toEqual({
+    title: "demo 1.2.3 · PyPI",
+    text: "# demo 1.2.3\nDemo package\nLicense: MIT\nDependencies (1): httpx>=0.27\n\nReadme body",
+  });
+
+  await expect(read("https://pypi.org/project/demo/", 20_000, "public", undefined, { pypi: () => new URL(`${base}/pypi/demo/json`) })).rejects.toThrow("public web addresses");
+
+  const got = await read("https://pypi.org/project/demo/", 20_000, "public", undefined, {
+    pypi: () => new URL(`${base}/pypi/demo/json`),
+    fetch: async (target) => {
+      const r = await fetch(target);
+      return { url: target, type: r.headers.get("content-type") ?? "", plain: await r.text(), truncated: false };
+    },
+  });
+  expect(got).toMatchObject({
+    url: "https://pypi.org/project/demo/",
+    via: "plain",
+    title: "demo 1.2.3 · PyPI",
+  });
+  expect(got.text).toContain("Requires-Python: >=3.10");
+  expect(got.text).toContain("Repository: https://github.com/me/demo");
+  expect(got.text).toContain("# Demo\n\nFull package readme.");
 });

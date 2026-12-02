@@ -169,10 +169,16 @@ export class Passwords {
     if (!field) throw noCodeField(frames.flatMap((f) => f.methods ?? []));
     const site = httpsHost(field.origin);
     const target = fillTarget(field);
-    const keys = (await this.vault.logins(site)).filter((l) => l.otpauth !== undefined && (username === undefined || l.username === username));
+    const allKeys = (await this.vault.logins(site)).filter((l) => l.otpauth !== undefined);
+    const keys = username === undefined ? allKeys : allKeys.filter((l) => l.username === username);
     if (keys.length > 1) throw new HarnessError("invalid_argument", `several logins on ${site} have verification-code keys; pass username: ${keys.map((l) => l.username).join(", ")}`);
     const key = keys[0];
-    if (key?.otpauth === undefined) throw new HarnessError("not_content", `the vault keeps no verification-code key for ${username ?? "any login"} on ${site}`, { next: "use the code the site emails or texts" });
+    if (key?.otpauth === undefined) {
+      const others = username === undefined ? [] : [...new Set(allKeys.map((l) => l.username))];
+      const hint = others.length ? `; verification-code keys kept for: ${others.join(", ")}` : "";
+      const next = others.length ? `call code again with username: ${others.join(" or ")}` : "use the code the site emails or texts";
+      throw new HarnessError("not_content", `the vault keeps no verification-code key for ${username ?? "any login"} on ${site}${hint}`, { next });
+    }
     const code = totp(key.otpauth);
     const login = key.username;
     keepSecret(tab, code);

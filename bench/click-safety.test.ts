@@ -542,6 +542,31 @@ benchRows("safe clicks in WebKit", [
     ],
   },
   {
+    name: "a text-targeted click covered by a toast with Dismiss notification dismisses it and clicks the target when dismiss is true",
+    page: "empty.html",
+    steps: [
+      {
+        pageEval: `(() => {
+          document.body.dataset.clicks = "0";
+          document.body.innerHTML = '<button id="credits" onclick="document.body.dataset.clicks = String(Number(document.body.dataset.clicks) + 1)">Credits</button><div role="status" style="position:fixed;inset:0;z-index:10;background:white"><span>Saved settings</span><button onclick="this.parentElement.remove()">Dismiss notification</button></div>';
+          return true;
+        })()`,
+      },
+      {
+        op: "click",
+        args: ["Credits"],
+        answer: { error: expect.stringContaining('its close control is [1] button "Dismiss notification"'), failure: unsent },
+      },
+      evaluate("document.body.dataset.clicks", "0"),
+      {
+        op: "click",
+        args: ["Credits", { dismiss: true }],
+        answer: { value: { ok: true, dismissed: expect.stringContaining('with its button "Dismiss notification"') } },
+      },
+      evaluate("document.body.dataset.clicks", "1"),
+    ],
+  },
+  {
     name: "an unknown child frame token cannot authorize any frame",
     page: targets,
     steps: [

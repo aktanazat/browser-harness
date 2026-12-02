@@ -541,3 +541,30 @@ test.skipIf(!pdfkit)("setup-code will not assign a labeled QR to a different log
   expect(kept.get(SITE)?.[0].otpauth).toBeUndefined();
   expect(await p.setUpCode(url, noAccount, false, USER)).toMatchObject({ site: SITE, account: USER, kept: true });
 }, 10000);
+
+test("code with a mismatched username lists TOTP-enabled usernames on the site without exposing secrets", async () => {
+  const { vault } = memoryVault({
+    [SITE]: [
+      { username: "aktan@stanford.edu", password: SECRET, otpauth: OTPAUTH },
+      { username: "no-totp@example.com", password: "other-password" },
+    ],
+  });
+  const p = scratch(vault);
+  const page = fakeTab(`https://${SITE}/verify`);
+  const err = await p.fillCode(7, "aktan@example.com").catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(failureOf(err, { effectful: true })).toMatchObject({ effect: "none" });
+  expect((err as Error).message).toBe(
+    `the vault keeps no verification-code key for aktan@example.com on ${SITE}; verification-code keys kept for: aktan@stanford.edu`,
+  );
+  expect((err as { next?: string }).next).toBe("call code again with username: aktan@stanford.edu");
+  expect((err as Error).message).not.toContain("no-totp@example.com");
+  expect(JSON.stringify(err)).not.toMatch(/otpauth|GEZDGNBVGY3TQOJQ|correct horse|94287082/);
+  expect(page).toEqual({});
+
+  const none = await scratch(memoryVault({ [SITE]: [{ username: "no-totp@example.com", password: "other-password" }] }).vault)
+    .fillCode(7, "wrong@example.com")
+    .catch((e: unknown) => e);
+  expect((none as Error).message).toBe(`the vault keeps no verification-code key for wrong@example.com on ${SITE}`);
+  expect((none as { next?: string }).next).toBe("use the code the site emails or texts");
+});

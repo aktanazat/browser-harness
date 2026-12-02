@@ -87,3 +87,10 @@ test("a news, image or video search loads that kind's Bing page and keeps a site
     "/images/search?q=golden+gate&setlang=en-US&first=1",
   ]);
 });
+
+test("complex boolean queries are simplified for Bing while ordinary queries keep their wording", async () => {
+  const { asked, search } = bing();
+  await search.search('("CuspAI" OR "BixBench") "chemistry"');
+  await search.search("rent or buy a car");
+  expect(asked).toEqual(["CuspAI BixBench chemistry", "rent or buy a car"]);
+});

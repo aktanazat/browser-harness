@@ -25,6 +25,7 @@ import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
 import type { x as createBookmarkClient } from "./x.ts";
+import { isComplexBooleanQuery, resultsOverlapQuery } from "./query-match.ts";
 
 // One pacing turn on each preferred engine, then one queue entry on the
 // engine that says it can start sooner.
@@ -334,17 +335,30 @@ export function webSearch(kit: SiteKit) {
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
     const busy = new Map<"bing" | "google", SearchBusy>();
-    const order = SITE_QUERY.test(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
+    const open = { google: true, bing: true };
+    const order = SITE_QUERY.test(query) || isComplexBooleanQuery(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
     const name = { google: "Google", bing: "Bing" };
+    let offTopic: { engine: "google" | "bing"; results: SearchResult[] } | undefined;
     const deadline = Date.now() + MAX_WAIT_MS;
     const attempt = async (engine: "google" | "bing", maxWait: number) => {
       busy.delete(engine);
+      if (!open[engine]) return;
       try {
         const { results } = await (engine === "google" ? google : bing).search(query, { maxWait });
-        if (results.length) return { engine, results, notes: engine !== order[0] && busy.has(order[0]) ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+        if (results.length) {
+          if (engine === "bing" && open.google && !resultsOverlapQuery(query, results)) {
+            offTopic = { engine, results };
+            notes.push("Bing returned off-topic results; trying Google.");
+            open.bing = false;
+            return;
+          }
+          return { engine, results, notes: engine !== order[0] && busy.has(order[0]) ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+        }
         notes.push(`${name[engine]} returned no readable results.`);
+        open[engine] = false;
       } catch (e) {
         if (e instanceof SearchBusy) { busy.set(engine, e); return; }
+        open[engine] = false;
         const until = engine === "google" ? limitedUntil(e) : undefined;
         if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
         else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
@@ -361,6 +375,7 @@ export function webSearch(kit: SiteKit) {
       const result = await attempt(engine, deadline - now);
       if (result) return result;
     }
+    if (offTopic) return { ...offTopic, notes };
     if (busy.size) throw busyError([...busy.values()]);
     if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
     throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);

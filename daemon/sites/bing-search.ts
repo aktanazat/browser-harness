@@ -8,6 +8,7 @@
 import type { Busy } from "../search-tabs.ts";
 import type { SiteKit } from "./kit.ts";
 import { type SearchPage, type SearchResult, SearchBusy } from "./google-search.ts";
+import { simplifyForBing } from "./query-match.ts";
 
 const ORIGIN = "https://www.bing.com";
 const PAGE_SIZE = 10;
@@ -159,7 +160,7 @@ export function bingSearch(kit: SiteKit) {
       // dictionary and Microsoft account pages for site:github.com), so the
       // host goes in as words and the results are kept to the site here.
       const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
-      const q = asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`);
+      const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
       // Bing keeps the language the last setlang chose in a cookie every
       // tab shares. After another task's searches set setlang=ru on 11-28,
       // English searches came back with Russian snippets.
@@ -176,7 +177,7 @@ export function bingSearch(kit: SiteKit) {
       const asked = query.trim();
       if (!asked) throw new Error("search needs a query");
       const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
-      const q = asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`);
+      const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
       // The images page rewrites its address to add first=1 as it loads,
       // which ends a read in progress (11-30); asked with it, it stays put.
       const url = `${ORIGIN}${VERTICAL_PATHS[kind]}?q=${encodeURIComponent(q)}&setlang=en-US${kind === "images" ? "&first=1" : ""}`;
