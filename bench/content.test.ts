@@ -41,6 +41,23 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
+    name: "typing waits for the page to keep the text without observing unrelated mutations",
+    page: "type.html",
+    steps: [
+      { op: "snapshot" },
+      { op: "eval", args: [`(() => {
+        const Observer = window.MutationObserver;
+        window.typeObservers = 0;
+        window.MutationObserver = class extends Observer {
+          constructor(callback) { super(callback); ++window.typeObservers; }
+        };
+        return true;
+      })()`] },
+      { op: "type", args: ["1", "Typed by the fixture", {}], answer: { value: { ok: true, kept: true } } },
+      { op: "eval", args: ["window.typeObservers"], answer: { value: { result: 0 } } },
+    ],
+  },
+  {
     name: "event-driven waits distinguish a hidden locator and an unfinished document from a match",
     page: "blank.html",
     steps: [{

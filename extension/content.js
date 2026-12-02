@@ -1543,11 +1543,11 @@
       const done = (held) => {
         clearTimeout(timer);
         off();
-        observer.disconnect();
+        observer?.disconnect();
         resolve(held);
       };
       const check = () => { if (Date.now() >= until) done(false); };
-      const observer = watchPage((records) => { if (records.length && test(records)) done(true); });
+      const observer = test === null ? null : watchPage((records) => { if (records.length && test(records)) done(true); });
       const timer = setTimeout(() => done(false), ms);
       const off = watchDeadline(check);
     });
@@ -3388,7 +3388,7 @@
     // it (at once, with noWaitAfter): a page may reformat it (a phone field
     // adds dashes) or cut it (a length limit). The text itself never comes
     // back: type once echoed a one-time code into the transcript.
-    if (!opts.noWaitAfter) await whenPage(() => false, RECEIPT_SPAN.min);
+    if (!opts.noWaitAfter) await whenPage(null, RECEIPT_SPAN.min);
     const kept = el.isConnected && (spread ? boxes.every((box) => box.isConnected) && boxes.map((b) => b.value).join("") === text
       : el.isContentEditable ? norm(textIn(el)) === norm(before + text)
       : keeps(el.value, before + text));
@@ -3479,14 +3479,14 @@
     const typed = boxes.length ? undefined : nativeInputAt.get(el);
     if (typed !== undefined && typed >= since && typed < received && kept()) {
       const left = typed + RECEIPT_SPAN.min - received;
-      if (left > 0) await whenPage(() => false, left);
+      if (left > 0) await whenPage(null, left);
       const heard = hear(since);
       if (document.readyState === "complete" && heard?.pending?.length === 0 && heard.timers?.length === 0 && heard.loads === 0 && kept()) {
         return { kept: true, focused: focusedNow() === el };
       }
     }
     const left = received + RECEIPT_SPAN.min - Date.now();
-    if (left > 0) await whenPage(() => false, left);
+    if (left > 0) await whenPage(null, left);
     return { kept: kept(), focused: focusedNow() === el };
   }
 
@@ -4069,7 +4069,7 @@
       fillValue(el, want);
       set.push([el, kind, want, label]);
     }
-    if (set.length) await whenPage(() => false, RECEIPT_SPAN.min);
+    if (set.length) await whenPage(null, RECEIPT_SPAN.min);
     const lost = [];
     for (const [el, kind, want, label] of set) {
       const holds = available(el, kind) && (kind === "checkbox" || kind === "radio" ? el.checked === want : kind === "select" ? choiceOf(el) === want : keeps(el.value, want));
@@ -4225,7 +4225,7 @@
       set.push([token, el, value]);
     }
     if (!set.length && !missed.length) return { error: "the card fields are gone; nothing was filled" };
-    await whenPage(() => false, RECEIPT_SPAN.min);
+    await whenPage(null, RECEIPT_SPAN.min);
     const filled = [];
     for (const [token, el, value] of set) {
       if (el.isConnected && (el.tagName === "SELECT" ? el.selectedOptions[0] === value : keeps(el.value, value))) filled.push(CARD_NAMES[token]);
