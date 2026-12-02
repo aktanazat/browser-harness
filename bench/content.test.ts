@@ -2546,3 +2546,76 @@ rows.push(
   },
 );
 benchRows("Hidden text in WebKit", rows);
+
+benchRows("Extension audit regressions in WebKit", [
+  {
+    name: "default white canvas hides white and near-identical RGB decoys without hiding gradient hero text",
+    page: "blank.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<p style="color:rgb(255,255,255)">White decoy</p><p style="color:rgb(30,30,30);background:rgb(32,32,32)">Near decoy</p><p style="color:rgba(0,0,0,0.1)">Faint visible</p><div style="background-image:linear-gradient(rgb(0,0,0),rgb(34,34,34))"><p style="color:rgb(255,255,255)">Gradient text</p></div>'` },
+      { op: "extract", answer: { value: { text: "Faint visible\n\nGradient text" } } },
+    ],
+  },
+  {
+    name: "isolated eval tolerates a trailing line comment",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: ["1 + 2 // trailing comment"], answer: { value: { result: 3 } } },
+    ],
+  },
+  {
+    name: "select supports role=button listbox triggers and search combobox filtering",
+    page: "blank.html",
+    steps: [
+      {
+        pageEval: `(() => {
+          document.body.innerHTML = '<div id="trigger" role="button" tabindex="0" aria-haspopup="listbox" aria-controls="optlist" aria-expanded="false">Choose</div><div id="optlist" role="listbox" style="display:none"><div role="option" id="pick-a">Alpha</div></div><input id="searchbox" type="search" role="combobox" aria-label="Filter" aria-autocomplete="list" aria-controls="slist" aria-expanded="false"><div id="slist" role="listbox"></div>';
+          const trigger = document.getElementById("trigger");
+          const optlist = document.getElementById("optlist");
+          trigger.onclick = () => { optlist.style.display = "block"; trigger.setAttribute("aria-expanded", "true"); };
+          document.getElementById("pick-a").onclick = () => { trigger.textContent = "Alpha"; optlist.style.display = "none"; trigger.setAttribute("aria-expanded", "false"); };
+          const box = document.getElementById("searchbox");
+          box.addEventListener("input", () => {
+            if (box.value.toLowerCase() !== "paris") return;
+            box.setAttribute("aria-expanded", "true");
+            document.getElementById("slist").innerHTML = '<div role="option">Paris</div>';
+            document.querySelector("#slist [role=option]").onclick = () => { box.value = "Paris"; box.setAttribute("aria-expanded", "false"); };
+          });
+          return true;
+        })()`,
+      },
+      { op: "select", args: ["#trigger", "Alpha"], answer: { value: { ok: true, value: "Alpha" } } },
+      { op: "select", args: ["Filter", "Paris"], answer: { value: { ok: true, value: "Paris" } } },
+      { pageEval: "document.getElementById('searchbox').value", answer: { value: "Paris" } },
+    ],
+  },
+  {
+    name: "press on disabled control and clickAt off-page return failure with effect none",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<button id="dis" disabled>Save</button>', true)` },
+      { op: "press", args: ["#dis", "Enter"], answer: { failure: { effect: "none" } } },
+      { op: "clickAt", args: [-10, -10], answer: { error: "no element at point", failure: { effect: "none" } } },
+    ],
+  },
+  {
+    name: "replaceEditable edits contenteditable elements inside same-origin inline iframes",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<iframe id="edframe" srcdoc="<div id=ed contenteditable=true role=textbox aria-label=Note>old</div>"></iframe>', true)` },
+      { op: "wait", args: [null, { ready: true }] },
+      { op: "snapshot" },
+      { op: "type", args: ["Note", "updated", { noWaitAfter: true }], answer: { value: { ok: true, kept: true } } },
+      { pageEval: "document.getElementById('edframe').contentDocument.getElementById('ed').textContent", answer: { value: "updated" } },
+    ],
+  },
+  {
+    name: "pageFetch blocks encoded path traversal onto Slack /api routes",
+    page: "blank.html",
+    steps: [
+      { op: "eval", args: ["(() => { window.slackTraversed = 0; window.fetch = () => { window.slackTraversed++; return Promise.resolve(new Response('ok')); }; return true; })()"] },
+      { op: "fetch", args: ["https://app.slack.com/foo/%2e%2e/api/chat.postMessage", { method: "GET" }], answer: { error: expect.stringContaining("draft approval"), failure: { code: "blocked", effect: "none" } } },
+      { op: "eval", args: ["window.slackTraversed"], answer: { value: { result: 0 } } },
+    ],
+  },
+]);

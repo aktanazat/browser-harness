@@ -398,4 +398,38 @@ benchRows("private captures in WebKit", [
       } } },
     }],
   })),
+  {
+    name: "tampering with the protection overlay causes capture check to fail",
+    page: "private-capture.html",
+    steps: [
+      {
+        op: "eval",
+        args: [`(async () => {
+          ${request}
+          await request("start", ["known-sentinel"]);
+          await request("prepare", ["known-sentinel"]);
+          const overlay = document.documentElement.lastElementChild;
+          overlay.style.setProperty("display", "none", "important");
+          const check = await request("check", ["known-sentinel"]);
+          await request("restore");
+          return typeof check.error === "string" && check.error.startsWith("screenshot privacy: ");
+        })()`],
+        answer: { value: { result: true } },
+      },
+      {
+        op: "eval",
+        args: [`(async () => {
+          ${request}
+          await request("start", ["known-sentinel"]);
+          await request("prepare", ["known-sentinel"]);
+          const overlay = document.documentElement.lastElementChild;
+          overlay.style.setProperty("opacity", "0", "important");
+          const check = await request("check", ["known-sentinel"]);
+          await request("restore");
+          return typeof check.error === "string" && check.error.startsWith("screenshot privacy: ");
+        })()`],
+        answer: { value: { result: true } },
+      },
+    ],
+  },
 ]);

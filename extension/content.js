@@ -142,8 +142,65 @@
     return (up.ownerDocument.defaultView || window).getComputedStyle(up).cursor !== "pointer";
   }
 
+  const ROOT_VISUAL = { opacity: 1, bg: [255, 255, 255], bgImage: false, clipText: false };
+
+  function parseColor(color) {
+    if (!color || color === "transparent") return [0, 0, 0, 0];
+    const m = /^rgba?\(([^)]+)\)$/i.exec(color);
+    if (!m) return null;
+    const parts = m[1].trim().split(/[\s,/]+/).filter(Boolean);
+    if (parts.length < 3 || parts.length > 4) return null;
+    const chan = (v) => v.endsWith("%") ? parseFloat(v) * 2.55 : parseFloat(v);
+    const alpha = parts[3] === undefined ? 1 : parts[3].endsWith("%") ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+    const rgb = [chan(parts[0]), chan(parts[1]), chan(parts[2]), alpha];
+    return rgb.every(Number.isFinite) ? rgb : null;
+  }
+
+  function colorAlpha(color) {
+    const parsed = parseColor(color);
+    if (parsed) return parsed[3];
+    if (color === "transparent") return 0;
+    const value = /\/\s*([\d.]+%?)\s*\)$/.exec(color)?.[1];
+    return value === undefined ? 1 : parseFloat(value) / (value.endsWith("%") ? 100 : 1);
+  }
+
+  function stepVisual(style, prev = ROOT_VISUAL) {
+    const op = parseFloat(style.opacity);
+    const opacity = prev.opacity * (Number.isFinite(op) ? op : 1);
+    const clipText = prev.clipText || (style.getPropertyValue("background-clip") + style.getPropertyValue("-webkit-background-clip")).includes("text");
+    let bg = prev.bg;
+    let bgImage = prev.bgImage;
+    if (style.backgroundImage && style.backgroundImage !== "none") {
+      bg = null;
+      bgImage = true;
+    } else {
+      const c = parseColor(style.backgroundColor);
+      if (c && c[3] >= 1) {
+        bg = [c[0], c[1], c[2]];
+        bgImage = false;
+      } else if (c && c[3] > 0 && bg && !bgImage) {
+        bg = [bg[0] + (c[0] - bg[0]) * c[3], bg[1] + (c[1] - bg[1]) * c[3], bg[2] + (c[2] - bg[2]) * c[3]];
+        bgImage = false;
+      }
+    }
+    return { opacity, bg, bgImage, clipText };
+  }
+
+  function visualAt(el, selfStyle) {
+    const chain = [];
+    for (let e = el; e; e = parentOf(e)) chain.push(e);
+    let vis = ROOT_VISUAL;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const node = chain[i];
+      const s = i === 0 && selfStyle ? selfStyle : (node.ownerDocument.defaultView || window).getComputedStyle(node);
+      vis = stepVisual(s, vis);
+    }
+    return vis;
+  }
+
   // Opacity compounds through ancestors, including individually visible layers.
-  function transparent(el, style) {
+  function transparent(el, style, vis) {
+    if (vis !== undefined) return vis.opacity < 0.05;
     let opacity = parseFloat(style.opacity);
     if (!(opacity < 1)) return false;
     for (let up = parentOf(el); up && opacity >= 0.05; up = parentOf(up)) opacity *= parseFloat((up.ownerDocument.defaultView || window).getComputedStyle(up).opacity);
@@ -228,12 +285,25 @@
 
   function clipPathShut(value, rect) {
     const length = (text, size) => parseFloat(text) * (text.endsWith("%") ? size / 100 : 1);
-    const inset = /^inset\(([^)]+)\)$/.exec(value);
+    const inset = /^inset\(([^)]+)\)(?:\s+(?:margin|border|padding|content|fill|stroke|view)-box)?$/.exec(value);
     if (inset) {
       const parts = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
       const [top, right = top, bottom = top, left = right] = parts;
       return length(top, rect.height) + length(bottom, rect.height) >= rect.height ||
         length(left, rect.width) + length(right, rect.width) >= rect.width;
+    }
+    const xywh = /^xywh\(([^)]+)\)(?:\s+(?:margin|border|padding|content|fill|stroke|view)-box)?$/.exec(value);
+    if (xywh) {
+      const parts = xywh[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+      return parts.length >= 4 && (length(parts[2], rect.width) <= 0 || length(parts[3], rect.height) <= 0);
+    }
+    const rectShape = /^rect\(([^)]+)\)(?:\s+(?:margin|border|padding|content|fill|stroke|view)-box)?$/.exec(value);
+    if (rectShape) {
+      const parts = rectShape[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+      if (parts.length === 4) {
+        const [t, r, b, l] = parts.map((p, i) => p === "auto" ? (i === 1 ? rect.width : i === 2 ? rect.height : 0) : length(p, i % 2 === 0 ? rect.height : rect.width));
+        if (b - t <= 1 || r - l <= 1) return true;
+      }
     }
     const radius = /^(?:circle|ellipse)\(([^)]*)\)/.exec(value)?.[1].split(/\s+at\s+/)[0].trim().split(/\s+/);
     if (radius) return radius.some((part) => Number.isFinite(parseFloat(part)) && parseFloat(part) <= 0);
@@ -253,22 +323,22 @@
   }
 
   // A transparent text fill can still draw a gradient, stroke, or shadow.
-  function faintText(el, style) {
+  function faintText(el, style, vis) {
     if (parseFloat(style.fontSize) < 2) return true;
     if (style.textShadow !== "none" || parseFloat(style.getPropertyValue("-webkit-text-stroke-width")) > 0) return false;
-    const fill = style.getPropertyValue("-webkit-text-fill-color") || style.color;
-    const alpha = (color) => {
-      if (color === "transparent") return 0;
-      const value = /\/\s*([\d.]+%?)\s*\)$/.exec(color)?.[1] ?? /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(color)?.[1];
-      return value === undefined ? 1 : parseFloat(value) / (value.endsWith("%") ? 100 : 1);
-    };
-    let background = null;
-    for (let e = el; e; e = parentOf(e)) {
-      const s = e === el ? style : (e.ownerDocument.defaultView || window).getComputedStyle(e);
-      if ((s.getPropertyValue("background-clip") + s.getPropertyValue("-webkit-background-clip")).includes("text")) return false;
-      if (background === null && alpha(s.backgroundColor) === 1) background = s.backgroundColor;
+    const { bg, bgImage, clipText } = vis ?? visualAt(el, style);
+    if (clipText) return false;
+    const fillStr = style.getPropertyValue("-webkit-text-fill-color") || style.color;
+    const fill = parseColor(fillStr);
+    const fa = fill ? fill[3] : colorAlpha(fillStr);
+    if (fa < 0.05) return true;
+    if (bg !== null && !bgImage && fill !== null) {
+      const cr = bg[0] + (fill[0] - bg[0]) * fa;
+      const cg = bg[1] + (fill[1] - bg[1]) * fa;
+      const cb = bg[2] + (fill[2] - bg[2]) * fa;
+      if (Math.max(Math.abs(cr - bg[0]), Math.abs(cg - bg[1]), Math.abs(cb - bg[2])) < 5) return true;
     }
-    return alpha(fill) < 0.05 || fill === background;
+    return false;
   }
 
   // A text node's words no one sees: its element hides them or draws them
@@ -277,7 +347,7 @@
     const el = text.parentElement;
     if (!el || !/\S/.test(text.nodeValue)) return false;
     const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
-    return style.visibility !== "visible" || faintText(el, style);
+    return style.visibility !== "visible" || faintText(el, style) || (style.clipPath && style.clipPath !== "none" && clipPathShut(style.clipPath, el.getBoundingClientRect()));
   }
 
   // Roles whose accessible name comes from their text (ARIA "name from content").
@@ -689,7 +759,7 @@
   // a whole large box, or laying it out for innerText, would cost every
   // ref a snapshot gives.
   function textAround(box, el, record = false) {
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    const walker = (box.ownerDocument ?? document).createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => n === el || NO_TEXT.has(n.nodeName) ||
         (record && n.nodeName === "TIME" && /^\d+\s*(?:[smhd]|(?:seconds?|minutes?|hours?|days?)\s+ago)$/i.test(n.textContent.trim()))
         ? NodeFilter.FILTER_REJECT : n.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
@@ -714,10 +784,10 @@
   }
 
   function recordOf(el) {
-    for (let box = parentOf(el); box && box !== el.ownerDocument.body; box = parentOf(box)) {
+    for (let box = parentOf(el); box && box !== el.ownerDocument?.body; box = parentOf(box)) {
       if (!box.matches("tr, article, li, [role=row], [role=article], [role=listitem]")) continue;
       const explicit = box.getAttribute("data-record-id") || box.getAttribute("data-key") || (STABLE_ID.test(box.id) ? box.id : "");
-      const key = explicit || box.id;
+      const key = explicit;
       const text = norm(textAround(box, el, !!explicit).replace(COUNTS, " "));
       return key || text ? JSON.stringify([key, text]) : undefined;
     }
@@ -838,7 +908,7 @@
           el = els[i];
         }
       }
-      if (!el || !sameRecord(el, fp)) return null;
+      if (!el || !el.isConnected || !sameRecord(el, fp)) return null;
       if (peeking) return el;
       healedNow = { ref, now: ensureRef(el) };
       refMap.set(ref, el);
@@ -969,32 +1039,57 @@
   if (window !== window.top) parent.postMessage({ __shFrame: frameLink }, "*");
   for (const f of deepQueryAll("iframe, frame")) f.contentWindow?.postMessage({ __shHello: 1 }, "*");
 
-  function placeInFrame(frame, rect) {
+  function placeInFrame(frame, rect, crop = false) {
+    const view = frame.ownerDocument.defaultView || window;
+    const style = view.getComputedStyle(frame);
+    const padLeft = parseFloat(style.paddingLeft) || 0, padTop = parseFloat(style.paddingTop) || 0;
+    const innerW = frame.clientWidth - padLeft - (parseFloat(style.paddingRight) || 0);
+    const innerH = frame.clientHeight - padTop - (parseFloat(style.paddingBottom) || 0);
+    if (!(innerW > 0 && innerH > 0) || !frame.offsetWidth || !frame.offsetHeight) return null;
+    let targetRect = rect;
+    if (crop) {
+      const left = Math.max(0, rect.x), top = Math.max(0, rect.y);
+      const right = Math.min(innerW, rect.x + rect.width), bottom = Math.min(innerH, rect.y + rect.height);
+      if (right <= left || bottom <= top) return null;
+      targetRect = { x: left, y: top, width: right - left, height: bottom - top };
+    }
     const map = () => {
-      const point = framePoint(frame, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+      const point = framePoint(frame, { x: targetRect.x + targetRect.width / 2, y: targetRect.y + targetRect.height / 2 });
       if (point.error) return null;
       const bounds = frame.getBoundingClientRect();
-      const width = rect.width * bounds.width / frame.offsetWidth;
-      const height = rect.height * bounds.height / frame.offsetHeight;
-      return [width, height].every(Number.isFinite)
-        ? { x: point.x - width / 2, y: point.y - height / 2, width, height } : null;
+      const sx = bounds.width / frame.offsetWidth;
+      const sy = bounds.height / frame.offsetHeight;
+      const width = targetRect.width * sx;
+      const height = targetRect.height * sy;
+      return [width, height].every(Number.isFinite) && width > 0 && height > 0
+        ? { x: point.x - width / 2, y: point.y - height / 2, width, height, bounds, sx, sy } : null;
     };
     const before = map();
     if (!before) return null;
     reveal(frame, before);
     const after = map();
     if (!after) return null;
+    if (crop) {
+      const frameLeft = Math.max(0, after.bounds.left + (frame.clientLeft + padLeft) * after.sx);
+      const frameTop = Math.max(0, after.bounds.top + (frame.clientTop + padTop) * after.sy);
+      const frameRight = Math.min(view.innerWidth, after.bounds.left + (frame.clientLeft + padLeft + innerW) * after.sx);
+      const frameBottom = Math.min(view.innerHeight, after.bounds.top + (frame.clientTop + padTop + innerH) * after.sy);
+      const x = Math.max(frameLeft, after.x), y = Math.max(frameTop, after.y);
+      const right = Math.min(frameRight, after.x + after.width), bottom = Math.min(frameBottom, after.y + after.height);
+      return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+    }
     const hit = deepPoint(after.x + after.width / 2, after.y + after.height / 2, frame.ownerDocument);
-    return hit && insideTarget(frame, hit) ? after : null;
+    return hit && insideTarget(frame, hit)
+      ? { x: after.x, y: after.y, width: after.width, height: after.height } : null;
   }
 
-  function frameBox(index, slot, box, pointer) {
+  function frameBox(index, slot, box, pointer, crop = false) {
     if (!Number.isSafeInteger(index) || index < 0 || index >= window.length || !Number.isSafeInteger(slot) || !isBox(box)) return null;
     const child = window[index];
     if (frameSlots.get(child) !== slot) return null;
     const frame = frameElementOf(child);
     if (pointer && frame && clickBlocked(frame)) return null;
-    const placed = frame && placeInFrame(frame, box);
+    const placed = frame && placeInFrame(frame, box, Boolean(crop));
     return placed && child === window[index] && frame.contentWindow === child ? { ...placed, innerWidth, innerHeight } : null;
   }
 
@@ -1016,7 +1111,7 @@
     let box = { x, y, width, height };
     const disabled = clickBlocked(el)?.reason === "disabled";
     for (let view = el.ownerDocument.defaultView; view && view !== window; view = view.parent) {
-      box = view.frameElement && placeInFrame(view.frameElement, box);
+      box = view.frameElement && placeInFrame(view.frameElement, box, Boolean(crop));
       if (!box) return FRAME_POSITION;
     }
     let placed = { ...box, innerWidth, innerHeight };
@@ -1135,7 +1230,7 @@
           if (box.width === 0 || box.height === 0) continue;
           const inline = inlineDoc(el);
           if (inline && (inline.URL === "about:blank" || inline.URL === "about:srcdoc")) {
-            bodies.push(inline.body);
+            if (inline.body) bodies.push(inline.body);
             visit(child, inline, address);
             continue;
           }
@@ -1207,12 +1302,13 @@
     // in page order. `named` holds the ancestors naming themselves by their
     // text; each gathers the text inside it.
     const top = { kids: [] };
-    const walk = (el, parent, named, inItem, inHand, muted = false, afloat = false) => {
+    const walk = (el, parent, named, inItem, inHand, muted = false, afloat = false, parentVis = ROOT_VISUAL) => {
       // Never drawn, hidden or not: showHidden would print a page's script
       // source and style rules as its text.
       if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) return;
       const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
-      const clear = transparent(el, style);
+      const vis = stepVisual(style, parentVis);
+      const clear = transparent(el, style, vis);
       // showHidden keeps what the page hides (a collapsed menu, a closed
       // dialog), for reading; such an element cannot be clicked until shown.
       if (!opts.showHidden) {
@@ -1262,7 +1358,7 @@
       const words = (t) => {
         if (!/\S/.test(t)) return add(t);
         if (hidden) return;
-        quiet ??= boxed || (!opts.showHidden && faintText(el, style));
+        quiet ??= boxed || (!opts.showHidden && faintText(el, style, vis));
         if (!quiet) {
           seen = true;
           return add(t);
@@ -1277,14 +1373,14 @@
           if (child.nodeType === Node.TEXT_NODE) words(child.nodeValue);
           else if (child.nodeType === Node.ELEMENT_NODE) {
             if (child.tagName === "BR") add(BREAK);
-            else walk(child, node, named, inItem || el.tagName === "LI", inHand || (actionable && style.cursor === "pointer"), boxed, aloft);
+            else walk(child, node, named, inItem || el.tagName === "LI", inHand || (actionable && style.cursor === "pointer"), boxed, aloft, vis);
           }
         }
         if (block) add(edge);
       }
       if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
         const d = inlineDoc(el);
-        if (d) walk(d.body, node, [], false, false);
+        if (d?.body) walk(d.body, node, [], false, false, false, false, { ...ROOT_VISUAL, opacity: vis.opacity });
         else if (childToken.has(el)) linked = true;
         else if (!greeted.has(el)) {
           unlinked++;
@@ -2522,7 +2618,7 @@
       if (box.getAttribute("aria-expanded") === "true") return candidates.includes(kept) ? kept : candidates.length === 1 ? candidates[0] : undefined;
     };
     const filter = choice?.trim();
-    const canFilter = () => filter && !box.value && box.type === "text" &&
+    const canFilter = () => filter && !box.value && (box.type === "text" || box.type === "search") &&
       box.matches('input[role=combobox][aria-autocomplete=list], input[role=combobox][aria-autocomplete=both]') &&
       !secretField(box) && !typingRefusal(box);
     const initial = lists();
@@ -2597,14 +2693,16 @@
   function selectIn(ref, choice, opts) {
     const el = fieldOf(resolve(ref));
     if (!el) return missing(ref);
+    const isSelect = el.tagName === "SELECT";
+    const isCombo = !isSelect && (getExplicitRole(el) === "combobox" || el.matches('button[aria-haspopup=listbox], button[aria-haspopup=menu], [role=button][aria-haspopup=listbox], [role=button][aria-haspopup=menu]'));
+    if (!isSelect && !isCombo) return { error: "not a <select> or combobox; click it, then click the option in a fresh snapshot", failure: UNSENT };
     if (el.matches(":disabled")) return { error: "that list is disabled, so the page would ignore a choice made in it", failure: UNSENT };
     if (choice !== null) {
       const point = clickPoint(el, true, true);
       if (point.error) return refused(el, point);
     }
-    if (el.tagName === "SELECT") return choice === null ? optionList(optionsOf(el)) : afterward(() => withOutcome(() => selectOption(el, choice)), opts);
-    if (getExplicitRole(el) === "combobox" || el.matches('button[aria-haspopup=listbox]')) return comboOption(el, choice, opts);
-    return { error: "not a <select> or combobox; click it, then click the option in a fresh snapshot", failure: UNSENT };
+    if (isSelect) return choice === null ? optionList(optionsOf(el)) : afterward(() => withOutcome(() => selectOption(el, choice)), opts);
+    return comboOption(el, choice, opts);
   }
 
   // files: [{ name, type, data (base64) }]. File inputs are usually hidden
@@ -2745,14 +2843,21 @@
   // ---------- page fetch and downloads ----------
   // Requests use the page's cookies and the headers the caller supplied.
   const TOLD = /^(?:content-length|retry-after|(?:x-)?rate-?limit)/i;
+  const slackFetchHost = /(?:^|\.)(?:slack|slack-files)\.com\.?$/i;
   async function pageFetch(url, opts = {}) {
     const target = new URL(url, location.href);
     const method = opts.method || "GET";
-    if (slackHost.test(target.hostname)) {
-      let path;
-      try { path = decodeURIComponent(target.pathname); }
-      catch { return slackRefused(); }
-      if (!/^(?:GET|HEAD)$/i.test(method) || /^\/api(?:\/|$)/i.test(path)) return slackRefused();
+    if (slackFetchHost.test(target.hostname)) {
+      let decoded = target.pathname;
+      try {
+        for (let i = 0; i < 3; i++) {
+          const next = decodeURIComponent(decoded);
+          if (next === decoded) break;
+          decoded = next;
+        }
+      } catch { return slackRefused(); }
+      const normalized = new URL(decoded.replace(/\\+/g, "/").replace(/\/{2,}/g, "/"), target.origin).pathname;
+      if (!/^(?:GET|HEAD)$/i.test(method) || /^\/api(?:\/|$)/i.test(decoded) || /^\/api(?:\/|$)/i.test(normalized)) return slackRefused();
     }
     const limit = opts.maxBytes || 50000;
     const res = await fetch(target, {
@@ -2940,7 +3045,7 @@
   }
 
   function captureChanged(records, layer, strict) {
-    return records.some((record) => strict || record.target === layer ||
+    return records.some((record) => strict || record.target === layer || layer?.contains(record.target) ||
       (record.target.nodeType === Node.ELEMENT_NODE && record.target.matches(CAPTURE_FIELDS)) ||
       (record.type === "childList" && [...record.addedNodes, ...record.removedNodes].some((node) => node === layer || mayExposeField(node))));
   }
@@ -3021,7 +3126,7 @@
           let transformed = false;
           for (let p = el; p; p = p.parentElement ?? p.getRootNode().host) {
             const style = p.ownerDocument.defaultView.getComputedStyle(p);
-            if (style.transform !== "none" || style.filter !== "none" || (style.zoom && style.zoom !== "1" && style.zoom !== "normal")) { transformed = true; break; }
+            if (style.transform !== "none" || style.filter !== "none" || (style.scale && style.scale !== "none") || (style.clipPath && style.clipPath !== "none") || (style.zoom && style.zoom !== "1" && style.zoom !== "normal")) { transformed = true; break; }
           }
           if (!child?.body || transformed || Math.abs(r.width - el.offsetWidth) > 1 || Math.abs(r.height - el.offsetHeight) > 1) {
             if (masking) add(r, context, el);
@@ -3102,7 +3207,7 @@
       roots, scrolls,
       needsStability: hasFields || known.length !== 0,
       source: { url: sourceText(location.href), title: sourceText(document.title), viewport },
-      page: { x: scrollX, y: scrollY, height: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, innerHeight) },
+      page: { x: scrollX, y: scrollY, height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0, innerHeight) },
     };
   }
 
@@ -3178,6 +3283,15 @@
     return { ok: true, paused: media.length + animations.length };
   }
 
+  function layerIntact(layer) {
+    if (!layer?.isConnected || layer.parentElement !== document.documentElement) return false;
+    const style = getComputedStyle(layer);
+    if (style.display === "none" || style.visibility !== "visible" || style.position !== "fixed" || Number(style.opacity) !== 1 ||
+      (style.clipPath && style.clipPath !== "none") || style.transform !== "none" || (style.scale && style.scale !== "none")) return false;
+    const r = layer.getBoundingClientRect();
+    return Math.abs(r.left) <= 1 && Math.abs(r.top) <= 1 && r.width >= document.documentElement.clientWidth - 1 && r.height >= document.documentElement.clientHeight - 1;
+  }
+
   function capturePrivacy(mark, phase, secrets = []) {
     if (phase === "restore") return restorePrivateCapture(mark);
     if (typeof mark !== "string" || !mark || !Array.isArray(secrets) || secrets.some((s) => typeof s !== "string")) throw capturePrivacyError("invalid protection request");
@@ -3204,7 +3318,7 @@
     if (phase === "check") {
       const state = privatePage(secrets, phase, session.layer);
       const signature = captureSignature(state);
-      if (!session.layer?.isConnected || session.dirty || session.observers.some((o) => captureChanged(o.takeRecords(), session.layer, session.strict)) || signature !== session.signature)
+      if (!layerIntact(session.layer) || session.dirty || session.observers.some((o) => captureChanged(o.takeRecords(), session.layer, session.strict)) || signature !== session.signature)
         throw capturePrivacyError("the page changed during capture; read it again");
       renewCapture(session);
       return { ok: true };
@@ -3304,19 +3418,21 @@
   // over, and made by hand only if it does not.
   function replaceEditable(el, text, append) {
     if (append && !text) return;
-    const selection = getSelection();
+    const doc = el.ownerDocument;
+    const win = doc.defaultView || window;
+    const selection = win.getSelection();
     selection.selectAllChildren(el);
     if (append) selection.collapseToEnd();
-    if (document.execCommand(text ? "insertText" : "delete", false, text)) return;
+    if (doc.execCommand(text ? "insertText" : "delete", false, text)) return;
     const inputType = text ? "insertText" : "deleteContent";
     const data = text || null;
     if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType, data }))) return;
     if (!el.isConnected || !el.isContentEditable) return;
-    const range = document.createRange();
+    const range = doc.createRange();
     range.selectNodeContents(el);
     if (append) range.collapse(false);
     range.deleteContents();
-    if (text) range.insertNode(document.createTextNode(text));
+    if (text) range.insertNode(doc.createTextNode(text));
     selection.selectAllChildren(el);
     selection.collapseToEnd();
     el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data }));
@@ -3409,7 +3525,7 @@
     const spread = boxes.length > 0 && boxes.length === text.length;
     if (spread) {
       for (const [i, box] of boxes.entries()) {
-        if (!(await focusField(box))) return untaken("a code box");
+        if (!(await focusField(box))) return { ...untaken("a code box"), ...(i === 0 ? { failure: UNSENT } : {}) };
         const blockedBox = typingRefusal(box);
         if (blockedBox) return { error: blockedBox, ...(i === 0 ? { failure: UNSENT } : {}) };
         setValue(box, text[i], text[i]);
@@ -4321,7 +4437,7 @@
         (slackControl(el, "texty_input") || slackControl(el, "texty_send_button"))) return slackRefused();
     if (el !== document.body && el !== document.documentElement) {
       const blocked = clickBlocked(el);
-      if (blocked) return blocked;
+      if (blocked) return refused(el, blocked);
     }
     const { key, flags } = parseKey(spec);
     watchTarget(el, key === " " || key === "Space");
@@ -4353,6 +4469,8 @@
     const rebuild = new Set();
     const faint = new Set();
     const styles = new Map();
+    const visuals = new Map();
+    const rootParentVis = parentOf(root) ? visualAt(parentOf(root)) : ROOT_VISUAL;
     const mark = (el) => {
       for (let at = el; at && !rebuild.has(at); at = at === root ? null : at.parentElement) rebuild.add(at);
     };
@@ -4364,15 +4482,17 @@
         if (select || el === root) mark(el);
         return false;
       }
+      const vis = stepVisual(style, visuals.get(el.parentElement) ?? rootParentVis);
       const r = el.getBoundingClientRect();
       const box = r.width <= 1 && r.height <= 1 && el.getClientRects().length > 0;
-      if (box || transparent(el, style) || unseenBox(el, style, r)) {
+      if (box || transparent(el, style, vis) || unseenBox(el, style, r)) {
         hidden.add(el);
         if (el === root || el.textContent.trim()) mark(el);
         return false;
       }
       styles.set(el, style);
-      if (style.visibility === "visible" && faintText(el, style) && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue))) {
+      visuals.set(el, vis);
+      if (style.visibility === "visible" && faintText(el, style, vis) && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\S/.test(n.nodeValue))) {
         faint.add(el);
         mark(el);
       }
@@ -4536,26 +4656,27 @@
   // inside it on its own stays out, as on the page; the sections in panels
   // read as open, and a panel hidden by visibility passes it to its words.
   function sectionText(nodes, panels) {
-    const read = (n, veiled) => {
+    const read = (n, veiled, parentVis) => {
       if (n.nodeType === Node.TEXT_NODE) {
         const el = n.parentElement;
         const style = el && getComputedStyle(el);
-        return !style || faintText(el, style) || (style.visibility !== "visible" && !veiled) ? "" : n.nodeValue.replace(/\s+/g, " ");
+        return !style || faintText(el, style, parentVis) || (style.visibility !== "visible" && !veiled) ? "" : n.nodeValue.replace(/\s+/g, " ");
       }
       if (n.nodeType !== Node.ELEMENT_NODE || UNDRAWN.test(n.tagName) || n.tagName === "SELECT" || n.tagName === "TEXTAREA") return "";
       if (n.tagName === "BR") return "\n";
       const style = getComputedStyle(n);
+      const vis = stepVisual(style, parentVis ?? (parentOf(n) ? visualAt(parentOf(n)) : ROOT_VISUAL));
       const panel = panels.has(n);
-      if (!panel && (style.display === "none" || transparent(n, style) || parkedStyle(style))) return "";
+      if (!panel && (style.display === "none" || transparent(n, style, vis) || parkedStyle(style))) return "";
       const under = style.visibility !== "visible" && (panel || veiled);
-      const t = [...drawnChildren(n)].map((k) => read(k, under)).join("");
+      const t = [...drawnChildren(n)].map((k) => read(k, under, vis)).join("");
       const d = style.display;
       if (d.startsWith("inline") || d === "contents") return t;
       if (d === "table-cell") return `${t}\t`;
       if (d === "table-row") return `${t}\n`;
       return n.tagName === "P" ? `\n\n${t}\n\n` : `\n${t}\n`;
     };
-    return nodes.map((n) => read(n, false)).join("");
+    return nodes.map((n) => read(n, false, n.nodeType === Node.TEXT_NODE && n.parentElement ? visualAt(n.parentElement) : undefined)).join("");
   }
 
   // Whether line holds name as whole words: "More" is not in "Moreover".
@@ -6640,7 +6761,7 @@
       let run;
       try {
         // eslint-disable-next-line no-new-func
-        run = new Function("sh", "fetch", `return (${src})`);
+        run = new Function("sh", "fetch", `return (${src}\n)`);
       } catch (e) {
         // bad code is the caller's to fix; any other refusal is the page's policy
         if (e instanceof SyntaxError) throw e;
@@ -6825,7 +6946,7 @@
 
   function clickAt(x, y) {
     const el = deepPoint(x, y);
-    if (!el) return { error: "no element at point" };
+    if (!el) return { error: "no element at point", failure: UNSENT };
     if (slackControl(el, "texty_send_button")) return slackRefused();
     watchTarget(el, true);
     fireClick(el, x, y);

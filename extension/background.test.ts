@@ -156,7 +156,7 @@ type Tab = { id: number; doc: Doc; window?: number; frames?: Map<number, Doc>; i
 // local: the extension's local storage, which a new background page reads;
 // unread: a key of it whose first reads (times, 1 unless said) Safari
 // leaves unanswered, or refuses.
-async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number }, kept = new Map<string, unknown>(), webkit = false) {
+async function start(local = new Map<string, unknown>(), unread?: { key: string; refused?: boolean; times?: number; wait?: Promise<void>; session?: boolean }, kept = new Map<string, unknown>(), webkit = false) {
   const clock = new Clock();
   const trips: string[] = [];
   const windowReads = { all: 0, last: 0 };
@@ -208,10 +208,11 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
     get: async (keys: string | string[] | null) => {
       if (stalls) localReads.push(keys);
       if (stalls && storageStalled) return never();
-      if (stalls && unread && unreadLeft > 0 && [keys].flat().includes(unread.key)) {
+      if ((unread?.session ? !stalls : stalls) && unread && unreadLeft > 0 && [keys].flat().includes(unread.key)) {
         unreadLeft -= 1;
         if (unread.refused) throw new Error("Safari could not read the extension's storage");
-        return never();
+        if (!unread.wait) return never();
+        await unread.wait;
       }
       return Object.fromEntries([...kept].filter(([k]) => keys === null || [keys].flat().includes(k)).map(([k, v]) => [k, structuredClone(v)]));
     },
@@ -4292,4 +4293,98 @@ test("a same-world extension reload handles a restored page and a popup once wit
     { __safariHarnessStart: 1 },
     { __safariHarnessPopup: 1, url: "https://fixture.invalid/popup" },
   ]);
+});
+
+test("wait with look bounds slow embedded frames to FRAMES_MS instead of waiting the full timeout", async () => {
+  const { b, tab, form } = await sheerid();
+  tab.doc.does = () => ({ found: true });
+  form.does = () => never();
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { look: "baseline" }]).then((a) => (answer = a));
+  await b.clock.advance(499);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(1);
+  expect(answer).toEqual({ value: { found: true } });
+});
+
+test("watchFrameConditions finish check is not starved when a refresh retry timer is already pending", async () => {
+  const { b, tab, form } = await sheerid();
+  const late = b.frame(tab, 6, "https://other.invalid/frame");
+  const initial: WaitSample = { local: { found: true }, gone: true, gate: true, children: 2 };
+  const top = watchPageWait(b, tab, tab.doc, 0, initial);
+  const child = watchPageWait(b, tab, form, 5, { ...initial, gone: false, children: 0 });
+  const failing = watchPageWait(b, tab, late, 6, { ...initial, gone: true, children: 0 });
+  let answer: Answer | undefined;
+  void b.ask(tab, "wait", [null, { gone: "Loading" }]).then((a) => (answer = a));
+  await b.clock.advance(0);
+  failing.fail();
+  await b.clock.advance(0);
+  b.removeFrame(tab, 6);
+  top.update({ children: 1 });
+  child.missNextSample();
+  child.update({ gone: true });
+  await b.clock.advance(0);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(250);
+  expect(answer?.value).toMatchObject({ found: true });
+});
+
+test("tabs.onReplaced migrates active waits and acting claims to the replacement tab", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.test/before");
+  const initial: WaitSample = { local: null, gone: true, gate: false, children: 0 };
+  watchPageWait(b, tab, tab.doc, 0, initial);
+  const waiting = b.ask(tab, "wait", [null, { url: "https://fixture.test/after", text: "Done" }]);
+  await b.clock.advance(0);
+  const next = b.open("https://fixture.test/after");
+  watchPageWait(b, next, next.doc, 0, { local: { found: true }, gone: true, gate: true, children: 0 });
+  b.replace(tab, next);
+  await b.clock.advance(0);
+  expect((await waiting).value).toMatchObject({ found: true });
+
+  const actingTab = b.open("https://fixture.test/acting");
+  actingTab.doc.does = () => ({ ok: true, expect: "load" });
+  const clicking = b.ask(actingTab, "click", ["1"]);
+  await settle();
+  const replaced = b.open("https://fixture.test/replaced");
+  replaced.doc.does = () => ({ ok: true });
+  b.replace(actingTab, replaced);
+  await settle();
+  expect(await b.ask(replaced, "click", ["2"])).toMatchObject({ error: expect.stringContaining("another action is still running") });
+  await b.clock.advance(3000);
+  expect((await clicking).value).toEqual({ ok: true });
+  expect((await b.ask(replaced, "click", ["2"])).value).toEqual({ ok: true });
+});
+
+test("tabs.onRemoved waits for drivenRead before deleting and persisting drivenTabs", async () => {
+  const gate = Promise.withResolvers<void>();
+  const kept = new Map<string, unknown>([["driven", [10, 20]]]);
+  const b = await start(new Map(), { key: "driven", wait: gate.promise, session: true }, kept);
+  b.close({ id: 10, doc: new Doc("https://example.com/") });
+  await settle();
+  expect(kept.get("driven")).toEqual([10, 20]);
+  gate.resolve();
+  await settle();
+  expect(kept.get("driven")).toEqual([20]);
+});
+
+test("pageEval maps Trusted Types URL assignment refusal in asTag to eval_compile_refused", async () => {
+  const b = await start();
+  const tab = b.open("https://fixture.invalid/tt-blob");
+  tab.doc.evaluator = {
+    Function: function () { throw new EvalError("unsafe-eval refused by Content Security Policy"); },
+    trustedTypes: { createPolicy() { throw new TypeError("refused"); } },
+    document: {
+      querySelectorAll: () => [],
+      createElement: () => ({
+        set src(_v: unknown) { throw new TypeError("This document requires TrustedScriptURL assignment."); },
+        remove() {},
+      }),
+      documentElement: { append() {} },
+    },
+  };
+  expect(await b.request("evalPage", [tab.id, "42", 0, 30_000])).toMatchObject({
+    error: "unsafe-eval refused by Content Security Policy",
+    failure: { code: "eval_compile_refused", effect: "none" },
+  });
 });

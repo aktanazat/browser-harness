@@ -693,12 +693,12 @@ async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null,
   if (acting.has(tabId)) {
     return { error: "another action is still running in this tab; wait for it to finish", failure: { code: "unavailable", effect: "none" } };
   }
-  const action = { claim: null };
+  const action = { tabId, claim: null };
   acting.set(tabId, action);
   try {
     return await actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, action);
   } finally {
-    if (acting.get(tabId) === action) acting.delete(tabId);
+    if (acting.get(action.tabId) === action) acting.delete(action.tabId);
   }
 }
 
@@ -706,16 +706,16 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   const deadline = until ?? Date.now() + timeoutMs;
   const verb = op === "draftClick" ? "click" : op === "draftEnter" ? "press" : op;
   const routeOrigin = verb === "click" ? args[1]?.routeOrigin : verb === "type" ? args[2]?.routeOrigin : undefined;
-  const tabDetails = () => beforeDeadline(until, "tab details", () => api.tabs.get(tabId));
+  const tabDetails = () => beforeDeadline(until, "tab details", () => api.tabs.get(action.tabId));
   let source;
   if (typeof routeOrigin === "string") {
-    await waitReady(tabId, Math.min(15000, timeLeft(deadline)));
+    await waitReady(action.tabId, Math.min(15000, timeLeft(deadline)));
     source = await tabDetails();
     if (URL.parse(source.url ?? "")?.origin !== routeOrigin) {
       return { error: "the tab changed origin before input; read it again", failure: { code: "stale_view", effect: "none" } };
     }
   }
-  const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, verb, args, deadline, frameId, kept));
+  const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(action.tabId, verb, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
   const guardedDismiss = preflight?.value?.guardedDismiss;
@@ -744,12 +744,12 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   // Safari repeats the unchanged url in some updates (e.g. load complete), so
   // only a new load or a different address counts as navigating.
   const onUpdated = (id, info) => {
-    if (id === tabId && (info.status === "loading" || (info.url && info.url !== source.url))) { navigated = true; wake(); }
+    if (id === action.tabId && (info.status === "loading" || (info.url && info.url !== source.url))) { navigated = true; wake(); }
   };
   action.claim = claim;
   api.tabs.onUpdated.addListener(onUpdated);
   try {
-    const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(verb), until);
+    const res = await toTab(action.tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(verb), until);
     if (res && res.error) return res;
     // an action answers an object; anything else is passed on as it came
     if (!res || !res.value || typeof res.value !== "object" || Array.isArray(res.value)) return res;
@@ -762,8 +762,8 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
     // A copy that answers through executeScript (a page open since before
     // the extension reloaded) cannot message it, so the tab its link or
     // window.open is making is announced from its answer instead.
-    if (expect === "tab" && opened === null && ways.get(tabId)?.get(frameId) === "script" &&
-        Date.now() - (announced.get(tabId)?.at ?? -Infinity) >= POPUP_MS) announce(tabId, source.windowId);
+    if (expect === "tab" && opened === null && ways.get(action.tabId)?.get(frameId) === "script" &&
+        Date.now() - (announced.get(action.tabId)?.at ?? -Infinity) >= POPUP_MS) announce(action.tabId, source.windowId);
     const ms = START_MS[expect] - (expect === "script" && Number.isFinite(watchedFor) ? Math.max(0, watchedFor) : 0);
     if (ms > 0 && opened === null && !navigated) {
       await new Promise((resolve) => {
@@ -772,14 +772,14 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
       });
     }
     if (navigated) {
-      await waitReady(tabId, Math.min(20000, deadline - Date.now()));
-      const t = await api.tabs.get(tabId);
+      await waitReady(action.tabId, Math.min(20000, deadline - Date.now()));
+      const t = await api.tabs.get(action.tabId);
       value.navigated = { url: t.url, title: t.title };
     }
     if (expect === "tab" && opened === null && !navigated) value.next = "No new tab was confirmed. Check the current page before repeating the action.";
     if (opened !== null) {
       if (front) await api.tabs.update(front.id, { active: true });
-      if (await ownsTab(tabId)) await ownTab(opened);
+      if (await ownsTab(action.tabId)) await ownTab(opened);
       await waitReady(opened, Math.min(20000, deadline - Date.now()));
       const t = await api.tabs.get(opened);
       readyUnlessLoading(t);
@@ -1031,12 +1031,12 @@ api.tabs.onUpdated.addListener((id, info) => {
   silent.delete(id);
   shutFrames.delete(id);
 });
-function discardDocument(id) {
-  for (const wait of frameWaits.get(id)?.values() ?? []) wait.closed?.();
-  for (const state of [pageLoads, ways, silent, shutFrames, files, tickPorts, acting, entering]) state.delete(id);
+function discardDocument(id, { replaced = false } = {}) {
+  if (!replaced) for (const wait of frameWaits.get(id)?.values() ?? []) wait.closed?.();
+  for (const state of replaced ? [pageLoads, ways, silent, shutFrames, files, tickPorts, entering] : [pageLoads, ways, silent, shutFrames, files, tickPorts, acting, entering]) state.delete(id);
   unswept.delete(id);
 }
-api.tabs.onRemoved.addListener(discardDocument);
+api.tabs.onRemoved.addListener((id) => discardDocument(id));
 api.runtime.onMessage.addListener((m, sender) => {
   if (!m || m.__safariHarnessReady !== 1 || !sender.tab) return;
   const frameId = sender.frameId || 0;
@@ -1109,7 +1109,7 @@ async function offsetFrame(tabId, frameId, token, box, crop, pointer) {
   let placed = box;
   for (const { frame: parent, index, slot } of lineage) {
     if (index === undefined) continue;
-    const args = pointer ? [index, slot, placed, true] : [index, slot, placed];
+    const args = crop ? [index, slot, placed, Boolean(pointer), true] : pointer ? [index, slot, placed, true] : [index, slot, placed];
     const reply = await toTab(tabId, "frameBox", args, timeLeft(until), parent.frameId, null, false, until, parent.result.token);
     if (!isBox(reply?.value)) return null;
     placed = reply.value;
@@ -1471,8 +1471,9 @@ async function waitInFrames(tabId, args, timeoutMs) {
   // taking its own; it cannot then answer a changed-since-baseline wait.
   if (args[1]?.look != null) {
     const tokens = await frameTokens(tabId);
+    const frameLimit = Math.min(timeoutMs, FRAMES_MS);
     const [top] = await Promise.all([toTab(tabId, "wait", args, timeoutMs),
-      ...[...tokens.values()].map((frameId) => toTab(tabId, "wait", args, timeoutMs, frameId).catch(() => null))]);
+      ...[...tokens.values()].map((frameId) => toTab(tabId, "wait", args, frameLimit, frameId).catch(() => null))]);
     return top;
   }
   const id = args[2] ?? nextId();
@@ -1487,42 +1488,55 @@ async function waitInFrames(tabId, args, timeoutMs) {
   }
   const deadline = Date.now() + timeoutMs;
   const asked = new Map();
-  const waits = frameWaits.get(tabId) || new Map();
-  frameWaits.set(tabId, waits);
+  let currentTab = tabId;
+  let currentWaits = frameWaits.get(currentTab) || new Map();
+  frameWaits.set(currentTab, currentWaits);
   return new Promise((resolve, reject) => {
-    const active = () => waits.has(id);
+    const active = () => currentWaits.has(id);
     const end = (settle) => {
-      if (!waits.delete(id)) return;
-      if (waits.size === 0 && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
-      for (const [frameId, token] of asked) void stopPageWait(tabId, frameId, id, false, token).catch(() => {});
+      if (!currentWaits.delete(id)) return;
+      if (currentWaits.size === 0 && frameWaits.get(currentTab) === currentWaits) frameWaits.delete(currentTab);
+      for (const [frameId, token] of asked) void stopPageWait(currentTab, frameId, id, false, token).catch(() => {});
       settle();
     };
-    const stop = () => stopPageWait(tabId, primary, id, false, asked.get(primary)).then((result) => {
+    const stop = () => stopPageWait(currentTab, primary, id, false, asked.get(primary)).then((result) => {
       if (!result?.value?.ok) end(() => resolve({ value: { found: false } }));
     }, () => end(() => resolve({ value: { found: false } })));
     const join = (frameId, token) => {
       if ((pinned || topOnly) && frameId !== primary) return;
       if (!active() || (asked.has(frameId) && (token == null || asked.get(frameId) === token))) return;
       asked.set(frameId, token);
-      toTab(tabId, "wait", [args[0] ?? null, frameWant, id], Math.max(deadline - Date.now(), 1000), frameId).then((res) => {
+      const reqTab = currentTab;
+      toTab(reqTab, "wait", [args[0] ?? null, frameWant, id], Math.max(deadline - Date.now(), 1000), frameId).then((res) => {
+        if (currentTab !== reqTab) return;
         if (asked.get(frameId) === token && (frameId === primary || res?.value?.found)) end(() => resolve(res));
       }, (e) => {
+        if (currentTab !== reqTab) return;
         if (frameId === primary && asked.get(frameId) === token) end(() => reject(e));
       });
     };
-    waits.set(id, { join, stop });
+    const rebind = (nextTabId, nextWaits) => {
+      if (!active()) return;
+      currentTab = nextTabId;
+      currentWaits = nextWaits;
+      asked.clear();
+      join(primary);
+      if (!pinned && !topOnly) frameTokens(currentTab).then((tokens) => { for (const [token, frameId] of tokens) join(frameId, token); }, () => {});
+    };
+    currentWaits.set(id, { join, stop, rebind });
     join(primary);
-    if (!pinned && !topOnly) frameTokens(tabId).then((tokens) => { for (const [token, frameId] of tokens) join(frameId, token); }, () => {});
+    if (!pinned && !topOnly) frameTokens(currentTab).then((tokens) => { for (const [token, frameId] of tokens) join(frameId, token); }, () => {});
   });
 }
 
 function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
   const deadline = Date.now() + timeoutMs;
-  const waits = frameWaits.get(tabId) ?? new Map();
-  frameWaits.set(tabId, waits);
+  let currentTab = tabId;
+  let currentWaits = frameWaits.get(currentTab) ?? new Map();
+  frameWaits.set(currentTab, currentWaits);
   const states = new Map();
   let firstAddress = null;
-  void api.tabs.get(tabId).then((tab) => { firstAddress = waitAddress(tab.url); }, () => {});
+  void api.tabs.get(currentTab).then((tab) => { firstAddress = waitAddress(tab.url); }, () => {});
   const { url, quiet, ...local } = want;
   const requireAbsence = want.gone != null;
   const locator = want.visible != null;
@@ -1534,8 +1548,9 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
     let version = 0;
     let checking = false;
     let stopping = false;
-    let retryTimer;
-    const active = () => waits.has(id);
+    let finishTimer;
+    let refreshTimer;
+    const active = () => currentWaits.has(id);
     let replacedTop = false;
     const miss = (value = { found: false }) => {
       const lines = value.meanwhile ?? [];
@@ -1548,12 +1563,13 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       });
     };
     const end = (value, winner, error) => {
-      if (!waits.delete(id)) return;
+      if (!currentWaits.delete(id)) return;
       clearTimeout(timer);
-      clearTimeout(retryTimer);
-      if (!waits.size && frameWaits.get(tabId) === waits) frameWaits.delete(tabId);
+      clearTimeout(finishTimer);
+      clearTimeout(refreshTimer);
+      if (!currentWaits.size && frameWaits.get(currentTab) === currentWaits) frameWaits.delete(currentTab);
       for (const [frameId, state] of states)
-        void stopPageWait(tabId, frameId, state.id, state === winner, state.token).catch(() => {});
+        void stopPageWait(currentTab, frameId, state.id, state === winner, state.token).catch(() => {});
       if (error) { reject(error); return; }
       resolve({ value });
     };
@@ -1562,15 +1578,25 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       stopping = true;
       const top = states.get(0);
       if (!top || top.finished) return miss(top?.finished);
-      stopPageWait(tabId, 0, top.id, false, top.token).then((result) => { if (!result?.value?.ok) miss(); }, () => miss());
+      const reqTab = currentTab;
+      stopPageWait(reqTab, 0, top.id, false, top.token).then((result) => {
+        if (currentTab !== reqTab) return;
+        if (!result?.value?.ok) miss();
+      }, () => {
+        if (currentTab === reqTab) miss();
+      });
     };
     const timer = setTimeout(() => miss(), timeoutMs);
-    const again = (fn) => {
-      if (retryTimer || !active() || stopping || deadline - Date.now() <= WAIT_RECHECK_MS) return;
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
+    const scheduleRetry = (kind, fn) => {
+      const pending = kind === "finish" ? finishTimer : refreshTimer;
+      if (pending || !active() || stopping || deadline - Date.now() <= WAIT_RECHECK_MS) return;
+      const t = setTimeout(() => {
+        if (kind === "finish") finishTimer = undefined;
+        else refreshTimer = undefined;
         fn();
       }, WAIT_RECHECK_MS);
+      if (kind === "finish") finishTimer = t;
+      else refreshTimer = t;
     };
     const condition = (samples) => {
       const top = samples.get(0);
@@ -1595,17 +1621,18 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       if (!chosen || left <= 0) return;
       checking = true;
       const verified = version;
+      const reqTab = currentTab;
       const earlier = locator ? new Set(order.slice(0, order.indexOf(chosen.frameId) + 1)) : null;
       const candidates = [...states].filter(([frameId]) => requireAbsence || (earlier ? earlier.has(frameId) : frameId === 0 || frameId === chosen.frameId));
       Promise.all(candidates.map(async ([frameId, state]) => {
-        const result = await toTab(tabId, "waitSample", [state.id], Math.min(left, QUICK_MS), frameId).catch(() => null);
+        const result = await toTab(reqTab, "waitSample", [state.id], Math.min(left, QUICK_MS), frameId).catch(() => null);
         return [frameId, result?.value];
       })).then((observed) => {
         checking = false;
-        if (!active() || stopping) return;
+        if (currentTab !== reqTab || !active() || stopping) return;
         if (version !== verified) return finish();
         const fresh = new Map(observed);
-        if (observed.some(([, sample]) => !sample)) { again(finish); return; }
+        if (observed.some(([, sample]) => !sample)) { scheduleRetry("finish", finish); return; }
         if (requireAbsence && observed.some(([frameId, sample]) => waitShape(sample) !== states.get(frameId)?.shape)) {
           refresh();
           return;
@@ -1631,20 +1658,23 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       const state = { id: nextId(), token, shape, sample: null, initial: false, finished: null };
       states.set(frameId, state);
       const spec = frameId === 0 ? want : local;
-      toTab(tabId, "wait", [selector, spec, state.id, { token, wait: id }], left, frameId).then((res) => {
-        if (!active() || states.get(frameId) !== state) return;
+      const reqTab = currentTab;
+      toTab(reqTab, "wait", [selector, spec, state.id, { token, wait: id }], left, frameId).then((res) => {
+        if (currentTab !== reqTab || !active() || states.get(frameId) !== state) return;
         state.finished = res?.value ?? { found: false };
         state.sample = null;
         version++;
         if (frameId === 0 && stopping) miss(state.finished);
-        else again(refresh);
+        else scheduleRetry("refresh", refresh);
       }, (error) => {
-        if (!active() || states.get(frameId) !== state) return;
+        if (currentTab !== reqTab || !active() || states.get(frameId) !== state) return;
         state.finished = { found: false };
         state.sample = null;
         version++;
-        if (frameId !== 0) again(refresh);
-        else api.tabs.get(tabId).then(() => stopping ? miss(state.finished) : again(refresh), () => end(null, null, error));
+        if (frameId !== 0) scheduleRetry("refresh", refresh);
+        else api.tabs.get(reqTab).then(() => stopping ? miss(state.finished) : scheduleRetry("refresh", refresh), () => {
+          if (currentTab === reqTab) end(null, null, error);
+        });
       });
     };
     const refresh = () => {
@@ -1652,13 +1682,14 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       if (scan) { rescan = true; return; }
       if (complete && requireAbsence) { complete = false; version++; }
       if (locator) { order = []; version++; }
-      scan = contentIn(tabId).then(() => api.scripting.executeScript({
-        target: { tabId, allFrames: true },
+      const reqTab = currentTab;
+      scan = contentIn(reqTab).then(() => api.scripting.executeScript({
+        target: { tabId: reqTab, allFrames: true },
         func: (checkAbsence) => (checkAbsence && window.__safariHarnessWaitInventory?.()) ||
           { token: window.__safariHarnessFrame || null, children: window.length },
         args: [requireAbsence],
       })).then((frames) => {
-        if (!active() || stopping || rescan) return;
+        if (currentTab !== reqTab || !active() || stopping || rescan) return;
         const found = new Map(frames.map(({ frameId, result }) => [frameId, result]));
         if (locator && found.has(0)) order = [0, ...[...found.keys()].filter((frameId) => frameId !== 0)];
         const result = waitMembers(found);
@@ -1666,11 +1697,15 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
         if (complete) for (const [frameId, state] of states) if (!result.members.has(frameId)) {
           states.delete(frameId);
           version++;
-          void stopPageWait(tabId, frameId, state.id, false, state.token).catch(() => {});
+          void stopPageWait(reqTab, frameId, state.id, false, state.token).catch(() => {});
         }
-        for (const [frameId, entry] of result.members) join(frameId, entry?.token, waitShape(entry));
-        if (requireAbsence && !complete) again(refresh);
+        for (const [frameId, entry] of result.members) {
+          if (!requireAbsence && shutFrames.get(reqTab)?.has(frameId)) continue;
+          join(frameId, entry?.token, waitShape(entry));
+        }
+        if (requireAbsence && !complete) scheduleRetry("refresh", refresh);
       }).catch(() => {}).finally(() => {
+        if (currentTab !== reqTab) return;
         scan = null;
         if (rescan) { rescan = false; refresh(); }
         else finish();
@@ -1685,7 +1720,24 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       if (state.shape !== undefined && state.shape !== waitShape(msg.sample)) refresh();
       finish();
     };
-    waits.set(id, {
+    const rebind = (nextTabId, nextWaits) => {
+      if (!active()) return;
+      currentTab = nextTabId;
+      currentWaits = nextWaits;
+      states.clear();
+      complete = false;
+      order = [];
+      scan = null;
+      rescan = false;
+      version++;
+      clearTimeout(finishTimer);
+      finishTimer = undefined;
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+      void api.tabs.get(nextTabId).then((tab) => { firstAddress = waitAddress(tab.url); }, () => {});
+      refresh();
+    };
+    currentWaits.set(id, {
       join: (frameId, token) => {
         if (states.get(frameId)?.token !== token) {
           if (!requireAbsence) join(frameId, token);
@@ -1695,6 +1747,7 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       stop,
       closed: () => end(null, null, new Error("that tab is gone; find it with tabs, or open it again")),
       update,
+      rebind,
     });
     refresh();
   });
@@ -1885,13 +1938,14 @@ async function pageEval(src, observeSource) {
         return s;
       }
     };
-    const nonce = [...document.querySelectorAll("script[nonce]")].map((s) => s.nonce).find(Boolean);
+    const nonce = [...document.querySelectorAll("script[nonce]")].map((s) => s.nonce || s.getAttribute("nonce")).find(Boolean);
     if (nonce) {
       const tag = makeTag();
       try {
         tag.nonce = nonce;
         tag.textContent = typed("script", body);
         document.documentElement.append(tag);
+      } catch {
       } finally {
         delete tag[key];
         tag.remove();
@@ -1906,6 +1960,9 @@ async function pageEval(src, observeSource) {
       tag.src = typed("url", url);
       document.documentElement.append(tag);
       await loaded;
+    } catch (tt) {
+      if (/Trusted ?(?:Type|Script)/i.test(String(tt && tt.message || tt))) throw e;
+      throw tt;
     } finally {
       delete tag[key];
       tag.remove();
@@ -1920,7 +1977,7 @@ async function pageEval(src, observeSource) {
     try {
       run = new Function(code);
     } catch (e) {
-      if (typeof trustedTypes !== "undefined" && /Trusted ?Type/i.test(String(e && e.message || e))) {
+      if (typeof trustedTypes !== "undefined" && /Trusted ?(?:Type|Script)/i.test(String(e && e.message || e))) {
         let script;
         try {
           const policy = trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (s) => s });
@@ -2892,7 +2949,7 @@ api.tabs.onRemoved.addListener((id) => {
   markReady(id);
   ready.delete(id);
   awake.delete(id);
-  if (drivenTabs.delete(id)) store.set({ driven: [...drivenTabs] }).catch(() => {});
+  drivenRead.then(() => { if (drivenTabs.delete(id)) return store.set({ driven: [...drivenTabs] }); }).catch(() => {});
   harnessTabs.delete(id);
   api.storage.session?.remove(keptTabKey(id)).catch(() => {});
   store.remove(`dialogs:${id}`).catch(() => {});
@@ -3500,7 +3557,23 @@ api.runtime.onMessage.addListener((m, sender) => {
 // and the daemon moves what it keeps (continuity.ts).
 if (api.tabs.onReplaced) {
   api.tabs.onReplaced.addListener(async (added, removed) => {
-    discardDocument(removed);
+    if (acting.has(removed)) {
+      const actEntry = acting.get(removed);
+      acting.delete(removed);
+      actEntry.tabId = added;
+      acting.set(added, actEntry);
+    }
+    if (frameWaits.has(removed)) {
+      const oldWaits = frameWaits.get(removed);
+      frameWaits.delete(removed);
+      const nextWaits = frameWaits.get(added) ?? new Map();
+      frameWaits.set(added, nextWaits);
+      for (const [wid, w] of oldWaits) {
+        nextWaits.set(wid, w);
+        w.rebind?.(added, nextWaits);
+      }
+    }
+    discardDocument(removed, { replaced: true });
     if (harnessTabs.delete(removed)) harnessTabs.add(added);
     const kept = moveKeptProof(removed, added);
     for (const map of [awake, snapshotRefs]) {
