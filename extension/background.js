@@ -1759,8 +1759,18 @@ async function capture(tabId, op, args) {
   drive(tabId);
   const cmd = op.endsWith("Read") ? "read" : args && args[0] ? "start" : "stop";
   if (kind === "console") {
-    const [res] = await api.scripting.executeScript({ target: { tabId }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
-    return res && res.result;
+    const readConsole = async () => {
+      const [res] = await api.scripting.executeScript({ target: { tabId }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
+      return res?.result;
+    };
+    const present = await readConsole();
+    if (present) return present;
+    if (cmd === "read") return { entries: [] };
+    if (cmd === "stop") throw new Error("reload this page (history, do: reload) to stop capture in its older console wrapper");
+    await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "MAIN", files: ["dialogs.js"] });
+    const installed = await readConsole();
+    if (!installed) throw new Error("this page cannot capture its console: reload it (history, do: reload), then start console capture again");
+    return installed;
   }
   const inFrames = () => api.scripting.executeScript({ target: { tabId, allFrames: true }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
   const logging = (results) => results.some((r) => r.frameId === 0 && r.result);
@@ -1817,8 +1827,8 @@ function pageNetBody(request, value, t) {
 
 // Runs in the page, so it must be self-contained.
 function pageCapture(kind, cmd) {
+  const page = window[Symbol.for("browser-harness.page")];
   if (kind === "net") {
-    const page = window[Symbol.for("browser-harness.page")];
     const net = page?.net;
     if (!net) return null;
     if (cmd === "read") return net.log.slice(-100);
@@ -1828,35 +1838,12 @@ function pageCapture(kind, cmd) {
     if (net.on) net.log.length = 0;
     return true;
   }
-  const key = Symbol.for("browser-harness.capture");
-  // The page's uncaught errors and failed script loads since it loaded
-  // come too, start or not, kept by dialogs.js from the page's first
-  // script: a page that threw as it loaded read 0 nodes, and console read
-  // had none of its errors (S99PartB). A read puts nothing in the page: the
-  // daemon's wait reads them on a page that drew nothing.
-  if (cmd === "read") {
-    const thrown = (window[Symbol.for("browser-harness.page")]?.errors ?? []).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
-    return { entries: [...thrown, ...(window[key]?.console.log ?? [])].sort((a, b) => a.t - b.t).slice(-100) };
+  if (typeof page?.captureConsole === "function") return page.captureConsole(cmd);
+  if (cmd === "read" && page) {
+    const entries = (page.errors ?? []).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
+    return { entries };
   }
-  let s = window[key];
-  if (!s) {
-    s = window[key] = { console: { on: false, log: [] } };
-    for (const level of ["log", "warn", "error"]) {
-      const orig = console[level];
-      console[level] = function (...args) {
-        const c = s.console;
-        if (c.on) {
-          c.log.push({ level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
-          if (c.log.length > 500) c.log.shift();
-        }
-        return orig.apply(this, args);
-      };
-    }
-  }
-  const c = s.console;
-  c.on = cmd === "start";
-  c.log.length = 0;
-  return { ok: true };
+  return null;
 }
 
 // Runs in the page's own world, so it must be self-contained. A page that

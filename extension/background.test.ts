@@ -128,6 +128,7 @@ class Doc {
   };
   readonly listeners: ((m: Msg) => Promise<Reply> | undefined)[] = [];
   readonly ran: string[] = [];
+  putPageWrapper?: () => void;
   readonly input = new Hook<[{ isTrusted: boolean }]>();
   readonly change = new Hook<[{ isTrusted: boolean }]>();
   held = false;
@@ -408,6 +409,7 @@ async function start(local = new Map<string, unknown>(), unread?: { key: string;
             await promise;
           }
           if (files) {
+            if (files.includes("dialogs.js")) doc.putPageWrapper?.();
             copyIn(tab, doc, true, frameId);
             results.push({ frameId, result: null });
             continue;
@@ -1969,6 +1971,39 @@ test("failed page-world access does not return raw exception text in a network r
   tab.doc.does = () => tab.doc.world.__safariHarnessFrame;
   await expect(browser.ask(tab, "netBody", [{ request: "fixture" }]))
     .resolves.toMatchObject({ error: expect.stringContaining("reload it") });
+});
+
+test("console reads keep earlier uncaught errors and refuse to claim capture on an older page", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.test/");
+  Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: { errors: [{ message: "earlier fixture error", t: 10 }] } });
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({
+    value: { entries: [{ level: "error", text: "earlier fixture error", t: 10, uncaught: true }] },
+  });
+  await expect(browser.ask(tab, "console", [true])).resolves.toMatchObject({ error: expect.stringContaining("reload it") });
+  await expect(browser.ask(tab, "console", [false])).resolves.toMatchObject({ error: expect.stringContaining("stop capture") });
+});
+
+test("reading a missing console does not install a wrapper, but starting console capture does", async () => {
+  const browser = await start();
+  const tab = browser.open("https://example.test/");
+  let installed = 0;
+  let started = false;
+  tab.doc.putPageWrapper = () => {
+    installed++;
+    Object.defineProperty(tab.doc.world, Symbol.for("browser-harness.page"), { value: {
+      captureConsole(cmd: string) {
+        if (cmd === "read") return { entries: started ? [{ level: "warn", text: "fixture warning", t: 10 }] : [] };
+        started = cmd === "start";
+        return { ok: true };
+      },
+    } });
+  };
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({ value: { entries: [] } });
+  expect(installed).toBe(0);
+  await expect(browser.ask(tab, "console", [true])).resolves.toMatchObject({ value: { ok: true } });
+  await expect(browser.ask(tab, "consoleRead", [])).resolves.toMatchObject({ value: { entries: [{ text: "fixture warning" }] } });
+  expect(installed).toBe(1);
 });
 
 // On 10-07 Akyl's audit agents reloaded a page with goto and clicked a ref

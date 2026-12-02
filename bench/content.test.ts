@@ -2156,6 +2156,41 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "console capture keeps its records off window and preserves uncaught errors across a stop",
+    page: "blank.html",
+    steps: [
+      { pageEval: `new Promise((resolve) => {
+        addEventListener("error", () => resolve(true), { once: true });
+        queueMicrotask(() => { throw new Error("fixture startup error"); });
+      })`, answer: { value: true } },
+      { pageEval: `(() => {
+        const capture = window[Symbol.for("browser-harness.page")].captureConsole;
+        if (!capture) return null;
+        const before = capture("read").entries;
+        capture("start");
+        const push = Array.prototype.push;
+        let liveRow = false;
+        Array.prototype.push = function (...rows) {
+          if (rows.some((row) => row?.text === "fixture warning")) liveRow = true;
+          return push.apply(this, rows);
+        };
+        try { console.warn("fixture warning"); } finally { Array.prototype.push = push; }
+        const during = capture("read").entries;
+        capture("stop");
+        console.warn("not retained");
+        const after = capture("read").entries;
+        return { before, during, liveRow, unchanged: JSON.stringify(before) === JSON.stringify(after),
+          exposed: Object.hasOwn(window, Symbol.for("browser-harness.capture")) };
+      })()`, answer: { value: {
+        before: [expect.objectContaining({ uncaught: true, text: expect.any(String) })],
+        during: [expect.objectContaining({ uncaught: true }), expect.objectContaining({ level: "warn", text: "fixture warning" })],
+        unchanged: true,
+        liveRow: false,
+        exposed: false,
+      } } },
+    ],
+  },
+  {
     name: "a network response repeating protected input is redacted after the content script reloads",
     page: "type.html",
     steps: [

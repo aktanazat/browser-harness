@@ -480,10 +480,12 @@
   // and the errors thrown in the recent ms before. The answer goes back
   // within the ask.
   const ERRORS_MAX = 20;
+  const appendRecord = Function.call.bind(Array.prototype.push);
+  const removeFirstRecord = Function.call.bind(Array.prototype.shift);
   const errors = []; // { t, message }; console read shows them too (pageCapture in background.js)
   const thrown = (message) => {
-    errors.push({ t: Date.now(), message: cut(message, 200) });
-    if (errors.length > ERRORS_MAX) errors.shift();
+    appendRecord(errors, { t: Date.now(), message: cut(message, 200) });
+    if (errors.length > ERRORS_MAX) removeFirstRecord(errors);
   };
   addEventListener("error", (e) => thrown(String(e.message)));
   // A script or style sheet that failed to load fires its error at its tag,
@@ -530,16 +532,22 @@
     let recent;
     try { ({ since, recent } = JSON.parse(e.detail)); } catch { return; }
     const from = since - (recent ?? 0);
+    const currentErrors = [], earlierErrors = [];
+    for (let i = 0; i < errors.length; i++) {
+      const { t, message } = errors[i];
+      if (t >= since) currentErrors[currentErrors.length] = message;
+      else if (recent && t >= from) earlierErrors[earlierErrors.length] = message;
+    }
     tell("__sh_receipt_answer", {
       requests: net.on ? net.log.filter((x) => x.t - x.ms >= since).map(({ method, url, status, error }) => ({ method, url, status, error })) : null,
       pending: net.on ? [...flying].filter(([, t]) => t >= since).map(([x]) => ({ method: x.method, url: x.url })) : null,
-      errors: errors.filter((x) => x.t >= since).map((x) => x.message),
+      errors: currentErrors,
       timers: [...timers.values()].filter((t) => t.set >= since).map((t) => Date.now() + t.due - performance.now()),
       loads: [...loads.values()].filter((t) => t >= since).length,
       ...(recent ? {
         earlier: {
           requests: failures.filter((x) => x.t >= from && x.t - x.ms < since).map(({ method, url, status, error }) => ({ method, url, status, error })),
-          errors: errors.filter((x) => x.t >= from && x.t < since).map((x) => x.message),
+          errors: earlierErrors,
         },
       } : {}),
     });
@@ -549,6 +557,31 @@
     for (let i = 0; i < entries.length; i++) out[i] = { ...entries[i] };
     return out;
   };
+  const consoleLog = [];
+  let capturingConsole = false;
+  let consoleInstalled = false;
+  function captureConsole(cmd) {
+    if (cmd === "read") {
+      const uncaught = copies(errors).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
+      return { entries: [...uncaught, ...copies(consoleLog)].sort((a, b) => a.t - b.t).slice(-100) };
+    }
+    capturingConsole = cmd === "start";
+    consoleLog.length = 0;
+    if (capturingConsole && !consoleInstalled) {
+      consoleInstalled = true;
+      for (const level of ["log", "warn", "error"]) {
+        const orig = console[level];
+        console[level] = function (...args) {
+          if (capturingConsole) {
+            appendRecord(consoleLog, { level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
+            if (consoleLog.length > 500) removeFirstRecord(consoleLog);
+          }
+          return orig.apply(this, args);
+        };
+      }
+    }
+    return { ok: true };
+  }
   Object.defineProperty(window, KEY, { value: Object.freeze({
     net: Object.freeze({
       get on() { return net.on; },
@@ -557,5 +590,6 @@
     get errors() { return copies(errors); },
     setNet,
     readNetBody,
+    captureConsole,
   }) });
 })();
