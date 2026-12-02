@@ -277,6 +277,46 @@ function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
   }
 }
 
+const PYPI_PROJECT = /^\/project\/([A-Za-z0-9._-]+)(?:\/([A-Za-z0-9._+-]+))?\/?$/;
+
+export function pypiJsonUrl(url: URL): URL | undefined {
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  const host = url.hostname.toLowerCase();
+  if (host !== "pypi.org" && host !== "www.pypi.org") return undefined;
+  const m = PYPI_PROJECT.exec(url.pathname);
+  if (!m) return undefined;
+  return new URL(`https://pypi.org/pypi/${encodeURIComponent(m[1])}${m[2] ? `/${encodeURIComponent(m[2])}` : ""}/json`);
+}
+
+export function formatPypiJson(data: unknown): { title: string; text: string } | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const info = "info" in data && data.info && typeof data.info === "object" ? (data.info as Record<string, unknown>) : undefined;
+  if (!info || typeof info.name !== "string" || !info.name) return undefined;
+  const strField = (k: string) => (typeof info[k] === "string" ? (info[k] as string).trim() : "");
+  const name = strField("name");
+  const version = strField("version");
+  const summary = strField("summary");
+  const requiresPython = strField("requires_python");
+  const license = strField("license_expression") || strField("license");
+  const homePage = strField("home_page");
+  const projectUrls = info.project_urls && typeof info.project_urls === "object"
+    ? Object.entries(info.project_urls as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v).slice(0, 6).map(([k, v]) => `${k}: ${String(v)}`)
+    : [];
+  const deps = Array.isArray(info.requires_dist) ? info.requires_dist.filter((d): d is string => typeof d === "string").slice(0, 20) : [];
+  const description = strField("description");
+  const header = [
+    `# ${name}${version ? ` ${version}` : ""}`,
+    summary,
+    requiresPython ? `Requires-Python: ${requiresPython}` : "",
+    license && !license.includes("\n") ? `License: ${license}` : "",
+    homePage ? `Homepage: ${homePage}` : "",
+    ...projectUrls,
+    deps.length ? `Dependencies (${Array.isArray(info.requires_dist) ? info.requires_dist.length : deps.length}): ${deps.join("; ")}` : "",
+  ].filter(Boolean).join("\n");
+  const text = [header, description].filter(Boolean).join("\n\n");
+  return { title: `${name}${version ? ` ${version}` : ""} · PyPI`, text };
+}
+
 // A page's text: one plain request first, the way most pages answer
 // fastest; a page that is not text, answers thin, asks for script, or is
 // in a charset this process cannot read goes to Harness Browser (map),
@@ -285,11 +325,27 @@ function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
 // the browser: a signed-in result (his mail, a Slack message) answers a
 // request without cookies with a sign-in page, which is not its text and
 // must not go into the library.
-export async function read(url: string, max = READ_MAX, browserOnly = false): Promise<Read> {
+export async function read(url: string, max = READ_MAX, browserOnly = false, pypiResolve: (u: URL) => URL | undefined = pypiJsonUrl): Promise<Read> {
   const t = Date.now();
   const u = URL.parse(url);
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
-  if (!browserOnly) try {
+  if (!browserOnly) {
+    const pypi = pypiResolve(u);
+    if (pypi) try {
+      const got = await plainFetch(pypi);
+      const type = got.res.headers.get("content-type") ?? "";
+      const raw = got.res.ok && /json/i.test(type) ? decodeBytes(got.bytes, type) : undefined;
+      const data = raw === undefined ? undefined : parsed<unknown>(raw);
+      const formatted = formatPypiJson(data);
+      if (formatted) {
+        const shown = shieldExtract({ title: formatted.title, ...cut(formatted.text, max) });
+        void callTool("pages", { do: "put", url: u.href, title: formatted.title, text: formatted.text, source: "web_fetch" }, false, false).catch(() => {});
+        return { url: u.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
+      }
+    } catch (e) {
+      if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
+    }
+    try {
     const got = await plainFetch(u);
     // A sealed Google link (sites/google-search.ts) answers its address with
     // a redirect, or with "Verifying your request" when Google is checking
@@ -311,8 +367,9 @@ export async function read(url: string, max = READ_MAX, browserOnly = false): Pr
       const shown = shieldExtract({ title: "", ...cut(plain, max) });
       return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown };
     }
-  } catch (e) {
-    if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
+    } catch (e) {
+      if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
+    }
   }
   const mapped = (await callTool("map", { urls: [u.href], maxBytes: max }, false, false)) as { pages?: { url?: string; value?: { title?: string; text?: string; url?: string; addressedToAI?: number; truncated?: boolean }; error?: string }[] };
   const page = mapped.pages?.[0];
@@ -321,18 +378,49 @@ export async function read(url: string, max = READ_MAX, browserOnly = false): Pr
   return { url: v.url ?? u.href, title: v.title ?? "", via: "browser", ms: Date.now() - t, ...cut(v.text ?? "", max), ...(v.truncated ? { truncated: true } : {}), ...(v.addressedToAI ? { addressedToAI: v.addressedToAI } : {}) };
 }
 
-// The top count results with their text, read at once; a page still
-// unread at TEXT_MS keeps its snippet and says so.
-export async function withText(found: Searched, count: number, max: number, browserOnly = false): Promise<ReadHit[]> {
+const BACKFILL_EXTRA = 5;
+
+// The top count readable results with their text, backfilling past failed
+// or bot-checked candidates up to count + BACKFILL_EXTRA; a page still
+// unread at TEXT_MS keeps its error and says so.
+export async function withText(
+  found: Searched,
+  count: number,
+  max: number,
+  browserOnly = false,
+  reader: (url: string, max: number, browserOnly: boolean) => Promise<Read> = read,
+): Promise<ReadHit[]> {
+  const target = Math.min(Math.max(0, Math.floor(count)), found.results.length);
+  if (target === 0) return found.results;
+  const maxAttempts = Math.min(found.results.length, target + BACKFILL_EXTRA);
+  const out: ReadHit[] = [...found.results];
   const { promise: deadline, resolve } = Promise.withResolvers<"late">();
   const timer = setTimeout(resolve, TEXT_MS, "late");
-  try {
-    return await Promise.all(found.results.map(async (r, i): Promise<ReadHit> => {
-      if (i >= count) return r;
-      const done = read(r.url, max, browserOnly).then((p) => ({ ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) }), (e: unknown) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
+  let expired = false;
+  void deadline.then(() => { expired = true; });
+  let nextIdx = 0;
+  let successes = 0;
+  const worker = async () => {
+    while (!expired && successes < target) {
+      const i = nextIdx++;
+      if (i >= maxAttempts) return;
+      const r = found.results[i];
+      const done = reader(r.url, max, browserOnly).then(
+        (p) => ({ ok: true as const, hit: { ...r, text: p.text, ...(p.addressedToAI ? { addressedToAI: p.addressedToAI } : {}) } }),
+        (e: unknown) => ({ ok: false as const, hit: { ...r, error: e instanceof Error ? e.message : String(e) } }),
+      );
       const first = await Promise.race([done, deadline]);
-      return first === "late" ? { ...r, error: `not read within ${TEXT_MS / 1000} s` } : first;
-    }));
+      if (first === "late") {
+        out[i] = { ...r, error: `not read within ${TEXT_MS / 1000} s` };
+        return;
+      }
+      out[i] = first.hit;
+      if (first.ok) successes++;
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: target }, worker));
+    return out;
   } finally {
     clearTimeout(timer);
   }
@@ -422,7 +510,12 @@ const numbered = (sources: ReadHit[], chars: number) =>
   sources.map((s, i) => [`[${i + 1}] ${s.title} — ${s.url}`, [s.age, s.by].filter(Boolean).join(" · "), s.snippet, s.text?.slice(0, chars)].filter(Boolean).join("\n")).join("\n\n");
 const placesIn = (sources: ReadHit[]) => sources.reduce((n, s) => n + (s.addressedToAI ?? 0), 0);
 
+const NO_RESULTS_HINT = "no search results to answer from; simplify the query (drop extra quoted phrases or OR clauses)";
+const OFF_TOPIC_HINT = "top search results do not match the query terms; skipped page reads and answer synthesis (simplify the query to fewer core keywords)";
+const WEB_ENGINES = new Set(["bing", "google", "stored"]);
+
 export async function answer(query: string, sources: ReadHit[]): Promise<Answer> {
+  if (sources.length === 0) throw new HarnessError("not_content", NO_RESULTS_HINT);
   const t = Date.now();
   const said = await haiku(SYSTEM, `Question: ${query}\n\nSources:\n\n${numbered(sources, ANSWER_PAGE_CHARS)}`, ANSWER_TOKENS);
   const places = placesIn(sources);
@@ -435,6 +528,26 @@ export async function answer(query: string, sources: ReadHit[]): Promise<Answer>
     ms: Date.now() - t,
     ...(places ? { addressedToAI: places } : {}),
   };
+}
+
+function trimReads(hits: ReadHit[], raw: Hit[], limit: number): { trimmed: ReadHit[]; lastAttempted: number } {
+  if (limit <= 0) return { trimmed: raw, lastAttempted: -1 };
+  let kept = 0;
+  let lastAttempted = -1;
+  const trimmed = hits.map((h, i) => {
+    if (kept >= limit) return raw[i];
+    if (h.text !== undefined) {
+      kept++;
+      lastAttempted = i;
+      return h;
+    }
+    if (h.error !== undefined) {
+      lastAttempted = i;
+      return h;
+    }
+    return raw[i];
+  });
+  return { trimmed, lastAttempted };
 }
 
 function parsed<T>(text: string): T | undefined {
@@ -459,15 +572,32 @@ export function fencedAnswer(said: Answer): string {
 // Browser does not keep, so an answer does not wait on reading them.
 const FROM_GWS = new Set(["gmail", "calendar", "drive"]);
 
-export async function answered(found: Searched, read: number, ask: boolean, max = 8000): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string }> {
+export async function answered(
+  found: Searched,
+  readCount: number,
+  ask: boolean,
+  max = 8000,
+  reader: (url: string, max: number, browserOnly: boolean) => Promise<Read> = read,
+): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string; skipped?: string }> {
+  if (found.results.length === 0) {
+    return { results: found.results, ...(ask ? { unanswered: NO_RESULTS_HINT } : {}) };
+  }
+  if (WEB_ENGINES.has(found.engine) && (readCount > 0 || ask)) {
+    const { resultsOverlapQuery } = await import("./sites/query-match.ts");
+    if (!resultsOverlapQuery(found.query, found.results)) {
+      return { results: found.results, skipped: OFF_TOPIC_HINT, ...(ask ? { unanswered: OFF_TOPIC_HINT } : {}) };
+    }
+  }
   const answerReads = ask && !FROM_GWS.has(found.engine) ? ANSWER_PAGES : 0;
-  const pages = Math.min(found.results.length, Math.max(read, answerReads));
+  const pages = Math.min(found.results.length, Math.max(readCount, answerReads));
   if (pages === 0 && !ask) return { results: found.results };
-  const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true) : found.results;
-  const results = read > 0 ? hits.map((h, i) => (i < read ? h : found.results[i])) : found.results;
+  const hits = pages > 0 ? await withText(found, pages, max, found.signedIn === true, reader) : found.results;
+  const results = readCount > 0 ? trimReads(hits, found.results, readCount).trimmed : found.results;
   if (!ask) return { results };
+  const forAnswer = trimReads(hits, found.results, ANSWER_PAGES);
+  const answerSources = forAnswer.trimmed.slice(0, Math.min(found.results.length, Math.max(ANSWER_PAGES, forAnswer.lastAttempted + 1)));
   try {
-    return { results, said: await answer(found.query, hits.slice(0, ANSWER_PAGES)) };
+    return { results, said: await answer(found.query, answerSources) };
   } catch (e) {
     return { results, unanswered: e instanceof Error ? e.message : String(e) };
   }
@@ -478,7 +608,7 @@ export async function answered(found: Searched, read: number, ask: boolean, max 
 // they run with the question itself, the top pages of each are read at
 // once, and Haiku writes the brief from them (owner's order of 11-30).
 const RESEARCH_PLANNED = 3;
-const RESEARCH_PER_QUERY = 5;
+const RESEARCH_PER_QUERY = 7;
 const RESEARCH_PAGES = 15;
 const RESEARCH_PAGE_CHARS = 4000;
 const RESEARCH_TOKENS = 1500;
@@ -510,16 +640,20 @@ export async function research(question: string): Promise<Research> {
   // best first across the searches: each one's first result, then each one's second
   const seen = new Set<string>();
   const merged: Hit[] = [];
-  for (let rank = 0; rank < RESEARCH_PER_QUERY && merged.length < RESEARCH_PAGES; rank++) {
+  const mergeLimit = RESEARCH_PAGES + BACKFILL_EXTRA;
+  for (let rank = 0; rank < RESEARCH_PER_QUERY && merged.length < mergeLimit; rank++) {
     for (const list of lists) {
       const hit = list[rank];
-      if (hit && !seen.has(hit.url) && merged.length < RESEARCH_PAGES) {
+      if (hit && !seen.has(hit.url) && merged.length < mergeLimit) {
         seen.add(hit.url);
         merged.push(hit);
       }
     }
   }
-  const sources = await withText({ query: q, engine: "research", results: merged, notes: [], ms: 0 }, merged.length, RESEARCH_PAGE_CHARS);
+  if (merged.length === 0) throw new HarnessError("not_content", "no search results found for that question; try simpler or broader terms");
+  const hits = await withText({ query: q, engine: "research", results: merged, notes: [], ms: 0 }, RESEARCH_PAGES, RESEARCH_PAGE_CHARS);
+  const { trimmed, lastAttempted } = trimReads(hits, merged, RESEARCH_PAGES);
+  const sources = trimmed.slice(0, Math.min(merged.length, Math.max(Math.min(RESEARCH_PAGES, merged.length), lastAttempted + 1)));
   const brief = await haiku(REPORT, `Question: ${q}\n\nSources:\n\n${numbered(sources, RESEARCH_PAGE_CHARS)}`, RESEARCH_TOKENS);
   const places = placesIn(sources);
   return {

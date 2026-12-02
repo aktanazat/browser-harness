@@ -24,6 +24,7 @@ import { SEARCH_GAP_MS } from "../pace.ts";
 import { bingSearch, type Vertical } from "./bing-search.ts";
 import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
+import { isComplexBooleanQuery, resultsOverlapQuery } from "./query-match.ts";
 
 // The first wait asked of each engine's line; past it the other engine is
 // asked, then both again twice as long, so a search takes whichever load
@@ -256,16 +257,25 @@ export function webSearch(kit: SiteKit) {
   async function engines(query: string): Promise<{ engine: "google" | "bing"; results: SearchResult[]; notes: string[] }> {
     const notes: string[] = [];
     const busy: SearchBusy[] = [];
-    const order = SITE_QUERY.test(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
+    const order = SITE_QUERY.test(query) || isComplexBooleanQuery(query) ? (["google", "bing"] as const) : (["bing", "google"] as const);
     const open = { google: true, bing: true };
     const name = { google: "Google", bing: "Bing" };
+    let offTopic: { engine: "google" | "bing"; results: SearchResult[] } | undefined;
     const deadline = Date.now() + MAX_WAIT_MS;
     for (let step = NEAR_MS; ; step *= 2) {
       for (const engine of order) {
         if (!open[engine]) continue;
         try {
           const { results } = await (engine === "google" ? google : bing).search(query, { maxWait: Math.max(0, Math.min(step, deadline - Date.now())) });
-          if (results.length) return { engine, results, notes: engine !== order[0] && open[order[0]] ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+          if (results.length) {
+            if (engine === "bing" && open.google && !resultsOverlapQuery(query, results)) {
+              offTopic = { engine, results };
+              notes.push("Bing returned off-topic results; trying Google.");
+              open.bing = false;
+              continue;
+            }
+            return { engine, results, notes: engine !== order[0] && open[order[0]] ? [...notes, `${name[order[0]]} was busy with other searches, so ${name[engine]} answered.`] : notes };
+          }
           notes.push(`${name[engine]} returned no readable results.`);
           open[engine] = false;
         } catch (e) {
@@ -282,10 +292,14 @@ export function webSearch(kit: SiteKit) {
         }
       }
       if (!open.google && !open.bing) {
+        if (offTopic) return { ...offTopic, notes };
         if (notes.every((n) => n.endsWith("returned no readable results."))) return { engine: order[0], results: [], notes };
         throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
       }
-      if (step >= MAX_WAIT_MS) throw busyError(busy);
+      if (step >= MAX_WAIT_MS) {
+        if (offTopic) return { ...offTopic, notes };
+        throw busyError(busy);
+      }
     }
   }
 
