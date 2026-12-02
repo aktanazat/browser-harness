@@ -227,6 +227,65 @@ test("a texted code bound to another site is passed over for the page's own", as
   expect(fields).toEqual(typedCode(CODE));
 });
 
+test.each([
+  ["German Google format", "https://accounts.google.com/verify", `G-${CODE} ist Ihr Google-Bestätigungscode. Nicht weitergeben.`],
+  ["Japanese brackets", SHOP, `お手続きには【${CODE}】を入力してください。第三者に教えないでください。`],
+  ["Arabic with a number on its own line", SHOP, `أدخِل الرقم التالي للمتابعة:\n${CODE}\nلا تشاركه مع أي شخص.`],
+])("a recent, verified SMS can fill a %s message without leaking its code", async (_locale, url, message) => {
+  page = url;
+  text(message.replace(CODE, OTHER), Date.now() - 96_000);
+  text(message.replace(CODE, OTHER), Date.now() - 2_000, 2);
+  text(`${message.replace(CODE, OTHER)}\n\n@other.example #${OTHER}`, Date.now() - 1_000);
+  setTimeout(() => text(message), 3_000);
+  const loggedBefore = readFileSync(CALLS, "utf8").length;
+  const result = await waited(invoke("type", { ...CALL, secret: "sms", sender: "63641" }, true));
+  expect(result).toEqual({ ok: true, kept: true, typed: "code, 6 chars", source: "text from 63641" });
+  expect(fields).toEqual(typedCode(CODE));
+  expect(JSON.stringify({ result, journal: recent(500) })).not.toContain(CODE);
+  const log = readFileSync(CALLS, "utf8").slice(loggedBefore);
+  expect(log).toContain('"tool":"type"');
+  expect(log).not.toContain(CODE);
+});
+
+test("a site's named SMS can put its labeled code on the next line without a known sender", async () => {
+  text(`shop.example: Your verification code:\n${CODE}`, Date.now() - 1_000, 2);
+  await expect(waited(invoke("type", { ...CALL, secret: "sms" }, true)))
+    .resolves.toMatchObject({ ok: true, source: "text from 22395" });
+  expect(fields).toEqual(typedCode(CODE));
+});
+
+test.each([
+  ["an order number", `Bestellung ${CODE} wurde versandt.`],
+  ["a verification code competing with a shorter account suffix", `${CODE} is your Google verification code for account ending 7284.`],
+  ["a price and a date", "14.07.2026 — 5189,95 €."],
+  ["two independently plausible tokens", `Für Ihr Google-Konto: G-${CODE} oder G-${OTHER}.`],
+  ["two differently formatted candidates", `Für Ihr Google-Konto: G-${CODE} oder ${OTHER}.`],
+  ["two candidates of different lengths", `Für Ihr Google-Konto: G-${CODE} oder 7284.`],
+  ["a longer identifier starting with the Google prefix", `Google-Auftrag G-${CODE}XZ wurde erstellt.`],
+])("verified SMS refuses %s without typing or exposing a code", async (_description, message) => {
+  page = "https://accounts.google.com/verify";
+  text(message);
+  const error = await waited(invoke("type", { ...CALL, secret: "sms", sender: "63641" }, true)).then(() => "", (e: Error) => e.message);
+  expect(error).toContain("no code for accounts.google.com");
+  expect(error).not.toContain(CODE);
+  expect(error).not.toContain(OTHER);
+  expect(fields).toEqual([]);
+});
+
+test("a name in a localized SMS does not make an unverified sender eligible for numeric fallback", async () => {
+  text(`shop.example: 【${CODE}】を入力してください。`, Date.now() - 1000, 2);
+  const error = await waited(invoke("type", { ...CALL, secret: "sms" }, true)).then(() => "", (e: Error) => e.message);
+  expect(error).toContain("no code for shop.example");
+  expect(fields).toEqual([]);
+});
+
+test("the Google format on its own is not a code for another issuer", async () => {
+  text(`G-${CODE} ist Ihr Google-Bestätigungscode. Nicht weitergeben.`);
+  const error = await waited(invoke("type", { ...CALL, secret: "sms", sender: "63641" }, true)).then(() => "", (e: Error) => e.message);
+  expect(error).toContain("no code for shop.example");
+  expect(fields).toEqual([]);
+});
+
 test("code mail from a neighboring host is not selected for this login", async () => {
   page = "https://north.github.io/verify";
   mailbox = [
