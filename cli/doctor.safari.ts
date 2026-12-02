@@ -23,6 +23,7 @@ function healthy(): Probes {
     swapMb: async () => 0,
     alerts: () => ({ on: true, lastAt: Date.now(), launchdAt: Date.now() }),
     deploying: () => undefined,
+    tailscaleServe: async () => "https://mac.ts.net:8451\n|-- / proxy http://127.0.0.1:37334\n",
   };
 }
 
@@ -53,6 +54,7 @@ test("a working Mac fails nothing; Apple's lane off or no host-headroom are not 
   expect(statuses(await examine({ ...healthy(), remoteAutomation: async () => true })).safaridriver).toBe("ok");
   expect(statuses(await examine({ ...healthy(), safaridriverMcp: async () => false, remoteAutomation: async () => true })).safaridriver).toBe("off");
   expect(statuses(await examine({ ...healthy(), swapMb: async () => undefined })).swap).toBe("skip");
+  expect(statuses(await examine({ ...healthy(), tailscaleServe: async () => undefined }))["tailnet exposure"]).toBe("skip");
 });
 
 // 11-20: the work Mac's daemon had no mem-secret where it looked and no

@@ -54,7 +54,7 @@ async function readPage(code: string, batch: (ms: number) => number, pager = fal
 const EXAMPLE = [{ title: "Example result", url: "https://example.com/a", snippet: "A snippet long enough to be kept as one." }];
 
 test("a fresh results page with its pager is read at the first look, with no wait for a reload", async () => {
-  expect(await readPage(COLLECT, () => 1, true)).toEqual({ elapsed: 150, results: EXAMPLE });
+  expect(await readPage(COLLECT, () => 1, true)).toEqual({ elapsed: 0, results: EXAMPLE });
 });
 
 test.each([["web", COLLECT], ["news", NEWS_COLLECT]])("Bing %s collection keeps staggered results and finishes when their list is quiet", async (_kind, collector) => {

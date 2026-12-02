@@ -2,41 +2,39 @@
 
 import { bridge, type RequestOptions } from "./bridge.ts";
 import { localTime, loginForm, passwords } from "./passwords.ts";
-import { challengeNamed, challengeOf, named, observeChallenge, PASS_MS, passesByItself, settledChallenge, TEXT_MAX, type Challenge } from "./challenge.ts";
+import { challengeNamed, challengeOf, observeChallenge, PASS_MS, passesByItself, settledChallenge, type Challenge } from "./challenge.ts";
 import { forgetCheckVisit, handedOff, paced, seenLater, settledVisit, waitsInVain } from "./checks.ts";
-import { cancelPopupWait, followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, splitNews, waitForPopupFrom, withTabNews } from "./continuity.ts";
+import { cancelPopupWait, followTab, forgetPopups, popupWaiting, queuePopup, recordRenumbered, recordReplaced, reportActionPopup, waitForPopupFrom, withTabNews } from "./continuity.ts";
 import { note } from "./journal.ts";
 import { BROWSER_NAME, httpPort, notify, raiseSafari, WEBKIT } from "./front.ts";
-import { renderPdf, pdfText } from "./pdf.ts";
 import { findFiles } from "./finder.ts";
-import { watchDownloads } from "./downloads.ts";
 import { asExpression } from "./statements.ts";
 import { unanswered, unopened } from "./unanswered.ts";
 import { closeRetryMs, closeWindow, daemonWindow, heldSpace, ownersByPage, refusedSpace, requireAgentBrowser, resizeMarker, spaceWindow, sweep as sweepSpaces, turnEnded, turnResumed, windowOwners, type Space } from "./spaces.ts";
 import { alive, currentOwner, currentTask, inTurn, matchesTask, processName, runAs, tabInventory, taskFamily, taskParts, verbatimCall, watchOwner } from "./owner.ts";
 import { navigatedOf, newTabOf } from "./navigated.ts";
-import { addressedNote, cutFenced, defused, fence, markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot, type Shielded } from "./injection.ts";
-import { pickFields, type Fielded, type RowsSource } from "./fields.ts";
+import { markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot } from "./injection.ts";
+import { pickFields, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, mapText, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type Listing, type MapAnswer, type MapWaitCheck, type Page, type WaitWall } from "./map.ts";
+import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
 import { met, walled } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
-import { keepSecret, redacted, redactedLine, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret, type Redacted } from "./redact.ts";
+import { keepSecret, redacted, redactSecrets, redactSecretText, redactUrl, tabSecrets, unsecret } from "./redact.ts";
 import { cutTabAddress, tabsView, type LearnableTab, type LearningAdmission, type TabMetadata } from "./tabs-view.ts";
 import { feedHint, feedPages, selectNetEntry, type FeedDeps, type Fetched, type NetEntry } from "./feed.ts";
 import { deferred, pageKind, scraped } from "./scrapes.ts";
 import { refill, withDraft, type DraftResume } from "./drafts.ts";
 import { ConditionalCaptures, saveCapture, type Capture, type CaptureResult, type ConditionalCaptureResult } from "./evidence.ts";
-import { browserMemoryTool, researchRead, saveResearchSource, BROWSER_MEMORY_TRUST, CLEAR_READ_CHALLENGE } from "./browser-memory-runtime.ts";
+import { browserMemoryTool, researchRead, saveResearchSource, CLEAR_READ_CHALLENGE } from "./browser-memory-runtime.ts";
 import { answeredError, failedValue, failureOf, HarnessError, NativeInputRequired, readFailure, textNotKept, type Failure } from "./failures.ts";
 import { qaAround, refuseSlackSend, type SlackAct } from "./slack-send.ts";
-import { classifyPage, partialRead, plainState, signInCheck, signInPage, withPageState, stateLine } from "./page-state.ts";
+import { classifyPage, partialRead, signInCheck, signInPage, withPageState } from "./page-state.ts";
 import { admitNativeAction, callNamesTab, finishNativeAction, missionCall, mustReadWhole, withGather } from "./mission.ts";
-import { recoverSnapshot, SnapshotHistory, type SnapshotView, type SnapshotUpdate } from "./snapshot-updates.ts";
+import { recoverSnapshot, SnapshotHistory, type SnapshotView } from "./snapshot-updates.ts";
 import { fillOrigin } from "./requests.ts";
 import { inputStateTool } from "./input-state.ts";
 import { webKitInputTool } from "./input.ts";
@@ -44,12 +42,15 @@ import { PACE_TOOL } from "./pace.ts";
 import { PAGES_TOOL } from "./page-store.ts";
 import { onSearchEngine, searchPage } from "./search-tabs.ts";
 import { cookieStoreAt } from "./safari-cookies.ts";
+import { lineDiff, refLines, snapshotDiff } from "./line-diff.ts";
+import { formatResult, inputSchema, REPLY_CHARS, replyText } from "./tools-format.ts";
+import { createDownloadsAndPdf } from "./tools-downloads.ts";
+export { formatResult, inputSchema, lineDiff, refLines, REPLY_CHARS, replyText };
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { writeFile, mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { mkdir, readFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { getDomain } from "tldts";
 import { answered, fencedAnswer, formatResearch, formatResults, read as webRead, research, search as webSearch, searchType, type Hit } from "./web-api.ts";
 
@@ -1451,11 +1452,6 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   return { ...withPageState("snapshot", snap) as typeof snap, snapshot: changes, changes: changes ? "delta" as const : "unchanged" as const };
 }
 
-function snapshotDiff(before: string, after: string): string {
-  if (before === after) return "";
-  return lineDiff(before.split("\n"), after.split("\n"));
-}
-
 // A root or selector that matches nothing in any frame reads the whole page instead, and says so.
 async function narrowed<T>(option: "root" | "selector", value: string | undefined, read: (value: string | undefined) => Promise<T>): Promise<{ page: T; missed?: string }> {
   try {
@@ -1464,177 +1460,6 @@ async function narrowed<T>(option: "root" | "selector", value: string | undefine
     if (value === undefined || !(e instanceof Error) || !e.message.startsWith(`nothing on the page matches ${option} `)) throw e;
     return { page: await read(undefined), missed: `nothing on the page matches ${option} "${value}", so this is the whole page` };
   }
-}
-
-// The lines only in `a` ("- ") and only in `b` ("+ "), in page order, from a longest common subsequence.
-export function lineDiff(before: string[], after: string[]): string {
-  const gives = new Map<string, string>();
-  const a = addressed(before);
-  const b = addressed(after, gives);
-  const { removed, added } = unshared(a, b);
-  const out: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && removed[i]) out.push(`- ${a[i++]}`);
-    else if (j < b.length && added[j]) out.push(`+ ${b[j++]}`);
-    else {
-      const to = pointsAt(before[i]);
-      if (to !== undefined && gives.has(to) && before[i] !== after[j]) out.push(`+ ${b[j]}`);
-      i++; j++;
-    }
-  }
-  return out.join("\n");
-}
-
-// Which lines of `a` and of `b` lie outside a longest common subsequence, chosen by a walk from the start.
-function unshared(a: string[], b: string[]): { removed: Uint8Array; added: Uint8Array } {
-  const ids = new Map<string, number>();
-  const id = (line: string) => {
-    let n = ids.get(line);
-    if (n === undefined) ids.set(line, n = ids.size);
-    return n;
-  };
-  const x = Int32Array.from(a, id);
-  const y = Int32Array.from(b, id);
-  const removed = new Uint8Array(x.length);
-  const added = new Uint8Array(y.length);
-  const far = 0x7fffffff;
-  // `removes(i, j, e)`: whether removing x[i] still leads to a longest
-  // subsequence, where (i, j) is e edits from the end.
-  const walk = (removes: (i: number, j: number, e: number) => boolean, e: number) => {
-    let i = 0;
-    let j = 0;
-    while (i < x.length || j < y.length) {
-      if (i < x.length && j < y.length && x[i] === y[j]) { i++; j++; continue; }
-      if (i < x.length && (j === y.length || removes(i, j, e))) removed[i++] = 1;
-      else added[j++] = 1;
-      e--;
-    }
-    return { removed, added };
-  };
-
-  if ((x.length + 1) * (y.length + 1) <= 1 << 20) {
-    const lcs = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
-    for (let i = x.length - 1; i >= 0; i--) {
-      for (let j = y.length - 1; j >= 0; j--) lcs[i][j] = x[i] === y[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-    }
-    return walk((i, j) => lcs[i + 1][j] >= lcs[i][j + 1], 0);
-  }
-
-  // levels[e][k - delta + e]: the least i on diagonal k (i - j) from
-  // which (i, j) is at most e edits from the end.
-  const delta = x.length - y.length;
-  const levels: Int32Array[] = [];
-  const budget = Math.max(1 << 20, 32 * (x.length + y.length));
-  const near = (i: number, j: number, e: number) => {
-    const k = i - j;
-    return e >= 0 && k >= delta - e && k <= delta + e && levels[e][k - delta + e] <= i;
-  };
-  for (let e = 0; !near(0, 0, e - 1); e++) {
-    if ((e + 1) * (e + 1) > budget) break;
-    const level = new Int32Array(2 * e + 1).fill(far);
-    for (let k = delta - e; k <= delta + e; k += 2) {
-      let i = e === 0 ? x.length : far;
-      if (e >= 2 && k >= delta - e + 2 && k <= delta + e - 2) i = levels[e - 2][k - delta + e - 2];
-      // A step to diagonal k + 1 removes a line, to k - 1 adds one; from
-      // the first point it may start at.
-      const down = e >= 1 && k + 1 <= delta + e - 1 ? levels[e - 1][k + 1 - delta + e - 1] : far;
-      if (down !== far && (down >= 1 || (x.length >= 1 && -k <= y.length))) i = Math.min(i, Math.max(down - 1, 0));
-      const right = e >= 1 && k - 1 >= delta - e + 1 ? levels[e - 1][k - 1 - delta + e - 1] : far;
-      if (right !== far && (right >= k || (k <= x.length && y.length >= 1))) i = Math.min(i, Math.max(right, k));
-      if (i === far) continue;
-      while (i > 0 && i - k > 0 && x[i - 1] === y[i - k - 1]) i--;
-      level[k - delta + e] = i;
-    }
-    levels.push(level);
-  }
-  if (near(0, 0, levels.length - 1)) return walk((i, j, e) => near(i + 1, j, e - 1), levels.length - 1);
-
-  // Indexed by diagonal (x - y), from -(y.length + 1) to x.length + 1.
-  const shift = y.length + 1;
-  const fd = new Int32Array(x.length + y.length + 3);
-  const bd = new Int32Array(x.length + y.length + 3);
-
-  // A point some shortest edit script from (xoff, yoff) to (xlim, ylim)
-  // passes through, about halfway along it.
-  const middle = (xoff: number, xlim: number, yoff: number, ylim: number): [number, number] => {
-    const dmin = xoff - ylim;
-    const dmax = xlim - yoff;
-    const fmid = xoff - yoff;
-    const bmid = xlim - ylim;
-    const odd = ((fmid - bmid) & 1) !== 0;
-    let fmin = fmid, fmax = fmid, bmin = bmid, bmax = bmid;
-    fd[shift + fmid] = xoff;
-    bd[shift + bmid] = xlim;
-    for (;;) {
-      if (fmin > dmin) fd[shift + --fmin - 1] = -1;
-      else ++fmin;
-      if (fmax < dmax) fd[shift + ++fmax + 1] = -1;
-      else --fmax;
-      for (let d = fmax; d >= fmin; d -= 2) {
-        const lo = fd[shift + d - 1];
-        const hi = fd[shift + d + 1];
-        let i = lo < hi ? hi : lo + 1;
-        while (i < xlim && i - d < ylim && x[i] === y[i - d]) i++;
-        fd[shift + d] = i;
-        if (odd && bmin <= d && d <= bmax && bd[shift + d] <= i) return [i, i - d];
-      }
-      if (bmin > dmin) bd[shift + --bmin - 1] = far;
-      else ++bmin;
-      if (bmax < dmax) bd[shift + ++bmax + 1] = far;
-      else --bmax;
-      for (let d = bmax; d >= bmin; d -= 2) {
-        const lo = bd[shift + d - 1];
-        const hi = bd[shift + d + 1];
-        let i = lo < hi ? lo : hi - 1;
-        while (xoff < i && yoff < i - d && x[i - 1] === y[i - d - 1]) i--;
-        bd[shift + d] = i;
-        if (!odd && fmin <= d && d <= fmax && i <= fd[shift + d]) return [i, i - d];
-      }
-    }
-  };
-
-  const compare = (xoff: number, xlim: number, yoff: number, ylim: number): void => {
-    while (xoff < xlim && yoff < ylim && x[xoff] === y[yoff]) { xoff++; yoff++; }
-    while (xoff < xlim && yoff < ylim && x[xlim - 1] === y[ylim - 1]) { xlim--; ylim--; }
-    if (xoff === xlim) added.fill(1, yoff, ylim);
-    else if (yoff === ylim) removed.fill(1, xoff, xlim);
-    else {
-      const [xmid, ymid] = middle(xoff, xlim, yoff, ylim);
-      compare(xoff, xmid, yoff, ymid);
-      compare(xmid, xlim, ymid, ylim);
-    }
-  };
-  compare(0, x.length, 0, y.length);
-  return { removed, added };
-}
-
-// A link's address ends its line, before its states ('[3] link "2 hours ago" /item?id=1 {expanded}'), and a later link to it.
-const LINK_END = / (\S+)((?: \{[a-z, ]+\})?)$/;
-const POINTER = /^=\[((?:f\d+:)?\d+)\]$/;
-function addressed(lines: string[], gave = new Map<string, string>()): string[] {
-  return lines.map((line) => {
-    const own = /^[^[]*\[((?:f\d+:)?\d+)\] /.exec(line);
-    const end = own && LINK_END.exec(line);
-    if (!own || !end) return line;
-    const to = POINTER.exec(end[1]);
-    const address = to ? gave.get(to[1]) : end[1];
-    if (address === undefined) return line;
-    gave.set(own[1], address);
-    return to ? `${line.slice(0, end.index)} ${address}${end[2]}` : line;
-  });
-}
-
-// The ref a line's link points at with "=[15]", if it does.
-function pointsAt(line: string): string | undefined {
-  const end = LINK_END.exec(line);
-  return end === null ? undefined : POINTER.exec(end[1])?.[1];
-}
-
-// A snapshot's lines that carry a ref ("[12] button ...", "h2 [3] link ..."), unindented: what the page offers to act on.
-export function refLines(lines: string[]): string[] {
-  return lines.filter((l) => /\[(?:f\d+:)?\d+\]/.test(l)).map((l) => l.trimStart());
 }
 
 // A click that sends a form on (Submit, Next, Continue) keeps what the form holds first, and looks at the page it led to after.
@@ -2530,30 +2355,6 @@ async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: b
   }
 }
 
-function decodedHtml(text: string): string {
-  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-  return text.replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (original, hex: string | undefined, decimal: string | undefined) => {
-    const code = Number.parseInt(hex ?? decimal ?? "", hex ? 16 : 10);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : original;
-  }).replace(/&(amp|lt|gt|quot|apos|nbsp);/gi, (_original, name: string) => named[name.toLowerCase()]);
-}
-
-async function readableHtml(html: string) {
-  let title = "", content = "", ignored = 0;
-  await new HTMLRewriter()
-    .on("script,style,noscript,svg,nav,footer,aside,[hidden],dialog:not([open])", { element(element) { ignored++; element.onEndTag(() => { ignored--; }); } })
-    .on("title", { text(chunk) { title += chunk.text; } })
-    .on("h1,h2,h3,h4,p,li,br,div,section,article,tr", { element() { if (!ignored) content += "\n"; } })
-    .on("body", { text(chunk) { if (!ignored) content += chunk.text; } })
-    .transform(new Response(html)).text();
-  const visible = decodedHtml(content).replace(/[^\S\n]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  return { title: decodedHtml(title).trim(), content: visible };
-}
-
-async function scratchFile(prefix: string, name: string): Promise<string> {
-  return join(await mkdtemp(join(tmpdir(), prefix)), name);
-}
-
 // out as an absolute path, or undefined when not given.
 function absoluteOut(out: unknown): string | undefined {
   if (out === undefined) return undefined;
@@ -2716,407 +2517,23 @@ function stemsOf(urls: string[]): Map<string, string> {
   return stems;
 }
 
-// ---------- downloads ----------
-type FilePayload = { name: string; type: string; size: number; data: string; disposition?: string | null; url?: string };
-
-const DOWNLOADS = join(homedir(), "Downloads");
-
-// A saved file's name: the one the link or server gave, else the last part of its address.
-function nameOf(f: FilePayload, fallbackUrl: string): string {
-  let plain = "", encoded = "";
-  if (!f.name && f.disposition) {
-    for (const [, parameter, quoted, token] of f.disposition.matchAll(/(?:^|;)\s*([^;=\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/g)) {
-      const value = quoted?.replace(/\\(["\\])/g, "$1") ?? token?.trim() ?? "";
-      switch (parameter.toLowerCase()) {
-        case "filename": plain ||= value; break;
-        case "filename*": {
-          const extended = /^utf-8'[^']*'(.*)$/i.exec(value);
-          if (extended) {
-            try { encoded ||= decodeURIComponent(extended[1]); } catch {}
-          }
-          break;
-        }
-      }
-    }
-  }
-  let name = f.name || encoded || plain;
-  if (!name) {
-    try { name = decodeURIComponent(basename(new URL(f.url ?? fallbackUrl).pathname)); } catch { name = ""; }
-  }
-  name = name.replace(/[/\\:\0]/g, "_").replace(/^\.+/, "").trim() || "download";
-  if (/^text\/html\b/i.test(f.type) && !/\.html?$/i.test(name)) return `${titleOf(f) || name}.html`;
-  if (/^application\/pdf\b/i.test(f.type) && !/\.pdf$/i.test(name)) return `${name}.pdf`;
-  return name;
-}
-
-// A page's <title> as a file name: its letters and digits, dashes between.
-// The title sits in the page's head, well within its first 48 KB.
-function titleOf(f: FilePayload): string {
-  const head = Buffer.from(f.data.slice(0, 65536), "base64").toString("utf8");
-  const title = /<title[^>]*>([^<]*)</i.exec(head)?.[1] ?? "";
-  return title.replace(/&[#\w]+;/g, " ").replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 80).replace(/^-+|-+$/g, "");
-}
-
-async function writeUnique(dir: string, name: string, data: Buffer): Promise<string> {
-  await mkdir(dir, { recursive: true });
-  const ext = extname(name);
-  const stem = name.slice(0, name.length - ext.length);
-  for (let i = 0; ; i++) {
-    const path = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
-    try {
-      await writeFile(path, data, { flag: "wx" });
-      return path;
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
-    }
-  }
-}
-
-// Extensions that name a file, never a web page.
-const FILE_EXTENSIONS: Record<string, true> = {
-  png: true, jpg: true, jpeg: true, gif: true, webp: true, heic: true, heif: true, avif: true, tif: true, tiff: true, bmp: true, svg: true, ico: true,
-  pdf: true, doc: true, docx: true, xls: true, xlsx: true, ppt: true, pptx: true, key: true, pages: true, numbers: true, odt: true, ods: true, odp: true, rtf: true, epub: true,
-  csv: true, tsv: true, txt: true, json: true, xml: true, ics: true, vcf: true,
-  zip: true, gz: true, tgz: true, tar: true, bz2: true, xz: true, "7z": true, rar: true, dmg: true, pkg: true, iso: true,
-  mp3: true, m4a: true, wav: true, aac: true, flac: true, ogg: true, opus: true, mp4: true, m4v: true, mov: true, webm: true, mkv: true, avi: true,
-  woff: true, woff2: true, ttf: true, otf: true, exe: true, msi: true, apk: true, ipa: true,
-};
-
-// The file asked for, by the extension out ends with, else the one the
-// url's path ends with, when it is a file's (FILE_EXTENSIONS).
-function askedExtension(out: string | undefined, url: string): string | undefined {
-  let name = out !== undefined && extname(out) ? out : "";
-  if (!name && url) {
-    try { name = new URL(url).pathname; } catch { name = ""; }
-  }
-  const ext = extname(name).slice(1).toLowerCase();
-  return Object.hasOwn(FILE_EXTENSIONS, ext) ? ext : undefined;
-}
-
-// A web page in place of a file asked for by its extension is refused.
-async function saveFile(f: FilePayload, url: string, out: string | undefined, folder: string, prefix?: string) {
-  // out may name a folder: the file goes in it under its own name. On
-  // 11-05 and 11-14 a download into a folder failed EISDIR.
-  const into = out !== undefined && (out.endsWith("/") || (await stat(out).catch(() => undefined))?.isDirectory()) ? out : undefined;
-  const file = into === undefined ? out : undefined;
-  const asked = askedExtension(file, url);
-  if (asked !== undefined && /^text\/html\b/i.test(f.type)) {
-    const went = f.url && f.url !== url ? ` (it went to ${f.url})` : "";
-    if (await botCheck(f, url)) throw new Error(`${url || "the link"} answered a bot check${went}, not a .${asked} file; nothing was saved. Safari passes many checks by itself in a tab: open the site's front page, wait until it shows the site, solve the check if it stands (browser guide reference bot checks), then ask for the file again`);
-    throw new Error(`${url || "the link"} answered a web page${went}, not a .${asked} file; nothing was saved. A sign-in page is the usual cause: download it with the tab of a page signed in to that site, or give out a name ending in .html to keep the page`);
-  }
-  const kind = file !== undefined && extname(file) ? extname(file).slice(1).toLowerCase() : asked;
-  const data = Buffer.from(f.data, "base64");
-  const wrongKind = kind !== undefined && !/json|^txt$/.test(kind) && /^(?:application|text)\/(?:[\w.+-]+\+)?json\b/i.test(f.type);
-  if (wrongKind) {
-    const name = file === undefined ? nameOf(f, url) : basename(file);
-    const path = await writeUnique(file === undefined ? into ?? folder : dirname(file), `${prefix ?? ""}${name}.rejected.json`, data);
-    return { ok: false as const, path, name: basename(path), size: f.size, type: f.type, warning: `the site answered JSON, not a .${kind} file; that is most often an error, and it reads: ${data.toString("utf8", 0, 200)}` };
-  }
-  let path: string;
-  if (file === undefined) path = await writeUnique(into ?? folder, (prefix ?? "") + nameOf(f, url), data);
-  else {
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, data);
-    path = file;
-  }
-  return { path, name: basename(path), size: f.size, type: f.type };
-}
-
-// Whether a web page a fetch answered is a bot check, judged as a tab's is
-// (challenge.ts) from its title, its words, and its HTML as served.
-async function botCheck(f: FilePayload, url: string): Promise<boolean> {
-  const html = Buffer.from(f.data, "base64").toString("utf8");
-  const page = await readableHtml(html);
-  return named([{ url: f.url || url, title: page.title, text: page.content.length <= TEXT_MAX ? page.content : "", markers: [], answered: [], frames: [], source: html }]) !== undefined;
-}
-
-const isFile = (f: unknown): f is FilePayload => !!f && typeof f === "object" && "data" in f && typeof f.data === "string";
-
-// A click that took the page elsewhere answers where it went, not a file.
-async function fileAfterClick(res: unknown): Promise<FilePayload> {
-  const to = navigatedOf(res);
-  if (!to) throw new Error("the page answered no file");
-  const f = (await bridge.request("fetchFile", [to.url], 120000)) as FilePayload;
-  if (/^text\/html\b/i.test(f.type)) throw new Error(`the click went to the page ${to.url}, not a file; a download the site started itself is saved in ~/Downloads`);
-  return f;
-}
-
-// A file by url, fetched with the page's cookies.
-export async function download(opts: { tab?: number; ref?: string; url?: string; out?: string; prefix?: string }, folder = DOWNLOADS): Promise<{ ok?: false; path: string; name: string; size: number; type: string; warning?: string; note?: string }> {
-  const asked = absoluteOut(opts.out);
-  const into = asked !== undefined && (asked.endsWith("/") || (await stat(asked).catch(() => undefined))?.isDirectory() === true);
-  const out = into ? undefined : asked;
-  const saveIn = asked !== undefined && into ? asked : folder;
-  if (opts.tab === undefined && opts.url !== undefined) {
-    const url = str(opts.url, "url");
-    const mine = await agentTabOn(url);
-    if (mine !== undefined) return download({ ...opts, tab: mine }, folder);
-    const f = await (bridge.request("fetchFile", [url], 120000) as Promise<FilePayload>).catch((e: unknown) => fetchedOnSite(url, e));
-    if ("via" in f) return { ...(await saveFile(f.file, url, out, saveIn, opts.prefix)), note: f.note };
-    const signIn = signInOrigin(f, url, out);
-    if (signIn === undefined) return saveFile(f, url, out, saveIn, opts.prefix);
-    // The extension's own fetch carries no sign-in, and a tab opened on the site the sign-in page answered from carries Safari's.
-    const opened = (await TOOLS.open.run({ url: `${signIn}/`, background: true })) as { id: number; url?: string };
-    const saved = await download({ ...opts, tab: opened.id }, folder);
-    return { ...saved, note: `the site answered with ${(await botCheck(f, url)) ? "a bot check" : "its sign-in page"}, so the file came through your tab ${opened.id} on ${pageHost(opened.url ?? signIn)}, opened for it; later files from that site come through it too` };
-  }
-  const tab = await resolveTab(opts.tab);
-  if (opts.url !== undefined || opts.ref === undefined) {
-    const url = opts.url === undefined ? (await tabDetails(tab))?.url ?? "" : str(opts.url, "url");
-    // A page that navigates while it fetches answers where it went instead.
-    const inPage = await relay(tab, "fetchFile", [url, ""], 120000).catch(() => null);
-    const f = isFile(inPage) ? inPage : await (bridge.request("fetchFile", [url], 120000) as Promise<FilePayload>).catch((e: unknown) => fetchedOnSite(url, e, tab));
-    if ("via" in f) return { ...(await saveFile(f.file, url, out, saveIn, opts.prefix)), note: f.note };
-    return saveFile(f, url, out, saveIn, opts.prefix);
-  }
-  const ref = String(opts.ref);
-  const armed = WEBKIT ? await bridge.request("download.arm", [tab, 30000]).catch(() => null) as { downloadId?: string } | null : null;
-  let nativeUsed = false;
-  // Safari's folder does not identify which tab started a download.
-  const saved = harnessTabs.has(tab) ? await watchDownloads(folder) : null;
-  const stop = setTimeout(() => { relay(tab, "downloadStop", [ref]).catch(() => {}); }, 10000);
-  try {
-    const f = await relay(tab, "download", [ref], 120000);
-    return saveFile(isFile(f) ? f : await fileAfterClick(f), "", out, saveIn);
-  } catch (e) {
-    if (armed?.downloadId && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
-      const native = await bridge.request("download.wait", [armed.downloadId, 15000]).catch(() => null) as { path?: string; name?: string; size?: number; mimeType?: string; url?: string } | null;
-      if (native?.path) {
-        nativeUsed = true;
-        try {
-          const bytes = await readFile(native.path);
-          return await saveFile({ name: native.name ?? "", type: native.mimeType ?? "", size: native.size ?? bytes.length, url: native.url ?? "", data: bytes.toString("base64") }, native.url ?? "", out, saveIn);
-        } finally {
-          await rm(dirname(native.path), { recursive: true, force: true }).catch(() => {});
-        }
-      }
-    }
-    if (saved && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
-      const { downloaded, downloading } = await saved();
-      const observed = [
-        downloaded?.length ? `Finished: ${downloaded.map(file => file.path).join(", ")}.` : "",
-        downloading?.length ? `Still saving: ${downloading.join(", ")}.` : "",
-      ].filter(Boolean).join(" ");
-      if (observed) throw new HarnessError("effect_unknown", `${e.message}. Safari could not confirm which file, if any, came from this tab. ${observed} No file was moved or saved to the requested path.`, {
-        next: "Check the listed candidates, or download by URL to get a confirmed file. Do not repeat the click without checking what happened.",
-      });
-    }
-    // A fetch of the link that got no answer is made again once, by url, as its agent did by hand.
-    const link = await linkOf(tab, ref);
-    if (link === undefined || (await unanswered(e)) === e) throw await unanswered(e, link);
-    try {
-      const fetched = await download({ tab, url: link, out: opts.out }, folder);
-      return { ...fetched, note: `the page's own fetch of the file got no answer (Load failed), so it was fetched again from ${redactUrl(link)}` };
-    } catch (again) {
-      const why = await unanswered(e, link);
-      throw new Error(`${why instanceof Error ? why.message : String(why)}; the link goes to ${redactUrl(link)}, and fetching it again failed too: ${again instanceof Error ? again.message : String(again)}`);
-    }
-  } finally {
-    clearTimeout(stop);
-    if (armed?.downloadId && !nativeUsed) void bridge.request("download.cancel", [tab, armed.downloadId]).catch(() => {});
-  }
-}
-
-// The extension's own fetch carries none of a site's cookies in Safari, so a site behind a bot check refuses it.
-async function fetchedOnSite(url: string, refused: unknown, skip?: number): Promise<{ via: number; file: FilePayload; note: string }> {
-  const origin = URL.parse(url)?.origin;
-  if (!(refused instanceof Error) || !/^download failed: HTTP 40[13]$/.test(refused.message) || !origin) throw await unanswered(refused, url);
-  const fetchIn = async (tab: number) => {
-    const f = await relay(tab, "fetchFile", [url, ""], 120000).catch(() => null);
-    return isFile(f) ? f : undefined;
-  };
-  for (const tab of await agentTabsOn(url)) {
-    const f = tab === skip ? undefined : await fetchIn(tab);
-    if (f) return { via: tab, file: f, note: `the site refused the extension's own fetch, so the file came through your tab ${tab} on ${pageHost(url)}` };
-  }
-  const opened = (await TOOLS.open.run({ url: `${origin}/`, background: true, new: true })) as { id: number; challenge?: unknown };
-  const f = await fetchIn(opened.id);
-  if (!f) {
-    await closeTab(opened.id, "as its site refused the file to it too");
-    throw new Error(`${refused.message}, and the site refused it to a page of ${pageHost(url)} opened for it too${opened.challenge ? ", which showed a bot check" : ""}`);
-  }
-  return { via: opened.id, file: f, note: `the site refused the extension's own fetch, so the file came through your tab ${opened.id} on ${pageHost(url)}, opened for it; later files from that site come through it too` };
-}
-
-// Several files by url into the folder out names (~/Downloads unless it does), each named NN-<its own name>, or "NN-a (1).jpg".
-async function downloadAll(opts: { tab?: number; urls: unknown; ref?: string; url?: string; out?: string }) {
-  if (opts.ref !== undefined || opts.url !== undefined) throw new HarnessError("invalid_argument", "give urls alone, or one url or ref", { effect: "none" });
-  const urls = [opts.urls].flat().map((u) => str(u, "urls"));
-  if (urls.length === 0) throw new HarnessError("invalid_argument", "urls is empty: give the files' addresses", { effect: "none" });
-  const folder = absoluteOut(opts.out) ?? DOWNLOADS;
-  const width = Math.max(2, String(urls.length).length);
-  const files: unknown[] = [];
-  const one = (i: number) =>
-    download({ tab: opts.tab, url: urls[i], prefix: `${String(i + 1).padStart(width, "0")}-` }, folder)
-      .catch(downloadHint)
-      .catch((e: unknown) => ({ url: redactUrl(urls[i]), error: e instanceof Error ? e.message : String(e) }))
-      .then((r) => { files[i] = r; });
-  await one(0);
-  let next = 1;
-  await Promise.all(Array.from({ length: Math.min(4, urls.length - 1) }, async () => {
-    while (next < urls.length) await one(next++);
-  }));
-  return { folder, files };
-}
-
-// The address a ref's link names, made whole against its page's.
-async function linkOf(tab: number, ref: string): Promise<string | undefined> {
-  const fact = await relay(tab, "element", [ref, "attr", "href"]).catch(() => undefined);
-  const href = fact && typeof fact === "object" && "value" in fact ? fact.value : undefined;
-  if (typeof href !== "string" || href === "") return undefined;
-  const absolute = URL.parse(href);
-  if (absolute) return absolute.href;
-  const page = (await tabDetails(tab).catch(() => undefined))?.url;
-  return URL.parse(href, page)?.href;
-}
-
-// The origin a signed-out fetch was answered from, when it answered a web
-// page in place of the file its address or out names (askedExtension).
-function signInOrigin(f: FilePayload, url: string, out: string | undefined): string | undefined {
-  if (askedExtension(out, url) === undefined || !/^text\/html\b/i.test(f.type)) return undefined;
-  return URL.parse(f.url || url)?.origin;
-}
-
-// What a failed download's status means for the next try.
-const DOWNLOAD_HINTS: Record<string, string> = {
-  "404": "nothing is at that address; take a file's address from its page (a ref's link) or the site's API rather than building it",
-  "429": "the site turned away requests coming this fast; wait a few seconds, then fetch one file at a time",
-};
-function downloadHint(e: unknown): never {
-  if (!(e instanceof Error)) throw e;
-  const status = /^download failed: HTTP (\d+)$/.exec(e.message)?.[1];
-  if (status !== undefined && Object.hasOwn(DOWNLOAD_HINTS, status)) throw new Error(`${e.message}: ${DOWNLOAD_HINTS[status]}`);
-  throw e;
-}
-
-// The calling agent's own tab on url's site, through which a file by url alone comes with the cookies that site's pages send.
-async function agentTabsOn(url: string): Promise<number[]> {
-  const owner = currentOwner();
-  const host = URL.parse(url)?.hostname;
-  if (owner === undefined || !host) return [];
-  const onSite = (t: TabInfo) => {
-    const held = harnessTabs.get(t.id);
-    return held !== undefined && matchesTask(held, owner, currentTask()) && site(URL.parse(t.url ?? "")?.hostname ?? "") === site(host);
-  };
-  return (await listTabs()).filter(onSite).map((t) => t.id);
-}
-const agentTabOn = async (url: string) => (await agentTabsOn(url))[0];
-
-// ---------- Files an address opens ----------
-// An address Safari saves as a file shows no page.
-const FILE_TEXT_MAX = 50_000;
-const FILE_READ_MAX = 50 * 2 ** 20;
-const TEXT_TYPE = /^(?:text\/|application\/(?:json|xml|javascript|x-ndjson|[\w.+-]+\+(?:json|xml))\b)/i;
-
-async function fileOpened(t: TabInfo, close: boolean): Promise<unknown> {
-  const url = t.url ?? "";
-  const fetched = t.fileBytes === undefined ? t.file === "pdf" || TEXT_TYPE.test(t.fileType ?? "") : t.fileBytes <= FILE_READ_MAX;
-  let closed = false;
-  let read: object;
-  try {
-    read = fetched ? await fileRead(t.file, url) : { url, ...(t.fileType ? { type: t.fileType } : {}), ...(t.fileBytes === undefined ? {} : { bytes: t.fileBytes }) };
-  } finally {
-    // A file conversion may overlap a keep request.
-    const tab = followTab(t.id);
-    if (close && harnessTabs.has(tab)) {
-      try {
-        const result = await closeTab(tab, "as its address was a file");
-        if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
-          throw new Error(`the browser did not close temporary tab ${tab}`);
-        }
-        closed = true;
-      } catch {
-        note("temporary file tab could not close", { tab });
-      }
-    }
-  }
-  const what = fetched ? "the address is a file, read here" : `the address is a file${t.fileBytes === undefined ? "" : ` of ${t.fileBytes} bytes`}, not fetched here: save it with download {url: "${url}"}`;
-  if (!closed) return beside({ id: followTab(t.id), ...read, file: t.file }, "note", `${what}; this call did not close the tab`);
-  return beside({ ...read, file: t.file }, "note", `${what}; the blank tab it opened closed`);
-}
-
-async function fileRead(kind: TabInfo["file"], url: string): Promise<object> {
-  if (kind === "pdf") return pdf({ do: "read", url });
-  const f = (await bridge.request("fetchFile", [url], 120000)) as FilePayload;
-  const text = TEXT_TYPE.test(f.type) ? Buffer.from(f.data, "base64").toString("utf8") : undefined;
-  if (text === undefined) return { url, ...(await saveFile(f, url, undefined, DOWNLOADS)) };
-  return { url, type: f.type, text: text.slice(0, FILE_TEXT_MAX), ...(text.length > FILE_TEXT_MAX ? { truncated: true, total: text.length, saved: (await saveFile(f, url, undefined, DOWNLOADS)).path } : {}) };
-}
-
-// ---------- PDF ----------
-// save prints the page (its current HTML, against its own address) to a PDF; read gives a PDF's text.
-export async function pdf(opts: { tab?: number; do?: string; path?: string; url?: string; out?: string; maxBytes?: number }) {
-  if (opts.do === "read") {
-    if (opts.path !== undefined) return pdfRead(str(opts.path, "path"), opts.maxBytes);
-    // An address Safari downloads opens no page to read it from (K13, SR-7)
-    const tab = opts.url === undefined ? await resolveTab(opts.tab) : undefined;
-    const url = tab === undefined ? str(opts.url, "url") : (await tabDetails(tab))?.url ?? "";
-    const asked = absoluteOut(opts.out);
-    const out = asked ?? await scratchFile("safari-pdf-", "page.pdf");
-    let keep = asked !== undefined;
-    try {
-      const saved = await download({ tab, url, out });
-      if ("ok" in saved && saved.ok === false) throw new Error(asked === undefined ? saved.warning : `${saved.warning}; the response was saved separately to ${saved.path}`);
-      const read = await pdfRead(saved.path, opts.maxBytes, saved.note);
-      const scan = read.text === "" && !read.truncated;
-      keep ||= scan;
-      const result: Awaited<ReturnType<typeof pdfRead>> & { url: string; path?: string } = { url, ...read, ...(keep ? { path: saved.path } : {}) };
-      if (!scan) return result;
-      const where = `the file is at ${saved.path},${asked === undefined ? " in a temporary folder; download {url, out} saves it where you choose" : " as requested"}`;
-      return { ...result, note: read.note ? `${read.note}; ${where}` : where };
-    } finally {
-      if (!keep) {
-        await rm(dirname(out), { recursive: true, force: true }).catch(() => {
-          note("temporary PDF folder could not be removed", { path: dirname(out) });
-        });
-      }
-    }
-  }
-  if (opts.do !== undefined && opts.do !== "save") throw new HarnessError("invalid_argument", "do must be save or read");
-  const asked = absoluteOut(opts.out);
-  const tab = await resolveTab(opts.tab);
-  if (WEBKIT) {
-    const native = await bridge.request("pdf", [tab], 60000).catch((e: unknown) => {
-      if (e instanceof Error && /nothing answers pdf|native pdf unavailable|unknown/i.test(e.message)) return null;
-      throw e;
-    }) as { data?: string; bytes?: number; title?: string } | null;
-    if (native?.data) {
-      const out = asked ?? await scratchFile("safari-pdf-", `${(native.title || "page").replace(/[/\\:\0]/g, "_").slice(0, 80)}.pdf`);
-      await mkdir(dirname(out), { recursive: true });
-      const buf = Buffer.from(native.data, "base64");
-      await writeFile(out, buf);
-      const read = await pdfText(out, 2000).catch(() => null);
-      const pages = read?.pages ?? Math.max(1, (buf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length);
-      const firstLine = read?.text.split("\n").map((l) => l.trim()).find((l) => l !== "");
-      return { path: out, pages, bytes: buf.length, ...(firstLine ? { firstLine: firstLine.slice(0, 200) } : {}) };
-    }
-  }
-  // Reading the page is an eval, which a page that navigates meanwhile
-  // answers with where it went instead: the new page is read once more.
-  const read = async () => {
-    // the expression builds result; an answer without it navigated
-    const answer = (await relay(tab, "eval", ["({ html: document.documentElement.outerHTML, url: location.href, title: document.title })"])) as { result?: { html: string; url: string; title: string } };
-    return answer.result;
-  };
-  const page = (await read()) ?? (await read());
-  if (!page) throw new Error("the page kept navigating while it was read; save it once it settles");
-  const { html, url, title } = page;
-  const out = asked ?? await scratchFile("safari-pdf-", `${(title || "page").replace(/[/\\:\0]/g, "_").slice(0, 80)}.pdf`);
-  await mkdir(dirname(out), { recursive: true });
-  // Its first line says what the PDF shows: on 09-29 GEICO's page printed twice as its notice that the browser was too old, and.
-  const saved = await renderPdf(html, url, out);
-  const firstLine = (await pdfText(saved.path, 2000)).text.split("\n").map((l) => l.trim()).find((l) => l !== "");
-  return firstLine === undefined ? saved : { ...saved, firstLine: firstLine.slice(0, 200) };
-}
-
-// A PDF whose pages are pictures (a scan) has no text layer, and its text read as blank lines and page breaks alone.
-async function pdfRead(path: string, maxBytes: number | undefined, note?: string): Promise<Awaited<ReturnType<typeof pdfText>> & { note?: string }> {
-  const read = await pdfText(path, maxBytes);
-  if (read.truncated || read.text.trim() !== "") return note === undefined ? read : { note, ...read };
-  const none = `its ${read.pages} pages have no text layer (they are pictures of pages, as a scan's are), so there is no text to read`;
-  return { note: note === undefined ? none : `${note}; ${none}`, ...read, text: "" };
-}
+// ---------- downloads & PDF ----------
+const { download, downloadAll, downloadHint, fileOpened, pdf } = createDownloadsAndPdf({
+  str,
+  absoluteOut,
+  relay,
+  resolveTab,
+  tabDetails,
+  listTabs,
+  closeTab,
+  openSiteTab: (url, opts) => TOOLS.open.run({ url, ...opts }) as Promise<{ id: number; url?: string; challenge?: unknown }>,
+  hasHarnessTab: (tab) => harnessTabs.has(tab),
+  harnessTabMatchesTask: (tab, owner, task) => {
+    const held = harnessTabs.get(tab);
+    return held !== undefined && matchesTask(held, owner, task);
+  },
+});
+export { download, pdf };
 
 function taskOwnsResize(tab: number): boolean {
   const held = harnessTabs.get(tab);
@@ -4230,176 +3647,6 @@ export const TOOLS: Record<string, Tool> = {
   ),
 };
 
-export function inputSchema(tool: Tool) {
-  const properties = Object.fromEntries(Object.entries(tool.params).map(([name, { validate: _validate, ...schema }]) => [name, schema]));
-  return { type: "object", properties, ...(tool.required ? { required: tool.required } : {}) };
-}
-
-type Snapshot = Shielded & { url: string; title: string; nodes: number; truncated: boolean; snapshot: string; documentId?: string; update?: SnapshotUpdate; changes?: "delta" | "unchanged"; challenge?: Challenge; guide?: string; notes?: string };
-type Incomplete = { reason: string; hint: string };
-type Raised = { type: string; message: string; answer: string | boolean | null };
-type Extract = Shielded & { url: string; title: string; text: string; truncated?: boolean; total?: number; saved?: string; incomplete?: Incomplete; harvested?: string; dialogs?: Raised[] };
-type Harvest = { url: string; title: string; items: { text: string; key?: string }[]; harvested: string; incomplete?: Incomplete };
-// a chat's messages, oldest first, and how many earlier ones were left out
-type Chat = Shielded & { url: string; title: string; messages: { from: string; text: string }[]; earlier?: number };
-
-// The line under text cut at its limit: how much of it shows, and where
-// the whole is, or how to read more.
-function cutLine(text: string, v: { truncated?: boolean; total?: number; saved?: string }): string {
-  if (v.truncated !== true) return "";
-  const shown = `${text.length}${v.total === undefined ? "" : ` of ${v.total}`} characters`;
-  if (v.saved === undefined) return `\n…showing the first ${shown}; maxBytes (up to ${SAVED_CHARS}) or save reads more`;
-  return `\n…showing ${shown}; ${v.total === undefined || v.total > SAVED_CHARS ? `the first ${SAVED_CHARS}` : "full text"} in ${v.saved}`;
-}
-
-// A dialog a gather's clicks or scrolls raised, as the read reports it: a
-// confirm the page asked went unseen, and its answer shaped the list.
-function raisedLine(d: Raised): string {
-  const answered = d.answer === null || d.answer === false ? "dismissed" : typeof d.answer === "string" ? `answered ${JSON.stringify(d.answer)}` : "accepted";
-  return `${d.type} ${JSON.stringify(d.message)}${d.type === "alert" || d.type === "print" ? "" : `, ${answered}`}`;
-}
-
-// save_source needs only the receipt's id; the whole receipt as JSON was
-// 64-69 tokens on every read that held one.
-function receiptLine(value: object): string {
-  return "memoryReceipt" in value && value.memoryReceipt && typeof value.memoryReceipt === "object" && "id" in value.memoryReceipt ? `\nmemoryReceipt: ${String(value.memoryReceipt.id)}` : "";
-}
-
-// What open, goto, and info say of a tab, on one line, without a page state that judges nothing.
-function tabLine(value: object): string {
-  const { pageState, ...rest } = value as { pageState?: unknown };
-  return JSON.stringify({ ...rest, ...(pageState === undefined || plainState(value) ? {} : { pageState }) });
-}
-
-// One text form for every consumer (CLI, MCP): trees and page text stay readable instead of arriving as escaped JSON strings. max.
-export function formatResult(value: unknown, max = Infinity): string {
-  return renderResult(value, max);
-}
-
-function renderResult(value: unknown, max: number, budget?: { hasMap: boolean }): string {
-  if (value && typeof value === "object" && "pageFailure" in value) {
-    const { pageFailure, ...receipt } = value;
-    const problem = readFailure(pageFailure);
-    if (problem) {
-      const line = `page read failed: ${problem.message}; ${problem.next}`;
-      return `${renderResult(receipt, max - line.length - 1, budget)}\n${line}`;
-    }
-  }
-  // Notes, hints, optional-memory warnings, and what redaction cut stay visible beside every read shape.
-  if (value && typeof value === "object" && !Array.isArray(value) && ("note" in value || "hint" in value || "memoryWarning" in value || "redacted" in value)) {
-    const { note, hint, memoryWarning, redacted: cut, ...rest }: { note?: unknown; hint?: unknown; memoryWarning?: unknown; redacted?: Redacted } = value;
-    const tail = [...(note === undefined ? [] : [`note: ${String(note)}`]), ...(hint === undefined ? [] : [`hint: ${String(hint)}`]), ...(memoryWarning === undefined ? [] : [`memoryWarning: ${String(memoryWarning)}`]), ...(cut === undefined ? [] : [redactedLine(cut)])];
-    const room = max - tail.reduce((n, line) => n + line.length + 1, 0);
-    const body = renderResult(Object.keys(rest).length === 1 && "value" in rest ? rest.value : rest, room, budget);
-    return [body, ...tail].join("\n");
-  }
-  if (typeof value === "string") return value;
-  const news = value && typeof value === "object" ? splitNews(value) : null;
-  if (news) return `${news.line}\n${renderResult(news.rest, max - news.line.length - 1, budget)}`;
-  if (value && typeof value === "object") {
-    if ("trust" in value && value.trust === BROWSER_MEMORY_TRUST) return JSON.stringify(value, null, 1);
-    const v = value as Partial<Snapshot & Extract & Chat & Steps> & { page?: unknown; pages?: (Page | Listing)[]; tables?: unknown[]; images?: { src: string; alt?: string; width?: number; height?: number; from?: string }[] };
-    const warn = `${stateLine(value)}${v.addressedToAI ? `${addressedNote(v.addressedToAI)}\n` : ""}`;
-    const head = `# ${defused(String(v.title))} — ${v.url}`;
-    if (typeof v.snapshot === "string") {
-      const note = v.truncated ? "; truncated: narrow with query or root, raise maxNodes, or save it to a file" : "";
-      const changed = v.changes === "delta" ? "; changes since your last snapshot of this tab: - gone, + new; for the whole page, snapshot {tab, full: true}"
-        : v.changes === "unchanged" ? "; unchanged since your last snapshot of this tab; for the whole page, snapshot {tab, full: true}" : "";
-      const check = v.challenge ? `challenge: ${JSON.stringify(v.challenge)}\n` : "";
-      const notes = `${v.guide ? `guide: ${v.guide}\n` : ""}${v.notes ? `${v.notes}\n` : ""}`;
-      const update = v.update ? `update: ${v.update.kind === "delta" ? fence(JSON.stringify(v.update)) : JSON.stringify(v.update)}\n` : "";
-      return `${head} (${v.nodes} nodes${note}${changed})\n${update}${check}${warn}${notes}${v.snapshot === "(no change)" ? v.snapshot : fence(v.snapshot)}${receiptLine(value)}`;
-    }
-    if (typeof v.text === "string") {
-      if (typeof v.title === "string") return `${head}\n${warn}\n${fence(v.text)}${cutLine(v.text, v)}${v.incomplete ? `\n…incomplete: ${v.incomplete.reason}; ${v.incomplete.hint}` : ""}${v.harvested ? `\n…${v.harvested}` : ""}${v.dialogs?.length ? `\nPage-reported dialogs: ${v.dialogs.map(raisedLine).join("; ")}` : ""}${receiptLine(value)}`;
-      // fetch and pdf read: their other fields, then the text as it is
-      const { text, ...rest } = v;
-      const { total } = value as { total?: unknown };
-      const cut = v.truncated ? `showing the first ${text.length}${typeof total === "number" ? ` of ${total}` : ""} characters; maxBytes or save reads more\n` : "";
-      return `${JSON.stringify(rest)}\n${cut}\n${fence(text)}`;
-    }
-    if (v.page !== undefined) {
-      const { page, ...rest } = v;
-      return `${tabLine(rest)}\n\n${formatResult(page)}`;
-    }
-    if (Array.isArray(v.steps)) {
-      const lines = v.steps.map((s) => {
-        const hasReceipt = s.value && typeof s.value === "object" && "pageFailure" in s.value && readFailure(s.value.pageFailure);
-        const detail = s.error === undefined || hasReceipt ? formatResult(s.value) : `error: ${s.error}`;
-        return `[${s.step} ${s.tool}] ${detail}`;
-      });
-      if (v.notRun) lines.push(`stopped: the ${v.notRun} other step${v.notRun === 1 ? "" : "s"} did not run`);
-      return lines.join("\n");
-    }
-    if (Array.isArray(v.pages)) {
-      if (budget) budget.hasMap = true;
-      return mapText(value as MapAnswer, (x) => formatResult(x), max);
-    }
-    // extract with fields: where each field came from, then a row a line
-    if ("fields" in value && Array.isArray((value as Partial<Fielded>).rows)) {
-      const { fields, missing, unused, source, sources, rows, truncated, next } = value as Fielded & { truncated?: boolean; next?: string };
-      const report = JSON.stringify({ fields, ...(missing ? { missing } : {}), ...(unused ? { unused } : {}), ...(sources ? { source, sources } : {}) });
-      return `${head}\n${warn}\n${fence([report, ...rows.map((r) => JSON.stringify(r))].join("\n"))}${truncated ? "\n…truncated: narrow with selector or query" : ""}${next ? `\nnext: ${next}` : ""}`;
-    }
-    // extract as table: each table as one line of JSON
-    if (Array.isArray(v.tables)) {
-      const note = v.truncated ? "\n…truncated: narrow with selector or query" : "";
-      const { next } = value as { next?: unknown };
-      return `${head}\n\n${fence(v.tables.map((t) => JSON.stringify(t)).join("\n"))}${note}${typeof next === "string" ? `\nnext: ${next}` : ""}`;
-    }
-    // net pages: what was read and how, then a row a line
-    const feed = value as { feed?: unknown; rows?: unknown[]; count?: unknown; saved?: unknown };
-    if (feed.feed !== undefined && Array.isArray(feed.rows)) {
-      const { rows, ...rest } = feed;
-      const none = typeof feed.saved === "string" ? `no row fits maxBytes; all ${String(feed.count)} are in ${feed.saved}` : "no rows";
-      return `${warn}${JSON.stringify(rest)}\n\n${rows.length ? fence(rows.map((row) => JSON.stringify(row)).join("\n")) : none}`;
-    }
-    // extract as images: a picture a line, its size and alt after it
-    if (Array.isArray(v.images)) {
-      const note = v.truncated ? "\n…truncated: narrow with selector or query" : "";
-      const lines = v.images.map((i) => [i.src, ...(i.width ? [`${i.width}x${i.height ?? "?"}`] : []), ...(i.from ? [`(${i.from})`] : []), ...(i.alt ? [JSON.stringify(i.alt)] : [])].join(" "));
-      return `${head}\n${warn}\n${lines.length ? fence(lines.join("\n")) : "no pictures found"}${note}`;
-    }
-    // extract as chat: a message a line, after who wrote it.
-    if (Array.isArray(v.messages)) {
-      const earlier = v.earlier ? `(${v.earlier} earlier message${v.earlier === 1 ? "" : "s"} left out)\n` : "";
-      if (typeof v.url === "string") return `${head}\n${warn}${earlier}\n${fence(v.messages.map((m) => `${m.from}: ${m.text.replaceAll("\n", "\n  ")}`).join("\n"))}`;
-      type File = { id: string; name: string; path?: string; downloaded?: boolean };
-      const chat = value as { name?: string; chat?: string; service?: string; messages: { from: string; text: string; at?: string; rowid?: number; files?: File[]; attachment?: true }[] };
-      const files = (fs: File[]) => ` [${fs.map((f) => `${f.name}: id ${f.id}${f.path ? `, ${f.path}` : f.downloaded === false ? ", not downloaded" : ""}`).join("; ")}]`;
-      const line = (m: (typeof chat.messages)[number]) => `${m.from}${m.at || m.rowid !== undefined ? ` (${[m.at, m.rowid === undefined ? undefined : `#${m.rowid}`].filter(Boolean).join(", ")})` : ""}: ${(m.text ?? "").replaceAll("\n", "\n  ")}${m.files?.length ? files(m.files) : m.attachment ? " [attachment]" : ""}`;
-      return `# messages with ${defused(String(chat.name ?? chat.chat ?? "this chat"))}${chat.service ? ` (${chat.service})` : ""}${chat.chat ? `, chat ${chat.chat}` : ""}\n${warn}\n${fence(chat.messages.map(line).join("\n"))}`;
-    }
-    if (typeof v.url === "string" && typeof v.title === "string") return tabLine(value);
-    // eval's answer: the script's result, without the envelope that says it ran,
-    // unless the result carries its own ok, which would then read as a tool failure
-    const ran = value as { ok?: unknown; result?: unknown };
-    const ownOk = typeof ran.result === "object" && ran.result !== null && "ok" in ran.result;
-    if (ran.ok === true && ran.result !== undefined && !ownOk && Object.keys(ran).every((k) => k === "ok" || k === "result" || k === "saved")) return JSON.stringify(ran.result, null, 1);
-  }
-  return JSON.stringify(value, null, 1);
-}
-
-async function saveTruncatedValue(value: unknown): Promise<unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const obj = value as Record<string, unknown>;
-  if (!Array.isArray(obj.pages)) return value;
-  return saveTruncatedPages(obj as MapAnswer, (x) => formatResult(x), REPLY_CHARS);
-}
-
-// A reply (MCP) keeps an answer's first 30 000 characters; a longer answer is saved whole, and the reply says where.
-export const REPLY_CHARS = 30_000;
-export async function replyText(value: unknown): Promise<string> {
-  const budget = { hasMap: false };
-  const text = renderResult(value, Infinity, budget);
-  if (text.length <= REPLY_CHARS) return text;
-  const prepared = budget.hasMap ? await saveTruncatedValue(value) : value;
-  const full = prepared === value ? text : renderResult(prepared, Infinity);
-  const path = await saveAnswer(addressed(full.split("\n")).join("\n"));
-  const kept = cutFenced(budget.hasMap ? formatResult(prepared, REPLY_CHARS) : full, REPLY_CHARS);
-  return `${kept}\n…cut at ${kept.length} of ${full.length} characters; the whole answer is in ${path}: read the part you need from it, or narrow the read (query, root, selector)`;
-}
-
 // A model's call (its own, or a step of its run) is checked and watched (guard.ts)
 export async function callTool(name: string, args: Record<string, unknown> = {}, model = fromModel(), news = true): Promise<unknown> {
   const signal = signalOfMap(args) ?? currentCallSignal();
@@ -4635,7 +3882,7 @@ async function revived(tool: string, args: Record<string, unknown>): Promise<unk
 }
 
 type Step = { step: number; tool: string; value?: unknown; error?: string; failure?: Failure };
-type Steps = { steps: Step[]; notRun: number };
+export type Steps = { steps: Step[]; notRun: number };
 
 function stepOf(step: unknown): { tool: string; args: Record<string, unknown> } {
   if (!step || typeof step !== "object" || !("tool" in step) || typeof step.tool !== "string") throw new HarnessError("invalid_argument", 'each step needs a tool: {"tool": "open", "args": {…}}');
