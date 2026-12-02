@@ -1983,8 +1983,8 @@
   // would lose an edit or an item; and only a name that does nothing but
   // close, as "Skip" or "Cancel" in "Turn on two-step verification" is
   // the dialog's question answered.
-  const DISMISS = /^\s*(?:(?:close|dismiss|cancel|hide|skip|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|this))?\s*[.!]?|[x×✕✖])\s*$/i;
-  const CLOSE_ONLY = /^\s*(?:(?:close|dismiss|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|this))?\s*[.!]?|[x×✕✖])\s*$/i;
+  const DISMISS = /^\s*(?:(?:close|dismiss|cancel|hide|skip|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|toast|alert|notice|notification|message|bar|this))?\s*[.!]?|[x×✕✖])\s*$/i;
+  const CLOSE_ONLY = /^\s*(?:(?:close|dismiss|no,? thanks|not now)(?:\s+(?:dialog|modal|popup|banner|window|panel|overlay|toast|alert|notice|notification|message|bar|this))?\s*[.!]?|[x×✕✖])\s*$/i;
   // The box a cover belongs to: the dialog, or the fixed or sticky bar,
   // holding what the click hit, short of the target; null for none.
   function coverBox(hit, target) {
@@ -2183,7 +2183,7 @@
     const point = clickPoint(el);
     if (point.error) return refused(el, point);
     if (slackControl(point.hit, "texty_send_button") || slackControl(el, "texty_send_button")) return slackRefused();
-    watchTarget(el);
+    watchTarget(el, true);
     let checks = 0;
     const clicked = fireClick(point.hit, point.x, point.y, () => {
       checks += 1;
@@ -4046,8 +4046,8 @@
       const blocked = clickBlocked(el);
       if (blocked) return blocked;
     }
-    watchTarget(el);
     const { key, flags } = parseKey(spec);
+    watchTarget(el, key === " " || key === "Space");
     const enter = key === "Enter" && !Object.keys(flags).length;
     // Pages still read Enter by its legacy keyCode, and take it on keypress.
     // That keypress has no charCode, as in Firefox: with charCode 13 WebKit
@@ -4347,6 +4347,8 @@
     return heard.pending.some((e) => keepRequest(e, location.href));
   }
 
+  const discordSplash = (text) => location.hostname.endsWith("discord.com") && /^did you know\b/i.test(text) && text.length < 300 && !document.querySelector('[data-list-id="chat-messages"]');
+
   // Whether the page says it is still loading: skeleton or loading lines in
   // what extract reads, or aria-busy. On 10-05 Cvent's sign-on page showed
   // only a spinner, then a page saying "Signing In", before sending the
@@ -4359,7 +4361,7 @@
     const { root } = contentRoot();
     if (!root) return false;
     const read = tidyText(root);
-    if (read.filler) return true;
+    if (read.filler || discordSplash(read.text)) return true;
     const interstitial = /^(?:signing in|redirecting)[.…]*$/i.test(read.text);
     if (read.text && !interstitial) return false;
     if (root !== document.body && tidyText(document.body).text !== read.text) return false;
@@ -4388,21 +4390,34 @@
   // field to fill (a sign-in that links its cookie policy), or one that
   // only names a cookie (a cart's) is read as any dialog is.
   const CONSENT = /\bcookie|\bconsent\b|privacy (?:choices|preferences|settings)/i;
-  const CONSENT_ANSWER = /^(?:accept|reject|decline|allow|deny|agree|i agree|got it|ok(?:ay)?)\b/i;
+  const CONSENT_ANSWER = /^(?:accept|reject|decline|allow|deny|agree|i agree|got it|ok(?:ay)?|dismiss|close|continue|understood|i understand)\b/i;
   const consentPrompt = (box) => CONSENT.test(`${accessibleName(box)} ${norm(box.innerText ?? "").slice(0, 300)}`)
-    && [...box.querySelectorAll("button, [role=button], input[type=button], input[type=submit], a[href]")].some((b) => CONSENT_ANSWER.test(norm(accessibleName(b) || b.textContent || "")))
+    && [...box.querySelectorAll("button, [role=button], input[type=button], input[type=submit], a, [tabindex]")].some((b) => CONSENT_ANSWER.test(norm(accessibleName(b) || b.textContent || "")))
     && !box.querySelector("textarea, select, input:not([type=hidden], [type=button], [type=submit]), [role=switch], [role=checkbox]");
+  const searchOverlay = (box, boxText, behindLen) => !framesIn(box).length
+    && boxText.length < 120
+    && (/\bsearch\b/i.test(accessibleName(box)) || !!box.querySelector('input[type="search"], [role="searchbox"], [role="search"]'))
+    && !box.querySelector("textarea, select, input:not([type=hidden], [type=button], [type=submit], [type=search]), [role=switch], [role=checkbox]")
+    && behindLen >= 150 && behindLen > boxText.length * 2;
+  const trivialOverlay = (box, boxText, behindLen) => !framesIn(box).length
+    && !box.matches('[role="alertdialog"]')
+    && !box.querySelector("h1, h2, h3, h4, h5, h6, [role=heading]")
+    && !box.querySelector("textarea, select, input:not([type=hidden], [type=button], [type=submit]), [role=switch], [role=checkbox]")
+    && boxText.length < 60
+    && behindLen >= 200 && behindLen > boxText.length * 4;
   function contentRoot() {
     const box = openDialog();
-    const read = box && (norm(box.innerText ?? "") || framesIn(box).length);
-    const consent = read && consentPrompt(box);
-    if (read && !consent) return { root: box, note: `this is the ${named(box)} open over the page; extract with selector "body" reads the page behind it` };
-    const behind = consent ? `the ${named(box)} is open over the page; this is the page behind it; extract with selector "dialog" reads the prompt` : undefined;
+    const boxText = box ? norm(box.innerText ?? "") : "";
+    const read = box && (boxText || framesIn(box).length);
+    const behindLen = box ? Math.max(0, norm(document.body.innerText ?? "").length - boxText.length) : 0;
+    const bypass = read && (consentPrompt(box) || searchOverlay(box, boxText, behindLen) || trivialOverlay(box, boxText, behindLen));
+    if (read && !bypass) return { root: box, note: `this is the ${named(box)} open over the page; extract with selector "body" reads the page behind it` };
+    const behind = bypass ? `the ${named(box)} is open over the page; this is the page behind it; extract with selector "dialog" reads the prompt` : undefined;
     const articles = document.querySelectorAll("article");
     const main = document.querySelector("main, [role=main]") ?? (articles.length === 1 ? articles[0] : null);
     if (!main) return { root: document.body, ...(behind ? { note: behind } : {}) };
     const inMain = norm(main.innerText ?? "").length;
-    const inBody = norm(document.body.innerText ?? "").length - (consent ? norm(box.innerText ?? "").length : 0);
+    const inBody = norm(document.body.innerText ?? "").length - (bypass ? boxText.length : 0);
     if (inBody - inMain >= 200 && (inMain < 200 || inMain * 10 < inBody)) return { root: document.body, note: [behind, "the main region holds little of the page's text, so this is the whole page"].filter(Boolean).join("; ") };
     return { root: main, ...(behind ? { note: behind } : {}) };
   }
@@ -4491,11 +4506,11 @@
     };
     let read = readAt();
     const waits = !opts.selector && !opts.query && window === window.top;
-    if (waits && (!read.text || read.filler || ariaBusy())) {
+    if (waits && (!read.text || read.filler || discordSplash(read.text) || ariaBusy())) {
       await whenPage(() => {
         at = fragmentSection() ?? contentRoot();
         read = readAt();
-        return read.text !== "" && !read.filler && !ariaBusy();
+        return read.text !== "" && !read.filler && !discordSplash(read.text) && !ariaBusy();
       }, DRAW_WAIT_MS);
     }
     let shell = waits && !at.read && read.text !== "" && !at.root.matches(DIALOG_BOXES) && shellOnly(at.root, read.text) && fetching() === true;
@@ -4767,6 +4782,7 @@
     const stops = gatherStops;
     const spent = new Set();
     const maxItems = Number(opts.max) || Infinity;
+    const maxScrolls = Number(opts.maxScrolls) > 0 ? Math.floor(Number(opts.maxScrolls)) : Infinity;
     const collectAlongTheWay = opts.scroll || (collect && maxItems !== Infinity);
     const items = new Map();
     const seen = new WeakMap();
@@ -4918,6 +4934,10 @@
       }
       if (!opts.scroll) {
         stopped = expanders(root).length ? "nothing new" : "none left";
+        break;
+      }
+      if (steps >= maxScrolls) {
+        stopped = "max";
         break;
       }
       if ((await step()) || (left() && relisted())) continue;
@@ -5528,11 +5548,34 @@
   // label clicks, and whatever these control (aria-controls). Their states
   // now, to set beside their states once the page settles. A click that
   // download makes is not watched.
-  function watchTarget(el) {
+  function toggleKind(el) {
+    if (el.matches('input[type="checkbox"], [role="checkbox"]')) return "checkbox";
+    if (el.matches('[role="switch"]')) return "switch";
+    if (el.matches('input[type="radio"], [role="radio"]')) return "radio";
+    return null;
+  }
+
+  function toggleState(el) {
+    const aria = el.getAttribute("aria-checked");
+    if (aria === "true") return "checked";
+    if (aria === "mixed") return "mixed";
+    if (aria === "false") return "unchecked";
+    return el.checked === true ? "checked" : "unchecked";
+  }
+
+  function watchTarget(el, mayToggle = false) {
     if (!watched) return;
-    const near = [el, el.closest("[aria-expanded], [aria-controls]"), el.tagName === "LABEL" ? el.control : null].filter(Boolean);
+    const near = [el, el.closest("[aria-expanded], [aria-controls]"), el.closest('[role="checkbox"], [role="switch"], [role="radio"]'), el.tagName === "LABEL" ? el.control : null].filter(Boolean);
+    if (mayToggle && !near.some(toggleKind) && el !== document.body && el !== document.documentElement && el.tagName !== "FORM") {
+      const inner = el.querySelectorAll('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"], [role="radio"]');
+      if (inner.length === 1) near.push(inner[0]);
+    }
     const controlled = near.flatMap((n) => (n.getAttribute("aria-controls") ?? "").split(/\s+/).filter(Boolean).map((id) => n.getRootNode().getElementById(id)));
-    for (const n of [...near, ...controlled]) if (n && !watched.some((w) => w.el === n)) watched.push({ el: n, before: stateOf(n) });
+    for (const n of [...near, ...controlled]) {
+      if (!n || watched.some((w) => w.el === n)) continue;
+      const toggle = mayToggle ? toggleKind(n) : null;
+      watched.push({ el: n, before: stateOf(n), ...(toggle ? { toggle, toggleBefore: toggleState(n) } : {}) });
+    }
   }
 
   // Runs an action (withOutcome's) and answers once the page settles, with
@@ -5673,6 +5716,10 @@
         const heard = hear(start, RECENT_MS);
         const now = focusedNow();
         const box = deepQueryAll(DIALOG_BOXES).find((b) => isVisible(b) && !boxes.includes(b));
+        const toggles = targets.filter((t) => t.toggle && t.el.isConnected);
+        const unchangedToggle = toggles.length > 0 && toggles.every((t) => toggleState(t.el) === t.toggleBefore)
+          ? { kind: toggles[0].toggle, who: named(toggles[0].el), state: toggles[0].toggleBefore }
+          : undefined;
         resolve({
           ...res,
           receipt: {
@@ -5691,6 +5738,7 @@
             pending: heard?.pending ?? null,
             errors: heard?.errors ?? [],
             ...(heard?.earlier ? { earlier: heard.earlier } : {}),
+            ...(unchangedToggle ? { unchangedToggle } : {}),
           },
         });
       };
@@ -5790,24 +5838,55 @@
   // text. A log of one wrapper is read through to its rows. The latest
   // messages are kept, up to maxBytes of text; earlier counts the rest.
   function chatView(opts) {
-    const logs = opts.selector ? [rootFor(opts.selector)].filter(Boolean) : deepQueryAll('[role="log"], [aria-live="polite"], [aria-live="assertive"]').filter((el) => shown(el) && norm(el.innerText ?? ""));
+    const logs = opts.selector
+      ? [rootFor(opts.selector)].filter(Boolean)
+      : deepQueryAll('[data-list-id="chat-messages"], [role="log"], [aria-live="polite"], [aria-live="assertive"]').filter((el) => shown(el) && norm(el.innerText ?? ""));
     const log = logs.sort((a, b) => (b.innerText ?? "").length - (a.innerText ?? "").length)[0];
     if (!log) return opts.selector ? noMatch("selector", opts.selector) : { error: "nothing on the page matches a chat log (role=log or a live region); pass the thread's CSS selector as selector" };
     let rows = [...log.children].filter(shown);
     while (rows.length === 1 && rows[0].children.length > 0) rows = [...rows[0].children].filter(shown);
-    const edge = log.getBoundingClientRect();
-    const range = document.createRange();
+    const discord = log.matches('[data-list-id="chat-messages"]') || !!log.querySelector('[id^="message-content-"]');
     const all = [];
-    for (const row of rows) {
-      const { text } = tidyText(row);
-      if (!text) continue;
-      range.selectNodeContents(row);
-      const box = range.getBoundingClientRect();
-      const left = box.left - edge.left;
-      const right = edge.right - box.right;
-      const mine = linesOf(text).some((l) => typedHere(bareOf(l)));
-      const from = mine || right + 24 < left ? "you" : Math.min(left, right) > 48 && Math.abs(left - right) <= 24 ? "page" : "them";
-      all.push({ from, text });
+    if (discord) {
+      let lastAuthor = "";
+      for (const row of rows) {
+        const msg = row.matches('[id^="chat-messages-"], li, [role="article"]') ? row : row.querySelector('[id^="chat-messages-"], [role="article"]');
+        const content = row.querySelector('[id^="message-content-"]');
+        const accessories = row.querySelector('[id^="message-accessories-"]');
+        if (!content && !accessories && (row.getAttribute("role") === "separator" || !msg)) {
+          const { text } = tidyText(row);
+          if (text) all.push({ from: "page", text });
+          continue;
+        }
+        const authorEl = row.querySelector('[id^="message-username-"]')
+          || row.querySelector('h3 [role="button"]')
+          || row.querySelector('h3 [class*="username"]')
+          || row.querySelector("h3 span")
+          || row.querySelector("h3");
+        const author = norm(authorEl?.innerText ?? authorEl?.textContent ?? "");
+        if (author) lastAuthor = author;
+        const timeEl = row.querySelector("time[datetime]");
+        const ts = norm(timeEl?.getAttribute("aria-label") || timeEl?.innerText || timeEl?.getAttribute("datetime") || "");
+        const parts = [content ? tidyText(content).text : "", accessories ? tidyText(accessories).text : ""].filter(Boolean);
+        const text = parts.length ? parts.join("\n") : tidyText(row).text;
+        if (!text) continue;
+        const who = lastAuthor || "unknown";
+        all.push({ from: `${who}${ts ? ` (${ts})` : ""}`, text });
+      }
+    } else {
+      const edge = log.getBoundingClientRect();
+      const range = document.createRange();
+      for (const row of rows) {
+        const { text } = tidyText(row);
+        if (!text) continue;
+        range.selectNodeContents(row);
+        const box = range.getBoundingClientRect();
+        const left = box.left - edge.left;
+        const right = edge.right - box.right;
+        const mine = linesOf(text).some((l) => typedHere(bareOf(l)));
+        const from = mine || right + 24 < left ? "you" : Math.min(left, right) > 48 && Math.abs(left - right) <= 24 ? "page" : "them";
+        all.push({ from, text });
+      }
     }
     const max = Number(opts.maxBytes) || 20000;
     const messages = [];
@@ -6416,7 +6495,7 @@
     const el = deepPoint(x, y);
     if (!el) return { error: "no element at point" };
     if (slackControl(el, "texty_send_button")) return slackRefused();
-    watchTarget(el);
+    watchTarget(el, true);
     fireClick(el, x, y);
     return { ok: true, tag: el.tagName };
   }

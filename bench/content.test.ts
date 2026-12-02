@@ -1984,6 +1984,113 @@ benchRows("content.js in WebKit", [
       { op: "snapshot", args: [{ everyAddress: true }], answer: { value: { snapshot: expect.stringContaining('[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" /item?id=1\n') } } },
     ],
   },
+  {
+    name: "extract bypasses an auto-opened empty search overlay and an anchor-based cookie banner while naming both",
+    page: "empty.html",
+    steps: [
+      {
+        pageEval: `(document.body.innerHTML = '<main><h1>Gemma Models</h1><p>' + 'Real documentation text about Gemma open models. '.repeat(10) + '</p></main><div role="dialog" aria-label="Search"><button>Close</button><input type="search" placeholder="Search"></div>', true)`,
+      },
+      {
+        op: "extract",
+        answer: {
+          value: {
+            text: expect.stringMatching(/Gemma Models[\s\S]*Real documentation text about Gemma open models/),
+            note: expect.stringContaining('dialog "Search" is open over the page'),
+          },
+        },
+      },
+      {
+        pageEval: `(document.body.innerHTML = '<main><h1>Kaggle Competition</h1><p>' + 'Competition overview and evaluation metric details. '.repeat(10) + '</p></main><div role="dialog"><p>We use cookies on Kaggle to deliver our services and analyze web traffic.</p><a tabindex="0">OK, Got it.</a></div>', true)`,
+      },
+      {
+        op: "extract",
+        answer: {
+          value: {
+            text: expect.stringMatching(/Kaggle Competition[\s\S]*Competition overview and evaluation metric details/),
+            note: expect.stringContaining("open over the page; this is the page behind it"),
+          },
+        },
+      },
+    ],
+  },
+  {
+    name: "extract as chat reads Discord chat-messages logs with date separators and grouped follow-up authors",
+    page: "empty.html",
+    steps: [
+      {
+        pageEval: `(document.body.innerHTML = '<ol data-list-id="chat-messages"><li role="separator"><span>December 1, 2026</span></li><li id="chat-messages-1-1"><h3><span id="message-username-1" class="username_abc">alice</span><time datetime="2026-12-01T18:00:00.000Z">10:00 AM</time></h3><div id="message-content-1">Hello everyone</div></li><li id="chat-messages-1-2"><time datetime="2026-12-01T18:01:00.000Z">10:01 AM</time><div id="message-content-2">Follow-up message</div></li></ol>', true)`,
+      },
+      {
+        op: "extract",
+        args: [{ as: "chat" }],
+        answer: {
+          value: {
+            messages: [
+              { from: "page", text: "December 1, 2026" },
+              { from: "alice (10:00 AM)", text: "Hello everyone" },
+              { from: "alice (10:01 AM)", text: "Follow-up message" },
+            ],
+          },
+        },
+      },
+    ],
+  },
+  {
+    name: "clicking or pressing Space on an unchanged toggle records unchangedToggle in the receipt, while a toggling switch does not",
+    page: "empty.html",
+    steps: [
+      {
+        pageEval: `(() => {
+          document.body.innerHTML = '<div role="checkbox" aria-checked="false" tabindex="0">Accept terms</div><div role="switch" aria-checked="false" tabindex="0">Dark mode</div>';
+          const sw = document.querySelector('[role="switch"]');
+          sw.onclick = () => sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+          return true;
+        })()`,
+      },
+      {
+        op: "click",
+        args: ["Accept terms"],
+        answer: { value: { ok: true, receipt: { unchangedToggle: { kind: "checkbox", who: 'checkbox "Accept terms"', state: "unchecked" } } } },
+      },
+      {
+        op: "press",
+        args: ["Accept terms", " "],
+        answer: { value: { ok: true, receipt: { unchangedToggle: { kind: "checkbox", who: 'checkbox "Accept terms"', state: "unchecked" } } } },
+      },
+      {
+        op: "click",
+        args: ["Dark mode"],
+        answer: { value: { ok: true, receipt: expect.not.objectContaining({ unchangedToggle: expect.anything() }) } },
+      },
+    ],
+  },
+  {
+    name: "extract with scroll honors maxScrolls and stops at the scroll limit",
+    page: "empty.html",
+    steps: [
+      {
+        pageEval: `(() => {
+          document.body.innerHTML = '<main><ul id="feed" style="height:120px;overflow:auto;list-style:none;margin:0;padding:0"><li style="height:90px">Item 1</li><li style="height:90px">Item 2</li><li style="height:90px">Item 3</li><li style="height:90px">Item 4</li></ul></main>';
+          const feed = document.getElementById("feed");
+          let next = 5;
+          feed.addEventListener("scroll", () => {
+            if (next > 12) return;
+            const li = document.createElement("li");
+            li.style.height = "90px";
+            li.textContent = "Item " + next++;
+            feed.append(li);
+          });
+          return true;
+        })()`,
+      },
+      {
+        op: "extract",
+        args: [{ selector: "#feed", scroll: true, maxScrolls: 1, ms: 3000 }],
+        answer: { value: { harvested: expect.stringMatching(/^scrolled 1 time, .*stopped: at the limit$/) } },
+      },
+    ],
+  },
 ]);
 
 benchRows("Search result collectors in WebKit", [

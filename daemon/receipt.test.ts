@@ -533,3 +533,16 @@ test("a timed-out wait returns what the page changed before it stopped", async (
   });
   expect(await callTool("wait", { tab: 7, text: "Case details", ms: 50 })).toMatchObject({ found: false, meanwhile: ["new: No case found", "gone: Checking"] });
 });
+
+test("an unchanged checkbox, switch, or radio names the stuck control and suggests its label or scrolling its modal", () => {
+  const toggle = { kind: "checkbox" as const, who: 'checkbox "Accept terms"', state: "unchecked" as const };
+  const plain = effectOf({ ...QUIET, unchangedToggle: toggle });
+  expect(plain.effect).toBe("none");
+  expect(plain.next).toContain('checkbox "Accept terms"\'s checkbox state stayed unchecked (unchanged)');
+  expect(plain.next).toContain("label or inner input");
+
+  const withFocus = effectOf({ ...QUIET, changed: 2, focus: 'checkbox "Accept terms"', unchangedToggle: toggle });
+  expect(withFocus.effect).toEqual({ changed: 2, focus: 'checkbox "Accept terms"' });
+  expect(withFocus.next).toContain('checkbox "Accept terms"\'s checkbox state stayed unchecked (unchanged)');
+  expect(withFocus.next).toContain("scroll any enclosing terms/modal container");
+});

@@ -42,6 +42,7 @@ export type RawReceipt = {
   // RECENT_MS (content.js) before the action; a page whose dialogs.js
   // predates them sends none
   earlier?: { requests: NetEntry[]; errors: string[] };
+  unchangedToggle?: { kind: "checkbox" | "switch" | "radio"; who: string; state: "checked" | "unchecked" | "mixed" };
 };
 
 export type Effect = {
@@ -232,7 +233,9 @@ export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: str
   // the action showed, and a tab with no request log cannot say none went
   const changes = Object.keys(effect).length;
   const slight = changes === 1 && raw.changed > 0 && raw.changed <= SLIGHT_MAX && !raw.said?.length && raw.requests !== null;
-  const recent = !changes || slight ? recentLines(raw) : [];
+  const toggleStuck = raw.unchangedToggle && raw.url === null && raw.dialog === null && !states.length && !net.length && !raw.errors.length && !pending.length && !said.length
+    ? raw.unchangedToggle : undefined;
+  const recent = !changes || slight || toggleStuck ? recentLines(raw) : [];
   const listed = recent.length ? { recent } : {};
   let limited = false, failed = false;
   for (const request of raw.requests ?? []) {
@@ -243,8 +246,11 @@ export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: str
       break;
     }
   }
+  const toggleHint = toggleStuck
+    ? `${redactUrl(toggleStuck.who)}'s ${toggleStuck.kind} state stayed ${toggleStuck.state} (unchanged): try clicking its label or inner input, or scroll any enclosing terms/modal container to the bottom first${recent.length ? "; recent lists what failed on the page in the 2 minutes before, which may be why" : ""}`
+    : undefined;
   const next = limited ? BACK_OFF : errors.next ?? (failed || said.some((line) => SITE_REFUSAL.test(line)) ? CHECK_FIRST
-    : pending.length ? STILL_LOADING : !changes ? NO_EFFECT : slight ? slightly(raw.changed, recent.length > 0, raw.earlier !== undefined) : undefined);
+    : pending.length ? STILL_LOADING : toggleHint ?? (!changes ? NO_EFFECT : slight ? slightly(raw.changed, recent.length > 0, raw.earlier !== undefined) : undefined));
   return { effect: changes ? effect : "none", ...errors, ...listed, ...(next === undefined ? {} : { next }) };
 }
 
