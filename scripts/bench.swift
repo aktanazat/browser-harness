@@ -397,8 +397,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         }
         while let index = path.popLast() {
             guard let parent = parents[path], parent.children.indices.contains(index),
-                  let next = try await run("return (await window.__safariHarnessRun({ op: 'frameBox', frameToken: proof, args: [index, slot, box] })).value",
-                    ["proof": parent.token, "index": index, "slot": parent.children[index], "box": box], in: parent.frame) as? [String: Any] else { return nil }
+                  let next = try await run("return (await window.__safariHarnessRun({ op: 'frameBox', frameToken: proof, args: [index, slot, box, pointer] })).value",
+                    ["proof": parent.token, "index": index, "slot": parent.children[index], "box": box, "pointer": body["pointer"] as? Bool ?? false], in: parent.frame) as? [String: Any] else { return nil }
             box = next
         }
         return box

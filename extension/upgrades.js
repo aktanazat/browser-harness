@@ -49,6 +49,7 @@ async function upgradeFrameClick(tabId, op, args, deadline, frameId, kept) {
   const candidates = [0, ...(await frameTokens(tabId, deadline)).values()];
   const probe = await toTab(tabId, "clickProbe", [args[0], op === "select" ? "select" : "click", op === "click" ? args[1] : undefined], timeLeft(deadline), frameId, kept, false, deadline);
   if (probe?.error) return probe;
+  if (op === "click" && args[1]?.dismiss === true && probe?.value?.guardedDismiss) return probe;
   try {
     await upgradeParentPoint(tabId, frameId, probe.value, deadline, candidates);
   } catch (error) {

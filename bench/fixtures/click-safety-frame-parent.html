@@ -9,4 +9,8 @@
   <iframe title="Opaque origin form" sandbox="allow-scripts" src="click-safety-frame-child.html"></iframe>
   <div id="frame-cover">Parent blocking notice</div>
 </div>
-<script>if (location.search.includes("clear")) document.getElementById("frame-cover").hidden = true;</script>
+<script>
+  const cover = document.getElementById("frame-cover");
+  if (location.search.includes("clear")) cover.hidden = true;
+  if (location.search.includes("target-only")) cover.style.height = "45px";
+</script>

@@ -973,6 +973,72 @@ describe.skipIf(!runner)("cross-origin frame checks", () => {
     });
   }, 20_000);
 
+  test.each(["clear", "blocked", "target-only"])("a cross-origin dismissal checks its close control and target independently (%s)", async (layout) => {
+    const fixture = `${pathToFileURL(join(import.meta.dir, "fixtures", "click-safety-frame-parent.html")).href}?${layout}`;
+    const child = pathToFileURL(join(import.meta.dir, "fixtures", "click-safety-frame-child.html")).href;
+    await withWebKit(async (request) => {
+      expect(await request({ load: fixture, frames: 1 })).toMatchObject({ url: fixture });
+      expect(await request({ op: "eval", frame: child, args: [`(() => {
+        document.body.dataset.closes = "0";
+        const box = document.createElement("div");
+        box.setAttribute("role", "dialog");
+        box.setAttribute("aria-label", "Notice");
+        box.style.cssText = "position:fixed;inset:0;background:white";
+        box.innerHTML = '<button style="position:absolute;bottom:10px;left:10px">Close</button>';
+        box.firstChild.onclick = () => { document.body.dataset.closes = "1"; box.remove(); };
+        document.body.append(box);
+        return true;
+      })()`] })).toMatchObject({ value: { result: true } });
+      const ref = "#frame-action";
+      const probe = await request<{ value: { guardedDismiss: { document: string; target: string } } }>({
+        op: "clickProbe", frame: child, args: [ref, "click", { dismiss: true }],
+      });
+      const { document, target } = probe.value.guardedDismiss;
+      const reply = await request({ op: "click", frame: child, args: [ref, { dismiss: true, expectedDocument: document, expectedTarget: target, dismissBy: Date.now() + 10_000 }] });
+      expect(reply).toMatchObject(layout === "clear"
+        ? { value: { ok: true, dismissed: expect.stringContaining("Close") } }
+        : { error: expect.stringContaining("could not place this frame"),
+          failure: layout === "blocked" ? { code: "stale_view", effect: "none" } : { code: "effect_unknown", effect: "possibly_effected" } });
+      expect(await request({ op: "eval", frame: child, args: ["[document.body.dataset.closes, document.getElementById('frame-action').dataset.clicks]"] }))
+        .toMatchObject({ value: { result: [layout === "blocked" ? "0" : "1", layout === "clear" ? "1" : "0"] } });
+    });
+  }, 20_000);
+
+  test("an embedded dismissal does not finish a click sequence after its deadline", async () => {
+    const fixture = `${pathToFileURL(join(import.meta.dir, "fixtures", "click-safety-frame-parent.html")).href}?clear`;
+    const child = pathToFileURL(join(import.meta.dir, "fixtures", "click-safety-frame-child.html")).href;
+    await withWebKit(async (request) => {
+      await request({ load: fixture, frames: 1 });
+      expect(await request({ op: "eval", frame: child, args: [`(() => {
+        const now = Date.now;
+        window.clickDeadline = now() + 2000;
+        const box = document.createElement("div");
+        box.setAttribute("role", "dialog");
+        box.style.cssText = "position:fixed;inset:0;background:white";
+        const close = document.createElement("button");
+        close.textContent = "Close";
+        close.style.cssText = "position:absolute;bottom:10px;left:10px";
+        close.addEventListener("pointerdown", () => {
+          document.body.dataset.down = "1";
+          Date.now = () => window.clickDeadline + 1;
+        });
+        close.onclick = () => box.remove();
+        box.append(close);
+        document.body.append(box);
+        window.restoreClock = () => { Date.now = now; };
+        return window.clickDeadline;
+      })()`] })).toMatchObject({ value: { result: expect.any(Number) } });
+      expect(await request({ op: "eval", frame: child, args: [`(async () => {
+        try {
+          return await window.__safariHarnessRun({ op: "click", args: ["#frame-action", { dismiss: true, dismissBy: window.clickDeadline }] });
+        } finally { window.restoreClock(); }
+      })()`] })).toMatchObject({ value: { result: { error: expect.stringContaining("expired before sending input"),
+        failure: { code: "effect_unknown", effect: "possibly_effected" } } } });
+      expect(await request({ op: "eval", frame: child, args: ["[document.body.dataset.down, document.getElementById('frame-action').dataset.clicks, !!document.querySelector('[role=dialog]')]"] }))
+        .toMatchObject({ value: { result: ["1", "0", true] } });
+    });
+  }, 20_000);
+
   test("a guarded click and its frame probe refuse a replaced control without delivering an event", async () => {
     const fixture = pathToFileURL(join(import.meta.dir, "fixtures", targets)).href;
     await withWebKit(async (request) => {

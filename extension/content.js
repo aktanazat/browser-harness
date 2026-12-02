@@ -967,11 +967,12 @@
     return hit && insideTarget(frame, hit) ? after : null;
   }
 
-  function frameBox(index, slot, box) {
+  function frameBox(index, slot, box, pointer) {
     if (!Number.isSafeInteger(index) || index < 0 || index >= window.length || !Number.isSafeInteger(slot) || !isBox(box)) return null;
     const child = window[index];
     if (frameSlots.get(child) !== slot) return null;
     const frame = frameElementOf(child);
+    if (pointer && frame && clickBlocked(frame)) return null;
     const placed = frame && placeInFrame(frame, box);
     return placed && child === window[index] && frame.contentWindow === child ? { ...placed, innerWidth, innerHeight } : null;
   }
@@ -1969,9 +1970,9 @@
     return { ...detail, error: to ? `${res.error}; it links to ${to}, which goto opens` : res.error, failure };
   }
 
-  function click(ref, el = resolve(ref, true)) {
+  function click(ref, el = resolve(ref, true), checked) {
     if (!el) return { ...missing(ref), failure: UNSENT };
-    return clickElement(standIn(el) ?? el);
+    return clickElement(standIn(el) ?? el, null, checked);
   }
 
   // Only a refusal before the first event may be tried again. Scroll-driven
@@ -1979,11 +1980,13 @@
   // final check also runs at the end of the existing short wait.
   const wrongRouteOrigin = { error: "the tab changed origin before input; read it again", failure: UNSENT };
   const onRouteOrigin = (origin) => origin === undefined || window !== window.top || URL.parse(location.href)?.origin === origin;
+  const expiredClick = { error: "the frame click expired before sending input", failure: { code: "timeout", effect: "none" } };
 
   function expectedClick(el, opts, prior) {
     if (!onRouteOrigin(opts?.routeOrigin)) return wrongRouteOrigin;
     if (opts?.expectedDocument && opts.expectedDocument !== frameToken) return { error: "the target document changed before the click; re-run snapshot", failure: UNSENT };
     if (opts?.expectedTarget && (!prior?.isConnected || el !== prior)) return { error: "the target changed before the click; re-run snapshot", failure: UNSENT };
+    if (opts?.dismissBy !== undefined && Date.now() >= opts.dismissBy) return expiredClick;
     return null;
   }
   const UNSEEN_MS = 500;
@@ -1991,13 +1994,19 @@
     const prior = opts?.expectedTarget ? refMap.get(opts.expectedTarget) : null;
     const el = resolve(ref, true);
     const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { record: recordOf(el) }));
-    const once = () => (ready && !ready() ? staleDraft : expectedClick(el, opts, prior)) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
-    const retry = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : once();
+    const guard = () => (ready && !ready() ? staleDraft : expectedClick(el, opts, prior));
+    const perform = opts?.dismissBy !== undefined
+      ? (target, act) => checkedFrameClick(target, act, opts.dismissBy) : (_target, act) => act();
+    const unchanged = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : guard();
+    const once = () => guard() ?? perform(el && (standIn(el) ?? el),
+      (point) => (point ? unchanged() : guard()) ?? afterward(() => withOutcome(() => click(ref, el, point)), opts));
+    const retry = () => unchanged() ?? once();
     lastCover = null;
     const first = once();
     const cover = first?.reason === "covered" && first.failure?.effect === "none" ? lastCover : null;
-    if (cover && closeControls(cover.hit, cover.target, true).length) {
-      if (opts?.dismiss) return dismissThen(cover, retry);
+    const closer = cover && closeControls(cover.hit, cover.target, true)[0];
+    if (closer) {
+      if (opts?.dismiss && (window === window.top || opts.dismissBy !== undefined)) return dismissThen(cover, closer, perform, unchanged, retry);
       return { ...first, error: `${first.error}; click again with dismiss: true to close it and click in one call`, failure: { ...first.failure, next: "click again with dismiss: true, or click a close control first" } };
     }
     if (!first?.unseen || first.failure?.effect !== "none") return first;
@@ -2017,10 +2026,19 @@
   const DISMISSED = { code: "effect_unknown", effect: "possibly_effected", retryable: false, next: "the cover's close control was clicked: snapshot the page before clicking again" };
   // { target, hit }: the cover clickPoint last refused a click for
   let lastCover = null;
-  function dismissThen(cover, again) {
-    const closer = closeControls(cover.hit, cover.target, true)[0];
+  async function dismissThen(cover, closer, perform, unchanged, again) {
     const dismissed = `${named(cover.hit)} with its ${named(closer)}`;
-    const closed = withOutcome(() => clickElement(closer));
+    const box = coverBox(cover.hit, cover.target);
+    const closed = await perform(closer, (point) => {
+      const stale = unchanged();
+      if (stale) return stale;
+      lastCover = null;
+      if (clickPoint(cover.target, false).reason !== "covered" || !lastCover ||
+          coverBox(lastCover.hit, cover.target) !== box || closeControls(lastCover.hit, cover.target, true)[0] !== closer) {
+        return { error: "the cover changed before dismissal; re-run snapshot", failure: UNSENT };
+      }
+      return withOutcome(() => clickElement(closer, null, point));
+    });
     if (closed.error) return { ...closed, error: `that target is covered by ${named(cover.hit)}, and its close control ${named(closer)} refused the click: ${closed.error}` };
     if (closed.expect === "load" || closed.expect === "tab") return { error: `closing ${dismissed} ${closed.expect === "load" ? "loaded another page" : "opened a tab"}; the target was not clicked`, failure: DISMISSED };
     const free = () => clickPoint(cover.target, false).reason !== "covered";
@@ -2304,15 +2322,19 @@
     return PASSKEY.test(doc.title) || PASSKEY.test(doc.querySelector("h1, [role=heading][aria-level='1']")?.textContent ?? "");
   }
 
-  function clickElement(el, stopAfterEvent = null) {
+  function clickElement(el, stopAfterEvent = null, checked) {
+    if (checked && (el !== checked.el || el.ownerDocument !== checked.document)) return FRAME_POSITION;
     if (asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    const point = clickPoint(el);
+    const point = clickPoint(el, !checked);
     if (point.error) return refused(el, point);
+    if (checked && (point.hit !== checked.hit || point.x !== checked.x || point.y !== checked.y)) return FRAME_POSITION;
     if (slackControl(point.hit, "texty_send_button") || slackControl(el, "texty_send_button")) return slackRefused();
     watchTarget(el);
     let checks = 0;
     const clicked = fireClick(point.hit, point.x, point.y, () => {
       checks += 1;
+      if (checked && Date.now() >= checked.until) return expiredClick;
+      if (checked && el.ownerDocument !== checked.document) return FRAME_POSITION;
       const blocked = clickBlocked(el) || (standIn(point.hit) === el ? null : clickBlocked(point.hit));
       if (blocked) return blocked;
       const hit = deepPoint(point.x, point.y, el.ownerDocument);
@@ -2320,7 +2342,7 @@
       return frameCover(el.ownerDocument, point.x, point.y);
     }, stopAfterEvent);
     if (clicked.error) {
-      if (checks === 1) return refused(el, clicked);
+      if (checks === 1) return clicked.failure ? clicked : refused(el, clicked);
       return {
         ...clicked,
         error: `the click started but did not finish: ${clicked.error}`,
@@ -2338,7 +2360,17 @@
     const el = kind === "select" ? fieldOf(target) : kind === "click" && target ? standIn(target) ?? target : target;
     if (!el) return missing(ref);
     if (kind === "click" && asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    const point = clickPoint(el, true, kind === "select");
+    const probe = () => {
+      lastCover = null;
+      const point = clickPoint(el, true, kind === "select");
+      if (kind === "click" && opts?.dismiss === true && window !== window.top && point.reason === "covered" &&
+          lastCover?.target === el && closeControls(lastCover.hit, el, true).length) {
+        return { guardedDismiss: { document: frameToken, target: ensureRef(target) } };
+      }
+      return point;
+    };
+    const point = probe();
+    if (point.guardedDismiss) return point;
     if (!point.unseen || kind !== "click") return clickProbeResult(el, point);
     const key = String(ref).trim();
     const fp = fingerprints.get(key) ?? Object.assign(candidateOf(target), { record: recordOf(target) });
@@ -2346,8 +2378,22 @@
       const guard = expectedClick(target, opts, prior);
       if (guard) return guard;
       if (changedSince(key, target, fp)) return missing(ref);
-      return clickProbeResult(el, clickPoint(el));
+      const next = probe();
+      return next.guardedDismiss ? next : clickProbeResult(el, next);
     });
+  }
+
+  function checkedFrameClick(el, act, until) {
+    if (!el) return act();
+    lastCover = null;
+    const point = clickPoint(el);
+    if (point.error) return refused(el, point);
+    const placed = clickProbeResult(el, point);
+    if (placed.error) return placed;
+    const box = { x: placed.x - 0.5, y: placed.y - 0.5, width: 1, height: 1 };
+    const document = el.ownerDocument;
+    return Promise.resolve().then(() => api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box, pointer: true }))
+      .then((position) => isBox(position) ? act({ ...point, el, document, until }) : FRAME_POSITION, () => FRAME_POSITION);
   }
 
   function clickProbeResult(el, point) {

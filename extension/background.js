@@ -723,6 +723,11 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, verb, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
+  const guardedDismiss = preflight?.value?.guardedDismiss;
+  if (guardedDismiss) {
+    const { document, target } = guardedDismiss;
+    args = [args[0], { ...args[1], expectedDocument: document, expectedTarget: target, dismissBy: deadline }, ...args.slice(2)];
+  }
   source ??= await tabDetails();
   if (op === "typeApprovedSecret" && (frameId !== 0 || URL.parse(source.url ?? "")?.origin !== args[2])) {
     return { error: "the approved fill origin does not match this tab; nothing was typed", failure: { code: "stale_view", effect: "none" } };
@@ -1095,7 +1100,7 @@ function frameLineage(frames, frameId, token) {
   return lineage;
 }
 
-async function offsetFrame(tabId, frameId, token, box, crop) {
+async function offsetFrame(tabId, frameId, token, box, crop, pointer) {
   const fields = ["x", "y", "width", "height"];
   const isBox = (r) => r && fields.every((k) => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
   if (!isBox(box) || frameId === 0 || typeof token !== "string") return null;
@@ -1109,7 +1114,8 @@ async function offsetFrame(tabId, frameId, token, box, crop) {
   let placed = box;
   for (const { frame: parent, index, slot } of lineage) {
     if (index === undefined) continue;
-    const reply = await toTab(tabId, "frameBox", [index, slot, placed], timeLeft(until), parent.frameId, null, false, until, parent.result.token);
+    const args = pointer ? [index, slot, placed, true] : [index, slot, placed];
+    const reply = await toTab(tabId, "frameBox", args, timeLeft(until), parent.frameId, null, false, until, parent.result.token);
     if (!isBox(reply?.value)) return null;
     placed = reply.value;
   }
@@ -1123,7 +1129,7 @@ api.runtime.onMessage.addListener((m, sender) => {
   if (!sender.tab) return;
   const id = sender.frameId || 0;
   if (m?.__safariHarnessCropFrame === 1) return prepareCropRoute(sender.tab.id, m.crop, id, m.token).catch(() => false);
-  if (m?.__safariHarnessOffset === 1) return offsetFrame(sender.tab.id, id, m.token, m.box, m.crop).catch(() => null);
+  if (m?.__safariHarnessOffset === 1) return offsetFrame(sender.tab.id, id, m.token, m.box, m.crop, m.pointer === true).catch(() => null);
 });
 
 const MARK = / @@frame:([a-f0-9]{32})@@$/;
