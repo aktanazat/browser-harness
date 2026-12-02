@@ -5774,26 +5774,32 @@
     return el;
   }
 
-  // Asks the page's world (dialogs.js), which answers within the ask. A
-  // page open since before the extension was has no dialogs.js, and
-  // answers nothing: undefined.
-  function askPage(ask, answer, detail) {
-    let heard;
-    const take = (e) => {
-      if (heard !== undefined || typeof e.detail !== "string") return;
-      try { heard = JSON.parse(e.detail); } catch {}
-    };
-    document.addEventListener(answer, take);
-    document.dispatchEvent(new CustomEvent(ask, { detail: JSON.stringify(detail) }));
-    document.removeEventListener(answer, take);
-    return heard;
-  }
-
-  // What the page's world saw since `since`: the requests the page made,
-  // those still out, and the errors it did not catch; with recent, also
-  // those that failed or were thrown in the recent ms before.
+  // Asks the page's world (dialogs.js) for diagnostic data, not authority.
+  // An absent or malformed report leaves the action to its DOM evidence.
+  const requestRecords = (list) => Array.isArray(list) && list.every((r) =>
+    r && typeof r.url === "string" && typeof r.method === "string" &&
+    (r.status === undefined || Number.isFinite(r.status)) &&
+    (r.error === undefined || typeof r.error === "string"));
+  const errorLines = (list) => Array.isArray(list) && list.every((s) => typeof s === "string");
   function hear(since, recent) {
-    return askPage("__sh_receipt_ask", "__sh_receipt_answer", { since, recent });
+    let heard;
+    const take = (event) => {
+      if (heard !== undefined || typeof event.detail !== "string") return;
+      try {
+        const r = JSON.parse(event.detail);
+        if (r && (r.requests === null || requestRecords(r.requests)) && (r.pending === null || requestRecords(r.pending)) &&
+            errorLines(r.errors) && Array.isArray(r.timers) && r.timers.every(Number.isFinite) && Number.isSafeInteger(r.loads) && r.loads >= 0 &&
+            (r.earlier === undefined || r.earlier && requestRecords(r.earlier.requests) && errorLines(r.earlier.errors))) heard = r;
+      } catch {}
+    };
+    const answer = "__sh_receipt_answer";
+    document.addEventListener(answer, take);
+    try {
+      document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: JSON.stringify({ since, recent }) }));
+      return heard;
+    } finally {
+      document.removeEventListener(answer, take);
+    }
   }
 
   // How far back an action's receipt looks for what failed before it

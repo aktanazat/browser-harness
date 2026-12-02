@@ -349,6 +349,25 @@ test.each(QUIET_ENDS)("a quiet wait ends 500 ms %s", (_name, changes, end) => {
   expect(endsAt(changes, inPage.QUIET_SPAN)).toBe(end);
 });
 
+test("a malformed diagnostic cannot replace a later usable page report or cause a bad action receipt", () => {
+  const start = CONTENT.indexOf("  // Asks the page's world (dialogs.js)");
+  const end = CONTENT.indexOf("  // How far back an action's receipt", start);
+  const makeReader = new Function("document", `${CONTENT.slice(start, end)}\nreturn hear;`);
+  const read = (...samples: unknown[]) => {
+    const page = new EventTarget();
+    page.addEventListener("__sh_receipt_ask", () => {
+      for (const sample of samples) page.dispatchEvent(new CustomEvent("__sh_receipt_answer", { detail: JSON.stringify(sample) }));
+    });
+    return makeReader(page)(10, 5);
+  };
+  const valid = {
+    requests: null, pending: [{ method: "GET", url: "https://example.test/" }], errors: ["page said no"], timers: [20], loads: 0,
+    earlier: { requests: [{ method: "GET", url: "https://example.test/", status: 404 }], errors: [] },
+  };
+  expect(read({ ...valid, pending: "unreadable" }, { ...valid, timers: [null] }, valid)).toEqual(valid);
+  expect(read({ ...valid, errors: [1] }, { ...valid, earlier: { requests: [null], errors: [] } })).toBeUndefined();
+});
+
 test("an accessibility click reports after 300 ms from the click rather than the later receipt call", async () => {
   const helpers = CONTENT.slice(CONTENT.indexOf("  function releasePress("), CONTENT.indexOf("  function pressMark("));
   const start = CONTENT.indexOf("  async function pressDone(");
