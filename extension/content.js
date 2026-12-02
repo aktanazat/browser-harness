@@ -577,7 +577,8 @@
   // host shows its shadow root, and a <slot> the host's children assigned to
   // it. A closed root stays unreadable.
   function drawnChildren(el) {
-    if (el.shadowRoot) return el.shadowRoot.childNodes;
+    const shadow = el.shadowRoot;
+    if (shadow) return shadow.childNodes;
     if (el.localName === "slot") {
       const projected = el.assignedNodes?.({ flatten: true });
       if (projected?.length) return projected;
@@ -587,16 +588,27 @@
 
   // Every element under root, each shadow root's right after its host.
   function* deepElements(root) {
-    if (root.shadowRoot) yield* deepElements(root.shadowRoot);
+    const own = root.shadowRoot;
+    if (own) yield* deepElements(own);
     for (const el of root.querySelectorAll("*")) {
       yield el;
-      if (el.shadowRoot) yield* deepElements(el.shadowRoot);
+      const shadow = el.shadowRoot;
+      if (shadow) yield* deepElements(shadow);
     }
   }
 
-  function shadowRoots(root = document) {
-    const out = root.shadowRoot ? [root.shadowRoot] : [];
-    for (const el of deepElements(root)) if (el.shadowRoot) out.push(el.shadowRoot);
+  function shadowRoots(root = document, out = []) {
+    const own = root.shadowRoot;
+    if (own) {
+      out.push(own);
+      shadowRoots(own, out);
+    }
+    for (const el of root.querySelectorAll("*")) {
+      const shadow = el.shadowRoot;
+      if (!shadow) continue;
+      out.push(shadow);
+      shadowRoots(shadow, out);
+    }
     return out;
   }
 

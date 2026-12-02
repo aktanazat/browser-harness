@@ -278,6 +278,29 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
+    name: "a nested shadow control can be clicked with one check of each unrelated host per pass",
+    page: "shadow.html",
+    steps: [
+      { op: "eval", args: [`(() => {
+        const spare = document.createElement("div");
+        const outer = document.createElement("section");
+        const inner = document.createElement("section");
+        const button = document.createElement("button");
+        button.id = "nested-continue";
+        button.textContent = "Continue";
+        button.onclick = () => { document.body.dataset.clicked = "yes"; };
+        outer.attachShadow({ mode: "open" }).append(inner);
+        inner.attachShadow({ mode: "open" }).append(button);
+        document.body.replaceChildren(spare, outer);
+        window.hostReads = 0;
+        Object.defineProperty(spare, "shadowRoot", { get() { window.hostReads++; return null; } });
+        return true;
+      })()`], answer: { value: { result: true } } },
+      { op: "click", args: ["#nested-continue", { noWaitAfter: true }], answer: { value: { ok: true } } },
+      { op: "eval", args: ["[document.body.dataset.clicked, window.hostReads]"], answer: { value: { result: ["yes", 2] } } },
+    ],
+  },
+  {
     name: "a snapshot names an image-only link by its picture's label, past an icon whose label is empty",
     page: "icon-links.html",
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] link "Cart"\n[2] link "Help"' } } }],
