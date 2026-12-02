@@ -3448,7 +3448,7 @@
   document.addEventListener("input", (e) => {
     if (realFields.size && e.isTrusted) nativeInputAt.set(e.composedPath()[0], Date.now());
   }, { capture: true, signal: life.signal });
-  function typeMark(ref, text, append) {
+  function typeMark(ref, text, append, beforeSubmit) {
     const el = ref === null ? focusedNow() : fieldOf(resolve(ref));
     if (!el && ref !== null) return missing(ref);
     if (!el || !(el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && TEXT_INPUTS.has(el.type)))) return { field: false };
@@ -3469,7 +3469,7 @@
     const mark = `__sh_type_${Math.random().toString(36).slice(2, 10)}`;
     el.classList.add(mark);
     boxes.forEach((b, i) => b.classList.add(`${mark}_${i}`));
-    realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now() });
+    realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now(), beforeSubmit });
     if (realFields.size > 16) {
       const [old, field] = realFields.entries().next().value;
       releaseField(old, field);
@@ -3487,7 +3487,7 @@
   async function typeField(ref, mark, text, sent, focusOnly) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
-    const { el, before, boxes, since } = field;
+    const { el, before, boxes, since, beforeSubmit } = field;
     if (focusOnly) {
       const focused = focusedNow();
       return { focused: document.hasFocus() && el.isConnected && (el.contains(focused) || boxes.includes(focused)) };
@@ -3505,7 +3505,7 @@
       : el.isContentEditable ? flat(textIn(el)) === flat(want)
       : keeps(el.value, want));
     const received = Date.now();
-    const typed = boxes.length ? undefined : nativeInputAt.get(el);
+    const typed = beforeSubmit || boxes.length ? undefined : nativeInputAt.get(el);
     if (typed !== undefined && typed >= since && typed < received && kept()) {
       const left = typed + RECEIPT_SPAN.min - received;
       if (left > 0) await whenPage(null, left);

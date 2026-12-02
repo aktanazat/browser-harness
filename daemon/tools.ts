@@ -4659,10 +4659,11 @@ export const TOOLS: Record<string, Tool> = {
   // size (typeMark in content.js).
   type_mark: {
     desc: "Mark a field for real typing: focus it, turn autocorrect off, and take the look before typing.",
-    params: { tab: TAB, ref: REF, text: { type: "string", description: "to type" }, append: { type: "boolean", description: "keep the field's text" } },
+    params: { tab: TAB, ref: REF, text: { type: "string", description: "to type" }, append: { type: "boolean", description: "keep the field's text" },
+      beforeSubmit: { type: "boolean", description: "verify the field independently of page reports before sending" } },
     required: ["tab", "text"],
     hidden: true,
-    run: async (a) => relay(await resolveTab(a.tab), "typeMark", [a.ref === undefined ? null : String(a.ref), str(a.text, "text"), a.append === true]),
+    run: async (a) => relay(await resolveTab(a.tab), "typeMark", [a.ref === undefined ? null : String(a.ref), str(a.text, "text"), a.append === true, a.beforeSubmit === true]),
   },
   // Whether that field holds the text and has focus, or with sent, whether
   // a Return took the text out of it (typeField in content.js).

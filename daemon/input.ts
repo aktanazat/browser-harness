@@ -364,8 +364,8 @@ type Field = Mark & { boxes: number; multiline: boolean; plain: boolean; focused
 // Marks the field: ref's, or with no ref the focused element. null where
 // there is no text field to check (a canvas editor, a frame of another
 // site's, a page that keeps focus on its body).
-async function markField(tab: number, ref: unknown, text: string, append: boolean): Promise<Field | null> {
-  const r = await rpc("type_mark", { tab, ...(ref === undefined ? {} : { ref }), text, append });
+async function markField(tab: number, ref: unknown, text: string, append: boolean, beforeSubmit = false): Promise<Field | null> {
+  const r = await rpc("type_mark", { tab, ...(ref === undefined ? {} : { ref }), text, append, ...(beforeSubmit && { beforeSubmit }) });
   if (r && typeof r === "object" && "field" in r) return null;
   if (!isMark(r) || !("boxes" in r) || typeof r.boxes !== "number" || !("multiline" in r) || !("plain" in r)) throw new Error(`type_mark returned no mark: ${JSON.stringify(r)}`);
   return { mark: r.mark, width: r.width, height: r.height, boxes: r.boxes, multiline: r.multiline === true, plain: r.plain === true,
@@ -498,7 +498,7 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
       throw invalidInput("reply is how many ms to wait for an answer to text sent with send or a line break at its end");
     }
     const append = a.append === true;
-    const field = await markField(tab, a.ref, body, append);
+    const field = await markField(tab, a.ref, body, append, sends);
     const state = deliveryState.getStore();
     if (inDaemon.getStore() && state && field) state.focus = async () => {
       const result = await rpc("type_field", { tab, ...(a.ref === undefined ? {} : { ref: a.ref }), mark: field.mark, text: "", focusOnly: true });

@@ -413,9 +413,14 @@ test("a trusted accessibility click inside the marked control counts, but an unr
   expect(await Promise.race([heard, Promise.resolve("not delivered")])).toEqual(expect.any(Number));
 });
 
-test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
-  "a native typing receipt with work pending=$busy settles at $settledAt ms",
-  async ({ busy, settledAt }) => {
+test.each([
+  { busy: false, beforeSubmit: false, changed: false, settledAt: 300 },
+  { busy: true, beforeSubmit: false, changed: true, settledAt: 540 },
+  { busy: false, beforeSubmit: true, changed: true, settledAt: 540 },
+  { busy: false, beforeSubmit: true, changed: false, settledAt: 540 },
+])(
+  "a native typing check settles at $settledAt ms (page reports work: $busy, before send: $beforeSubmit)",
+  async ({ busy, beforeSubmit, changed, settledAt }) => {
     const helpers = CONTENT.slice(CONTENT.indexOf("  const unmarkField ="), CONTENT.indexOf("  const nativeInputAt ="));
     const start = CONTENT.indexOf("  async function typeField(");
     const end = CONTENT.indexOf("  // The Send button", start);
@@ -424,13 +429,13 @@ test.each([{ busy: false, settledAt: 300 }, { busy: true, settledAt: 540 }])(
     let now = 240;
     const el = { isConnected: true, value: "words", classList: { remove() {} } };
     const run = typeField(
-      new Map([["mark", { el, boxes: [], before: "", since: 0 }]]), new WeakMap([[el, 0]]),
-      async (_test: () => boolean, ms: number) => { now += ms; if (busy && now >= 400) el.value = "rejected"; },
+      new Map([["mark", { el, boxes: [], before: "", since: 0, beforeSubmit }]]), new WeakMap([[el, 0]]),
+      async (_test: () => boolean, ms: number) => { now += ms; if (changed && now >= 400) el.value = "rejected"; },
       Object.is, () => el, inPage.RECEIPT_SPAN, { now: () => now },
       () => ({ pending: [], timers: busy && now < 400 ? [400] : [], loads: 0 }), { readyState: "complete" },
     );
     expect({ reply: await run(null, "mark", "words", false), settledAt: now }).toEqual({
-      reply: { kept: !busy, focused: true }, settledAt,
+      reply: { kept: !changed, focused: true }, settledAt,
     });
   },
 );
