@@ -22,12 +22,12 @@ const REAL: Clock = { now: Date.now, sleep: Bun.sleep };
 
 const fields = (v: unknown): Fields => (v && typeof v === "object" && !Array.isArray(v) ? (v as Fields) : {});
 
-// A bot check that stopped the replay, as the user reads it.
+// A bot check that stopped the replay, and how to go on.
 class Wall extends Error {
   constructor(readonly challenge: Challenge) {
     super(challenge.where === "block"
-      ? `the site blocks this browser (${challenge.kind}); no one can clear that`
-      : `the page shows a bot check (${challenge.kind}); the tab stays open for manual review; otherwise use another permitted source`);
+      ? `the site blocked this browser (${challenge.kind}); retry after a pause or from another page of the site, then replay again`
+      : `the page shows a bot check (${challenge.kind}); solve the check in the tab (real_input), then replay again`);
   }
 }
 

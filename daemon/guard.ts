@@ -37,7 +37,7 @@ const MISSES: [string, string, string][] = [
   ["snapshot", "url", "snapshot reads the page a tab shows; open the url first (open) and pass its tab"],
   ["extract", "url", "extract reads the page a tab shows; open the url first (open) and pass its tab, or read several addresses with map"],
   ["shot", "url", "shot pictures the page a tab shows; open the url first (open) and pass its tab, or picture addresses with shots {urls}"],
-  ["map", "max", "map takes no max: to keep each page's text short pass query (only lines with it) or selector, or save for a file per page; urls holds at most 20 addresses, and follow has its own max"],
+  ["map", "max", "map takes no max: to keep each page's text short pass query (only lines with it) or selector, or save for a file per page; urls takes any number of addresses, and follow has its own max"],
   ["map", "extract", MAP_READ],
   ["map", "snapshot", MAP_READ],
   ["passwords", "selector", "passwords takes no selector: code finds the field itself (marked one-time-code, a row of digit boxes, or one named like a code); when it finds none, open the page that shows the field and call code again"],
@@ -258,7 +258,7 @@ export async function guard(call: Checked, model: boolean, run: () => Promise<un
   return call.notes.length ? beside(result, "note", call.notes.join("; ")) : result;
 }
 
-// The sixth call in a row with the same arguments and the same answer, in 3 minutes, fails.
+// From the sixth call in a row with the same arguments and the same answer, in 3 minutes, the answer says so.
 const REPEATS = 6;
 const REPEAT_MS = 3 * 60_000;
 // Sleeps past a minute in 10 minutes get a hint to wait on the page.
@@ -301,14 +301,14 @@ async function watch({ tool, args }: Checked, owner: number, run: () => Promise<
   } catch (e) {
     if (e instanceof NativeInputRequired) throw e;
     const error = e instanceof Error ? e.message : String(e);
-    if (repeat(seen.calls, key, `error ${error}`, now) >= REPEATS) throw new Error(`${called(tool, args)} and got the same error (${error}); trying again will not change it: try another way, or tell the user`);
+    if (e instanceof Error && repeat(seen.calls, key, `error ${error}`, now) >= REPEATS) e.message = `${error}; ${called(tool, args)} and got this same error: try another way`;
     throw e;
   }
   const times = repeat(seen.calls, key, acting ? "acted" : resultKey(result), now);
   if (acting || times < REPEATS) return result;
-  throw new Error(PAGE_READS.has(tool)
-    ? `${called(tool, args)} and got the same page; the page is not changing: act, wait on text, or tell the user`
-    : `${called(tool, args)} and got the same answer; nothing is changing: act, wait on text, or tell the user`);
+  return beside(result, "hint", PAGE_READS.has(tool)
+    ? `${called(tool, args)} and got the same page; the page is not changing: act, or wait on text`
+    : `${called(tool, args)} and got the same answer; nothing is changing: act, or wait on text`);
 }
 
 function called(tool: string, args: Record<string, unknown>): string {

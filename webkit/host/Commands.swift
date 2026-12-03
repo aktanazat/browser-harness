@@ -69,7 +69,8 @@ extension Host {
         let downloadId = UUID().uuidString
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bh-dl-\(downloadId)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let timeoutMs = min(300_000, max(1_000, p["timeoutMs"] as? Double ?? 60_000))
+        // How long the armed tab waits for a download to start; once one starts it runs to its end.
+        let timeoutMs = max(1_000, p["timeoutMs"] as? Double ?? 60_000)
         t.armedDownload = ArmedDownload(id: downloadId, directory: dir, deadline: Date().addingTimeInterval(timeoutMs / 1000.0), active: nil, download: nil)
         Wire.success(id, ["downloadId": downloadId])
       case "webkit:cancelDownload":

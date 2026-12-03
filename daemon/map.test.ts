@@ -9,7 +9,7 @@ import { callTool, formatResult } from "./tools.ts";
 import { followPages, mapPages, pagedPages, MAP_SIGNAL, type Listing, type Page } from "./map.ts";
 import { checkLearned, learnCheck } from "./notes.ts";
 import { runAs } from "./owner.ts";
-import { met, walled } from "./reads.ts";
+import { met, remembered } from "./reads.ts";
 import { WAIT_NEEDS } from "./receipt.ts";
 
 // The bot checks map meets are learned into site notes (checks.ts): kept
@@ -763,10 +763,10 @@ test("a later block in a user-owned tab does not reuse its earlier pacing gap", 
 test("an unreadable fresh visit does not clear a proven wall", async () => {
   const url = "https://unreadable-visit.fixture.invalid/";
   met(url, { kind: "other", where: "block" });
-  expect(walled(url)).toBeDefined();
+  expect(remembered(url)).toBeDefined();
   const { id } = await callTool("open", { url, background: true, new: true }) as { id: number };
   try {
-    expect(walled(url)).toBeDefined();
+    expect(remembered(url)).toBeDefined();
   } finally {
     await callTool("close", { tab: id });
     met(url, null);
@@ -808,8 +808,8 @@ test("pages of a paced site asked for at once are spaced out, and one whose turn
 });
 
 // One block a minute or more after the visit before is no pacing: the
-// site stays a wall that is not loaded again (reads.ts).
-test("a site that turns away visits however far apart they are is not loaded again", async () => {
+// site's next visit loads at once, and meets its block again.
+test("a site that turns away visits however far apart they are is loaded again at once, not spaced out", async () => {
   jest.useFakeTimers();
   await waited(map({ urls: [BANNED], fresh: true }));
   jest.advanceTimersByTime(70_000);
@@ -819,8 +819,8 @@ test("a site that turns away visits however far apart they are is not loaded aga
   await waited(map({ urls: [BANNED] }));
   const before = loaded.length;
   const [page] = await waited(map({ urls: [BANNED] }));
-  expect(page.error).toContain("not loaded again");
-  expect(loaded.length).toBe(before);
+  expect(page.challenge).toMatchObject({ where: "block" });
+  expect(loaded.length).toBe(before + 1);
 });
 
 // One block a vendor's firewall served soon after a visit before is a ban,
@@ -834,8 +834,8 @@ test("a Cloudflare block soon after the visit before is a wall, not a site to sp
   jest.advanceTimersByTime(2000);
   const before = loaded.length;
   const [page] = await waited(map({ urls: [WAF] }));
-  expect(page.error).toContain("not loaded again");
-  expect(loaded.length).toBe(before);
+  expect(page.challenge).toMatchObject({ kind: "cloudflare", where: "block" });
+  expect(loaded.length).toBe(before + 1);
 });
 
 test("a tab that will not close is reported on its page, and every page still answers", async () => {
@@ -866,11 +866,8 @@ test("with save, each page's whole output goes to a file of its own in the folde
   }
 });
 
-test("map reads up to 20 pages a call and refuses more before opening any", async () => {
-  expect((await map({ urls: urls(20) })).every((p) => p.ok)).toBe(true);
-  const before = opened.length;
-  await expect(map({ urls: urls(21) })).rejects.toThrow("at most 20");
-  expect(opened.length).toBe(before);
+test("map reads every page it is given, past the 20 it once took", async () => {
+  expect((await map({ urls: urls(21) })).every((p) => p.ok)).toBe(true);
 });
 
 // A page its script draws after it loads reads empty at first: on 01a0e50b
@@ -1104,7 +1101,7 @@ test("map refuses a follow it cannot use before opening a page, and a listing wi
   const before = opened.length;
   await expect(followPages({ urls: [LISTING], follow: "a.item" }, callTool)).rejects.toThrow('follow must be {"match"');
   await expect(followPages({ urls: [LISTING], follow: { match: "/(/" } }, callTool)).rejects.toThrow("is not a regex");
-  await expect(followPages({ urls: [LISTING], follow: { match: "a.item", max: 21 } }, callTool)).rejects.toThrow('"max": 1 to 20');
+  await expect(followPages({ urls: [LISTING], follow: { match: "a.item", max: 0 } }, callTool)).rejects.toThrow('"max": how many links to read, 1 or more');
   expect(opened.length).toBe(before);
   const [none] = (await followPages({ urls: ["https://shop.example/a"], follow: { match: "/\\/item\\//" } }, callTool)).pages;
   expect(none).toMatchObject({ ok: false, error: "no link on it to its own site matched /\\/item\\//" });
@@ -1235,18 +1232,14 @@ test("a page this task read in the last 10 minutes is answered from that read, s
   expect(readUrls).toHaveLength(5);
 });
 
-// On 10-22 five agents of a shopping task met Yelp's DataDome check six
-// times in 2 h 22 min (SR-2).
-test("a site that showed this task a bot check is not loaded again, saying who met it; fresh, or another task, loads it", async () => {
+// A check another agent of the task met is the agent's to solve in a tab, so map loads the site again and reports it.
+test("a site that showed this task a bot check is loaded again, its check reported", async () => {
   jest.useFakeTimers();
   await as("SacCake", { urls: [WALLED] });
   const before = opened.length;
-  const [page] = (await as("Lead", { urls: [`${WALLED}menu`] })).pages;
+  const [page] = (await as("Lead", { urls: [WALLED] })).pages;
   expect(page).toMatchObject({ ok: false, challenge: { kind: "cloudflare", where: "page" } });
-  expect(opened.length).toBe(before);
-  await as("Lead", { urls: [WALLED], fresh: true });
-  await as("Other", { urls: [WALLED] }, process.ppid);
-  expect(opened.length).toBe(before + 2);
+  expect(opened.length).toBe(before + 1);
 });
 
 // omp can move a process to another session (/new, /resume) within the 10
@@ -1278,31 +1271,25 @@ test("map loads a search engine's results pages one at a time, 3 s apart, and it
   expect(when("https://shop.example/c") - when(searches[0])).toBeLessThan(3000);
 });
 
-test("once a search of a map meets a bot check, the map loads none of that site's searches after it", async () => {
+test("a map's searches after one that met a bot check are still loaded", async () => {
   jest.useFakeTimers();
   const from = loaded.length;
   const searches = [CAPTCHA, `${SEARCH}d`, `${SEARCH}e`];
   const { pages } = await as("Lead", { urls: searches });
-  expect(pages.map((p) => [p.ok, "challenge" in p ? p.challenge?.kind : undefined])).toEqual([[false, "recaptcha"], [false, "recaptcha"], [false, "recaptcha"]]);
-  expect(pages[2]).toMatchObject({ error: expect.stringMatching(/^google\.com showed a recaptcha bot check to you \d+ s ago, so it was not loaded again/) });
-  expect(loaded.slice(from).map(([url]) => url)).toEqual([CAPTCHA]);
+  expect(pages.map((p) => [p.ok, "challenge" in p ? p.challenge?.kind : undefined])).toEqual([[false, "recaptcha"], [true, undefined], [true, undefined]]);
+  expect(loaded.slice(from).map(([url]) => url)).toEqual(searches);
 });
 
 // osha.gov's check showed 34 times in 27 sessions, 25 of them one lead's
 // helpers on 10-28, and Google's reCAPTCHA 21 times in 13 (SafariFriction).
-test("a site whose check stays is not loaded for another task, which is told why and where to go instead; fresh loads it", async () => {
+test("a site whose check stays loads for another task, whose open notes the check and says to solve it in the tab", async () => {
   jest.useFakeTimers();
-  await as("Lead", { urls: [CAPTCHA], fresh: true }, process.pid, "s4");
-  const from = loaded.length;
+  await as("Lead", { urls: [CAPTCHA] }, process.pid, "s4");
   const search = `${SEARCH}f`;
-  const wall = /^google\.com showed this browser a recaptcha bot check \d+ s ago, so it was not loaded again: .*web_search/;
+  const opened = await runAs(process.ppid, () => callTool("open", { url: search, background: true }, true), taskIn("s5", "Other"));
+  expect(opened).toMatchObject({ note: expect.stringMatching(/^google\.com showed this browser a recaptcha bot check \d+ s ago; if it stands, solve it in the tab with real_input/) });
   const [page] = (await as("Other", { urls: [search] }, process.ppid)).pages;
-  expect(page).toMatchObject({ ok: false, challenge: { kind: "recaptcha" }, error: expect.stringMatching(wall) });
-  const opening = runAs(process.ppid, () => callTool("open", { url: search, background: true }, true), taskIn("s5", "Other"));
-  await expect(opening).rejects.toMatchObject({ code: "blocked", message: expect.stringMatching(wall) });
-  expect(loaded.length).toBe(from);
-  await as("Other", { urls: [search], fresh: true }, process.ppid);
-  expect(loaded.length).toBe(from + 1);
+  expect(page).toMatchObject({ ok: true });
 });
 
 // In a shopping task on 10-22 three maps with follow waited for a
@@ -1388,7 +1375,7 @@ test("an eval's page is judged by its title and address: a rate limit fails, a s
   const answer = await mapPages({ urls: [RATED, SIGNIN, REFERENCE], what: "eval", expression: "cards()" }, callTool);
   const text = formatResult(answer);
   expect(text).toStartWith("3 pages: 1 read, 1 not content (sign-in 1), 1 failed\n");
-  expect(text).toContain(" ms; sign-in page: use the authorized sign-in flow");
+  expect(text).toContain(" ms; sign-in page: sign in with passwords fill");
   expect(answer.pages).toMatchObject([
     { ok: false, error: expect.stringContaining("the site rate-limited this browser"), value: { result: { cards: 2 } } },
     { ok: true, pageState: { kind: "login_wall" }, value: { result: { cards: 2 } } },

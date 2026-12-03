@@ -307,12 +307,14 @@ test("a body-key request has a byte limit even without Content-Length", async ()
   expect(res.status).toBe(413);
 });
 
-test("extract endpoints reject oversized URL batches before attempting any reads", async () => {
-  for (const path of ["/tavily/extract", "/exa/contents"]) {
-    const res = await call(path, { method: "POST", body: JSON.stringify({ api_key: key, urls: Array(21).fill(`${base}/plain`) }) });
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toContain("at most 20 URLs");
-  }
+// Until 12-02 a batch past 20 URLs was refused; the request's 64 KB body bounds it.
+test("extract endpoints try every URL of a batch past 20", async () => {
+  const urls = Array(21).fill(`${base}/plain`);
+  const tavily = await call("/tavily/extract", { method: "POST", body: JSON.stringify({ api_key: key, urls }) });
+  const { results, failed_results } = await tavily.json() as { results: unknown[]; failed_results: unknown[] };
+  expect(results.length + failed_results.length).toBe(21);
+  const exa = await call("/exa/contents", { method: "POST", body: JSON.stringify({ api_key: key, urls }) });
+  expect((await exa.json() as { statuses: unknown[] }).statuses).toHaveLength(21);
 });
 
 test("his phone's key opens only the phone's route", async () => {

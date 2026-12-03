@@ -1891,7 +1891,8 @@ async function pageValue(tabId, op, args) {
   return res && res.value;
 }
 
-const FULL_PAGE_MAX = 12; // screens
+// The most pixels the daemon decodes from one PNG (MAX_PIXELS in daemon/png.ts): a full-page shot stops short of it, and says it was cut.
+const FULL_PAGE_PIXELS = 64 * 1024 * 1024;
 // A page's animations stall in a tab behind another, and an agent worked around them by hand before its shots (S99PartA).
 const SETTLE_MS = 1000;
 
@@ -2102,7 +2103,9 @@ async function screenshotInWindow(tabId, windowId, opts) {
       let retaken = false;
       let height = page.page.height;
       const overlap = Math.min(4, Math.floor(viewport.height / 4));
-      for (let y = 0; y < page.page.height && shots.length < FULL_PAGE_MAX; y = Math.max(0, covered - offset - overlap)) {
+      // Whether a screen taken at y would stitch past FULL_PAGE_PIXELS.
+      const past = (y) => shots.length > 0 && shots[0].width * Math.ceil((y + viewport.height) * shots[0].height / viewport.height) > FULL_PAGE_PIXELS;
+      for (let y = 0; y < page.page.height && !past(y); y = Math.max(0, covered - offset - overlap)) {
         // A page whose layout follows its scroll moves its content across the seam: Wikipedia's header is 5 px shorter once scrolled.
         const seam = shots.length ? (await pageValue(tabId, "seam", [covered - offset]))?.top : undefined;
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
@@ -2804,7 +2807,7 @@ async function goneText(tabId) {
     return s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} minutes` : `${Math.round(s / 3600)} hours`;
   };
   const why = !Number.isSafeInteger(tabId) ? ""
-    : closed?.how === "harness" ? `: the harness closed it ${ago(closed.at)} ago, as its agent's turn or task ended, after it sat unused, or past its agent's limit of open tabs; to hold a tab of yours past your turn, open it with keep`
+    : closed?.how === "harness" ? `: the harness closed it ${ago(closed.at)} ago, as its agent's turn or task ended, or after it sat unused; to hold a tab of yours past your turn, open it with keep`
     : closed?.how === "window" ? `: it closed with its window ${ago(closed.at)} ago`
     : closed ? `: the user or its own page closed it ${ago(closed.at)} ago`
     : `: Safari has had no tab ${tabId} in the ${ago(since)} since the extension started, so it closed before then (Safari quit or crashed, or the extension reloaded), or that id was never a tab's`;

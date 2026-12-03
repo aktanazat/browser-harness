@@ -67,6 +67,13 @@ test("a script that began but timed out keeps its effect warning alongside the t
   expect(ran).toEqual(["extension"]);
 });
 
+// Until 12-02 eval refused a timeoutMs past 5 minutes, though only an MCP client ends a call that soon.
+test("an eval may run longer than 5 minutes when its call asks", async () => {
+  ran.length = 0;
+  expect(await callTool("eval", { tab: 7, expression: "1", timeoutMs: 20 * 60_000 })).toEqual({ ok: true, result: "extension" });
+  expect(ran).toEqual(["extension"]);
+});
+
 // 10-07: page: true on Robinhood was refused twice with only "use
 // snapshot, extract, or data", where eval without page would have run.
 test("page: true runs only in the page's world, and its refusal points to eval without page", async () => {

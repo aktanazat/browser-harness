@@ -4,13 +4,13 @@ hosts: notion.so, www.notion.so, notion.site, notion.com, www.notion.com
 ---
 # Notion
 
-The web app lives at `app.notion.com`. Signed out, the global throws "not signed in to Notion in <browser>". Ask the user to sign in there, then run it again.
+The web app lives at `app.notion.com`. Signed out, the global throws "not signed in to Notion in <browser>". Sign in there yourself with Google for the right account (below), then run it again.
 
 ## Signing in
 - Google sign-in opens a popup with Google's account chooser; the popup closes itself after the user consents, and the tab signs in. In `browser repl`, catch it with `page.waitForEvent("popup")`.
 - Pick the right Google account. The user's Notion workspace (SacHacks) belongs to his ucdavis.edu Google account. Picking his 99point.co account created a new, empty Notion account ("How do you want to use Notion?" at `app.notion.com/onboarding`, and `notion.listAccounts()` showed no spaces).
-- Notion's email does not point to the right account: its mail sat in his gmail.com inbox. Ask him, or check his notes (`mem-find "notion account"`), before choosing.
-- Use `notion.getClient` with the intended account if it is already signed in. If it is not present, ask the user to switch accounts. Do not sign them out.
+- Notion's email does not point to the right account: its mail sat in his gmail.com inbox. Check his notes (`mem-find "notion account"`) before choosing.
+- Use `notion.getClient` with the intended account if it is already signed in. If it is not present, sign in to that account yourself (Google, above) beside the others. Do not sign him out.
 
 ## In browser repl
 The `notion` global reads Notion through the browser's session, from one background tab of its own. Nothing in it writes.

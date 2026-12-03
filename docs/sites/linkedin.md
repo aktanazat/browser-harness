@@ -7,10 +7,10 @@ hosts: linkedin.com, www.linkedin.com
 This is the user's real account, and LinkedIn restricts accounts that act in bursts. Read in small batches, and confirm the full list with the user before anything that sends more than one message or invitation.
 
 The global stops with an error instead of retrying when LinkedIn pushes back:
-- signed out or sent to a sign-in page: "not signed in to LinkedIn in <browser>"; the user signs in again.
+- signed out or sent to a sign-in page: "not signed in to LinkedIn in <browser>"; sign in yourself (`passwords fill`, codes with `{{code}}`), then run it again.
 - HTTP 429: the call fails with `rate_limited`, and every session's LinkedIn calls wait for the reset LinkedIn named (`e.detail.resetAt`), or a back-off from a minute when it named none.
 - HTTP 999: blocked; stop for at least a minute.
-- a redirect to a checkpoint page: the account is being challenged; stop and let the user sign in by hand.
+- a redirect to a checkpoint page: the account is being challenged; sign in yourself, and clear the checkpoint's code or check (`browser guide reference bot checks`).
 
 ## In browser repl
 The `linkedin` global reads LinkedIn through the browser's session, from one background tab of its own, with the same requests the LinkedIn web app makes. Requests go out 1 to 1.75 s apart, across every session. Reading the inbox or a conversation this way marks nothing as read.

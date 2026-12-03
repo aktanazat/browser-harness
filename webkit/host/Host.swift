@@ -957,8 +957,6 @@ extension Host: WKDownloadDelegate {
     return name.isEmpty ? "download" : name
   }
 
-  private static let maxArmedDownloadBytes: Int64 = 100 * 1024 * 1024
-
   // WebKit needs a nonexistent destination. Reserve a private directory first.
   func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                 completionHandler: @escaping (URL?) -> Void) {
@@ -984,13 +982,8 @@ extension Host: WKDownloadDelegate {
         completionHandler(nil)
       }
     case .armed(let tabId, let downloadId, let directory, let originalUrl, _):
-      if response.expectedContentLength > Self.maxArmedDownloadBytes {
-        downloads[id] = nil
-        if tabs[tabId]?.armedDownload?.id == downloadId { tabs[tabId]?.armedDownload = nil }
-        try? FileManager.default.removeItem(at: directory)
-        Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": "file exceeds 100 MB limit"])
-        return completionHandler(nil)
-      }
+      // The file goes straight to disk and never crosses the bridge: only free disk space bounds it, and WebKit fails the
+      // download (didFailWithError) when it runs out.
       let safeName = Self.sanitizeFilename(suggestedFilename)
       let destination = directory.appendingPathComponent(safeName)
       let url = response.url?.absoluteString ?? originalUrl
@@ -1032,11 +1025,6 @@ extension Host: WKDownloadDelegate {
         return
       }
       let size = ((try? FileManager.default.attributesOfItem(atPath: file.destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
-      if size > Self.maxArmedDownloadBytes {
-        try? FileManager.default.removeItem(at: directory)
-        Wire.event("webkit.downloadFailed", ["context": tabId, "downloadId": downloadId, "reason": "file exceeds 100 MB limit"])
-        return
-      }
       Wire.event("webkit.downloadFinished", [
         "context": tabId,
         "downloadId": downloadId,

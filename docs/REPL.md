@@ -272,7 +272,7 @@ and whose `exists()` says whether it is there.
 
 - One script per call, one session per goal: the same `--session` name in
   every call of a task. Keep what you learn in bindings, not in re-reads.
-- "that tab is gone" (closed at a turn's end, after 2 minutes unused, or past the 4-tab limit):
+- "that tab is gone" (closed at a turn's end or after 2 minutes unused):
   `openTab` again in the same session. A new session name starts over
   without your bindings, and leaves the old one running.
 - A click that should open a window: begin `waitForEvent('popup')` first,

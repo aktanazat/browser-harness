@@ -1193,7 +1193,6 @@ export type Photo = { data: string; media: string };
 const PHOTO_SIDE = 1568;
 const PHOTO_MAX = 15 * 1024 * 1024;
 const JSON_MAX = 64 * 1024;
-const EXTRACT_URLS_MAX = 20;
 
 // A photo as Claude reads it: a JPEG at most PHOTO_SIDE on its longest side,
 // converted by macOS's sips from whatever the phone sent (HEIC, PNG, ...).
@@ -1581,7 +1580,6 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     }
     if (p === "/tavily/extract") {
       const urls = Array.isArray(body?.urls) ? body.urls.map(String) : typeof body?.urls === "string" ? [body.urls] : [];
-      if (urls.length > EXTRACT_URLS_MAX) throw new HarnessError("invalid_argument", `extract accepts at most ${EXTRACT_URLS_MAX} URLs`);
       type Outcome = { url: string; read?: Read; error?: string };
       const done = await Promise.all(urls.map((u): Promise<Outcome> => read(u, READ_MAX, "public", signal).then((r) => ({ url: u, read: r }), (e: unknown) => ({ url: u, error: e instanceof Error ? e.message : String(e) }))));
       return json({ results: done.flatMap((d) => (d.read ? [{ url: d.read.url, raw_content: d.read.text }] : [])), failed_results: done.flatMap((d) => (d.read ? [] : [{ url: d.url, error: d.error }])) });
@@ -1596,7 +1594,6 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     }
     if (p === "/exa/contents") {
       const urls = [...(Array.isArray(body?.urls) ? body.urls : []), ...(Array.isArray(body?.ids) ? body.ids : [])].map(String);
-      if (urls.length > EXTRACT_URLS_MAX) throw new HarnessError("invalid_argument", `contents accepts at most ${EXTRACT_URLS_MAX} URLs`);
       const done = await Promise.all(urls.map((u) => read(u, READ_MAX, "public", signal).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
       return json({ requestId: crypto.randomUUID(), results: done.flatMap(({ status: _, ...r }) => ("text" in r ? [r] : [])), statuses: done.map((d) => d.status) });
     }

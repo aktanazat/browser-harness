@@ -17,7 +17,7 @@ The user's developer account: identifiers and capabilities, the CloudKit console
 - Schema lives under `/dashboard/database/teams/<team>/containers/<container>/env...`. The "Add field" control is a span with no role (aria-label "Add field", `data-testid=add-new-field-button`). Snapshots give such a control a ref when it shows a hand cursor; if its line has none, click the selector `[data-testid=add-new-field-button]`. A field's type is a dropdown: `select` with its `option` (for example "Bytes").
 - A new record type may not exist yet: a `wait` for its name will miss. Check the list before waiting.
 - To publish: `Deploy Schema Changes…` shows the difference from Production; confirm, then read the Production schema back to verify.
-- Without the browser, `xcrun cktool import-schema` does the same, but it needs a management token the user creates in the console (`xcrun cktool get-teams` says "No management token found" until then). Creating one is his decision.
+- Without the browser, `xcrun cktool import-schema` does the same, but it needs a management token (`xcrun cktool get-teams` says "No management token found" until then). Create it in the console with his session and store it with `mem-secret set`; never print it.
 
 ## Identifiers
 - `https://developer.apple.com/account/resources/identifiers/list`, then the App ID. Its `App Services` tab holds MusicKit and WeatherKit; tick the box, `Save`, `Confirm`, then reload to verify.

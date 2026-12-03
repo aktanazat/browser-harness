@@ -86,6 +86,7 @@ function mac(page: Page = {}): Mac {
         return answer({ kept: m.field === before + text, focused: true });
       }
       if (dom === "locate") return answer({ x: 100, y: 50, width: 80, height: 20, innerWidth: 1200, innerHeight: 800 });
+      if (dom === "tabInfo") return answer({ viewport: { w: 1200, h: 800 } });
       if (dom === "snapshot") return answer({ url: "https://example.com/", title: "Page", snapshot: "[1] button Continue", truncated: false });
       if (dom === "inputState") {
         const binding = args[2][0].binding;
@@ -210,4 +211,29 @@ test("unknown native helper failure never retries and blocks repeat attempts unt
   await daemonRpc.rpc("snapshot", { tab: 21 });
   expect(await INPUT_TOOLS.real_input.run({ tab: 21, do: "click", ref: "#submit" })).toMatchObject({ ok: true, background: true });
   expect(m.native.filter(([a]) => a === "click")).toHaveLength(2);
+});
+
+test("a slider drag keeps the left button down from press through each move until release", async () => {
+  const m = mac();
+  const drag = async (args: Record<string, unknown>) => INPUT_TOOLS.real_input.run({ tab: 21, ...args });
+  expect(await drag({ do: "press", ref: "#handle" })).toMatchObject({ ok: true, down: true, at: { x: 140, y: 160 } });
+  expect(await drag({ do: "move", x: 220, y: 60 })).toMatchObject({ ok: true, at: { x: 220, y: 160 } });
+  expect(await drag({ do: "move", x: 300, y: 60 })).toMatchObject({ ok: true, at: { x: 300, y: 160 } });
+  expect(await drag({ do: "release" })).toMatchObject({ ok: true, down: false });
+  expect(m.native.filter(([a]) => a !== "webarea")).toEqual([
+    ["press", { x: 140, y: 160 }],
+    ["move", { x: 220, y: 160 }],
+    ["move", { x: 300, y: 160 }],
+    ["release", {}],
+  ]);
+});
+
+test("a press-and-hold longer than ten seconds reaches the page whole, with a deadline that outlasts the hold", async () => {
+  const m = mac();
+  const sent = spyOn(bridge, "request");
+  expect(await INPUT_TOOLS.real_input.run({ tab: 21, do: "click", ref: "#hold", holdMs: 25_000 })).toMatchObject({ ok: true });
+  expect(m.native.filter(([a]) => a === "click")).toEqual([["click", { x: 140, y: 160, count: 1, button: "left", holdMs: 25_000 }]]);
+  const clicks = sent.mock.calls.filter(([op, args]) => op === "native.input" && Array.isArray(args) && args[1] === "click");
+  expect(clicks).toHaveLength(1);
+  expect(clicks[0]?.[2]).toBeGreaterThan(25_000);
 });

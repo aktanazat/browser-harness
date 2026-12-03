@@ -2,7 +2,7 @@
 
 import type { Busy } from "../search-tabs.ts";
 import type { SiteKit } from "./kit.ts";
-import { type SearchPage, type SearchResult, SearchBusy } from "./google-search.ts";
+import { HumanCheck, type SearchPage, type SearchResult, SearchBusy } from "./google-search.ts";
 import { simplifyForBing } from "./query-match.ts";
 
 const ORIGIN = "https://www.bing.com";
@@ -19,7 +19,8 @@ function onSite(url: string, site: string): boolean {
   return (h === host || h.endsWith(`.${host}`)) && u.pathname.startsWith(path);
 }
 
-type Collected = { url: string; captcha: boolean; results: SearchResult[] };
+// tab: the search tab, when the page is a check (search-tabs.ts).
+type Collected = { url: string; results: SearchResult[] } & ({ captcha: false } | { captcha: true; tab: number });
 
 const QUIET_MS = 400;
 
@@ -143,7 +144,7 @@ async function runBingQuery(
   const url = `${ORIGIN}${path}?q=${encodeURIComponent(q)}&setlang=en-US${extra}`;
   const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
   if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
-  if (got.captcha) throw new Error(`bing search is asking for a human check at ${got.url}`);
+  if (got.captcha) throw new HumanCheck("Bing", got.url, got.tab);
   const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
   return { query: asked, start: 0, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
 }

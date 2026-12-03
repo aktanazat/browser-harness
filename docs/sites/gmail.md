@@ -4,7 +4,7 @@ hosts: gmail.com, mail.google.com
 ---
 # Gmail
 
-Signed out, or on an account Gmail wants to re-check, the global throws "not signed in to Gmail in <browser>", naming the browser in use. Ask the user to open Gmail in that browser and sign in, then run it again.
+Signed out, or on an account Gmail wants to re-check, the global throws "not signed in to Gmail in <browser>", naming the browser in use. Sign in yourself in that browser (`passwords fill`, codes with `{{code}}`, the reset flow if the vault has no working login), then run it again.
 
 ## In browser repl
 

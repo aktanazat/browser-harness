@@ -4,7 +4,7 @@ import { connect } from "./fake-safari.ts";
 import { watched } from "./mission.ts";
 import { runAs } from "./owner.ts";
 import { INPUT_TOOLS } from "./input.ts";
-import { hold, SEARCH_GAP_MS } from "./pace.ts";
+import { held as holdOn, hold, SEARCH_GAP_MS } from "./pace.ts";
 import { bingSearch, COLLECT as BING } from "./sites/bing-search.ts";
 import { COLLECT as GOOGLE, googleSearch, HumanCheck, SearchBusy } from "./sites/google-search.ts";
 import { SiteKit } from "./sites/kit.ts";
@@ -31,7 +31,8 @@ const atGoogle = (tabs: Map<number, Tab>) => [...tabs.values()].filter((t) => t.
 // idleness, as the user's. The page of a tab in hung answers nothing, as
 // one a dialog holds. An op in lose goes unanswered once, as the
 // extension's link drops and comes back. hold() leaves the next page load
-// unanswered until its release. navigated records load times on the fixture clock.
+// unanswered until its release. navigated records load times on the fixture clock. A tab in checks shows a checkbox
+// check, which passes once the fixture clock reaches its time in clears.
 function safari(first: number, ...open: Tab[]) {
   const tabs = new Map<number, Tab>((open.length > 0 ? open : [{ id: 1, url: "https://his.example/", windowId: USER_WINDOW }]).map((t) => [t.id, t]));
   const opened: string[] = [];
@@ -41,6 +42,7 @@ function safari(first: number, ...open: Tab[]) {
   const moved = new Set<number>();
   const navigated: number[] = [];
   const checks = new Set<number>();
+  const clears = new Map<number, number>();
   let holding: { asked: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> } | undefined;
   let next = first;
   const gone = (id: unknown) => new Error(`that tab is gone: Safari has had no tab ${String(id)}`);
@@ -77,6 +79,7 @@ function safari(first: number, ...open: Tab[]) {
     relay: ([id, op, args]) => {
       const t = tabs.get(Number(id));
       if (!t) throw gone(id);
+      if ((clears.get(t.id) ?? Infinity) <= Date.now()) checks.delete(t.id);
       if (hung.has(t.id)) throw new Error(`the page at ${t.url} did not answer in 10 s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
       if (op !== "eval") return { url: t.url, title: "" };
       if (Array.isArray(args) && String(args[0]).includes(CHECKBOX)) return { ok: true, result: checks.has(t.id) ? { x: 100, y: 200 } : null };
@@ -128,7 +131,7 @@ function safari(first: number, ...open: Tab[]) {
     holding = { asked: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
     return { asked: holding.asked.promise, release: holding.released.resolve };
   };
-  return { tabs, opened, lose, listed, hung, moved, navigated, checks, hold };
+  return { tabs, opened, lose, listed, hung, moved, navigated, checks, clears, hold };
 }
 
 const owner = process.pid;
@@ -358,10 +361,10 @@ test("after Safari answers a Google results page it held, the next one loads a g
   expect(s.navigated[1] - released).toBeGreaterThanOrEqual(SEARCH_GAP_MS);
 }));
 
-// On 11-18's live check, Google showed its check to the first of 12
-// searches, and the 5 queued behind it failed "google.com rate-limited
-// this" instead of going to Bing.
-test("a search in line when Google's rest begins is told busy, not failed", () => later(async () => {
+// On 11-18's live check, a hold on Google began while 5 searches were
+// queued behind the one that met it, and they failed "google.com
+// rate-limited this" instead of going to Bing.
+test("a search in line when a hold on Google begins is told busy, not failed", () => later(async () => {
   const s = safari(17_000);
   await google()("Bitfarms renamed Keel Infrastructure");
   const held = s.hold();
@@ -374,7 +377,7 @@ test("a search in line when Google's rest begins is told busy, not failed", () =
   expect(await queued).toMatchObject({ busy: { at: Date.now() + 10 * 60_000 } });
 }));
 
-// A robot check's checkbox is ticked as an agent ticks one, and the search goes on, rather than Google resting 10 minutes.
+// A robot check's checkbox is ticked as an agent ticks one, and the search goes on.
 test("a search that meets a checkbox check ticks it with a real click and returns its results", () => later(async () => {
   const s = safari(18_000);
   await google()("Bitfarms renamed Keel Infrastructure");
@@ -393,18 +396,38 @@ test("a search that meets a checkbox check ticks it with a real click and return
   }
 }));
 
-// A puzzle after the tick is not solved by the search: Google rests as it did.
-test("a check that stays after its checkbox is ticked rests Google as before, after one click", () => later(async () => {
+// Google sends the search on from its /sorry/ page some seconds after the box ticks; the search used to read the page
+// for 8 s only, then rest Google 10 minutes.
+test("a check that passes 20 s after its tick returns the search's results", () => later(async () => {
+  const s = safari(18_500);
+  await google()("Bitfarms renamed Keel Infrastructure");
+  const [held] = atGoogle(s.tabs);
+  s.checks.add(held.id);
+  const click = jest.spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async (args) => {
+    s.clears.set(Number(args.tab), Date.now() + 20_000);
+    return { ok: true };
+  });
+  try {
+    expect(await google()("Keel Infrastructure ticker")).toMatchObject({ results: results("Keel Infrastructure ticker") });
+  } finally {
+    click.mockRestore();
+  }
+}));
+
+// A puzzle after the tick is the agent's to solve in the tab; Google is not held, so the next search ticks it again.
+test("a check that stays after its tick names its tab, holds no Google search, and the next search ticks it again", () => later(async () => {
   const s = safari(19_000);
   await google()("Bitfarms renamed Keel Infrastructure");
   const [held] = atGoogle(s.tabs);
   s.checks.add(held.id);
   const click = jest.spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async () => ({ ok: true }));
   try {
-    await expect(google()("Keel Infrastructure ticker")).rejects.toBeInstanceOf(HumanCheck);
-    expect(click).toHaveBeenCalledTimes(1);
-    await expect(google()("Keel Infrastructure miners")).rejects.toMatchObject({ code: "rate_limited" });
-    expect(click).toHaveBeenCalledTimes(1);
+    const met = await google()("Keel Infrastructure ticker").catch((e: unknown) => e);
+    expect(met).toBeInstanceOf(HumanCheck);
+    expect(met).toMatchObject({ tab: held.id });
+    expect(holdOn("https://www.google.com")).toBeUndefined();
+    await expect(google()("Keel Infrastructure miners")).rejects.toBeInstanceOf(HumanCheck);
+    expect(click).toHaveBeenCalledTimes(2);
   } finally {
     click.mockRestore();
   }

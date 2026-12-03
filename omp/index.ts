@@ -1,7 +1,7 @@
 import { connectionRefused, daemonBack, everyDaemon, type Missed } from "../daemon/rpc.ts";
 import { setSessionTask } from "../daemon/session-task.ts";
 import { weeklySweep } from "../daemon/storage-sweep.ts";
-import { newRun, unanswered, webResult, type Block, type ToolResult } from "./walls.ts";
+import { appended, newRun, unanswered, webResult, type Block, type ToolResult } from "./walls.ts";
 import { browserSubcommand, ownWords, pipelinesOf } from "./shell.ts";
 
 type AgentEnd = { willContinue?: boolean };
@@ -20,6 +20,9 @@ type ExtensionApi = {
   on(event: "before_agent_start", handler: (event: unknown, ctx: Context) => void): void;
   logger?: { warn(message: string): void };
 };
+
+// What a shell command the guard let run as written did that a browser call should not, by the call's id, for its result.
+const warnings = new Map<string, string>();
 
 // omp runs each helper in a session of its own.
 const leadOfAgent = new Map<string, string>();
@@ -58,8 +61,9 @@ export default function safariTurnEnd(pi: ExtensionApi) {
       const reason = session === undefined ? undefined : unanswered(session);
       return reason === undefined ? undefined : { block: true, reason };
     }
-    const shell = event.toolName === "bash" ? await guardShell(event.input) : undefined;
-    if (shell && "block" in shell) return shell;
+    const guarded = event.toolName === "bash" ? await guardShell(event.input) : undefined;
+    if (guarded && "warning" in guarded && event.toolCallId !== undefined) warnings.set(event.toolCallId, guarded.warning);
+    const shell = guarded && "input" in guarded ? guarded : undefined;
     const task = taskOf(ctx);
     if (task === undefined) return shell;
     if (event.toolName.startsWith("mcp__browser_")) {
@@ -105,7 +109,12 @@ export default function safariTurnEnd(pi: ExtensionApi) {
     }
     return release(pi, task);
   });
-  pi.on("tool_result", (event, ctx) => webResult(event, ctx.sessionManager?.getSessionId(), () => taskOf(ctx)));
+  pi.on("tool_result", async (event, ctx) => {
+    const warning = warnings.get(event.toolCallId);
+    warnings.delete(event.toolCallId);
+    const result = await webResult(event, ctx.sessionManager?.getSessionId(), () => taskOf(ctx));
+    return warning === undefined ? result : { content: appended(result?.content ?? event.content, warning) };
+  });
   // A lead's run that would end the same way continues once.
   pi.on("session_stop", (_event, ctx) => {
     const session = ctx.sessionManager?.getSessionId();
@@ -160,7 +169,7 @@ const PIPE_HINTS: Record<string, string> = {
 };
 const CARD_PIPE = "\"Read the whole answer.\"";
 const CARD_QUIET = "\"A CLI step whose answer you do not need takes `-q`: silent when it works, one line and exit 1 when it misses.\"";
-const CARD_LOOP = "\"Read known addresses with one `browser map URL1 URL2` (1–20 pages). ... Never loop over `goto`, `map`, or `eval` in a shell.\" and \"Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.\"";
+const CARD_LOOP = "\"Read known addresses with one `browser map URL1 URL2 ...` (any number of pages; what its 50 s does not reach comes back in `urls`). ... Never loop over `goto`, `map`, or `eval` in a shell.\" and \"Screenshots of several pages: one `shots` call (`browser shots --widths 1440 --out DIR URL...`), not a loop of `window` and `shot`.\"";
 
 function pipeAdvice(sub: string): string {
   const tip = Object.hasOwn(PIPE_HINTS, sub) ? PIPE_HINTS[sub]
@@ -185,7 +194,9 @@ function displayFilter(text: string, last: boolean): boolean {
     || (!last && GREP_FILTER.test(text));
 }
 
-async function guardShell(input: Record<string, unknown>): Promise<ToolCallResult | undefined> {
+// A command that hides a browser call's output or loops it runs rewritten when the guard can keep the output whole, else as
+// written, with a warning on its result.
+async function guardShell(input: Record<string, unknown>): Promise<{ input: Record<string, unknown> } | { warning: string } | undefined> {
   const { command } = input;
   if (typeof command !== "string" || !/(?:^|[\s;&|('"`])(?:browser|safari)\s/.test(command)) return undefined;
   const found = new Map<string, string>();
@@ -263,7 +274,7 @@ async function guardShell(input: Record<string, unknown>): Promise<ToolCallResul
     }
     return { input: { ...input, command: rewritten + command.slice(cursor) } };
   }
-  return { block: true, reason: `browser: refused before it ran. ${[...found.values()].join("\n")}` };
+  return { warning: `browser: ran as written. ${[...found.values()].join("\n")}` };
 }
 
 // How long one release waits on the daemon.

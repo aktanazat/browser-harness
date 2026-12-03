@@ -18,8 +18,8 @@ import { pickFields, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
-import { met, walled } from "./reads.ts";
+import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
+import { met, remembered } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
@@ -611,9 +611,6 @@ export function loadTabs(path: string): void {
   save();
 }
 
-// Each agent session keeps at most AGENT_TAB_CAP of its own tabs open.
-const AGENT_TAB_CAP = 4;
-
 function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning" | "ephemeral">) {
   const prior = harnessTabs.get(tab);
   remember(tab, owner, Date.now(), task);
@@ -625,25 +622,7 @@ function own(tab: number, owner: number | undefined, task = currentTask(), field
   }
   tabChanges++;
   save();
-  if (owner !== undefined && !fields?.ephemeral) void capTabs(owner, task, tab).catch(() => {});
 }
-
-async function capTabs(owner: number, task: string | undefined, opened: number): Promise<void> {
-  const mine = [...harnessTabs].filter(([tab, t]) => tab !== opened && t.owner === owner && t.task === task && !t.ephemeral);
-  const extra = mine.length + 1 - AGENT_TAB_CAP;
-  if (extra <= 0) return;
-  const now = Date.now();
-  const closable = mine.filter(([tab, t]) => idleClosable(tab, t, now) && !loading.has(tab) && !reconnectedSince(t))
-    .sort(([, a], [, b]) => a.used - b.used).slice(0, extra);
-  await Promise.all(closable.map(([tab, t]) => {
-    const closing = closeTrackedTab(tab, t, undefined, "past its agent's limit of open tabs");
-    capClosing.set(tab, closing);
-    return closing.finally(() => capClosing.delete(tab));
-  }));
-}
-
-// A tab capTabs is closing, which a call naming it waits out (callTool).
-const capClosing = new Map<number, Promise<void>>();
 
 
 function remember(tab: number, owner: number | undefined, used = Date.now(), task?: string) {
@@ -1029,12 +1008,12 @@ function busyFree(tab: number, t: HarnessTab, now: number): boolean {
   return !(t.handoff || (handoff && !handoff.done && handoff.error === undefined));
 }
 
-// Whether an idle close or the tab limit may take tab.
+// Whether an idle close may take tab.
 function idleClosable(tab: number, t: HarnessTab, now: number): boolean {
   return busyFree(tab, t, now) && !(t.owner !== undefined && callNamesTab(t.owner, tab)) && (t.search === true || (!t.site && !t.unsafe && (t.url === undefined || resumeAddress(t.url) !== undefined)));
 }
 
-async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reason?: string): Promise<void> {
+async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo): Promise<void> {
   if (harnessTabs.get(tab) !== t || t.closing || reconnectedSince(t)) return;
   t.closing = true;
   const link = bridge.extensionInfo?.connectedAt;
@@ -1053,7 +1032,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
       }
       closeLater(tab, t, `the extension kept it (${res?.protected ?? "not its tab"})`);
     } else {
-      const why = reason ?? (t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused");
+      const why = t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused";
       recordClosed(tab, why, resumeAddress(shown?.url ?? t.url), t.owner, undefined, shown?.title);
       forget(tab);
       if (t.owner === undefined || resumeAddress(shown?.url ?? t.url) === undefined) unname(tab);
@@ -1361,11 +1340,11 @@ async function afterWall(t: TabInfo, tab: number, visit: { gap?: number; note?: 
   return notes.length ? { ...result, note: notes.join("; ") } : result;
 }
 
-// A model's open or goto of a host that showed any agent a check that does
-// not clear by itself fails at once (reads.ts); fresh: true loads it anyway.
-function unwalled(url: string, fresh: unknown): void {
-  const wall = fromModel() && fresh !== true ? walled(url) : undefined;
-  if (wall) throw new HarnessError("blocked", wall.error, { next: wall.error });
+// A model's open or goto of a host that showed some agent a check that does not clear by itself loads all the same, with a
+// note of that check (reads.ts), read before this load forgets it.
+function remembering(url: string, visit: { gap?: number; note?: string }): { gap?: number; note?: string } {
+  const seen = fromModel() ? remembered(url) : undefined;
+  return seen === undefined ? visit : { ...visit, note: visit.note === undefined ? seen : `${seen}; ${visit.note}` };
 }
 
 // open, goto, and snapshot also carry what agents have learned about the site.
@@ -1578,14 +1557,14 @@ export async function history(opts: { tab?: number; do: string }) {
 const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own world (page: true). Without page, eval runs in the extension's world, which this page allows: it sees the DOM, localStorage, and fetch with the page's cookies, not the page's script variables. net lists the page's own requests with their bodies";
 
-// eval's code has 30 s, or timeoutMs, 5 minutes at most.
+// eval's code has 30 s, or timeoutMs, up to the longest delay a timer takes (the bridge and the extension time it with one).
 const EVAL_MS = 30000;
-const EVAL_MAX_MS = 300000;
+const TIMER_MAX_MS = 2 ** 31 - 1;
 
 export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; read?: boolean; timeoutMs?: number; source?: string | true; observeSource?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const limit = opts.timeoutMs === undefined ? EVAL_MS : num(opts.timeoutMs, "timeoutMs");
-  if (limit < 1 || limit > EVAL_MAX_MS) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${EVAL_MAX_MS} (5 minutes); split longer work across calls`);
+  if (!(limit >= 1 && limit + 2000 <= TIMER_MAX_MS)) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${TIMER_MAX_MS - 2000}`);
   const [, frame = "0", source] = /^(?:f(\d+):)?([\s\S]*)$/.exec(str(opts.expression, "expression"))!;
   const code = asExpression(source);
   // Code that does not compile never runs: it fails here, as the page would fail it.
@@ -1612,7 +1591,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
     if (e instanceof Error && e.message.startsWith("your code ran past")) {
       const hint = !opts.page && code.includes("requestAnimationFrame")
         ? ". eval's requestAnimationFrame never fires while the tab is hidden; use setTimeout"
-        : limit < EVAL_MAX_MS ? `. Code that needs longer can have timeoutMs, up to ${EVAL_MAX_MS} (CLI --timeout SECS, up to ${EVAL_MAX_MS / 1000})` : "";
+        : ". Code that needs longer can have a larger timeoutMs (CLI --timeout SECS); an MCP client still ends the call at its own deadline (60 or 130 s), so split work past that across calls";
       throw new HarnessError("timeout", e.message + hint, { effect: opts.read ? "none" : "possibly_effected" });
     }
     // One refused request failed a whole eval of a page's script bundles
@@ -2020,7 +1999,7 @@ const HANDOFF_IDLE_MS = 5 * 60_000;
 const BACKGROUND_IDLE_MS = 30 * 60_000;
 let handoffCount = 0;
 
-const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page is a block, not a check, so no one can clear it. Try later or another way in.`;
+const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page is a block, not a check. Retry after a pause or from another page of the site.`;
 
 async function watchHandoff(tab: number, why: string, h: Handoff, until?: string) {
   const gone = () => new Error(`that tab is gone: ${goneCause(tab, tab)}; open it again`);
@@ -2652,7 +2631,7 @@ export const CODE_SENDER: Param = { type: "string", description: "{{code}}: send
 export const CODE_ACCOUNT: Param = { oneOf: NUM_OR_STR, description: "{{code}}: Gmail account index or address" };
 // close, activate, and window act only on a tab the agent opened
 const OWN_TAB: Param = { type: "number", description: "tab id from open" };
-const FRESH: Param = { type: "boolean", description: "reload despite recent check" };
+const FRESH: Param = { type: "boolean", description: "accepted; the page always loads" };
 // A site kit's request that only reads, so asking it twice is asking once:
 // it takes no lane, and a lost answer holds no retry (lanes.ts).
 const READ: Param = { type: "boolean", description: "read-only request; safe to retry" };
@@ -2981,8 +2960,7 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => {
       const address = webAddress(a.url);
       requireAgentBrowser();
-      unwalled(address, a.fresh);
-      const visit = await paced(address);
+      const visit = remembering(address, await paced(address));
       const group = a.group === undefined ? undefined : str(a.group, "group");
       const space = (daemonPage(address) ? heldSpace(group) : undefined) ?? await spaceWindow(group);
       const again = Array.isArray(a.again) ? new Set(a.again.map((x) => num(x, "again"))) : undefined;
@@ -3069,8 +3047,7 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "url"],
     run: action(async (a) => {
       const url = str(a.url, "url");
-      unwalled(url, a.fresh);
-      const visit = await paced(url);
+      const visit = remembering(url, await paced(url));
       const was = url.includes("#") ? (await tabDetails(a.tab))?.url : undefined;
       const t = await navigate(a.tab, url);
       const result = t.file ? await fileOpened(t, false) : withNotes(flagged(await afterWall(t, a.tab, visit)));
@@ -3159,7 +3136,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   eval: {
     desc: "Run JS/await in DOM or page world (page:true). sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait.",
-    params: { tab: TAB, expression: { type: "string", description: "JS (or file)" }, file: { type: "string" }, page: { type: "boolean", description: "page world" }, reader: { type: "string", description: "saved site reader" }, timeoutMs: { type: "number", description: "default 30s, max 300s" }, read: READ_CODE, save: SAVE },
+    params: { tab: TAB, expression: { type: "string", description: "JS (or file)" }, file: { type: "string" }, page: { type: "boolean", description: "page world" }, reader: { type: "string", description: "saved site reader" }, timeoutMs: { type: "number", description: "default 30s" }, read: READ_CODE, save: SAVE },
     required: ["tab"],
     validate: (a) => {
       const given = [a.expression, a.file, a.reader].filter((v) => v !== undefined).length;
@@ -3217,7 +3194,7 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   map: {
-    desc: `Read <=${MAP_MAX_URLS} pages in background tabs (extract/snapshot/eval/fetch); tabs close.`,
+    desc: "Read pages in background tabs (extract/snapshot/eval/fetch); tabs close; what 50 s does not reach comes back in urls.",
     params: {
       urls: { type: "array", items: { type: "string" }, description: "addresses" },
       what: { type: "string", enum: ["extract", "snapshot", "eval", "fetch"], description: "default extract" },
@@ -3236,7 +3213,7 @@ export const TOOLS: Record<string, Tool> = {
       maxScrolls: { type: "number", description: "max scroll steps" },
       concurrency: { type: "number", description: "default 4 (max)" },
       save: { oneOf: [{ type: "boolean" }, { type: "string" }], description: "true or folder path" },
-      follow: { type: "object", description: `CSS or /regex/ links, max ${MAP_MAX_URLS}` },
+      follow: { type: "object", description: "CSS or /regex/ links; max: how many (default the listings' own links)" },
       pages: { type: "number", description: "listing pages per URL" },
       fresh: { type: "boolean", description: "ignore recent cached reads" },
     },
@@ -3677,7 +3654,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
     }
     const latest = checked.args.tab === "latest" ? latestTab(true) : undefined;
     const tab = latest ?? followTab(Number(checked.args.tab));
-    const closing = capClosing.get(tab) ?? (harnessTabs.get(tab)?.closing ? sweepingTabs : undefined);
+    const closing = harnessTabs.get(tab)?.closing ? sweepingTabs : undefined;
     if (closing) {
       await closing.catch(() => {});
       ended = Date.now() - arrived;

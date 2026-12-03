@@ -522,9 +522,9 @@ test("a restart preserves the idle deadline while a recently used page remains o
   expect(Object.keys(saved.tabs).filter(tab => tab === "9021" || tab === "9022").sort()).toEqual(["9022"]);
 });
 
-// On 10-07 a tire-price agent held 42 tabs in his Safari within one turn,
-// and on 11-16 agents left 133 tabs in 37 windows, which stalled Safari.
-test("opening a fifth tab closes its agent's least recently used tab", async () => {
+// Until 12-02 a fifth tab closed its agent's least recently used one, and
+// on 12-01 that closed Discord tabs an agent was still reading.
+test("opening a fifth tab closes none of its agent's tabs", async () => {
   const agent = Bun.spawn([process.execPath, "-e", "process.stdin.resume()"], { stdin: "pipe", stdout: "ignore" });
   const as = (tool: string, args: Record<string, unknown>) => runAs(agent.pid, () => callTool(tool, args));
   const tabs: number[] = [];
@@ -541,7 +541,7 @@ test("opening a fifth tab closes its agent's least recently used tab", async () 
     setSystemTime(now + 5);
     await as("open", { url: "https://shop4.example/", background: true });
     await settled();
-    expect([...tabs, nextTab].map(tab => gone.has(tab))).toEqual([false, true, false, false, false]);
+    expect([...tabs, nextTab].map(tab => gone.has(tab))).toEqual([false, false, false, false, false]);
   } finally {
     setSystemTime();
     agent.kill();

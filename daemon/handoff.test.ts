@@ -11,7 +11,7 @@ import * as daemonRpc from "./rpc.ts";
 import * as tell from "./tell-aktan.ts";
 import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
-import { met, walled } from "./reads.ts";
+import { met, remembered } from "./reads.ts";
 
 // handoff gives the user a Harness Browser tab for a step only they can take.
 // The daemon's half presents the tab with a notice, looks at the page once a
@@ -127,11 +127,11 @@ test("a site's wall ends once the user clears its check in a handoff", async () 
   const t = taken(waits("Clear the check"));
   const handed = handoff(92, "Clear the check");
   await t;
-  expect(walled(page.url)).toBeDefined();
+  expect(remembered(page.url)).toBeDefined();
   page.check = undefined;
   await tick();
   expect(await handed).toMatchObject({ done: true });
-  expect(walled(page.url)).toBeUndefined();
+  expect(remembered(page.url)).toBeUndefined();
 });
 
 test("completion preserves a pending human handoff and closes it only after the user finishes", async () => {
@@ -211,7 +211,7 @@ test("a page that blocks the browser is not handed off: the call fails at once, 
   const handed = handoff(73, "Clear the check").then(() => "handed off", (e: Error) => e.message);
   await settled();
   await tick(10000);
-  expect(await handed).toContain("no one can clear it");
+  expect(await handed).toContain("the page is a block, not a check");
   expect(m).toMatchObject({ activated: [], notices: [] });
 });
 

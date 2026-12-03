@@ -36,6 +36,13 @@ test("net pages asks for the next page changing only the pager key", async () =>
   expect(fetched.map((url) => Object.fromEntries(new URL(url).searchParams))).toEqual([{ page: "3", brand: "nike", inStock: "1" }]);
 });
 
+// Until 12-02 net read at most 20 next pages a call; the call's 50 s is what bounds it.
+test("net pages reads past 20 next pages when asked", async () => {
+  const { deps, fetched } = shop("https://shop.example/api/items?page=1", "https://shop.example/api/items?page=2");
+  await feedPages(1, { pages: 25 }, deps);
+  expect(fetched).toHaveLength(25);
+});
+
 test("net continues the selected filter, not a newer list sharing its endpoint", async () => {
   const { deps, fetched } = shop("https://shop.example/api/items?page=1&brand=nike&inStock=1", "https://shop.example/api/items?page=2&brand=nike&inStock=1");
   const base = await deps.entries(1);
