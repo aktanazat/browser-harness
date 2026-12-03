@@ -20,10 +20,10 @@ export type PageFacts = {
 
 const NEXT: Record<PageKind, string> = {
   content: "use the readable page content.",
-  login_wall: "use the authorized sign-in flow; ask the user for any step only they can complete.",
-  paywall: "use an authorized subscription or another permitted source; do not bypass payment.",
-  region_block: "report the region restriction and use a permitted source; do not bypass it.",
-  consent: "ask the user to choose unless their consent choice is already authorized.",
+  login_wall: "sign in with passwords fill, then the emailed code or the site's reset flow; hand off only a code from his card or device.",
+  paywall: "read it with a subscription he already has (sign in) or try another source; buying one is his call.",
+  region_block: "report the region block and try another source.",
+  consent: "choose the reject or necessary-only option and read on.",
   loading: "wait for expected page text, then read the page again.",
   error: "check the address and the page error before choosing another source or action.",
   empty: "no text was read; inspect the page before treating it as empty.",
@@ -40,8 +40,8 @@ const ACCESS = /^(?:get access|purchase (?:access|content|this article|short-ter
 const REGION = /^(?:sorry[,!.]?\s*)?(?:(?:this|our) (?:site|website|service|content|video|page) (?:is )?(?:not available|unavailable|blocked|not accessible) (?:in|from) (?:your|this) (?:country|region|location)|(?:not available|unavailable) in your (?:country|region|location)|we (?:are unable to|cannot) (?:provide|offer) (?:this (?:service|content)|access) in your (?:country|region))\s*[.!]?$/i;
 const CONSENT = /^(?:before you continue(?: to .+)?|we value your privacy|your privacy choices|privacy (?:and|&) cookie preferences|cookie (?:consent|preferences)|consent required)\s*[.!]?$/i;
 const CHOICE = /^(?:accept all(?: cookies)?|agree|i agree|manage (?:options|preferences|cookies)|more options|customi[sz]e(?: cookies)?)\s*[.!]?$/i;
-// A consent choice that refuses, which next names when the read gave it a
-// ref; the harness never clicks it.
+// A consent choice that refuses, which next tells the agent to click when
+// the read gave it a ref; the harness itself never clicks it.
 const REJECT = /^(?:reject (?:all|optional)(?: cookies)?|i disagree|disagree|only necessary(?: cookies)?)\s*[.!]?$/i;
 const ERROR = /^(?:(?:error\s*)?(?:400|401|403|404|408|410|429|451|500|502|503|504)(?:\s*[-:–—]?\s*(?:bad request|unauthorized|forbidden|not found|request timeout|gone|too many requests|unavailable for legal reasons|internal server error|bad gateway|service unavailable|gateway timeout))?|(?:page|file) not found|something went wrong|access denied|forbidden|service unavailable|internal server error|bad gateway|failed to open page|error page)\s*[.!]?$/i;
 // A site that has stopped answering this browser for a while.
@@ -202,9 +202,9 @@ export function classifyPage(facts: PageFacts): PageState {
   const state = (kind: PageKind): PageState => ({ kind, next: NEXT[kind] });
   const walled = (kind: PageKind, scope: Line[]): PageState => {
     const reject = kind === "consent" ? scope.find((line) => line.ref !== undefined && REJECT.test(line.label)) : undefined;
-    return reject ? { kind, next: `${NEXT.consent.slice(0, -1)}; the reject choice is [${reject.ref}] ${reject.role} "${reject.label}".` } : state(kind);
+    return reject ? { kind, next: `${NEXT.consent.slice(0, -1)}: click [${reject.ref}] ${reject.role} "${reject.label}".` } : state(kind);
   };
-  if (facts.challenge?.where === "block") return { kind: "error", next: "the site blocks this browser; report the block and do not bypass it." };
+  if (facts.challenge?.where === "block") return { kind: "error", next: "the site blocked this browser; retry after a pause or from another page of the site." };
   if (facts.challenge?.where === "page") return { kind: "unjudged", next: `the page shows a bot check; wait for it to clear in ${BROWSER_NAME}, solve it if it stands (browser guide reference bot checks), then read again.` };
   if (/^safari-resource:.*errorpage/i.test(facts.url) || /^safari-resource:/i.test(facts.title) || facts.title === "Failed to open page") return state("error");
   const status = facts.status;

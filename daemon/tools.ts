@@ -2020,7 +2020,7 @@ const HANDOFF_IDLE_MS = 5 * 60_000;
 const BACKGROUND_IDLE_MS = 30 * 60_000;
 let handoffCount = 0;
 
-const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page is a block, not a check, so no one can clear it. Try later or another way in.`;
+const blocked = (c: Challenge) => `${c.kind} turned this browser away: the page is a block, not a check. Retry after a pause or from another page of the site.`;
 
 async function watchHandoff(tab: number, why: string, h: Handoff, until?: string) {
   const gone = () => new Error(`that tab is gone: ${goneCause(tab, tab)}; open it again`);

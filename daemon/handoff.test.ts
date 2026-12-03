@@ -211,7 +211,7 @@ test("a page that blocks the browser is not handed off: the call fails at once, 
   const handed = handoff(73, "Clear the check").then(() => "handed off", (e: Error) => e.message);
   await settled();
   await tick(10000);
-  expect(await handed).toContain("no one can clear it");
+  expect(await handed).toContain("the page is a block, not a check");
   expect(m).toMatchObject({ activated: [], notices: [] });
 });
 

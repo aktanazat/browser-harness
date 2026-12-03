@@ -1375,7 +1375,7 @@ test("an eval's page is judged by its title and address: a rate limit fails, a s
   const answer = await mapPages({ urls: [RATED, SIGNIN, REFERENCE], what: "eval", expression: "cards()" }, callTool);
   const text = formatResult(answer);
   expect(text).toStartWith("3 pages: 1 read, 1 not content (sign-in 1), 1 failed\n");
-  expect(text).toContain(" ms; sign-in page: use the authorized sign-in flow");
+  expect(text).toContain(" ms; sign-in page: sign in with passwords fill");
   expect(answer.pages).toMatchObject([
     { ok: false, error: expect.stringContaining("the site rate-limited this browser"), value: { result: { cards: 2 } } },
     { ok: true, pageState: { kind: "login_wall" }, value: { result: { cards: 2 } } },

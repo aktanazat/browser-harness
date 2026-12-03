@@ -395,13 +395,13 @@ test("a page that says the site rate-limited this browser says to wait before re
   expect(classifyPage({ url: "https://api.example/", title: "", status: 429 }).next).toStartWith("the site rate-limited this browser");
 });
 
-test("a browser block does not pretend a human can clear it", () => {
-  expect(classifyPage({ url: "https://news.example/", title: "Blocked", challenge: { kind: "cloudflare", where: "block" } })).toMatchObject({ kind: "error", next: expect.stringMatching(/report the block.*do not bypass/i) });
+test("a browser block says to retry, not to solve a check", () => {
+  expect(classifyPage({ url: "https://news.example/", title: "Blocked", challenge: { kind: "cloudflare", where: "block" } })).toMatchObject({ kind: "error", next: "the site blocked this browser; retry after a pause or from another page of the site." });
 });
 
-test("a consent wall's next step names its reject choice by ref, leaving the choice to the user", () => {
+test("a consent wall's next step says to click its reject choice, by ref", () => {
   const text = 'main\n  h1 "Morning briefing"\ndialog "We value your privacy"\n  We use cookies to remember your choices.\n  [1] button "Accept all"\n  [2] button "Reject all"\n  [3] button "Manage preferences"';
-  expect(classifyPage({ url: "https://news.example/", title: "News", text })).toEqual({ kind: "consent", next: 'ask the user to choose unless their consent choice is already authorized; the reject choice is [2] button "Reject all".' });
+  expect(classifyPage({ url: "https://news.example/", title: "News", text })).toEqual({ kind: "consent", next: 'choose the reject or necessary-only option and read on: click [2] button "Reject all".' });
 });
 
 test.each(["open", "goto", "info"])("%s with only an address and title stays unjudged", (tool) => {
