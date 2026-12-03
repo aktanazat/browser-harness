@@ -135,9 +135,9 @@ finished call alive. After the browser restarts, a restored tab is reattached
 only when its helper can be identified; identical addresses from different
 helpers stay open and unclaimed rather than crossing ownership.
 
-Idle cleanup is strict: unused pages close after 2 minutes, and each agent
-session keeps at most 4 tabs open, a fifth closing its least recently used,
-with the existing form, front-page, kept-page and handoff protections.
+Idle cleanup is strict: unused pages close after 2 minutes outside a turn,
+with the existing form, front-page, kept-page and handoff protections. An
+agent keeps as many tabs open as its work needs.
 Those form and front-page protections do not keep disposable agent tabs
 open after completion or owner exit.
 
@@ -303,7 +303,7 @@ browser extract --save --tab 7          # the whole text to a file; prints its p
 browser extract --expand --tab 7        # every comment behind its Load more; --scroll gathers a feed
 browser extract --as table --tab 7      # tables and product lists as rows of JSON
 browser extract --as images --tab 7     # full-size picture addresses, one a line
-browser map https://a.example https://b.example   # up to 20 pages at once
+browser map https://a.example https://b.example   # many pages at once; the unread come back in urls
 browser eval "JSON.stringify(performance.timing)" --tab 7
 browser net read --tab 7                # the page's requests since it loaded, with the start of each body
 browser net read --body -1 --tab 7      # the latest request's whole body; or --body <part of its url>
@@ -385,6 +385,10 @@ an old reference or waiting for a hidden control to appear. Account, invoice,
 year and page numbers remain part of that identity. Only explicit count words
 and whole cart/basket totals may change without another snapshot.
 
+`real_input` drags with `press`, then one or more `move` calls (small steps
+a frame apart with the left button held), then `release`, so an agent can
+screenshot a slider puzzle mid-drag and measure the gap. A press-and-hold
+(`holdMs`) lasts as long as the check asks, within the call's wait.
 
 Routines support durable pause/resume, cross-process overlap prevention and
 `--session <id>` continuation of saved browser work. They never silently
@@ -530,9 +534,10 @@ for that call only; it does not change the current default.
 The reusable recording holds no input values, page text, URL query or
 fragment. The private learning session keeps a salted digest of the starting
 rows, not their text. Replay checks the live controls, the input
-marker and the changed result rows again. A changed page, bot check, missing
-input marker, secret or owner-approval boundary stops without an automatic
-repair or blind retry. Only a named run skips model selection; goal-based
+marker and the changed result rows again. A changed page, missing input
+marker, secret or owner-approval boundary stops without an automatic repair
+or blind retry; a bot check stops with the tab open: solve it there, then
+replay again. Only a named run skips model selection; goal-based
 matching still asks Jev to choose or abstain.
 
 
