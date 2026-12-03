@@ -611,9 +611,6 @@ export function loadTabs(path: string): void {
   save();
 }
 
-// Each agent session keeps at most AGENT_TAB_CAP of its own tabs open.
-const AGENT_TAB_CAP = 4;
-
 function own(tab: number, owner: number | undefined, task = currentTask(), fields?: Pick<HarnessTab, "url" | "site" | "search" | "learning" | "ephemeral">) {
   const prior = harnessTabs.get(tab);
   remember(tab, owner, Date.now(), task);
@@ -625,25 +622,7 @@ function own(tab: number, owner: number | undefined, task = currentTask(), field
   }
   tabChanges++;
   save();
-  if (owner !== undefined && !fields?.ephemeral) void capTabs(owner, task, tab).catch(() => {});
 }
-
-async function capTabs(owner: number, task: string | undefined, opened: number): Promise<void> {
-  const mine = [...harnessTabs].filter(([tab, t]) => tab !== opened && t.owner === owner && t.task === task && !t.ephemeral);
-  const extra = mine.length + 1 - AGENT_TAB_CAP;
-  if (extra <= 0) return;
-  const now = Date.now();
-  const closable = mine.filter(([tab, t]) => idleClosable(tab, t, now) && !loading.has(tab) && !reconnectedSince(t))
-    .sort(([, a], [, b]) => a.used - b.used).slice(0, extra);
-  await Promise.all(closable.map(([tab, t]) => {
-    const closing = closeTrackedTab(tab, t, undefined, "past its agent's limit of open tabs");
-    capClosing.set(tab, closing);
-    return closing.finally(() => capClosing.delete(tab));
-  }));
-}
-
-// A tab capTabs is closing, which a call naming it waits out (callTool).
-const capClosing = new Map<number, Promise<void>>();
 
 
 function remember(tab: number, owner: number | undefined, used = Date.now(), task?: string) {
@@ -1029,12 +1008,12 @@ function busyFree(tab: number, t: HarnessTab, now: number): boolean {
   return !(t.handoff || (handoff && !handoff.done && handoff.error === undefined));
 }
 
-// Whether an idle close or the tab limit may take tab.
+// Whether an idle close may take tab.
 function idleClosable(tab: number, t: HarnessTab, now: number): boolean {
   return busyFree(tab, t, now) && !(t.owner !== undefined && callNamesTab(t.owner, tab)) && (t.search === true || (!t.site && !t.unsafe && (t.url === undefined || resumeAddress(t.url) !== undefined)));
 }
 
-async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reason?: string): Promise<void> {
+async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo): Promise<void> {
   if (harnessTabs.get(tab) !== t || t.closing || reconnectedSince(t)) return;
   t.closing = true;
   const link = bridge.extensionInfo?.connectedAt;
@@ -1053,7 +1032,7 @@ async function closeTrackedTab(tab: number, t: HarnessTab, shown?: TabInfo, reas
       }
       closeLater(tab, t, `the extension kept it (${res?.protected ?? "not its tab"})`);
     } else {
-      const why = reason ?? (t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused");
+      const why = t.orphan && t.owner !== undefined && !alive(t.owner) ? "once its agent exited" : t.done ? "as its agent's turn ended" : "after 2 minutes unused";
       recordClosed(tab, why, resumeAddress(shown?.url ?? t.url), t.owner, undefined, shown?.title);
       forget(tab);
       if (t.owner === undefined || resumeAddress(shown?.url ?? t.url) === undefined) unname(tab);
@@ -3675,7 +3654,7 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
     }
     const latest = checked.args.tab === "latest" ? latestTab(true) : undefined;
     const tab = latest ?? followTab(Number(checked.args.tab));
-    const closing = capClosing.get(tab) ?? (harnessTabs.get(tab)?.closing ? sweepingTabs : undefined);
+    const closing = harnessTabs.get(tab)?.closing ? sweepingTabs : undefined;
     if (closing) {
       await closing.catch(() => {});
       ended = Date.now() - arrived;

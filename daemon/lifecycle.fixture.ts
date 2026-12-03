@@ -85,8 +85,7 @@ const extension = {
 };
 connect(extension);
 const invoke = (tool: string, args: Record<string, unknown> = {}, task?: string) => runAs(owner, () => callTool(tool, args), task);
-// task: a second task of the owner, whose tabs count apart from the first
-// task's toward the limit of 4 open tabs (AGENT_TAB_CAP in tools.ts).
+// task: a second task of the owner.
 const open = async (path: string, more: Record<string, unknown> = {}, task?: string) => (await invoke("open", { url: `https://fixture.example/${path}`, background: true, ...more }, task)) as Tab;
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
@@ -211,15 +210,13 @@ if (["deferred-restart", "deferred-resume", "deferred-same-restart", "deferred-s
   };
   await goTo("signin/challenge/pk/error");
   await goTo("signin/challenge/selection");
-  for (const path of ["one", "two", "three", "four"]) await open(path);
-  const pastLimit = tabs.has(signIn.id);
   jest.advanceTimersByTime(3 * 60_000);
   await flush();
   const idle = tabs.has(signIn.id);
   await goTo("welcome");
   jest.advanceTimersByTime(3 * 60_000);
   await flush();
-  console.log(JSON.stringify({ pastLimit, idle, afterSignIn: tabs.has(signIn.id) }));
+  console.log(JSON.stringify({ idle, afterSignIn: tabs.has(signIn.id) }));
   jest.useRealTimers();
 } else if (mode === "live-seed") {
   loadTabs(state); loadSpaces(join(directory, "spaces.json"), () => true);
