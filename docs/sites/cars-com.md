@@ -13,7 +13,7 @@ Public dealer listings and dealer reviews. No sign-in needed.
 
 ## A listing
 - `https://www.cars.com/vehicledetail/<id>/`, titled "Used <year> <make> <model> For Sale $<price> | Cars.com".
-- One listing once read "Just a moment..." (a Cloudflare check) while others loaded. Open it in a tab and wait; if the check stays, use another listing or report that this one is unavailable rather than handing it off.
+- One listing once read "Just a moment..." (a Cloudflare check) while others loaded. Open it in a tab and wait; if the check stays, solve it (`browser guide reference bot checks`).
 
 ## Dealer reviews
 - `https://www.cars.com/dealers/<id>/<slug>/reviews/?page=N&page_size=50&sort_by=LowestRated`. `wait` for "Show full review".

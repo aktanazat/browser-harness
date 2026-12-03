@@ -4,7 +4,7 @@ hosts: x.com, twitter.com, www.x.com, mobile.twitter.com
 ---
 # X
 
-Signed out, the global throws "not signed in to x.com in <browser>". If the browser is on the wrong account, the user switches accounts from the account menu at the bottom of the left column on `x.com/home` instead of signing out.
+Signed out, the global throws "not signed in to x.com in <browser>". If the browser is on the wrong account, switch accounts yourself from the account menu at the bottom of the left column on `x.com/home`; never sign out.
 
 ## Posts
 - Status pages (`x.com/<handle>/status/<id>`) by `open` or `map`: wait on `{"selector": "article"}`. A text wait such as `{"text": "NASA"}` matches the title ("NASA on X: …") before the post draws: on 10-23 three `map` pages returned with no article and no text that way.

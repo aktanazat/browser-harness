@@ -118,8 +118,8 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   (`BROWSER_OWNER=taxes-$RANDOM`), since every command that names it
   shares its tabs. Put it before each command over ssh
   (`ssh mac 'BROWSER_OWNER=taxes-4821 browser open …'`) or `export` it in
-  the script; through `--host`, the lease runs on that Mac. The 4-tab
-  limit, the 2-minute idle close, handoffs and `keep` work as for any
+  the script; through `--host`, the lease runs on that Mac. The 2-minute
+  idle close, handoffs and `keep` work as for any
   agent; omp's turn end does not reach a lease. It ends after 30 minutes
   without a call, or at `browser owner --end`, and its tabs close then as
   an exited agent's do. A key is a name, not a password: any process of
@@ -178,8 +178,8 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   the harness lets go of it (`tab released` in the journal) and never
   closes it.
 - Tabs in an omp turn are not closed for idleness. Outside a turn, eligible
-  unused tabs close after 2 minutes. Each agent session keeps at most 4 tabs;
-  a fifth closes its least recently used eligible one. Site-global tabs,
+  unused tabs close after 2 minutes. An agent may keep as many tabs open
+  as its work needs. Site-global tabs,
   kept pages, pending handoffs and the front tab still have their usual
   protections. An idle tab can close with a site-prefilled form if neither
   the agent nor the user has edited it. An unreadable embedded frame does
@@ -204,10 +204,13 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   has a frame the extension cannot check for unsent forms, so that check
   is skipped for a tab still showing them.
 - A search that meets its engine's robot check (Google's `/sorry/` page,
-  Bing's Cloudflare box) ticks a checkbox check once with a real click and
-  reads the results again for up to 8 seconds, as an agent would. A puzzle
-  after the tick, or a box it cannot click, leaves the check standing: Google
-  rests 10 minutes and the search fails as before.
+  Bing's Cloudflare box) ticks a checkbox check with a real click and reads
+  the page again until it is no longer a check, within the search's own
+  45 s. A check still standing then (a puzzle after the tick, or a box it
+  cannot click) comes back as the search's human check with its `tab`:
+  solve it there with `real_input` (bot checks, below). That query goes to
+  the other engine meanwhile, and the next search tries this engine again;
+  nothing rests.
 - A harness-owned tab whose open answers after its caller timed out enters
   the same cleanup queue. A failed close stays recorded for those retries,
   including across a daemon restart.
@@ -344,8 +347,7 @@ Classification uses the current returned facts, not another request or
 an access bypass. Ordinary articles discussing subscriptions or sign-in
 are not themselves walls. On a consent wall a snapshot shows, `next`
 also names its reject choice by ref (`the reject choice is [2] button
-"Reject all"`); the harness never clicks it, and the choice stays the
-user's.
+"Reject all"`): click it to read on. The harness itself never clicks it.
 Safari gives a page read no HTTP status, so a page titled not found
 ("Page not found · GitHub", "404") reads as `error` unless its body is prose.
 A complete extraction can also carry `controls: [{role, label}]` for
@@ -574,7 +576,7 @@ minutes, and Google then showed its human check.
 - These sites limit bursts too: a 429 or 503 from one (on 11-18 the
   Library of Congress answered "We're swamped") means leave that site for
   some minutes, not ask again at once.
-- Many pages in the browser: one `map` of up to 20 addresses with `save`, then
+- Many pages in the browser: one `map` of every address with `save`, then
   work from the files. `extension stuck:` from a map means the browser is
   overloaded: wait a minute, then map fewer pages.
 - Each helper's browser tabs open in a window of its own. Safari stalled
@@ -817,7 +819,7 @@ answer.
   the check stands in for the whole page, `"box"` when it is a box inside a
   page that otherwise reads (often on a form, such as an unanswered
   Cloudflare Turnstile), and `"block"` when the site has turned the
-  browser away: no one can clear that, so report it.
+  browser away: retry after a pause or from another page of the site.
 - `open` and `goto` wait up to 8 s on Cloudflare's "Just a moment..." check
   and on a host firewall's WebShield splash ("Please wait while your request
   is being verified..."), which often let Safari through by themselves. If
@@ -829,15 +831,17 @@ answer.
 - A check that draws a moment after the page loads can be missing from
   `open`; the next `snapshot` or missed `wait` reports it.
 - A check that does not clear by itself (any but Cloudflare's "Just a
-  moment..." page, the WebShield splash, or a box in a page) is kept for every agent by host
-  for 10 minutes. Another agent's `open`, `goto`, or `map` of that host
-  fails at once with `blocked` and an error naming the check, when it
-  showed, and where to go instead (`web_search` for a search). `fresh:
-  true` loads it anyway, and a load the check is gone from clears it for
-  everyone. When you can solve the check in a tab with `open {fresh:
-  true}`, do that: it clears the host for every agent.
-- `handoff {tab, why}` is for other steps only the user can take in the tab,
-  a code read off his card, or consent. A passkey prompt is not one: the
+  moment..." page, the WebShield splash, or a box in a page) is remembered
+  by host for every agent. Another agent's `open`, `goto`, or `map` of that
+  host still loads the page, and its answer carries a `note` ("<host>
+  showed a <kind> bot check N min ago; solve it in the tab (real_input)";
+  for a block, "retry after a pause or from another page of the site").
+  Solve it in that tab; a load the check is gone from clears it for
+  everyone. `fresh: true` is still accepted and no longer needed.
+- `handoff {tab, why}` is for other steps only the user can take in the tab:
+  a code read off his card or device, a legal consent or granting a third
+  party access to his account, a payment confirmation, or a Safari prompt
+  (camera, microphone, location). A passkey prompt is not one: the
   password way in (above) is yours to finish.
 - To find a picture on a normal page, search Google Images in your own tab
   and read the results with `shot --annotate` and `extract`, or read the
@@ -864,10 +868,17 @@ tab, up to its timeout; then solve what is left.
 - Press-and-hold boxes ("Press and hold", X's "Verify you exist", Amazon's
   "Press & Hold"): `real_input {do: "click", ref, holdMs: 1000}` holds
   the button down for the second the check asks; 800 ms is enough for
-  most, and the check's own words say when to release. Read the page
+  most, and the check's own words say when to release. A longer hold is
+  fine: the call waits as long as the button stays down. Read the page
   after: one that lets go shows its progress fill stop.
-- Slide-and-fill puzzles require dragging, which the harness does not
-  support. If the check remains, report that it blocked the action.
+- Slide-and-fill puzzles (DataDome, TikTok, "drag the piece into the
+  slot"): `real_input {do: "press", ref}` on the handle holds the left
+  button down; `real_input {do: "move", x, y}` moves it there in small
+  steps a frame apart, dragging; screenshot while still holding to
+  measure the gap left, move again to that offset, then `real_input {do:
+  "release"}`. Each failure usually serves a new puzzle, so re-measure
+  every round and read the result before pressing again; after a few
+  misses a fresh navigation brings a solvable puzzle back.
 - Image grids and counting (Arkose "count the rocks", "select every image
   with..."): `shot --annotate` or `eval {screenshot}` the check's frame,
   read the images at full size, click each answer with `click` on its ref,
@@ -880,9 +891,9 @@ tab, up to its timeout; then solve what is left.
 - Checks inside a cross-origin iframe come out white in clipped
   screenshots: take a full-page `shot` and read it (the iframe's own
   address in `snapshot`'s frames also opens in its own tab).
-- A `block` (`where: "block"`) answered the browser away and no one can
-  clear it: try `open {fresh: true}` once, then use another source or
-  report the page unavailable.
+- A `block` (`where: "block"`) turned the browser away just now: retry
+  after a pause or from another page of the site, or read it another way
+  (`read`, a cached copy, the site's own API).
 - After solving, `wait` for the page behind the check before going on.
   Repeated failures on one site are worth a note: `learn {site, fact}`.
 
@@ -985,7 +996,7 @@ things unless its saved task explicitly says to.
   on its own stays the user's until the page reloads.
 - "that tab is gone: tab N was closed <why> at <time> (it showed <url>);
   open it again": the harness closed it itself (a close call, the end of
-  your turn, 2 minutes unused, past its agent's limit of 4 open tabs, its
+  your turn, 2 minutes unused, its
   agent exited, or "with its window" as that window's task ended).
   "agent P's tab N" says another agent's
   cleanup closed it, not yours. If a safe address was retained for
@@ -996,7 +1007,7 @@ things unless its saved task explicitly says to.
 - Any other "that tab is gone" comes from the extension, names why, and
   ends "find it with tabs, or open it again":
   - "the harness closed it <t> ago, as its agent's turn or task ended,
-    after it sat unused, or past its agent's limit of open tabs".
+    or after it sat unused".
   - "it closed with its window <t> ago".
   - "the user or its own page closed it <t> ago".
   - "Safari has had no tab N in the <t> since the extension started": it
@@ -1284,7 +1295,7 @@ is done with it. `close` on a tab already closed does not fail: it answers
 - A native sheet (a sign-in or permission prompt) can keep the browser from
   closing a tab. A tab the harness opened still closes, within about 15 s;
   `close` on any other tab so held, or in a window off screen, fails within
-  about 5 s and says so: tell the user rather than retrying.
+  about 5 s and says so: leave that tab and go on rather than retrying.
 
 ## keep
 
@@ -1379,8 +1390,8 @@ or one after a read, can still match text already shown.
 - Read a page in one call: `open` (with `background: true`), then `extract`
   (with a `query` for just the lines you need), `eval`, or `snapshot` with a
   `query`, then `close`.
-- Read several pages the same way: `map` reads up to 20 in one call, a few
-  at a time (`browser guide map`).
+- Read several pages the same way: `map` reads any number in one call, a
+  few at a time (`browser guide map`).
 - Act on a page in one call when you know the labels: `open`, `click`
   `{ref: "Poetry"}`, `wait` for the text you expect, `extract`, `close`.
 - A step cannot use a ref number from a snapshot taken in the same `run`; use
@@ -1391,7 +1402,8 @@ or one after a read, can still match text already shown.
 
 ## map
 
-`map` reads up to 20 pages in one call. Give it `urls` and `what` to read
+`map` reads any number of pages in one call, as many as its 50 s reach;
+the rest come back in `urls`. Give it `urls` and `what` to read
 each with: `extract` (the default), `snapshot`, `eval` with `expression`
 or `file` (a script's absolute path; `read: true` for one that only
 measures, as for `eval`), or `fetch`, plus that read's own options
@@ -1436,7 +1448,7 @@ first line counts the pages read, those that loaded but hold no content
   the links on it to its own site: the link of each element the CSS
   selector matches (or the first link inside it, for a card), or each
   address a `"/regex/"` matches. It reads those pages as it reads `urls`,
-  each once and `max` in all (20 at most), so a search and its results
+  each once and `max` in all (every matching link by default), so a search and its results
   are one call. Each listing comes back as `{url, ok, items, unread}`:
   `items` are its pages, as `pages` are without `follow`, and `unread`
   counts the matching links past `max`. A selector is waited for, so a
@@ -1453,8 +1465,8 @@ first line counts the pages read, those that loaded but hold no content
   read as map reads its pages (`what`, `selector`, `query`, `as`), then
   its next page (the link marked `rel=next`, else the one that says next
   or older, never a carousel's or slider's arrow) in the same tab, up to `pages`
-  pages each. All the listings' pages together are at most 20, inside
-  map's 50 s. Each page comes back in `pages` in order, marked `page 2 of
+  pages each, as many as map's 50 s reach; the rest come back to go on
+  from. Each page comes back in `pages` in order, marked `page 2 of
   <listing>` and carrying `paged: {n, of}`. A listing stops at the first
   of: no next link; a next that is a button or a link only a script
   follows (read the rest with `extract {scroll: true}` or `{expand:
@@ -1494,7 +1506,7 @@ first line counts the pages read, those that loaded but hold no content
   with the pages read so far. A page not read by then is reported in its
   place as unfinished, counted as not read rather than failed, and its
   address comes back in `urls`: map those
-  again, in a call with fewer pages. One still being read goes on, and
+  again. One still being read goes on, and
   its tab closes when it ends; with `save`, it writes no file. With a
   `wait`, about 6 slow pages fit in the 50 s: on 11-14 a map of 20 X
   profiles with a wait read 6 and left 14.
@@ -1511,13 +1523,11 @@ first line counts the pages read, those that loaded but hold no content
   read. Open that page in a tab and `wait {gone: "<the check's words>"}`:
   many checks clear by themselves in a real browser tab (the Lancet's,
   still up after map's 9 s on 10-23, let a tab opened later through).
-  If it remains, use another permitted source or report the unavailable page. A
+  If it remains, solve it in that tab (bot checks, above), then map again. A
   check in a box on a page that otherwise reads normally is noted beside
-  the page's value. Once a site showed your task a check, its pages are
-  not loaded again for 10 minutes: each fails at once with `challenge` and
-  an error naming who met it and when. Open that page in a tab as above,
-  or pass `fresh: true`. A check that does not clear by itself keeps its
-  site from every agent's maps the same way (bot checks, above).
+  the page's value. A site that showed your task or another agent a check
+  is still loaded; its pages carry a `note` naming the check and when it
+  showed, so solve it in a tab as above.
 - A close the extension's dropped link left unanswered is asked again
   once the link is back; a tab that still would not close says why in
   `closeError`.
@@ -1533,8 +1543,8 @@ first line counts the pages read, those that loaded but hold no content
 - `fetch` asks for each address again with its page's cookies and returns
   the body as the server sends it; an answer of HTTP 400 or more fails.
 - CLI: `browser map <url>... [--what snapshot] [--wait '{"text":"Price"}'] [--follow '{"match":"a.item"}'] [--pages 5] [--save] [--fresh]`.
-- Use one `map` for 1–20 addresses you already know, not an `open` or
-  `goto` loop. For more, send the next 20 together. If you know the listing's
+- Use one `map` for every address you already know, not an `open` or
+  `goto` loop; what its 50 s leave unread comes back in `urls`. If you know the listing's
   link selector, `follow` reads the listing and its links in one call.
   Use `wait` for content that is not ready yet.
 - When every page timed out because the extension stopped answering, the
@@ -1965,7 +1975,7 @@ authenticate the page.
 
 `ref` crops to an element, including one inside a frame.
 `annotate: true` draws snapshot ref labels. `fullPage: true` scrolls and
-stitches up to 12 screens; sticky headers can repeat. A bounded capture
+stitches the whole page, as large as a picture can be decoded; sticky headers can repeat. A bounded capture
 reports `cut` rather than claiming it includes the rest.
 The tab comes to the front of its window briefly, then the previously
 selected tab, field focus, and scroll positions are restored.
@@ -2114,11 +2124,12 @@ Wait for the page, not the clock.
   the total has doubled, or 10 minutes later. A script's
   `page.waitForTimeout` counts toward the same minute, and its output
   carries the same hint.
-- The same call again and again with the same answer is a loop. The sixth
-  in a row within 3 minutes (the same tool and arguments, and the same page
-  or the same error) fails with what to do instead: "you called info on tab
-  7 5 times and got the same page; the page is not changing: act, wait on
-  text, or tell the user". A new answer, or a different action in between
+- The same call again and again with the same answer is a loop. From the
+  sixth in a row within 3 minutes (the same tool and arguments, and the
+  same page) the answer still comes back, with a `hint`: "you called info
+  on tab 7 5 times and got the same page; the page is not changing: act,
+  or wait on text". A repeated identical error comes back as itself with
+  "try another way" added. A new answer, or a different action in between
   (the next field, another button), starts the count again. An action that
   works is never counted, and neither is `wait`.
 - Harness Browser tabs keep running while hidden. Do not use `activate`,
@@ -2373,10 +2384,19 @@ be refilled.
   without touching the user's mouse, keyboard, or screen. It does not
   require macOS Accessibility permission.
 - `do: "click"` accepts a ref or viewport `x`, `y` in CSS pixels. It also
-  accepts `count`, `button`, and `holdMs`. `do: "type"` types at a ref
+  accepts `count`, `button`, and `holdMs` (the button stays down that
+  long, and the call waits for it, up to the 110 s a call may wait).
+  `do: "type"` types at a ref
   (replacing the existing value unless `append: true`) or at the caret.
   Check `kept` before using the result. `do: "key"` accepts `Enter`,
   `Cmd+A`, `Shift+Tab`, and other key combinations.
+- A drag (a slider, a puzzle piece) is three or more calls: `do: "press"`
+  at a ref or `x`, `y` holds the left button down there; each `do:
+  "move"` to a ref or `x`, `y` moves the mouse in small steps a frame
+  apart, dragging while the button is down; `do: "release"` lets go
+  where the mouse is. Between calls the button stays down, so a
+  screenshot can measure what is left before the next move. A second
+  press before a release fails; closing the tab lets go.
 - For input in Safari, see `browser guide reference "Safari screen and input"`.
 
 - A chat reply is one call. A final line break sends the text: the
@@ -2553,7 +2573,7 @@ the call says so. CLI: `browser net read --urls --tab N`, then
 `browser net read --body <request-id> --tab N`.
 
 `net {tab, pages: N}` reads the JSON list behind the page, and its next N
-pages (at most 20 a call), as rows. It picks, among the successful JSON GETs
+pages (as many as the call's 50 s reach; the answer says where to go on), as rows. It picks, among the successful JSON GETs
 the top page made with fetch or XHR to its own site, the reply whose array
 of objects holds the most texts the page shows (an `edges[]` of `{node}`
 reads as its nodes); `body` can name a request instead. The
@@ -3228,8 +3248,9 @@ parameter values or page contents. An unknown or low-confidence choice
 abstains without opening a tab. A named `run` or `restore` skips Jev entirely.
 Every replay still checks its saved schema, public starting page, unique
 live controls, field and link facts, owner gates, applied input, end
-condition and current output. It stops on drift, ambiguity, bot checks or
-unkept input, leaving a failed tab for inspection. Send, spend, delete,
+condition and current output. It stops on drift, ambiguity or unkept
+input, leaving a failed tab for inspection; on a bot check it stops with
+the tab open: solve the check there (`real_input`), then replay again. Send, spend, delete,
 account-setting, sign-in, secret and ordinary submit actions require an
 owner handoff; no approval flag bypasses that gate. Frames, shadow
 controls, real input, append typing, arbitrary JavaScript and helper
@@ -3379,8 +3400,8 @@ browser routine remove price-watch
   `routine list` shows the latest run and its exit code.
 - A task that should speak only when a value changes is better as a watch
   (below): no model, and an alert only when the value changes.
-- A bot check or a locked vault in a routine is reported in its summary,
-  never solved or waited out.
+- A routine solves a bot check as any agent does (bot checks, above); a
+  locked vault is reported in its summary.
 - Routines do not keep the Mac awake. A missed daily routine runs when it
   wakes. A routine set for one date can catch up later that same day; if
   the Mac wakes on a later date, it skips the run and reports it missed.

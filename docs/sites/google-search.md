@@ -4,10 +4,10 @@ hosts: www.google.com
 ---
 # Google Search
 
-No sign-in is needed. Google's "unusual traffic" check does not clear by waiting: use `web_search` or another source rather than asking the user to clear it. For 10 minutes after it shows, every agent's `open`, `goto`, and `map` of Google fails at once and says so.
+No sign-in is needed. Google's "unusual traffic" check does not clear by waiting: solve it in the tab (`browser guide reference bot checks`); the reCAPTCHA box takes a `real_input` click. An `open`, `goto`, or `map` of Google after another agent met it still loads the page, with a `note` saying when the check showed.
 
 ## In browser repl
-The `googleSearch` global loads the results page in the harness's own background tab for Google, which every agent's searches share, and reads the organic results off it, so Google sees the owner's normal browser session. It is a read; nothing is clicked or changed. Searches go out one at a time, at least three seconds apart, in turn with every map's Google searches, and a query that lands on Google's "unusual traffic" page throws an error naming that page; every agent's Google searches then rest 10 minutes, so use another permitted source meanwhile.
+The `googleSearch` global loads the results page in the harness's own background tab for Google, which every agent's searches share, and reads the organic results off it, so Google sees the owner's normal browser session. It is a read; nothing is clicked or changed. Searches go out one at a time, at least three seconds apart, in turn with every map's Google searches. A query that lands on Google's "unusual traffic" page gets its checkbox ticked with a real click; a check still standing throws an error naming that page and its tab: solve it there with `real_input`. Nothing rests, so the next search tries Google again.
 
 - `googleSearch.search(query, {limit, start})`: one page of organic results (`title`, `url`, `snippet`) plus `nextStart`, the `start` of the page after it when there is one; `start` is Google's page offset (0, 10, 20, ...), `limit` caps the results kept (default 10).
 

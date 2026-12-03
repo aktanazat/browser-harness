@@ -4,7 +4,7 @@ hosts: selfdecode.com
 ---
 # SelfDecode
 
-The saved SelfDecode login is stale: resets for each of the owner's known email addresses answer that no user has that email. Ask him which address the account used before trying again.
+The saved SelfDecode login is stale: resets for each of the owner's known email addresses answer that no user has that email, and his records say no account exists under any of them. Check `mem-find selfdecode` for a newer note before trying again.
 
 ## Pages
 - /app/login/ is "Page not found". Use the home page's Log in link, which goes under /service/accounts/login/.

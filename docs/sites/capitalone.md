@@ -4,7 +4,7 @@ hosts: capitalone.com, creditwise.capitalone.com
 ---
 # Capital One and CreditWise
 
-The user's Capital One accounts and CreditWise, its free credit report (TransUnion, with a FICO score). Read only.
+The user's Capital One accounts and CreditWise, its free credit report (TransUnion, with a FICO score). Payments, transfers and card changes need his yes; reading and navigation do not.
 
 ## Signing in
 - `open https://myaccounts.capitalone.com/accountSummary` goes to `verified.capitalone.com/auth/signin?...` when signed out: "Sign In", fields "Username" and "Password", "Remember Me", `Sign in`, and "Sign in using a passkey".
