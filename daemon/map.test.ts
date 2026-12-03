@@ -1029,6 +1029,19 @@ test.each([false, true])("paged map reports page two but offers it again only if
   expect(page.next).toEqual(sent ? undefined : [next]);
 });
 
+// A feed that grows as it scrolls links no next page: pages reads its top
+// and must not leave that looking like the whole of it.
+test("a paged map whose first page links no next page says a feed is read with scroll", async () => {
+  const url = "https://fixture.example/feed";
+  const answer = await pagedPages({ urls: [url], pages: 5, what: "eval", expression: "1", read: true }, async (tool, args) => {
+    if (tool === "open") return { id: 1, url };
+    if (tool === "close") return { ok: true };
+    return { result: typeof args.expression === "string" && args.expression === "1" ? "top" : {}, source: { url } };
+  });
+  expect(answer.pages).toMatchObject([{ url, ok: true }]);
+  expect(answer.note).toContain("page 1 links no next page: if it is a feed that loads more as it scrolls, read it with scroll: true");
+});
+
 // A page the answer names unfinished ends after it: with save, its read
 // must leave no file that no answer names. Files are written on the real
 // clock, so the fake one waits while pages 0-2's are; pages 3-5 then begin,
@@ -1672,12 +1685,14 @@ test("serial SPA hosts run one request at a time on one warm tab and retry empty
   expect(notionPage).toMatchObject({ ok: true, value: { text: "Loaded Notion page content." } });
 });
 
-test("map forwards expand, scroll, bounded maxScrolls, gatherMs, and as: chat to extract", async () => {
+test("map forwards expand, scroll, a maxScrolls it was given, gatherMs, and as: chat to extract", async () => {
   extractOpts.length = 0;
   await callTool("map", { urls: ["https://gather.example/1"], as: "chat", expand: true, scroll: true, fresh: true });
   await callTool("map", { urls: ["https://gather.example/2"], scroll: true, maxScrolls: 2, fresh: true });
   expect(extractOpts).toHaveLength(2);
-  expect(extractOpts[0]).toMatchObject({ as: "chat", expand: true, scroll: true, maxScrolls: 5 });
+  expect(extractOpts[0]).toMatchObject({ as: "chat", expand: true, scroll: true });
+  // No step count of map's own: the feed is scrolled for as long as gatherMs gives it.
+  expect(extractOpts[0]).not.toHaveProperty("maxScrolls");
   expect((extractOpts[0] as { ms?: number }).ms).toBeGreaterThan(0);
   expect((extractOpts[0] as { ms?: number }).ms).toBeLessThanOrEqual(12_000);
   expect(extractOpts[1]).toMatchObject({ scroll: true, maxScrolls: 2 });

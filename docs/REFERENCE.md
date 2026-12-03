@@ -1428,9 +1428,12 @@ first line counts the pages read, those that loaded but hold no content
   and listed as `saved in <path>` in the header index. With `save`, each
   page's file holds its whole read and `maxBytes` limits only the reply;
   `query` still keeps only its lines.
-- `expand: true`, `scroll: true`, and `maxScrolls` (default `5` when
-  `scroll: true` in `map`) expand short "Show more" / "more replies"
-  controls and bounded feeds inside `map` without exhausting its 50 s budget.
+- `expand: true` and `scroll: true` click "Show more" / "more replies"
+  controls and scroll feeds inside `map`, each page for up to 12 s of the
+  50 s; a list that did not end in that time says `stopped: out of time`:
+  open it in a tab, where each `extract` with `scroll: true` goes on from
+  where the last stopped. `maxScrolls` stops a feed at that many steps
+  when you want only its top.
 - Heavy stateful SPAs (`discord.com`, `notion.site`, `notion.so`,
   `mail.proton.me`) are automatically serialized on one tab in `map` and
   retried once after a short quiet settle when they first read as loading

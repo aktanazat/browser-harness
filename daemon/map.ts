@@ -481,6 +481,8 @@ export async function pagedPages(a: Record<string, unknown>, call: Call, opts: {
 type Run = { pages: Page[]; at?: { url: string; progress: Progress }; next?: string; stop?: string };
 
 const BUTTON_NEXT = "its next is a button, not a link: read the rest with extract {scroll: true} or {expand: true} in a tab, or net {pages}";
+// A first page with no next link: one page, or a feed that grows as it is scrolled, which pages cannot tell apart.
+const SCROLL_NEXT = "page 1 links no next page: if it is a feed that loads more as it scrolls, read it with scroll: true, which pages does not do";
 
 async function walk(url: string, run: Run, most: number, job: Job, warm: Warm, writing: Promise<void>[], over: () => boolean): Promise<void> {
   const home = site(URL.parse(url)?.hostname ?? "");
@@ -535,7 +537,7 @@ async function walk(url: string, run: Run, most: number, job: Job, warm: Warm, w
     if (over()) return;
     const found = pager && typeof pager === "object" && "result" in pager && pager.result && typeof pager.result === "object" ? (pager.result as { next?: unknown; button?: unknown }) : {};
     const next = typeof found.next === "string" ? URL.parse(found.next) : null;
-    if (!next) return void (run.stop = found.button === true ? BUTTON_NEXT : `page ${n} links no next page`);
+    if (!next) return void (run.stop = found.button === true ? BUTTON_NEXT : n === 1 ? SCROLL_NEXT : `page ${n} links no next page`);
     next.hash = "";
     if (!/^https?:$/.test(next.protocol) || site(next.hostname) !== home) return void (run.stop = `page ${n}'s next page is on another site`);
     if (next.pathname === "/" && next.search === "" && URL.parse(url)?.pathname !== "/") return void (run.stop = `page ${n}'s next leads to the site's front page, not a page of the listing`);
@@ -805,12 +807,7 @@ async function readTab(opened: Opened, url: string, { wait, waited, read, args, 
   // fetch asks again for the address the tab opened, with its cookies: the
   // body as the server sends it, where the others read the page it drew.
   const remaining = until === undefined ? 12_000 : Math.max(2_000, until - Date.now() - 3_000);
-  const gatherOpts = read === "extract" && (args.expand === true || args.scroll === true)
-    ? {
-        ...(args.scroll === true && args.maxScrolls === undefined ? { maxScrolls: 5 } : {}),
-        ...(args.gatherMs === undefined ? { gatherMs: Math.min(12_000, remaining) } : {}),
-      }
-    : {};
+  const gatherOpts = read === "extract" && (args.expand === true || args.scroll === true) && args.gatherMs === undefined ? { gatherMs: Math.min(12_000, remaining) } : {};
   const runRead = () => call(read, { ...args, ...gatherOpts, tab: opened.id, ...(read === "fetch" ? { url } : {}), ...(read === "eval" ? { [MAP_EVAL_SOURCE]: previous ?? true } : {}) });
   let value: unknown;
   try {
