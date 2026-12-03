@@ -84,7 +84,8 @@ const matching = (q: string) => {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   return threads.filter((t) => words.every((word) => `${t.title} ${t.body}`.toLowerCase().includes(word)));
 };
-const posts = (from: number) => feed.slice(from, from + FEED_CHUNK).map((p) => `<li class="post"><b>@${p.by}</b> ${esc(p.text)}</li>`).join("");
+// Each post is tall enough that the first twenty overflow the window: a feed that fits on one screen cannot be scrolled, so nothing would ever load its next posts.
+const posts = (from: number) => feed.slice(from, from + FEED_CHUNK).map((p) => `<li class="post" style="min-height:120px"><b>@${p.by}</b> ${esc(p.text)}</li>`).join("");
 
 const read = { listed: new Set<number>(), threads: new Set<number>(), replies: new Set<number>(), feed: new Set<number>() };
 const server = Bun.serve({
