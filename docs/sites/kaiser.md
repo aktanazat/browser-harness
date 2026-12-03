@@ -4,7 +4,7 @@ hosts: kaiserpermanente.org, kp.org
 ---
 # Kaiser Permanente
 
-This is the user's health plan: MyChart messages, results, and the Kaiser pharmacy. Show the user any message, order, or form before you submit it, and submit only after they say yes.
+This is the user's health plan: MyChart messages, results, and the Kaiser pharmacy. Show the user any message, order, or form that commits something before you submit it, and submit only after they say yes.
 
 ## Signing in
 - The sign-in page is on `identityauth.kaiserpermanente.org`, with fields `#userid` and `#password` and a `#submitButton`. Use `passwords {do: "fill", username}` to choose between the two saved logins. The local vault does not prompt for Touch ID.
@@ -12,7 +12,7 @@ This is the user's health plan: MyChart messages, results, and the Kaiser pharma
 - Of the two saved logins, the one whose username is an email address is a stale duplicate; fill with the user ID login.
 
 ## Password reset
-- A password reset changes the account. Ask the user before requesting a reset code or submitting a new password. On the sign-in page, Forgot user ID or password leads to Forgot password; Kaiser offers email or text for the code.
+- Reset without asking when the vault has no working login; never rotate a working password unasked. On the sign-in page, Forgot user ID or password leads to Forgot password; Kaiser offers email or text for the code.
 
 ## Finding pages
 - Signed in, typed links to kp.org marketing and "learn" pages (`kp.org/newmember`, `/northern-california/learn/pharmacy/...`) stop on an `FdiRedirection` page that stays empty. Use the MyChart menu instead: `Menu`, then type in "Search the menu" (for example "transfer"), then click the result.

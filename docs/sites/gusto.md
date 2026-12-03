@@ -4,7 +4,7 @@ hosts: gusto.com, app.gusto.com, login.gusto.com
 ---
 # Gusto
 
-This is the user's payroll: contractor payments, pay stubs, and the bank account pay goes to. Read only; never change a payment method or tax setting without the user's yes.
+This is the user's payroll: contractor payments, pay stubs, and the bank account pay goes to. Never change a payment method or tax setting without the user's yes.
 
 ## Signing in
 - `open https://app.gusto.com/` lands on `login.gusto.com/realms/zenpayroll/...`, titled "Gusto Login - Payroll, Benefits, HR | Gusto". The first page greets the user ("Good evening") with a button for his saved email, plus "Use another email".

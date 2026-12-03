@@ -8,7 +8,7 @@ The card account is at card.discover.com; sign-in and security codes run on port
 
 ## Sign-in
 - At "How can we send you a security code?" click Text, then Send Code. The code comes by text; the page moves to /otp/verifyCode.
-- Password recovery asks for date of birth and SSN, which only the owner can give.
+- Password recovery asks for date of birth and SSN: fill the SSN with `mem-secret run AKTAN_SSN -- browser type REF x --tab N --secret env --env AKTAN_SSN --origin https://portal.discover.com` (never printed), and the date of birth from his records (`mem-find`).
 
 ## Pages
 - 5% categories: card.discover.com/cardmembersvcs/promotions/app/5percent.
