@@ -3369,6 +3369,19 @@ export const TOOLS: Record<string, Tool> = {
     required: ["question"],
     run: async (a) => formatResearch(await research(str(a.question, "question"), currentCallSignal())),
   },
+  // omp's web_search (research: true) asks this for a brief as data: the
+  // brief fenced and its sources without their text. Its caller lives in
+  // omp-tools, outside this repository.
+  web_research_data: {
+    desc: "A research brief as data: report, fenced, queries, sources, cost.",
+    params: { question: { type: "string", description: "the question" } },
+    required: ["question"],
+    hidden: true,
+    run: async (a) => {
+      const r = await research(str(a.question, "question"), currentCallSignal());
+      return { ...r, fenced: formatResearch(r), sources: r.sources.map(({ text: _text, ...hit }) => hit) };
+    },
+  },
   // omp's web_search, which searches in its own process, asks this for the
   // answer to the results it found.
   web_answer: {
