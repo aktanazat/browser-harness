@@ -1,4 +1,4 @@
-// map: one read of each of up to 20 pages, a few at a time.
+// map: one read of each of its pages, a few at a time.
 
 import type { Challenge } from "./challenge.ts";
 import { site, WAIT_NEEDS, waitsOnPage } from "./receipt.ts";
@@ -7,13 +7,11 @@ import { failureOf, HarnessError, readFailure, type Failure } from "./failures.t
 import { affectsPage } from "./lanes.ts";
 import { SEARCH_GAP_MS, turnAt } from "./pace.ts";
 import { classifyPage, partialRead, type PageKind, type PageState } from "./page-state.ts";
-import { checked, keep, recall } from "./reads.ts";
+import { keep, recall } from "./reads.ts";
 import { cutFenced, defused } from "./injection.ts";
 import { BROWSER_NAME, WEBKIT } from "./front.ts";
 
-export const MAP_MAX_URLS = 20;
-// No more at once than an agent's tab limit (AGENT_TAB_CAP in tools.ts),
-// which would close map's own tabs mid-read.
+// How many pages map reads at once.
 const AT_ONCE = 4;
 const MAX_AT_ONCE = 4;
 // omp's MCP client ends a call at 60 s, and on 09-30 a map of six pages whose eval ran 31.5 s each, three at once, lost all six.
@@ -29,7 +27,7 @@ export const MAP_SIGNAL = Symbol("map cancellation");
 // A check that stands in for the page leaves nothing to read.
 const CHECKED: Record<"page" | "block", string> = {
   page: "a bot check stands in for the page; open it in a tab and wait a few seconds, since many checks clear on their own in a browser tab; one that still stands is yours to solve there (browser guide reference bot checks)",
-  block: "the site turns the browser away; no one can clear that",
+  block: "the site blocked this browser just now; retry after a pause or from another page of the site",
 };
 
 // A site's error page in place of the page (open's warning) is often only a burst's answer.
@@ -157,7 +155,6 @@ export async function mapPages(a: Record<string, unknown>, call: Call, opts: { s
 function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: Job; atOnce: number } {
   const { urls, what = "extract", concurrency = AT_ONCE, save, wait, fresh, ...asked } = a;
   if (!Array.isArray(urls) || urls.length === 0 || !urls.every((u): u is string => typeof u === "string")) throw new HarnessError("invalid_argument", 'map needs urls: ["https://…", …]', { effect: "none" });
-  if (urls.length > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `map reads at most ${MAP_MAX_URLS} pages a call; pass the rest to another`, { effect: "none" });
   const read = readOf(what);
   if (read === "eval" && typeof asked.expression !== "string" && typeof asked.reader !== "string" && typeof asked.file !== "string") throw new HarnessError("invalid_argument", "what: eval needs expression, reader, or file", { effect: "none" });
   const atOnce = Number(concurrency);
@@ -302,7 +299,8 @@ export async function followPages(a: Record<string, unknown>, call: Call, opts: 
   const listing: Job = { ...(typeof match === "string" ? { wait: { selector: match } } : {}), waited: `a link matching ${String(match)}`, read: "eval", args: { expression: linksIn(match), read: true }, fresh: job.fresh, until: scope.end, call: scope.call };
   const seen = new Set(urls);
   const past: string[] = [];
-  let left = max;
+  // Without max, the links of the listings asked for, and none of their next pages.
+  let left = max ?? Infinity;
   const found = urls.map(() => ({ pages: [] as Page[], links: [] as string[], matched: 0, unread: 0, next: undefined as string | undefined }));
   let listedLeft: string[] | undefined;
   let wave = urls.map((url, i) => ({ url, i }));
@@ -347,7 +345,7 @@ export async function followPages(a: Record<string, unknown>, call: Call, opts: 
         f.next = onto.href;
         onward.push({ url: onto.href, i });
       });
-      wave = left > 0 && !scope.over() ? onward : [];
+      wave = max !== undefined && left > 0 && !scope.over() ? onward : [];
     }
     const links = found.flatMap((f) => f.links);
     items = scope.over()
@@ -372,11 +370,11 @@ export async function followPages(a: Record<string, unknown>, call: Call, opts: 
   return { pages, ...(unreadUrls.length ? { urls: unreadUrls } : {}), ...(index ? { index } : {}), ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
-function followOf(follow: unknown): { match: string | RegExp; max: number } {
-  const usage = `follow must be {"match": "a CSS selector, or /regex/ on the link's address", "max": 1 to ${MAP_MAX_URLS}}`;
+function followOf(follow: unknown): { match: string | RegExp; max?: number } {
+  const usage = `follow must be {"match": "a CSS selector, or /regex/ on the link's address", "max": how many links to read, 1 or more}`;
   if (!follow || typeof follow !== "object" || Array.isArray(follow)) throw new HarnessError("invalid_argument", usage, { effect: "none" });
-  const { match, max = MAP_MAX_URLS } = follow as Record<string, unknown>;
-  if (typeof match !== "string" || match.trim() === "" || typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > MAP_MAX_URLS) throw new HarnessError("invalid_argument", usage, { effect: "none" });
+  const { match, max } = follow as Record<string, unknown>;
+  if (typeof match !== "string" || match.trim() === "" || (max !== undefined && (typeof max !== "number" || !Number.isInteger(max) || max < 1))) throw new HarnessError("invalid_argument", usage, { effect: "none" });
   const regex = /^\/(.+)\/([a-z]*)$/.exec(match);
   if (!regex) return { match, max };
   try {
@@ -427,9 +425,8 @@ function pagerOf(selector: unknown): string {
 export async function pagedPages(a: Record<string, unknown>, call: Call, opts: { signal?: AbortSignal } = {}): Promise<MapAnswer> {
   const { pages: asked, follow, ...rest } = a;
   if (follow !== undefined) throw new HarnessError("invalid_argument", "map takes pages or follow, not both: follow already reads a listing's next pages while its max wants more links; pages reads the listings' own pages", { effect: "none" });
-  if (typeof asked !== "number" || !Number.isInteger(asked) || asked < 1 || asked > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `pages must be a whole number, 1 to ${MAP_MAX_URLS}: how many pages of each listing to read`, { effect: "none" });
+  if (typeof asked !== "number" || !Number.isInteger(asked) || asked < 1) throw new HarnessError("invalid_argument", "pages must be a whole number, 1 or more: how many pages of each listing to read", { effect: "none" });
   const { urls, job, atOnce } = jobOf(rest, call);
-  if (urls.length * asked > MAP_MAX_URLS) throw new HarnessError("invalid_argument", `${urls.length} listings of ${asked} pages each is ${urls.length * asked} pages, and map reads at most ${MAP_MAX_URLS} a call; pass fewer listings or a smaller pages`, { effect: "none" });
   const scope = scopeOf(call, opts.signal);
   job.call = scope.call;
   job.until = scope.end;
@@ -593,14 +590,11 @@ function keeps(page: Page): boolean {
   return state === undefined || state.kind === "content" || (state.kind === "unjudged" && text.trim() !== "");
 }
 
-// The page as this task met it in the last 10 minutes (reads.ts)
+// The page as this task read it in the last 10 minutes (reads.ts)
 function recalled(url: string, job: Job): Page | undefined {
   if (job.fresh) return undefined;
   const kept = job.key === undefined ? undefined : recall(job.key, url);
-  if (kept) return { ...(kept.value as { ok: true; value: unknown; title?: string; finalUrl?: string }), url, ms: 0, from: kept.from };
-  const check = checked(url);
-  if (!check) return undefined;
-  return { ok: false, error: check.error, failure: failureOf(new HarnessError("blocked", check.error, { next: check.error })), challenge: check.challenge, url, ms: 0 };
+  return kept && { ...(kept.value as { ok: true; value: unknown; title?: string; finalUrl?: string }), url, ms: 0, from: kept.from };
 }
 
 // One page, start to end, in warm's tab (load); it answers for every failure, so one page never takes the others down with it.
@@ -1023,7 +1017,7 @@ function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: n
       : []),
     ...(answer.index ? [`index: ${answer.index}`] : []),
     ...(answer.urls?.length
-      ? [`map ${answer.urls.length > MAP_MAX_URLS ? `the first ${MAP_MAX_URLS}` : "them"} next (past max, no answer in time, or past map's ${BUDGET_MS / 1000} s): ${JSON.stringify({ urls: answer.urls.slice(0, MAP_MAX_URLS) })}`]
+      ? [`map them next (past max, no answer in time, or past map's ${BUDGET_MS / 1000} s): ${JSON.stringify({ urls: answer.urls })}`]
       : []),
   ];
   const text = (bodies: string[], lines: string[]) => [...(lines.length ? [`${lines.join("\n")}\n\n`] : []), ...rows.map((r, i) => `${r.sep}${r.head}${bodies[i] ? `\n${bodies[i]}` : ""}`)].join("");

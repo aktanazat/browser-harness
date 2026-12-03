@@ -3,8 +3,8 @@
 import { passesByItself, type Challenge } from "./challenge.ts";
 import { paces } from "./checks.ts";
 import { currentOwner, currentTask, watchOwner } from "./owner.ts";
-import { site } from "./receipt.ts";
 
+// How long a task's read answers its later loads of the page, and a host's check is noted on loads of the host.
 export const KEEP_MS = 10 * 60_000;
 // The characters of the values kept, every task's together; the oldest go
 // first past it.
@@ -12,7 +12,6 @@ const MAX_CHARS = 32_000_000;
 
 type Kept = { owner: number; at: number; task?: string };
 const reads = new Map<string, Kept & { value: unknown; chars: number }>();
-const checks = new Map<string, Kept & { challenge: Challenge }>();
 // Every task's together, by host, naming no agent and no page.
 const walls = new Map<string, { at: number; challenge: Challenge }>();
 let chars = 0;
@@ -25,7 +24,6 @@ function owner(): number | undefined {
   watchOwner(pid, () => {
     watched.delete(pid);
     for (const [key, read] of reads) if (read.owner === pid) drop(key);
-    for (const [key, check] of checks) if (check.owner === pid) checks.delete(key);
   });
   return pid;
 }
@@ -95,44 +93,18 @@ export function keep(read: string, url: string, value: unknown) {
   }
 }
 
-// A check that stood in for a page of url's site, or turned the browser away, as an open or a goto of this task met it (tools.ts)
+// A check that turned this browser away, or stood in for a page and does not clear by itself, as any task's open, goto, or a
+// search tab met it on url's host (tools.ts, search-tabs.ts); a page of the host that loads clean forgets it.
 export function met(url: string, challenge: Challenge | null | undefined) {
-  const pid = owner();
-  const host = URL.parse(url)?.hostname;
+  const host = URL.parse(url)?.hostname.replace(/^www\./, "");
   if (!host || challenge === undefined || challenge?.where === "box") return;
   if (challenge?.where === "block" && paces(url)) return;
-  const wall = host.replace(/^www\./, "");
-  if (challenge === null) walls.delete(wall);
-  else if (!passesByItself(challenge)) walls.set(wall, { at: Date.now(), challenge });
-  if (pid === undefined) return;
-  const key = keyOf(pid, site(host));
-  if (challenge === null) checks.delete(key);
-  else checks.set(key, { owner: pid, at: Date.now(), task: currentTask(), challenge });
+  if (challenge === null) walls.delete(host);
+  else if (!passesByItself(challenge)) walls.set(host, { at: Date.now(), challenge });
 }
 
-// Why url is not loaded again: its site showed this task a check in the
-// last KEEP_MS, or its host showed any task one that stays (walled).
-export function checked(url: string): { error: string; challenge: Challenge } | undefined {
-  const pid = owner();
-  const host = URL.parse(url)?.hostname;
-  if (pid === undefined || !host) return walled(url);
-  const key = keyOf(pid, site(host));
-  const check = checks.get(key);
-  if (!check) return walled(url);
-  if (Date.now() - check.at > KEEP_MS) {
-    checks.delete(key);
-    return walled(url);
-  }
-  const { who, when } = by(check);
-  const { kind, where } = check.challenge;
-  const error = where === "block"
-    ? `${site(host)} turned the browser away (${kind}) for ${who} ${when}, so it was not loaded again; no one can clear that: skip it`
-    : `${site(host)} showed ${kind === "other" ? "a bot check" : `a ${kind} bot check`} to ${who} ${when}, so it was not loaded again: open it in a tab (fresh: true loads it anyway) and wait a few seconds, since many checks clear on their own in a browser tab; one that still stands is yours to solve there (browser guide reference bot checks)`;
-  return { error, challenge: check.challenge };
-}
-
-// Why url is not loaded again: its host showed some agent a check that does not clear by itself in the last KEEP_MS (met).
-export function walled(url: string): { error: string; challenge: Challenge } | undefined {
+// What url's host showed some agent in the last KEEP_MS (met), as a note on a load of it: the page is loaded all the same.
+export function remembered(url: string): string | undefined {
   const host = URL.parse(url)?.hostname.replace(/^www\./, "");
   const wall = host === undefined ? undefined : walls.get(host);
   if (host === undefined || !wall) return undefined;
@@ -141,8 +113,7 @@ export function walled(url: string): { error: string; challenge: Challenge } | u
     return undefined;
   }
   const { kind, where } = wall.challenge;
-  const error = where === "block"
-    ? `${host} turned this browser away (${kind}) ${ago(wall.at)}, so it was not loaded again; no one can clear that: skip it`
-    : `${host} showed this browser ${kind === "other" ? "a bot check" : `a ${kind} bot check`} ${ago(wall.at)}, so it was not loaded again: that check does not clear by waiting; solve it in a tab (browser guide reference bot checks) or use another permitted source (web_search for a search); fresh: true loads it anyway`;
-  return { error, challenge: wall.challenge };
+  return where === "block"
+    ? `${host} blocked this browser (${kind}) ${ago(wall.at)}; if it still does, retry after a pause or from another page of the site`
+    : `${host} showed this browser ${kind === "other" ? "a bot check" : `a ${kind} bot check`} ${ago(wall.at)}; if it stands, solve it in the tab with real_input (browser guide reference bot checks)`;
 }

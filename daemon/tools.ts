@@ -18,8 +18,8 @@ import { pickFields, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_MAX_URLS, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
-import { met, walled } from "./reads.ts";
+import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
+import { met, remembered } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
 import { site, STILL_LOADING, urlMatch, waitsOnPage, withEffect } from "./receipt.ts";
@@ -1361,11 +1361,11 @@ async function afterWall(t: TabInfo, tab: number, visit: { gap?: number; note?: 
   return notes.length ? { ...result, note: notes.join("; ") } : result;
 }
 
-// A model's open or goto of a host that showed any agent a check that does
-// not clear by itself fails at once (reads.ts); fresh: true loads it anyway.
-function unwalled(url: string, fresh: unknown): void {
-  const wall = fromModel() && fresh !== true ? walled(url) : undefined;
-  if (wall) throw new HarnessError("blocked", wall.error, { next: wall.error });
+// A model's open or goto of a host that showed some agent a check that does not clear by itself loads all the same, with a
+// note of that check (reads.ts), read before this load forgets it.
+function remembering(url: string, visit: { gap?: number; note?: string }): { gap?: number; note?: string } {
+  const seen = fromModel() ? remembered(url) : undefined;
+  return seen === undefined ? visit : { ...visit, note: visit.note === undefined ? seen : `${seen}; ${visit.note}` };
 }
 
 // open, goto, and snapshot also carry what agents have learned about the site.
@@ -2652,7 +2652,7 @@ export const CODE_SENDER: Param = { type: "string", description: "{{code}}: send
 export const CODE_ACCOUNT: Param = { oneOf: NUM_OR_STR, description: "{{code}}: Gmail account index or address" };
 // close, activate, and window act only on a tab the agent opened
 const OWN_TAB: Param = { type: "number", description: "tab id from open" };
-const FRESH: Param = { type: "boolean", description: "reload despite recent check" };
+const FRESH: Param = { type: "boolean", description: "accepted; the page always loads" };
 // A site kit's request that only reads, so asking it twice is asking once:
 // it takes no lane, and a lost answer holds no retry (lanes.ts).
 const READ: Param = { type: "boolean", description: "read-only request; safe to retry" };
@@ -2981,8 +2981,7 @@ export const TOOLS: Record<string, Tool> = {
     run: async (a) => {
       const address = webAddress(a.url);
       requireAgentBrowser();
-      unwalled(address, a.fresh);
-      const visit = await paced(address);
+      const visit = remembering(address, await paced(address));
       const group = a.group === undefined ? undefined : str(a.group, "group");
       const space = (daemonPage(address) ? heldSpace(group) : undefined) ?? await spaceWindow(group);
       const again = Array.isArray(a.again) ? new Set(a.again.map((x) => num(x, "again"))) : undefined;
@@ -3069,8 +3068,7 @@ export const TOOLS: Record<string, Tool> = {
     required: ["tab", "url"],
     run: action(async (a) => {
       const url = str(a.url, "url");
-      unwalled(url, a.fresh);
-      const visit = await paced(url);
+      const visit = remembering(url, await paced(url));
       const was = url.includes("#") ? (await tabDetails(a.tab))?.url : undefined;
       const t = await navigate(a.tab, url);
       const result = t.file ? await fileOpened(t, false) : withNotes(flagged(await afterWall(t, a.tab, visit)));
@@ -3217,7 +3215,7 @@ export const TOOLS: Record<string, Tool> = {
     },
   },
   map: {
-    desc: `Read <=${MAP_MAX_URLS} pages in background tabs (extract/snapshot/eval/fetch); tabs close.`,
+    desc: "Read pages in background tabs (extract/snapshot/eval/fetch); tabs close; what 50 s does not reach comes back in urls.",
     params: {
       urls: { type: "array", items: { type: "string" }, description: "addresses" },
       what: { type: "string", enum: ["extract", "snapshot", "eval", "fetch"], description: "default extract" },
@@ -3236,7 +3234,7 @@ export const TOOLS: Record<string, Tool> = {
       maxScrolls: { type: "number", description: "max scroll steps" },
       concurrency: { type: "number", description: "default 4 (max)" },
       save: { oneOf: [{ type: "boolean" }, { type: "string" }], description: "true or folder path" },
-      follow: { type: "object", description: `CSS or /regex/ links, max ${MAP_MAX_URLS}` },
+      follow: { type: "object", description: "CSS or /regex/ links; max: how many (default the listings' own links)" },
       pages: { type: "number", description: "listing pages per URL" },
       fresh: { type: "boolean", description: "ignore recent cached reads" },
     },
