@@ -10,6 +10,9 @@ const BACKOFF_MS = 60_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
 // A results page of Google or Bing starts at least this long after the engine's one before it, from any agent, map or session.
 export const SEARCH_GAP_MS = 3000;
+// The longest a search waits for its load to start, and for a check its tab ticked to pass: some MCP clients end a call
+// at 60 s, and the load and its read take seconds more.
+export const MAX_WAIT_MS = 45_000;
 
 export type Limit = { host: string; resetAt: number; guessed: boolean };
 type Hold = { until: number; guessed: boolean; strikes: number };

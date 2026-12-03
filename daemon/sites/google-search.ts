@@ -7,9 +7,6 @@ import type { SiteKit } from "./kit.ts";
 
 const ORIGIN = "https://www.google.com";
 const PAGE_SIZE = 10;
-// The longest a search waits for its load to start, and for a check its tab ticked to pass: some MCP clients end a call
-// at 60 s, and the load and its read take seconds more.
-export const MAX_WAIT_MS = 45_000;
 
 // site: the result's host (for a Google result whose url is a sealed Google link, the host Google prints above its title).
 export type SearchResult = {

@@ -1,9 +1,9 @@
 // An agent's web search: Bing through the browser first, Google when Bing's line is long or it cannot answer, and the local page.
 
 import { HarnessError } from "../failures.ts";
-import { SEARCH_GAP_MS } from "../pace.ts";
+import { MAX_WAIT_MS, SEARCH_GAP_MS } from "../pace.ts";
 import { bingSearch, type Vertical } from "./bing-search.ts";
-import { googleSearch, HumanCheck, MAX_WAIT_MS, SearchBusy, type SearchResult } from "./google-search.ts";
+import { googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
 import type { x as createBookmarkClient } from "./x.ts";
 import { isComplexBooleanQuery, resultsOverlapQuery } from "./query-match.ts";

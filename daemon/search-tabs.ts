@@ -3,9 +3,8 @@
 import { challengeOf } from "./challenge.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
 import { INPUT_TOOLS } from "./input.ts";
-import { nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
+import { MAX_WAIT_MS, nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
 import { met } from "./reads.ts";
-import { MAX_WAIT_MS } from "./sites/google-search.ts";
 import { requireAgentBrowser } from "./spaces.ts";
 import { closeTab, evaluate, heldSearchTab, navigate, openSearchTab, resolveTab } from "./tools.ts";
 
