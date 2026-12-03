@@ -1,7 +1,8 @@
 // The tab each web search engine's results load in (sites/web-search.ts, and the REPL's googleSearch)
 
-import { challengeOf } from "./challenge.ts";
+import { challengeOf, SETTLE_MS } from "./challenge.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
+import { INPUT_TOOLS } from "./input.ts";
 import { nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
 import { met } from "./reads.ts";
 import { requireAgentBrowser } from "./spaces.ts";
@@ -120,7 +121,8 @@ async function load(engine: Engine, url: string, read: string): Promise<unknown>
     const held = engine.tab === undefined ? undefined : heldSearchTab(engine.tab);
     try {
       engine.tab = held === undefined ? await openSearchTab(url) : (await navigate(await resolveTab(held), url)).id;
-      const { result } = (await readResults(engine.tab, read)) as { result: { url: string; captcha: boolean } };
+      let result = await readPage(engine.tab, read);
+      if (result.captcha) result = (await tickCheck(engine.tab, read)) ?? result;
       // a check a model's open of the engine meets next, or none (reads.ts)
       met(result.url, result.captcha ? await challengeOf(engine.tab) : null);
       return result;
@@ -133,6 +135,49 @@ async function load(engine: Engine, url: string, read: string): Promise<unknown>
       engine.tab = undefined;
     }
   }
+}
+
+type Page = { url: string; captcha: boolean };
+type Point = { x: number; y: number };
+const isPoint = (v: unknown): v is Point => !!v && typeof v === "object" && "x" in v && typeof v.x === "number" && "y" in v && typeof v.y === "number";
+
+// What an engine's read collected from the tab's page: the read's own answer, whose shape its COLLECT sets.
+async function readPage(tab: number, read: string): Promise<Page> {
+  const answer = (await readResults(tab, read)) as { result: Page };
+  return answer.result;
+}
+
+// Where a checkbox check's box can be clicked: the frame of Google's reCAPTCHA (its /sorry/ page), hCaptcha, or Cloudflare's
+// Turnstile, which Bing shows, or the parent of Turnstile's answer field when it draws no frame. Each box's checkbox sits
+// 26 px in from its left edge, at its middle.
+export const CHECKBOX = `(() => {
+  const box = document.querySelector("iframe[src*='/recaptcha/'][src*='anchor']:not([src*='size=invisible']), iframe[src*='hcaptcha.com'][src*='checkbox'], iframe[src*='challenges.cloudflare.com']")
+    ?? document.querySelector("[name='cf-turnstile-response']")?.parentElement;
+  if (!box) return null;
+  box.scrollIntoView({ block: "center" });
+  const r = box.getBoundingClientRect();
+  return { x: Math.round(r.left + 26), y: Math.round(r.top + r.height / 2) };
+})()`;
+
+// The page the tab shows once its checkbox check is ticked, as an agent ticks one (docs/REFERENCE.md, Bot checks: a real
+// click, since scripted ones are ignored), or undefined when the check stays: no checkbox to tick, a puzzle after the tick,
+// or a click the browser cannot make. The check then rests the engine as before.
+async function tickCheck(tab: number, read: string): Promise<Page | undefined> {
+  try {
+    const found = await evaluate({ tab, expression: CHECKBOX });
+    const at = found && typeof found === "object" && "result" in found && isPoint(found.result) ? found.result : undefined;
+    if (!at) return undefined;
+    await INPUT_TOOLS.real_input.run({ tab, do: "click", x: at.x, y: at.y });
+    // Google sends the search on from its /sorry/ page as the box ticks.
+    for (const until = Date.now() + SETTLE_MS; Date.now() < until;) {
+      await Bun.sleep(1000);
+      const page = await readPage(tab, read);
+      if (!page.captcha) return page;
+    }
+  } catch (e) {
+    if (!(e instanceof HarnessError)) throw e;
+  }
+  return undefined;
 }
 
 // The page the results page moved to is read once more: reading changes

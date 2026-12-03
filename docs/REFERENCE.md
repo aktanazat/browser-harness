@@ -203,6 +203,11 @@ The harness drives the user's everyday browser, so treat his tabs as his.
   when a human check in it is being solved. Google's results page
   has a frame the extension cannot check for unsent forms, so that check
   is skipped for a tab still showing them.
+- A search that meets its engine's robot check (Google's `/sorry/` page,
+  Bing's Cloudflare box) ticks a checkbox check once with a real click and
+  reads the results again for up to 8 seconds, as an agent would. A puzzle
+  after the tick, or a box it cannot click, leaves the check standing: Google
+  rests 10 minutes and the search fails as before.
 - A harness-owned tab whose open answers after its caller timed out enters
   the same cleanup queue. A failed close stays recorded for those retries,
   including across a daemon restart.

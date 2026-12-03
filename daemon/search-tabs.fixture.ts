@@ -3,11 +3,12 @@ import { bridge, type ExtSocket } from "./bridge.ts";
 import { connect } from "./fake-safari.ts";
 import { watched } from "./mission.ts";
 import { runAs } from "./owner.ts";
+import { INPUT_TOOLS } from "./input.ts";
 import { hold, SEARCH_GAP_MS } from "./pace.ts";
 import { bingSearch, COLLECT as BING } from "./sites/bing-search.ts";
-import { COLLECT as GOOGLE, googleSearch, SearchBusy } from "./sites/google-search.ts";
+import { COLLECT as GOOGLE, googleSearch, HumanCheck, SearchBusy } from "./sites/google-search.ts";
 import { SiteKit } from "./sites/kit.ts";
-import { searchPage } from "./search-tabs.ts";
+import { CHECKBOX, searchPage } from "./search-tabs.ts";
 import { callTool, endTurn } from "./tools.ts";
 
 type Tab = { id: number; url: string; windowId: number };
@@ -39,6 +40,7 @@ function safari(first: number, ...open: Tab[]) {
   const hung = new Set<number>();
   const moved = new Set<number>();
   const navigated: number[] = [];
+  const checks = new Set<number>();
   let holding: { asked: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> } | undefined;
   let next = first;
   const gone = (id: unknown) => new Error(`that tab is gone: Safari has had no tab ${String(id)}`);
@@ -77,6 +79,7 @@ function safari(first: number, ...open: Tab[]) {
       if (!t) throw gone(id);
       if (hung.has(t.id)) throw new Error(`the page at ${t.url} did not answer in 10 s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
       if (op !== "eval") return { url: t.url, title: "" };
+      if (Array.isArray(args) && String(args[0]).includes(CHECKBOX)) return { ok: true, result: checks.has(t.id) ? { x: 100, y: 200 } : null };
       if (moved.delete(t.id)) {
         t.url += "&rdr=1";
         throw new Error("the page navigated while eval was running; its result was lost");
@@ -84,7 +87,7 @@ function safari(first: number, ...open: Tab[]) {
       const page = new URL(t.url);
       const read = READS[page.hostname];
       const q = read !== undefined && Array.isArray(args) && String(args[0]).includes(read) ? page.searchParams.get("q") : null;
-      return { ok: true, result: { url: t.url, captcha: false, results: q === null ? [] : results(q), next: null } };
+      return { ok: true, result: { url: t.url, captcha: checks.has(t.id), results: q === null || checks.has(t.id) ? [] : results(q), next: null } };
     },
   };
   const socket = (): ExtSocket => ({
@@ -125,7 +128,7 @@ function safari(first: number, ...open: Tab[]) {
     holding = { asked: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
     return { asked: holding.asked.promise, release: holding.released.resolve };
   };
-  return { tabs, opened, lose, listed, hung, moved, navigated, hold };
+  return { tabs, opened, lose, listed, hung, moved, navigated, checks, hold };
 }
 
 const owner = process.pid;
@@ -369,4 +372,40 @@ test("a search in line when Google's rest begins is told busy, not failed", () =
   held.release();
   await first;
   expect(await queued).toMatchObject({ busy: { at: Date.now() + 10 * 60_000 } });
+}));
+
+// A robot check's checkbox is ticked as an agent ticks one, and the search goes on, rather than Google resting 10 minutes.
+test("a search that meets a checkbox check ticks it with a real click and returns its results", () => later(async () => {
+  const s = safari(18_000);
+  await google()("Bitfarms renamed Keel Infrastructure");
+  const [held] = atGoogle(s.tabs);
+  s.checks.add(held.id);
+  const click = jest.spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async (args) => {
+    s.checks.delete(Number(args.tab));
+    return { ok: true };
+  });
+  try {
+    expect(await google()("Keel Infrastructure ticker")).toMatchObject({ results: results("Keel Infrastructure ticker") });
+    expect(click).toHaveBeenCalledWith({ tab: held.id, do: "click", x: 100, y: 200 });
+    expect(await google()("Keel Infrastructure miners")).toMatchObject({ results: results("Keel Infrastructure miners") });
+  } finally {
+    click.mockRestore();
+  }
+}));
+
+// A puzzle after the tick is not solved by the search: Google rests as it did.
+test("a check that stays after its checkbox is ticked rests Google as before, after one click", () => later(async () => {
+  const s = safari(19_000);
+  await google()("Bitfarms renamed Keel Infrastructure");
+  const [held] = atGoogle(s.tabs);
+  s.checks.add(held.id);
+  const click = jest.spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async () => ({ ok: true }));
+  try {
+    await expect(google()("Keel Infrastructure ticker")).rejects.toBeInstanceOf(HumanCheck);
+    expect(click).toHaveBeenCalledTimes(1);
+    await expect(google()("Keel Infrastructure miners")).rejects.toMatchObject({ code: "rate_limited" });
+    expect(click).toHaveBeenCalledTimes(1);
+  } finally {
+    click.mockRestore();
+  }
 }));
