@@ -62,7 +62,6 @@ type State = {
   reading?: true;
 };
 
-export const FEED_MAX_PAGES = 20;
 const BUDGET_MS = 50_000;
 const GAP_MS = 1_000;
 const HANDLE_MS = 10 * 60_000;
@@ -661,8 +660,8 @@ function sweep(): void {
 
 function pagesOf(value: unknown): number {
   const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1) throw new Error(`pages is how many next pages to read, 1 to ${FEED_MAX_PAGES}`);
-  return Math.min(n, FEED_MAX_PAGES);
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1) throw new Error("pages is how many next pages to read, 1 or more");
+  return n;
 }
 
 type Candidate = { index: number; entry: NetEntry; body: unknown; rows: RowsPath; count: number; shown: number };
