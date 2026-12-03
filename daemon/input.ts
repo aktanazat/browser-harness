@@ -35,7 +35,7 @@ export function webKitInputTool(): Tool {
 
 // Refuses real input that would send a Slack message from Slack's own page (slack-send.ts)
 async function slackSend(tab: number, a: Record<string, unknown>): Promise<boolean> {
-  const act: SlackAct | undefined = a.do === "click" ? { tool: "click" }
+  const act: SlackAct | undefined = a.do === "click" || a.do === "press" ? { tool: "click" }
     : a.do === "key" && typeof a.key === "string" ? { tool: "press", key: a.key }
     : a.do === "type" && typeof a.text === "string" ? { tool: "type", text: a.send === undefined ? a.text : `${a.text}\n` }
     : undefined;
@@ -86,6 +86,11 @@ async function native(_tab: number, args: string[], timeout = 10000, stdin?: str
       const hold = option("--hold");
       return send("click", { x: Number(rest[0]), y: Number(rest[1]), count: Number(option("--count") ?? 1), button: option("--button") ?? "left", ...(hold === undefined ? {} : { holdMs: Number(hold) }) });
     }
+    case "press":
+    case "move":
+      return send(verb, { x: Number(rest[0]), y: Number(rest[1]) });
+    case "release":
+      return send("release");
     case "key":
       return send("key", { key: rest[0] });
     case "type": {
@@ -174,8 +179,8 @@ async function post(tab: number, args: string[], keys: boolean, timeout?: number
 // Safari holding the user's front all that while.
 const ENABLE_MS = 5000;
 
-// Clicks the middle of ref, or the point x, y, with the real mouse; the tab must be in front. x and y are what click takes.
-async function clickAt(tab: number, a: Record<string, unknown>, count: number, button: string, holdMs?: number): Promise<Point> {
+// Where ref's middle, or the point x, y, is in the points native input takes, and in the page's viewport.
+async function pointAt(tab: number, a: Record<string, unknown>): Promise<{ at: Point; page: Point }> {
   const point = a.ref === undefined;
   const what = point ? `${String(a.x)}, ${String(a.y)}` : String(a.ref);
   const locate = async () => ((await rpc("locate", point ? { tab, x: a.x, y: a.y } : { tab, ref: a.ref })) ?? {}) as Partial<Rect & { innerWidth: number; innerHeight: number; disabled: true }>;
@@ -204,12 +209,26 @@ async function clickAt(tab: number, a: Record<string, unknown>, count: number, b
   if (Math.abs(area.height / scale - innerHeight) > 2) {
     throw new HarnessError("unavailable", `Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, the user must answer it (handoff)`, { effect: "none" });
   }
-  const at = { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) };
+  return { at: { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) }, page: { x: cx, y: cy } };
+}
+
+// Clicks the middle of ref, or the point x, y, with the real mouse; the tab must be in front. x and y are what click takes.
+async function clickAt(tab: number, a: Record<string, unknown>, count: number, button: string, holdMs?: number): Promise<Point> {
+  const { at, page } = await pointAt(tab, a);
   const since = Date.now();
+  // A hold keeps the call as long as the button stays down, on top of the usual 10 s.
   await post(tab, ["click", String(at.x), String(at.y), "--count", String(count), "--button", button,
     ...(holdMs === undefined ? [] : ["--hold", String(holdMs)])], false,
-    undefined, undefined, { x: cx, y: cy });
+    10000 + (holdMs ?? 0) * count, undefined, page);
   await rpc("popup_intent", { tab, since }).catch(() => {});
+  return at;
+}
+
+// Presses the left button at ref or x, y, or moves the mouse there in steps
+// (dragging while the button is down); it stays down until release.
+async function pointerAt(tab: number, a: Record<string, unknown>, verb: "press" | "move"): Promise<Point> {
+  const { at, page } = await pointAt(tab, a);
+  await post(tab, [verb, String(at.x), String(at.y)], false, undefined, undefined, page);
   return at;
 }
 
@@ -283,9 +302,18 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     const button = a.button ?? "left";
     if (button !== "left" && button !== "right") throw invalidInput("button must be left or right");
     const holdMs = a.holdMs === undefined ? undefined : Number(a.holdMs);
-    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs > 10_000)) throw invalidInput("holdMs must be 0 to 10000 ms");
+    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs * count > WAIT_MAX_MS)) {
+      throw invalidInput(`holdMs must be 0 or more, and its holds together within ${WAIT_MAX_MS} ms, the longest one call waits`);
+    }
     const at = await clickAt(tab, a, count, button, holdMs);
     return { ok: true, at, background: true };
+  },
+  press: async (tab, a) => ({ ok: true, at: await pointerAt(tab, a, "press"), down: true, background: true,
+    hint: "the left button stays down: move in steps (a screenshot between moves measures what is left), then release" }),
+  move: async (tab, a) => ({ ok: true, at: await pointerAt(tab, a, "move"), background: true }),
+  release: async (tab) => {
+    await post(tab, ["release"], false);
+    return { ok: true, down: false, background: true, hint: "read the page to see whether the drag landed before pressing again" };
   },
   type: async (tab, a) => {
     const text = a.text;
@@ -342,7 +370,7 @@ function inputTool(): Tool {
     desc: "Native off-screen input in Harness Browser when scripted events fail. {{code}} fills OTPs.",
     params: {
       tab: TAB,
-      do: { type: "string", enum: ["click", "type", "key"] },
+      do: { type: "string", enum: ["click", "type", "key", "press", "move", "release"], description: "press/move/release drag" },
       ref: REF,
       text: { type: "string", description: "text; trailing newline sends" },
       send: { oneOf: [{ type: "number" }, { type: "string" }], description: "Send button ref" },
@@ -352,7 +380,7 @@ function inputTool(): Tool {
       from_selector: TOOLS.type.params.from_selector,
       key: { type: "string", description: "key name/combo" },
       count: { type: "number", description: "2 or 3 clicks" },
-      holdMs: { type: "number", description: "hold duration 0-10000ms" },
+      holdMs: { type: "number", description: "hold duration ms" },
     },
     unlisted: {
       secret: TOOLS.type.params.secret,
@@ -363,11 +391,13 @@ function inputTool(): Tool {
     required: ["tab", "do"],
     run: async (a) => {
       const act = typeof a.do === "string" ? REAL[a.do] : undefined;
-      if (!act) throw invalidInput("do must be click, type, or key");
+      if (!act) throw invalidInput("do must be click, type, key, press, move, or release");
+      const pointed = a.do === "click" || a.do === "press" || a.do === "move";
       const point = a.x !== undefined || a.y !== undefined;
-      if (point && (a.do !== "click" || a.ref !== undefined)) throw invalidInput("x and y need click without ref");
+      if (point && (!pointed || a.ref !== undefined)) throw invalidInput("x and y need click, press, or move without ref");
       if (point && !(Number.isFinite(a.x) && Number.isFinite(a.y))) throw invalidInput("a point needs x and y, both finite numbers");
-      if (a.do === "click" && !point && a.ref === undefined) throw invalidInput("click needs ref, or x and y");
+      if (pointed && !point && a.ref === undefined) throw invalidInput(`${String(a.do)} needs ref, or x and y`);
+      if (a.do === "release" && a.ref !== undefined) throw invalidInput("release lets go where the mouse is: move there first");
       if (!WEBKIT) {
         throw new HarnessError("blocked", "native input runs in Harness Browser, not Safari: Safari keeps the user's own tabs alone, and agents' tabs run in Harness Browser", {
           effect: "none",

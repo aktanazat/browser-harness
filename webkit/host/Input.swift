@@ -53,6 +53,15 @@ private func keyFor(_ ch: Character) -> (UInt16, NSEvent.ModifierFlags) {
 
 private let gapMs = 40.0
 
+// Where each tab's mouse is, by tab id, and whether its left button is held
+// down (press, move, release): a slider moves with the button held across
+// calls, so a screenshot can measure the gap before the release.
+private var pointers: [String: (at: NSPoint, down: Bool)] = [:]
+
+// The farthest one step of a held move goes, in points; steps go a frame apart, as a hand drags.
+private let stepPoints = 10.0
+private let stepMs = 16.0
+
 extension Host {
   func input(_ id: Int, _ tab: Tab, _ p: JSON) {
     tab.inputQueue.append((id, p))
@@ -64,6 +73,7 @@ extension Host {
     tab.activeInput = nil
     for request in tab.inputQueue { Wire.failure(request.id, "the tab closed") }
     tab.inputQueue.removeAll()
+    pointers[tab.id] = nil
   }
 
   private func drainInput(_ tab: Tab) {
@@ -95,16 +105,36 @@ extension Host {
       guard (1...3).contains(count) else { throw CommandError("count must be 1, 2, or 3") }
       let right = (p["button"] as? String ?? "left") == "right"
       let hold = p["holdMs"] as? Double ?? 10
-      guard hold >= 0, hold <= 10_000 else { throw CommandError("holdMs must be 0 to 10000") }
+      guard hold >= 0, hold.isFinite else { throw CommandError("holdMs must be a number of ms, 0 or more") }
       mouse(tab, .mouseMoved, at)
+      pointers[tab.id] = (at, false)
       clicks(tab, at, right: right, hold: hold, n: 1, of: count) {
         self.mark(tab)
         done(["x": at.x, "y": at.y])
       }
-    case "move":
+    case "press":
       let at = try point(p, "x", "y")
+      if pointers[tab.id]?.down == true { throw CommandError("the mouse button is already held down in this tab: release it first") }
       mouse(tab, .mouseMoved, at)
-      done(["x": at.x, "y": at.y])
+      mouse(tab, .leftMouseDown, at)
+      pointers[tab.id] = (at, true)
+      mark(tab)
+      done(["x": at.x, "y": at.y, "down": true])
+    case "move":
+      let to = try point(p, "x", "y")
+      let from = pointers[tab.id] ?? (to, false)
+      let steps = max(1, Int((hypot(to.x - from.at.x, to.y - from.at.y) / stepPoints).rounded(.up)))
+      move(tab, from.at, to, down: from.down, step: 1, of: steps) {
+        pointers[tab.id] = (to, from.down)
+        self.mark(tab)
+        done(["x": to.x, "y": to.y, "down": from.down])
+      }
+    case "release":
+      guard let held = pointers[tab.id], held.down else { throw CommandError("no mouse button is held down in this tab: press first") }
+      mouse(tab, .leftMouseUp, held.at)
+      pointers[tab.id] = (held.at, false)
+      mark(tab)
+      done(["x": held.at.x, "y": held.at.y, "down": false])
     case "key":
       let spec = try string(p, "key")
       try combo(tab, spec) {
@@ -154,6 +184,15 @@ extension Host {
       guard n < count else { return next() }
       self.later(tab, gapMs) { self.clicks(tab, at, right: right, hold: hold, n: n + 1, of: count, next) }
     }
+  }
+
+  // From one point to the other in steps a frame apart: dragged with the
+  // button held, as sliders and drag handles expect, else a plain move.
+  private func move(_ tab: Tab, _ from: NSPoint, _ to: NSPoint, down: Bool, step: Int, of steps: Int, _ next: @escaping () -> Void) {
+    let f = CGFloat(step) / CGFloat(steps)
+    mouse(tab, down ? .leftMouseDragged : .mouseMoved, NSPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f))
+    guard step < steps else { return next() }
+    later(tab, stepMs) { self.move(tab, from, to, down: down, step: step + 1, of: steps, next) }
   }
 
   private func key(_ tab: Tab, _ type: NSEvent.EventType, code: UInt16, flags: NSEvent.ModifierFlags, chars: String, plain: String? = nil) {
