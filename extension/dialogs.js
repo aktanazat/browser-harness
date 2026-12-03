@@ -225,8 +225,9 @@
   const LOG_MAX = 100;
   const URL_MAX = 500;
   const BODY_MAX = 300;
-  // The whole text of the text or JSON bodies of the requests the log lists, up to KEPT_TEXT_MAX characters each, for net's body.
-  const KEPT_TEXT_MAX = 90_000;
+  // The whole text of the text or JSON bodies of the requests the log lists, up to KEPT_TEXT_MAX characters each, for net's body:
+  // one body may take the whole KEPT_BUDGET.
+  const KEPT_TEXT_MAX = 2_000_000;
   const KEPT_BUDGET = 2_000_000;
   const kept = []; // { entry, text, truncated, arriving, cancel? }
   const trim = () => {

@@ -3896,6 +3896,19 @@ test("full-page capture stitches past scroll rounding without a missing raster r
   expect(Array.from({ length: image.height }, (_, y) => image.pixels[y * image.width])).toEqual(Array.from({ length: 84 }, (_, y) => y + 1));
 });
 
+// Until 12-02 a full-page shot stopped at 12 screens and was cut.
+test("a full-page capture of a page past 12 screens takes it whole", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/long");
+  const page = shotPage(tab, undefined, 100);
+  b.focus(tab);
+  b.captureWith(() => `data:image/png;base64,${rasterData(rasterImage(8, 6, (_x, y) => page.y + y + 10))}`);
+  const answer = await b.request("shot", [tab.id, { fullPage: true }]);
+  expect(answer.error).toBeUndefined();
+  const result = answer.value as ShotResult;
+  expect({ cut: result.cut, height: result.source.height, more: (result.screens ?? 0) > 12 }).toEqual({ cut: false, height: 100, more: true });
+});
+
 // 11-29: Wikipedia, its tab just in front, went from 6478 to 6083 px tall
 // after the first screen of a full shot, and every one failed in Ladybird.
 test("a page that changes height during a full-page capture is captured again from its top at its new height", async () => {
@@ -4029,18 +4042,6 @@ test("a crop reports retained CSS coordinates and raster dimensions at the captu
   expect(result.source).toMatchObject({ width: 8, height: 8, crop: { x: 0, y: 2, width: 4, height: 4 }, viewport: { width: 8, height: 6, devicePixelRatio: 2 } });
   expect(result.tiles?.map((tile) => tile.region)).toEqual([{ x: 0, y: 0, width: 8, height: 8 }]);
   expect(readRaster(result.data)).toMatchObject({ width: 8, height: 8 });
-});
-
-test("a bounded full-page screenshot marks missing rows rather than claiming the entire page", async () => {
-  const b = await start();
-  const tab = b.open("https://example.com/private");
-  shotPage(tab, { width: 8, height: 6, devicePixelRatio: 1 }, 100);
-  b.focus(tab);
-  const answer = await b.request("shot", [tab.id, { fullPage: true, live: true }]);
-  expect(answer.error).toBeUndefined();
-  const result = answer.value as ShotResult;
-  expect({ screens: result.screens, cut: result.cut, height: result.source.height }).toEqual({ screens: 12, cut: true, height: 61 });
-  expect(readRaster(result.data).height).toBe(61);
 });
 
 test("a failed frame crop restores only the target frame and its scrolling ancestors", async () => {
