@@ -628,6 +628,11 @@ printf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ 
       expect(out.queries).toEqual(["what is wal", "wal benchmarks"]);
       expect(searches).toEqual(["what is wal", "wal benchmarks"]);
       expect(out.report).toBeTruthy();
+      // omp's web_search (research: true) reads the brief through this op.
+      const data = await dispatch.TOOLS.web_research_data.run({ question: "what is wal" }) as { report: string; fenced: string; sources: Record<string, unknown>[] };
+      expect(data.fenced).toContain(data.report);
+      expect(data.sources.length).toBeGreaterThan(0);
+      for (const source of data.sources) expect(source).not.toHaveProperty("text");
     });
   } finally {
     callSpy.mockRestore();
