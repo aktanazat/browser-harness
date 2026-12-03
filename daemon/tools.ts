@@ -1557,14 +1557,14 @@ export async function history(opts: { tab?: number; do: string }) {
 const EVAL_BLOCKED = "this page's security policy blocks eval; use snapshot or extract";
 const PAGE_EVAL_BLOCKED = "this page's security policy blocks eval in its own world (page: true). Without page, eval runs in the extension's world, which this page allows: it sees the DOM, localStorage, and fetch with the page's cookies, not the page's script variables. net lists the page's own requests with their bodies";
 
-// eval's code has 30 s, or timeoutMs, 5 minutes at most.
+// eval's code has 30 s, or timeoutMs, up to the longest delay a timer takes (the bridge and the extension time it with one).
 const EVAL_MS = 30000;
-const EVAL_MAX_MS = 300000;
+const TIMER_MAX_MS = 2 ** 31 - 1;
 
 export async function evaluate(opts: { tab?: number; expression: string; page?: boolean; read?: boolean; timeoutMs?: number; source?: string | true; observeSource?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const limit = opts.timeoutMs === undefined ? EVAL_MS : num(opts.timeoutMs, "timeoutMs");
-  if (limit < 1 || limit > EVAL_MAX_MS) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${EVAL_MAX_MS} (5 minutes); split longer work across calls`);
+  if (!(limit >= 1 && limit + 2000 <= TIMER_MAX_MS)) throw new HarnessError("invalid_argument", `timeoutMs must be from 1 to ${TIMER_MAX_MS - 2000}`);
   const [, frame = "0", source] = /^(?:f(\d+):)?([\s\S]*)$/.exec(str(opts.expression, "expression"))!;
   const code = asExpression(source);
   // Code that does not compile never runs: it fails here, as the page would fail it.
@@ -1591,7 +1591,7 @@ export async function evaluate(opts: { tab?: number; expression: string; page?: 
     if (e instanceof Error && e.message.startsWith("your code ran past")) {
       const hint = !opts.page && code.includes("requestAnimationFrame")
         ? ". eval's requestAnimationFrame never fires while the tab is hidden; use setTimeout"
-        : limit < EVAL_MAX_MS ? `. Code that needs longer can have timeoutMs, up to ${EVAL_MAX_MS} (CLI --timeout SECS, up to ${EVAL_MAX_MS / 1000})` : "";
+        : ". Code that needs longer can have a larger timeoutMs (CLI --timeout SECS); an MCP client still ends the call at its own deadline (60 or 130 s), so split work past that across calls";
       throw new HarnessError("timeout", e.message + hint, { effect: opts.read ? "none" : "possibly_effected" });
     }
     // One refused request failed a whole eval of a page's script bundles
@@ -3136,7 +3136,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   eval: {
     desc: "Run JS/await in DOM or page world (page:true). sh.q/qa shadow DOM; sh.text/jsonld/scripts/wait.",
-    params: { tab: TAB, expression: { type: "string", description: "JS (or file)" }, file: { type: "string" }, page: { type: "boolean", description: "page world" }, reader: { type: "string", description: "saved site reader" }, timeoutMs: { type: "number", description: "default 30s, max 300s" }, read: READ_CODE, save: SAVE },
+    params: { tab: TAB, expression: { type: "string", description: "JS (or file)" }, file: { type: "string" }, page: { type: "boolean", description: "page world" }, reader: { type: "string", description: "saved site reader" }, timeoutMs: { type: "number", description: "default 30s" }, read: READ_CODE, save: SAVE },
     required: ["tab"],
     validate: (a) => {
       const given = [a.expression, a.file, a.reader].filter((v) => v !== undefined).length;
