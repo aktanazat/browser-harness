@@ -37,7 +37,7 @@ function safari(pages?: (args: Record<string, unknown>) => unknown) {
       loaded.push(url.hostname);
       if (url.hostname === "www.bing.com") return { url: url.href, captcha: false, results: [{ title: "Keel Infrastructure", url: "https://example.com/keel", snippet: "Bitfarms is now Keel Infrastructure." }] };
       if (google.failure) throw google.failure;
-      if (google.blocked) return { url: `https://www.google.com/sorry/index?continue=${encodeURIComponent(url.href)}`, captcha: true, results: [], next: null };
+      if (google.blocked) return { url: `https://www.google.com/sorry/index?continue=${encodeURIComponent(url.href)}`, captcha: true, tab: 7, results: [], next: null };
       return { url: url.href, captcha: false, results: TEN, next: null };
     }
     throw new Error(`no ${tool} here`);
@@ -68,46 +68,26 @@ test("a search asks Bing first and a site: search asks Google first", () => late
   expect(loaded).toEqual(["www.bing.com", "www.google.com"]);
 }));
 
-// The owner's order of 11-08: no solving Google's check; make it rare and
-// fall back. A search that meets it is answered by Bing, and while Google
-// rests no search asks it again.
-test("Google's human check sends the search to Bing and says so; later searches skip Google while it rests", () => later(async () => {
+// A search that meets Google's check after its tick (search-tabs.ts) is answered by Bing, with the tab the check stands
+// in for the agent to solve it; Google is not rested, so the next search asks it again.
+test("Google's human check sends the search to Bing, naming the check's tab; the next search asks Google again", () => later(async () => {
   const { loaded, wait, kit } = safari();
   wait["www.bing.com"] = 10_000;
   const search = webSearch(kit);
   expect(await search.search("Bitfarms renamed Keel Infrastructure")).toMatchObject({
     engine: "bing",
     results: [{ url: "https://example.com/keel" }],
-    notes: [expect.stringMatching(/^Google asked for its human check; searches skip Google until /)],
+    notes: [expect.stringMatching(/^Google search is asking for a human check at \S+ in tab 7; solve it in that tab with real_input/)],
   });
-  expect(await search.search("Keel Infrastructure ticker")).toMatchObject({
-    engine: "bing",
-    notes: [expect.stringMatching(/^Google is resting after its human check until /)],
-  });
-  expect(loaded).toEqual(["www.google.com", "www.bing.com", "www.bing.com"]);
+  await search.search("Keel Infrastructure ticker");
+  expect(loaded).toEqual(["www.google.com", "www.bing.com", "www.google.com", "www.bing.com"]);
 }));
 
-// The check shows in the one Google tab every search loads in
-// (search-tabs.ts), where the owner passes it: a search from the REPL that
-// meets it rests Google for every search too.
-test("a Google search from the REPL that meets the human check rests every Google search", () => later(async () => {
+test("a Google search from the REPL that meets the human check names its tab and holds no later search", () => later(async () => {
   const { loaded, kit } = safari();
-  await expect(googleSearch(kit).search("Bitfarms renamed Keel Infrastructure")).rejects.toBeInstanceOf(HumanCheck);
-  setSystemTime(new Date(Date.now() + 60_000));
-  await expect(googleSearch(kit).search("Keel Infrastructure ticker")).rejects.toMatchObject({ code: "rate_limited" });
-  expect(loaded).toEqual(["www.google.com"]);
-}));
-
-// Google's rest ends, and the next search Bing cannot start soon asks it
-// again.
-test("after the rest, searches ask Google again", () => later(async () => {
-  const { loaded, google, wait, kit } = safari();
-  wait["www.bing.com"] = 10_000;
-  await webSearch(kit).search("Bitfarms renamed Keel Infrastructure");
-  google.blocked = false;
-  setSystemTime(new Date(Date.now() + 11 * 60_000));
-  expect(await webSearch(kit).search("Keel Infrastructure ticker")).toMatchObject({ engine: "google", notes: ["Bing was busy with other searches, so Google answered."] });
-  expect(loaded).toEqual(["www.google.com", "www.bing.com", "www.google.com"]);
+  await expect(googleSearch(kit).search("Bitfarms renamed Keel Infrastructure")).rejects.toMatchObject({ tab: 7 });
+  await expect(googleSearch(kit).search("Keel Infrastructure ticker")).rejects.toBeInstanceOf(HumanCheck);
+  expect(loaded).toEqual(["www.google.com", "www.google.com"]);
 }));
 
 test("a repeat search gets the whole page the first one fetched, whatever its limit", () => later(async () => {
@@ -404,7 +384,7 @@ test("off-topic Bing results fall through to Google when open, and return as fal
     results: [{ url: "https://example.com/keel" }],
     notes: [
       "Bing returned off-topic results; trying Google.",
-      expect.stringMatching(/^Google asked for its human check; searches skip Google until /),
+      expect.stringMatching(/^Google search is asking for a human check at \S+ in tab 7; .*; this search went on without Google\.$/),
     ],
   });
 }));

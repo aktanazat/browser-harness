@@ -3,7 +3,7 @@
 import { HarnessError } from "../failures.ts";
 import { SEARCH_GAP_MS } from "../pace.ts";
 import { bingSearch, type Vertical } from "./bing-search.ts";
-import { GOOGLE_REST_MS, googleSearch, HumanCheck, SearchBusy, type SearchResult } from "./google-search.ts";
+import { googleSearch, HumanCheck, MAX_WAIT_MS, SearchBusy, type SearchResult } from "./google-search.ts";
 import type { SiteKit } from "./kit.ts";
 import type { x as createBookmarkClient } from "./x.ts";
 import { isComplexBooleanQuery, resultsOverlapQuery } from "./query-match.ts";
@@ -13,9 +13,6 @@ import { isComplexBooleanQuery, resultsOverlapQuery } from "./query-match.ts";
 const NEAR_MS = SEARCH_GAP_MS;
 // Search operators Google answers and Bing does not.
 const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
-// The longest a search waits for its load to start: some MCP clients end a
-// call at 60 s, and the load and its read take seconds more.
-const MAX_WAIT_MS = 45_000;
 // A query asked again this soon is answered from the store.
 const REPEAT_MS = 10 * 60_000;
 
@@ -320,8 +317,8 @@ export function webSearch(kit: SiteKit) {
         if (e instanceof SearchBusy) { busy.set(engine, e); return; }
         open[engine] = false;
         const until = engine === "google" ? limitedUntil(e) : undefined;
-        if (until !== undefined) notes.push(`Google is resting after its human check until ${clock(until)}.`);
-        else if (e instanceof HumanCheck) notes.push(`Google asked for its human check; searches skip Google until ${clock(Date.now() + GOOGLE_REST_MS)}.`);
+        if (until !== undefined) notes.push(`Google rate-limited searches until ${clock(until)}.`);
+        else if (e instanceof HumanCheck) notes.push(`${e.message}; this search went on without ${name[engine]}.`);
         else notes.push(`${name[engine]} could not answer (${message(e)}).`);
       }
     };

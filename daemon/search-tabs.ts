@@ -1,10 +1,11 @@
 // The tab each web search engine's results load in (sites/web-search.ts, and the REPL's googleSearch)
 
-import { challengeOf, SETTLE_MS } from "./challenge.ts";
+import { challengeOf } from "./challenge.ts";
 import { HarnessError, rateLimited } from "./failures.ts";
 import { INPUT_TOOLS } from "./input.ts";
 import { nextTurn, SEARCH_GAP_MS, turn, turnAt } from "./pace.ts";
 import { met } from "./reads.ts";
+import { MAX_WAIT_MS } from "./sites/google-search.ts";
 import { requireAgentBrowser } from "./spaces.ts";
 import { closeTab, evaluate, heldSearchTab, navigate, openSearchTab, resolveTab } from "./tools.ts";
 
@@ -89,8 +90,8 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
     engine.waiting--;
     if (maxWait !== undefined && (engine.stalled !== undefined && asked < engine.stalled.found || nextTurn(u.hostname) > asked + maxWait)) return busy(Date.now());
     const t = turn(u.hostname, SEARCH_GAP_MS);
-    // A hold that began while it waited (Google's check met by the search
-    // before it): one that can go elsewhere is told when the hold ends.
+    // A hold that began while it waited (a rate limit the engine named):
+    // one that can go elsewhere is told when the hold ends.
     if ("resetAt" in t) {
       if (maxWait !== undefined) return { busy: { at: t.resetAt } } satisfies Busy;
       throw rateLimited(t.host, t.resetAt, t.guessed);
@@ -99,7 +100,7 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
     const since = Date.now();
     engine.loading = since;
     try {
-      const result = await load(engine, url, (await read()).COLLECT);
+      const result = await load(engine, url, (await read()).COLLECT, asked + MAX_WAIT_MS);
       engine.stalled = undefined;
       return result;
     } catch (e) {
@@ -116,16 +117,18 @@ export async function searchPage(url: string, maxWait?: number): Promise<unknown
   return timer === undefined ? loaded : Promise.race([loaded, late.promise]);
 }
 
-async function load(engine: Engine, url: string, read: string): Promise<unknown> {
+// A check the page shows stands after its tick until the search's deadline, until: the answer then carries the tab, which
+// the agent solves the check in (HumanCheck in sites/google-search.ts).
+async function load(engine: Engine, url: string, read: string, until: number): Promise<unknown> {
   for (let again = false; ; again = true) {
     const held = engine.tab === undefined ? undefined : heldSearchTab(engine.tab);
     try {
       engine.tab = held === undefined ? await openSearchTab(url) : (await navigate(await resolveTab(held), url)).id;
       let result = await readPage(engine.tab, read);
-      if (result.captcha) result = (await tickCheck(engine.tab, read)) ?? result;
+      if (result.captcha) result = await tickCheck(engine.tab, read, result, until);
       // a check a model's open of the engine meets next, or none (reads.ts)
       met(result.url, result.captcha ? await challengeOf(engine.tab) : null);
-      return result;
+      return result.captcha ? { ...result, tab: engine.tab } : result;
     } catch (e) {
       if (again || !(e instanceof Error && SPENT.test(e.message))) throw e;
       // closed as an idle tab is, unless the user has it in front or has
@@ -160,24 +163,24 @@ export const CHECKBOX = `(() => {
 })()`;
 
 // The page the tab shows once its checkbox check is ticked, as an agent ticks one (docs/REFERENCE.md, Bot checks: a real
-// click, since scripted ones are ignored), or undefined when the check stays: no checkbox to tick, a puzzle after the tick,
-// or a click the browser cannot make. The check then rests the engine as before.
-async function tickCheck(tab: number, read: string): Promise<Page | undefined> {
+// click, since scripted ones are ignored), read again each second until it is no longer a check or until passes; or the
+// check page, page, when it stands: no checkbox to tick, a puzzle after the tick, or a click the browser cannot make.
+async function tickCheck(tab: number, read: string, page: Page, until: number): Promise<Page> {
   try {
     const found = await evaluate({ tab, expression: CHECKBOX });
     const at = found && typeof found === "object" && "result" in found && isPoint(found.result) ? found.result : undefined;
-    if (!at) return undefined;
+    if (!at) return page;
     await INPUT_TOOLS.real_input.run({ tab, do: "click", x: at.x, y: at.y });
     // Google sends the search on from its /sorry/ page as the box ticks.
-    for (const until = Date.now() + SETTLE_MS; Date.now() < until;) {
+    for (;;) {
+      page = await readPage(tab, read);
+      if (!page.captcha || Date.now() >= until) return page;
       await Bun.sleep(1000);
-      const page = await readPage(tab, read);
-      if (!page.captcha) return page;
     }
   } catch (e) {
     if (!(e instanceof HarnessError)) throw e;
+    return page;
   }
-  return undefined;
 }
 
 // The page the results page moved to is read once more: reading changes
