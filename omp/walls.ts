@@ -61,11 +61,9 @@ const NEXT_CHECK = "open it in a tab (browser open URL) and wait a few seconds, 
 const NEXT_THIN = 'open it in a tab with browser open URL --snapshot, which prints its tab id N and the page; if its text has not drawn yet, browser wait --tab N --text "<words the page should show>" --snapshot';
 const NEXT_MAP = "read it in the browser (browser map URL)";
 // Safari's own next, where its answer gave one that a tab and a wait would not change.
-const NEXT_BLOCK = "use another permitted source, or report that the page is unavailable: the site turns this browser away, and no one can clear that";
-const NEXT_REMEMBERED = "use another permitted source, or solve the check in a tab (browser guide reference bot checks; browser map URL --fresh loads it anyway)";
+const NEXT_BLOCK = "the site blocked this browser: retry after a pause or from another page of the site, or read it another way";
 const NEXT_DOWNLOAD = "save the file the address downloads (browser download URL)";
 const NEXT_SOURCE = "read its source (browser map URL --what fetch)";
-const REMEMBERED = /^\S+ showed this browser .*\bthat check does not clear by waiting\b/;
 // Page states whose next is Safari's word on what to do: a tab and a wait would show the same sign-in, paywall, or error page.
 const STATE_NEXT: Record<string, true> = { login_wall: true, paywall: true, region_block: true, error: true };
 // The run's end names a wall's site alone, with these reasons of the harness's own.
@@ -73,7 +71,7 @@ const CHECKED_REASON = "a read did not load a page there, and the browser's quic
 const THIN_REASON = "a read did not load a page there, and the browser's quick read did not load it either";
 const BROWSER_CHECKED: Hold = { reason: "the browser showed a bot check", next: NEXT_CHECK };
 
-function appended(content: Block[], addition: string): Block[] {
+export function appended(content: Block[], addition: string): Block[] {
   const last = content.findLastIndex((b) => b.type === "text");
   if (last < 0) return [...content, { type: "text", text: addition }];
   return content.map((b, i) => (i === last ? { ...b, text: `${b.text ?? ""}\n${addition}` } : b));
@@ -230,7 +228,6 @@ function holdOf(page: MapPage | undefined, state: { kind: string; next: string }
   const where = page && "challenge" in page ? page.challenge?.where : undefined;
   const next = (to: string): Hold => ({ reason: where === "page" ? CHECKED_REASON : THIN_REASON, next: to });
   if (where === "block") return next(NEXT_BLOCK);
-  if (REMEMBERED.test(error)) return next(NEXT_REMEMBERED);
   if (error.startsWith("this tab is blank (")) return next(NEXT_DOWNLOAD);
   if (error.startsWith("this is not a web page but an XML or SVG file")) return next(NEXT_SOURCE);
   if (where === "page") return next(NEXT_CHECK);

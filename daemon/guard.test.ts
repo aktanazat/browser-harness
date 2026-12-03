@@ -33,10 +33,11 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test("the sixth call in a row with the same answer fails, telling the agent what to do instead", async () => {
+// A check clearing or a slow upload is polled with the same call: the sixth answers, with a hint.
+test("the sixth call in a row with the same answer is answered, with a hint at what to do instead", async () => {
   safari(() => ({ value: { url: "https://shop.example/cart", title: "Cart" } }));
   for (let i = 0; i < 5; i++) expect(await model(101, "info", { tab: 7 })).toMatchObject({ title: "Cart" });
-  await expect(model(101, "info", { tab: 7 })).rejects.toThrow("you called info on tab 7 5 times and got the same page; the page is not changing: act, wait on text, or tell the user");
+  expect(await model(101, "info", { tab: 7 })).toMatchObject({ title: "Cart", hint: "you called info on tab 7 5 times and got the same page; the page is not changing: act, or wait on text" });
   // Another agent reading the same tab is counted on its own.
   expect(await model(102, "info", { tab: 7 })).toMatchObject({ title: "Cart" });
 });
@@ -58,7 +59,7 @@ test("changing a value near the end of a large text is progress, but matching te
   const read = (ending: string) => runAs(110, () => guard(call, true, async () => ({ status: 200, text: body + ending, total: body.length + 1 })));
   for (let i = 0; i < 6; i++) expect(await read(String(i))).toHaveProperty("text", body + i);
   for (let i = 0; i < 4; i++) await read("5");
-  await expect(read("5")).rejects.toThrow("got the same answer");
+  expect(await read("5")).toMatchObject({ text: `${body}5`, hint: expect.stringContaining("got the same answer") });
 });
 
 test("a large page body reaches the repeat hash without a JSON-escaped copy", async () => {
@@ -75,10 +76,10 @@ test("a large page body reaches the repeat hash without a JSON-escaped copy", as
   }
 });
 
-test("the same error six times in a row fails, saying that trying again will not help", async () => {
+test("the same error six times in a row is that error, saying that trying again will not help", async () => {
   safari(() => ({ error: "no element 5 on the page" }));
   for (let i = 0; i < 5; i++) await expect(model(103, "click", { tab: 7, ref: "5" })).rejects.toThrow("no element 5 on the page");
-  await expect(model(103, "click", { tab: 7, ref: "5" })).rejects.toThrow("you called click on tab 7 5 times and got the same error (no element 5 on the page); trying again will not change it: try another way, or tell the user");
+  await expect(model(103, "click", { tab: 7, ref: "5" })).rejects.toThrow("no element 5 on the page; you called click on tab 7 5 times and got this same error: try another way");
 });
 
 test("a read whose answer changes is never stopped, and neither is an action that keeps working", async () => {
@@ -101,7 +102,7 @@ test("the same check after each new step is not a loop; after the same step agai
     expect(await model(107, "info", { tab: 7 })).toMatchObject({ title: "Form" });
   }
   await model(107, "click", { tab: 7, ref: "Save" });
-  await expect(model(107, "info", { tab: 7 })).rejects.toThrow("you called info on tab 7 5 times and got the same page; the page is not changing: act, wait on text, or tell the user");
+  expect(await model(107, "info", { tab: 7 })).toMatchObject({ hint: "you called info on tab 7 5 times and got the same page; the page is not changing: act, or wait on text" });
 });
 
 test("a name written another way runs, with a note saying what was used", async () => {
