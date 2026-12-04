@@ -178,6 +178,18 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              pages a listing links to, --pages 5 to read a
                                              listing and its next pages, --fresh to read
                                              pages this task read in the last 10 min again)
+  browser round <folder> [--plan file]       one round of open-question research in one call:
+                                             every search sent, every page they find saved
+                                             whole under <folder>/pages, every term looked up
+                                             in all documents saved so far, one digest back.
+                                             The plan comes on stdin (or --plan file), a line each:
+                                               search: words          read: address
+                                               term: regex            term in pages/ti*: regex
+                                               print: file:from-to    outline: file
+                                               budget: characters of hits to print (60000)
+                                             Run it async: a round takes minutes. The ledger in
+                                             the folder keeps a search or page from being sent
+                                             twice; text you put in <folder>/docs is looked up too
   browser pdf [save|read] [file.pdf|url] [--out file.pdf] [--tab N]
                                              print the page to PDF, or read a PDF
                                              (a file.pdf or url needs no tab)
@@ -641,6 +653,23 @@ async function fillCommand(argv: string[]) {
   fail("usage: browser fill login [--user name]", 2);
 }
 
+async function roundCommand(argv: string[]) {
+  const folder = argv.find((a, i) => !a.startsWith("--") && !isFlagValue(i, argv));
+  if (!folder) fail("usage: browser round <folder> [--plan file]   (the plan on stdin without --plan)", 2);
+  await connectHost(flag("host", argv));
+  const { parsePlan, round } = await import("./round.ts");
+  const file = flag("plan", argv);
+  const text = file === undefined ? await readStdin() : readFileSync(resolve(file), "utf8");
+  const plan = (() => {
+    try {
+      return parsePlan(text);
+    } catch (e) {
+      return fail(e instanceof Error ? e.message : String(e), 2);
+    }
+  })();
+  console.log(await round(plan, resolve(folder), (tool, args) => invoke(tool, args, true)));
+}
+
 // The daemon's answer at path, as JSON.
 async function daemonJson<T>(path: string, init?: RequestInit): Promise<T> {
   const base = daemonHttp();
@@ -770,6 +799,7 @@ async function main() {
   if (cmd === "host") return hostCommand(rest);
   if (cmd === "repl") return replCommand(rest);
   if (cmd === "fill") return fillCommand(rest);
+  if (cmd === "round") return roundCommand(rest);
 
   if (cmd === "mcp") {
     const host = flag("host", rest);
