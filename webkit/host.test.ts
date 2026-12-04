@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { dlopen } from "bun:ffi";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -923,5 +924,31 @@ test("ephemeralStore creates isolated non-persistent WKWebsiteDataStore tabs wit
   } finally {
     for (const context of contexts) await host.call("browsingContext.close", { context }).catch(() => {});
     await fixture.stop(true);
+  }
+});
+
+test("closing a tab whose page is stuck in script ends its web process", async () => {
+  const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", { responsibility_get_pid_responsible_for_pid: { args: ["i32"], returns: "i32" } });
+  const owner = symbols.responsibility_get_pid_responsible_for_pid(host.app.pid);
+  const webProcesses = () =>
+    Bun.spawnSync(["pgrep", "-f", "com.apple.WebKit.WebContent"]).stdout.toString().split("\n").filter(Boolean).map(Number)
+      .filter((pid) => symbols.responsibility_get_pid_responsible_for_pid(pid) === owner);
+  const cpuSeconds = (pid: number) => {
+    const [minutes, seconds] = Bun.spawnSync(["ps", "-o", "time=", "-p", String(pid)]).stdout.toString().trim().split(":");
+    return seconds === undefined ? 0 : Number(minutes) * 60 + Number(seconds);
+  };
+  // The spin starts on the first timer turn after load, which WebKit reports before that turn runs.
+  const context = await page("<script>addEventListener('load', () => setTimeout(() => { for (;;) {} }))</script>");
+  await host.call("browsingContext.close", { context });
+  // Which process held the tab is not ours to know, so every one of this app's is watched: the leak is one still burning CPU.
+  // CPU use by a foreign process has no event here; the real clock is the only way to see it.
+  const mine = webProcesses();
+  const at = mine.map(cpuSeconds);
+  await Bun.sleep(1000);
+  const burned = mine.map((pid, i) => Math.max(0, cpuSeconds(pid) - at[i]!));
+  try {
+    expect(Math.max(0, ...burned)).toBeLessThan(0.5);
+  } finally {
+    mine.forEach((pid, i) => { if (burned[i]! >= 0.5) process.kill(pid, "SIGKILL"); });
   }
 });

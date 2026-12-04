@@ -26,6 +26,22 @@ enum Private {
     unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector)
   }
 
+  static func processIdentifier(_ web: WKWebView) -> pid_t {
+    let selector = NSSelectorFromString("_webProcessIdentifier")
+    guard web.responds(to: selector) else { return 0 }
+    typealias Call = @convention(c) (AnyObject, Selector) -> pid_t
+    return unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector)
+  }
+
+  // A page stuck in script never answers WebKit's close, and its process then spins a core for good:
+  // eighteen of them took this Mac to a load of 288 on 2026-12-04.
+  static func endProcess(_ web: WKWebView) {
+    let selector = NSSelectorFromString("_killWebContentProcessAndResetState")
+    guard web.responds(to: selector) else { return }
+    typealias Call = @convention(c) (AnyObject, Selector) -> Void
+    unsafeBitCast(web.method(for: selector), to: Call.self)(web, selector)
+  }
+
   // Keeps an unshown window drawing so timers and rAF run; can toggle occlusion back on for hibernation.
   static func setOcclusionDetection(_ web: WKWebView, _ enabled: Bool) {
     let selector = require(web, "_setWindowOcclusionDetectionEnabled:")
