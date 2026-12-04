@@ -544,6 +544,8 @@ final class Host: NSObject {
     if let sheet = tab.window.attachedSheet { tab.window.endSheet(sheet, returnCode: .cancel) }
     tab.web.stopLoading()
     hide(tab, ended: "closed", closing: true)
+    let process = Private.processIdentifier(tab.web)
+    if !tabs.values.contains(where: { Private.processIdentifier($0.web) == process }) { Private.endProcess(tab.web) }
     Private.close(tab.web)
     tab.window.contentView = nil
     tab.window.close()
