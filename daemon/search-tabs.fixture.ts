@@ -8,7 +8,7 @@ import { held as holdOn, hold, SEARCH_GAP_MS } from "./pace.ts";
 import { bingSearch, COLLECT as BING } from "./sites/bing-search.ts";
 import { COLLECT as GOOGLE, googleSearch, HumanCheck, SearchBusy } from "./sites/google-search.ts";
 import { SiteKit } from "./sites/kit.ts";
-import { CHECKBOX, searchPage } from "./search-tabs.ts";
+import { CHECKBOX, PUZZLE, searchPage } from "./search-tabs.ts";
 import { callTool, endTurn } from "./tools.ts";
 
 type Tab = { id: number; url: string; windowId: number };
@@ -32,7 +32,7 @@ const atGoogle = (tabs: Map<number, Tab>) => [...tabs.values()].filter((t) => t.
 // one a dialog holds. An op in lose goes unanswered once, as the
 // extension's link drops and comes back. hold() leaves the next page load
 // unanswered until its release. navigated records load times on the fixture clock. A tab in checks shows a checkbox
-// check, which passes once the fixture clock reaches its time in clears.
+// check, which passes once the fixture clock reaches its time in clears. A tab in puzzles shows a picture puzzle.
 function safari(first: number, ...open: Tab[]) {
   const tabs = new Map<number, Tab>((open.length > 0 ? open : [{ id: 1, url: "https://his.example/", windowId: USER_WINDOW }]).map((t) => [t.id, t]));
   const opened: string[] = [];
@@ -43,6 +43,7 @@ function safari(first: number, ...open: Tab[]) {
   const navigated: number[] = [];
   const checks = new Set<number>();
   const clears = new Map<number, number>();
+  const puzzles = new Set<number>();
   let holding: { asked: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> } | undefined;
   let next = first;
   const gone = (id: unknown) => new Error(`that tab is gone: Safari has had no tab ${String(id)}`);
@@ -83,6 +84,7 @@ function safari(first: number, ...open: Tab[]) {
       if (hung.has(t.id)) throw new Error(`the page at ${t.url} did not answer in 10 s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
       if (op !== "eval") return { url: t.url, title: "" };
       if (Array.isArray(args) && String(args[0]).includes(CHECKBOX)) return { ok: true, result: checks.has(t.id) ? { x: 100, y: 200 } : null };
+      if (Array.isArray(args) && String(args[0]).includes(PUZZLE)) return { ok: true, result: puzzles.has(t.id) };
       if (moved.delete(t.id)) {
         t.url += "&rdr=1";
         throw new Error("the page navigated while eval was running; its result was lost");
@@ -131,7 +133,7 @@ function safari(first: number, ...open: Tab[]) {
     holding = { asked: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };
     return { asked: holding.asked.promise, release: holding.released.resolve };
   };
-  return { tabs, opened, lose, listed, hung, moved, navigated, checks, clears, hold };
+  return { tabs, opened, lose, listed, hung, moved, navigated, checks, clears, puzzles, hold };
 }
 
 const owner = process.pid;
@@ -428,6 +430,27 @@ test("a check that stays after its tick names its tab, holds no Google search, a
     expect(holdOn("https://www.google.com")).toBeUndefined();
     await expect(google()("Keel Infrastructure miners")).rejects.toBeInstanceOf(HumanCheck);
     expect(click).toHaveBeenCalledTimes(2);
+  } finally {
+    click.mockRestore();
+  }
+}));
+
+// On 12-04 Google answered every tick with a picture puzzle, and each search waited its whole 45 s on it.
+test("a tick answered with a picture puzzle ends the wait at once, naming the tab", () => later(async () => {
+  const s = safari(19_500);
+  await google()("Bitfarms renamed Keel Infrastructure");
+  const [held] = atGoogle(s.tabs);
+  s.checks.add(held.id);
+  const click = jest.spyOn(INPUT_TOOLS.real_input, "run").mockImplementation(async (args) => {
+    s.puzzles.add(Number(args.tab));
+    return { ok: true };
+  });
+  try {
+    const asked = Date.now();
+    const met = await google()("Keel Infrastructure ticker").catch((e: unknown) => e);
+    expect(met).toBeInstanceOf(HumanCheck);
+    expect(met).toMatchObject({ tab: held.id });
+    expect(Date.now() - asked).toBeLessThan(10_000);
   } finally {
     click.mockRestore();
   }

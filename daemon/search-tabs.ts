@@ -161,9 +161,15 @@ export const CHECKBOX = `(() => {
   return { x: Math.round(r.left + 26), y: Math.round(r.top + r.height / 2) };
 })()`;
 
+// Whether the tick was answered with a picture puzzle: reCAPTCHA's challenge frame, which sits hidden far above the page
+// until then (seen on Google's /sorry/ page 12-04: hidden at top -9999 before the tick, visible at top 11 after it).
+export const PUZZLE = `[...document.querySelectorAll("iframe[src*='/recaptcha/'][src*='bframe']")].some((f) => getComputedStyle(f).visibility !== "hidden" && f.getBoundingClientRect().bottom > 0)`;
+
 // The page the tab shows once its checkbox check is ticked, as an agent ticks one (docs/REFERENCE.md, Bot checks: a real
 // click, since scripted ones are ignored), read again each second until it is no longer a check or until passes; or the
 // check page, page, when it stands: no checkbox to tick, a puzzle after the tick, or a click the browser cannot make.
+// A puzzle ends the wait at once: no tick passes it, and on 12-04 each search that met Google's waited out its whole
+// 45 s on one, which filled Google's line, read as a stalled Safari, and left the search no time for Bing.
 async function tickCheck(tab: number, read: string, page: Page, until: number): Promise<Page> {
   try {
     const found = await evaluate({ tab, expression: CHECKBOX });
@@ -174,6 +180,8 @@ async function tickCheck(tab: number, read: string, page: Page, until: number): 
     for (;;) {
       page = await readPage(tab, read);
       if (!page.captcha || Date.now() >= until) return page;
+      const puzzle = await evaluate({ tab, expression: PUZZLE });
+      if (puzzle && typeof puzzle === "object" && "result" in puzzle && puzzle.result === true) return page;
       await Bun.sleep(1000);
     }
   } catch (e) {
