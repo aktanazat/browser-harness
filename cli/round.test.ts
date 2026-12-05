@@ -10,7 +10,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "round-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 // A web of pages by address, searched by words, with map saving what it reads.
-function web(pages: Record<string, string>, found: Record<string, string[]>, opts: { perMap?: number; down?: Set<string> } = {}) {
+function web(pages: Record<string, string>, found: Record<string, string[]>, opts: { perMap?: number; down?: Set<string>; room?: number; stuck?: Set<string> } = {}) {
   const sent: { tool: string; args: Record<string, unknown> }[] = [];
   let n = 0;
   const call: Call = async (tool, args) => {
@@ -24,7 +24,9 @@ function web(pages: Record<string, string>, found: Record<string, string[]>, opt
     const now = urls.slice(0, opts.perMap ?? urls.length);
     mkdirSync(args.save as string, { recursive: true });
     return {
-      pages: now.map((url) => {
+      pages: now.map((url, i) => {
+        // map answers a page it ran out of time on as a failure, not as one left to read
+        if (i >= (opts.room ?? now.length) || opts.stuck?.has(url)) return { ok: false, url, error: "unfinished when map's 50 s ran out; map it again, in a call with fewer pages" };
         if (!Object.hasOwn(pages, url)) return { ok: false, url, error: "the page did not load" };
         const saved = join(args.save as string, `page-${++n}.txt`);
         writeFileSync(saved, pages[url]);
@@ -118,4 +120,17 @@ test("an outline lists a document's headings with their lines, and a print gives
 
 test("an empty plan is refused with the verbs, not run as a round of nothing", () => {
   expect(() => parsePlan("\n# nothing yet\n")).toThrow(/the plan is empty[\s\S]*search: words/);
+});
+
+test("a page map ran out of time on is read in a second, smaller call, and one that never finishes is named once", async () => {
+  const pages = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`https://site-${i}.test/`, `page ${i}`]));
+  const stuck = new Set(["https://site-7.test/"]);
+  const w = web(pages, {}, { room: 9, stuck });
+  const out = await round(parsePlan(Object.keys(pages).map((u) => `read: ${u}`).join("\n")), dir, w.call);
+  const sizes = w.sent.filter((s) => s.tool === "map").map((s) => (s.args.urls as string[]).length);
+  expect(Math.max(...sizes)).toBe(12);
+  expect(sizes.slice(3).every((n) => n <= 4)).toBe(true);
+  expect(out).toContain("pages: 29 read and saved whole, 1 not read");
+  expect(out).toContain("not read: https://site-7.test/ (unfinished when map's 50 s ran out");
+  expect(w.read().filter((u) => u === "https://site-7.test/")).toHaveLength(2);
 });

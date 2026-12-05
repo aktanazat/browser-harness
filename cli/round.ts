@@ -97,7 +97,17 @@ function documents(dir: string): string[] {
 type MapPage = { ok?: boolean; url?: string; title?: string; error?: string; value?: { saved?: unknown }; pageState?: { kind?: string } };
 type MapReply = { pages?: MapPage[]; urls?: string[] };
 
-async function readPages(urls: string[], dir: string, round: number, ledger: Ledger, call: Call): Promise<void> {
+// map reads four pages at a time for 50 s and answers every page it was sent:
+// one it did not finish, or never began, comes back as a failure ("unfinished
+// when map's 50 s ran out"). Sent 150 addresses at once, one run lost 769 of
+// 1,208 pages that way. So a call holds what 50 s has room for, and a page map
+// ran out of time on is sent once more, among few enough that it starts at once.
+const PAGES_PER_MAP = 12;
+const PAGES_PER_RETRY = 4;
+const UNFINISHED = /^unfinished when map's /;
+
+// Reads one call's worth of addresses into the ledger; returns the ones map ran out of time on.
+async function mapSome(urls: string[], dir: string, round: number, ledger: Ledger, call: Call): Promise<string[]> {
   let pending = urls;
   while (pending.length) {
     let reply: MapReply;
@@ -105,7 +115,7 @@ async function readPages(urls: string[], dir: string, round: number, ledger: Led
       reply = await call("map", { urls: pending, save: join(dir, "pages") }) as MapReply;
     } catch (e) {
       for (const url of pending) ledger.pages[url] = { round, error: errorText(e) };
-      return;
+      break;
     }
     const pages = (reply.pages ?? []).filter((p) => typeof p.url === "string");
     for (const p of pages) {
@@ -120,10 +130,17 @@ async function readPages(urls: string[], dir: string, round: number, ledger: Led
     // a pass that read nothing would be asked the same thing for ever
     if (!pages.length) {
       for (const url of left) ledger.pages[url] = { round, error: "map did not reach it" };
-      return;
+      break;
     }
     pending = left;
   }
+  return urls.filter((u) => UNFINISHED.test(ledger.pages[u]?.error ?? ""));
+}
+
+async function readPages(urls: string[], dir: string, round: number, ledger: Ledger, call: Call): Promise<void> {
+  const again: string[] = [];
+  for (let i = 0; i < urls.length; i += PAGES_PER_MAP) again.push(...await mapSome(urls.slice(i, i + PAGES_PER_MAP), dir, round, ledger, call));
+  for (let i = 0; i < again.length; i += PAGES_PER_RETRY) await mapSome(again.slice(i, i + PAGES_PER_RETRY), dir, round, ledger, call);
 }
 
 function matcher(term: string): RegExp {
