@@ -1,7 +1,6 @@
 // Web reads that did not load, and what the Safari helper makes of them.
 
 import { quietly, rpc, withTask } from "../daemon/rpc.ts";
-import { cutFenced } from "../daemon/injection.ts";
 import { HarnessError } from "../daemon/failures.ts";
 import type { MapAnswer } from "../daemon/map.ts";
 import { standaloneBrowserCommand } from "./shell.ts";
@@ -248,13 +247,8 @@ async function safariCopy(url: string, task: string | undefined, wait: Record<st
     const loaded = !!page?.ok && !("challenge" in page && page.challenge?.where === "page") && (judged ? state.kind === "content" : text.trim().length >= COPY_CHARS);
     const hold = loaded ? undefined : holdOf(page, state);
     // Loaded here, not at the top: tools.ts brings the daemon's whole tool graph, 36-57 ms and 33 MB more in every omp process at.
-    const { formatResult, REPLY_CHARS } = await import("../daemon/tools.ts");
-    const whole = formatResult(answer);
-    if (whole.length <= REPLY_CHARS) return { text: whole, hold };
-    const { saveAnswer } = await import("../daemon/save.ts");
-    const path = await saveAnswer(whole);
-    const kept = cutFenced(formatResult(answer, REPLY_CHARS), REPLY_CHARS);
-    return { text: `${kept}\n…cut at ${kept.length} of ${whole.length} characters; the whole copy is in ${path}`, hold };
+    const { formatResult } = await import("../daemon/tools.ts");
+    return { text: formatResult(answer), hold };
   } catch (e: unknown) {
     if (signal.aborted) return { text: `error: the browser gave no answer in ${COPY_MS / 1000} s`, hold: THIN };
     if (e instanceof HarnessError && e.code !== "unavailable" && e.code !== "aborted") return { text: `error: ${e.message}`, hold: THIN };
@@ -346,7 +340,7 @@ export function unanswered(session: string): string | undefined {
   nudged.add(session);
   return [
     "browser: pages on these sites did not load, and no browser call of yours has tried them since:",
-    ...open.slice(0, 8).map((w) => `- ${w.host}: ${w.reason}; next, ${w.next}.`),
+    ...open.map((w) => `- ${w.host}: ${w.reason}; next, ${w.next}.`),
     "Call a page blocked only after the browser also failed on it, quoting what it answered. If your instructions told you to leave a page, skip it and say so in your reply.",
   ].join("\n");
 }
