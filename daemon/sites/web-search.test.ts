@@ -97,6 +97,40 @@ test("a repeat search gets the whole page the first one fetched, whatever its li
   expect(await webSearch(kit).search("Keel site:example.com", { limit: 10 })).toMatchObject({ engine: "stored", results: TEN });
 }));
 
+// Results pages as the engines number them: Google's start=10, 20, ...,
+// Bing's first=11, 21, ...; each engine holds 30 results for the query.
+function paged() {
+  const loaded: string[] = [];
+  const held = (host: string, at: number) => (at >= 30 ? [] : Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${at + i}`, url: `https://${host}.example/keel/${at + i}`, snippet: "Bitfarms is now Keel Infrastructure." })));
+  const send: Invoke = async (tool, args) => {
+    if (tool === "pace") return PACE_TOOL.run(args);
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool !== "search_page") throw new Error(`no ${tool} here`);
+    const url = new URL(String(args.url));
+    loaded.push(url.pathname + url.search.replace(/^\?q=[^&]*/, ""));
+    if (url.hostname === "www.google.com") return { url: url.href, captcha: false, results: held("google", Number(url.searchParams.get("start") ?? 0)), next: null };
+    return { url: url.href, captcha: false, results: held("bing", Number(url.searchParams.get("first") ?? 1) - 1) };
+  };
+  return { loaded, kit: new SiteKit(send) };
+}
+
+test("a limit past one results page reads the engine's next pages until it has that many", () => later(async () => {
+  const { loaded, kit } = paged();
+  const google = await webSearch(kit).search("Keel site:example.com", { limit: 25 });
+  expect(google.results.map((r) => r.url)).toEqual(Array.from({ length: 25 }, (_, i) => `https://google.example/keel/${i}`));
+  expect(google.notes).toEqual([]);
+  const bing = await webSearch(kit).search("Keel Infrastructure", { limit: 25 });
+  expect(bing.results.map((r) => r.url)).toEqual(Array.from({ length: 25 }, (_, i) => `https://bing.example/keel/${i}`));
+  expect(loaded).toEqual(["/search", "/search&start=10", "/search&start=20", "/search&setlang=en-US", "/search&setlang=en-US&first=11", "/search&setlang=en-US&first=21"]);
+}));
+
+test("a limit past what the engine holds answers all it holds and says so", () => later(async () => {
+  const { kit } = paged();
+  const found = await webSearch(kit).search("Keel site:example.com", { limit: 100 });
+  expect(found.results).toHaveLength(30);
+  expect(found.notes).toEqual(["Google has no more results for this query: 30 of the 100 asked."]);
+}));
+
 test("a failing page store leaves the search to the engines", () => later(async () => {
   const { kit } = safari(() => {
     throw new Error("database disk image is malformed");

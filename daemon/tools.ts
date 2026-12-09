@@ -3353,7 +3353,7 @@ export const TOOLS: Record<string, Tool> = {
   // Claude Code call these in place of their own web search and fetch.
   web_search: {
     desc: "Search web (Bing/Google), verticals (news/images/videos/library), or accounts (gmail/slack/github/x/drive/calendar/notion/imessage). read: n reads top n.",
-    params: { query: { type: "string", description: "search query (site:, inurl:, intitle:, filetype: use Google)" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"], description: "default web" }, count: { type: "number", description: "results, default 10 (max 10 web, 30 other)" }, read: { type: "number", description: "also read top n results" }, answer: { type: "boolean", description: "add cited Haiku answer from top 5 (~$0.002)" } },
+    params: { query: { type: "string", description: "search query (site:, inurl:, intitle:, filetype: use Google)" }, type: { type: "string", enum: ["web", "news", "images", "videos", "library", "gmail", "slack", "github", "x", "drive", "calendar", "notion", "imessage"], description: "default web" }, count: { type: "number", description: "results, default 10; more reads further results pages" }, read: { type: "number", description: "also read top n results" }, answer: { type: "boolean", description: "add cited Haiku answer from top 5 (~$0.002)" } },
     required: ["query"],
     run: async (a) => {
       const sig = currentCallSignal();

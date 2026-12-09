@@ -135,26 +135,28 @@ async function runBingQuery(
   query: string,
   path: string,
   extra: string,
-  opts: { limit?: number; maxWait?: number } = {},
+  opts: { limit?: number; start?: number; maxWait?: number } = {},
 ): Promise<SearchPage> {
   const asked = query.trim();
   if (!asked) throw new Error("search needs a query");
   const sites = [...asked.matchAll(SITE)].map((m) => m[2].toLowerCase().replace(/^https?:\/\//, ""));
   const q = simplifyForBing(asked.replace(SITE, (_, space: string, site: string) => `${space}${site.replace(/^https?:\/\//, "").split("/")[0]}`));
-  const url = `${ORIGIN}${path}?q=${encodeURIComponent(q)}&setlang=en-US${extra}`;
+  // start: results before this page; Bing's first counts from 1.
+  const start = Math.max(0, Math.floor(opts.start ?? 0));
+  const url = `${ORIGIN}${path}?q=${encodeURIComponent(q)}&setlang=en-US${start ? `&first=${start + 1}` : extra}`;
   const got = (await kit.invoke("search_page", { url, ...(opts.maxWait === undefined ? {} : { maxWait: opts.maxWait }) })) as Collected | Busy;
   if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
   if (got.captcha) throw new HumanCheck("Bing", got.url, got.tab);
   const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
-  return { query: asked, start: 0, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
+  return { query: asked, start, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
 }
 
 export function bingSearch(kit: SiteKit) {
   return {
-    // Organic results up to limit; throws SearchBusy if the load stalls past maxWait.
-    search: (query: string, opts?: { limit?: number; maxWait?: number }) => runBingQuery(kit, query, "/search", "", opts),
+    // Organic results up to limit, from the page after start results; throws SearchBusy if the load stalls past maxWait.
+    search: (query: string, opts?: { limit?: number; start?: number; maxWait?: number }) => runBingQuery(kit, query, "/search", "", opts),
     // News, image, or video results using the same Bing tab; images need first=1 to prevent redirect.
-    vertical: (query: string, kind: Vertical, opts?: { limit?: number; maxWait?: number }) =>
+    vertical: (query: string, kind: Vertical, opts?: { limit?: number; start?: number; maxWait?: number }) =>
       runBingQuery(kit, query, VERTICAL_PATHS[kind], kind === "images" ? "&first=1" : "", opts),
   };
 }

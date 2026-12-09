@@ -148,14 +148,13 @@ export function searchType(value: unknown, agent = false): SearchType {
   return type;
 }
 
-// A web search answers up to 10 results, as one results page holds; a news,
-// image or video page holds about 30, and the library answers as many.
+// A limit past one results page reads the engine's next pages (sites/web-search.ts).
 export async function search(query: string, limit = 10, type: SearchType = "web", signal?: AbortSignal): Promise<Searched> {
   signal?.throwIfAborted();
   const t = Date.now();
   const q = query.trim();
   if (!q) throw new HarnessError("invalid_argument", "search needs a query");
-  const opts = { limit: Math.max(1, Math.min(type === "web" ? 10 : 30, Math.floor(limit))), type };
+  const opts = { limit: Math.max(1, Math.floor(limit)), type };
   const found = type === "slack" || type === "x" || type === "notion" ? await searchAccountTabs(q, opts) : await (await searcher()).search(q, opts);
   signal?.throwIfAborted();
   return { query: q, engine: found.engine, results: found.results.map(hit), notes: found.notes, ms: Date.now() - t, ...(found.signedIn ? { signedIn: true } : {}), ...(found.snippetOnly ? { snippetOnly: true } : {}) };

@@ -15,6 +15,8 @@ const NEAR_MS = SEARCH_GAP_MS;
 const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
 // A query asked again this soon is answered from the store.
 const REPEAT_MS = 10 * 60_000;
+// A results page holds about this many; a larger limit reads the engine's next pages.
+const PAGE_RESULTS = 10;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
@@ -338,6 +340,35 @@ export function webSearch(kit: SiteKit) {
     throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
   }
 
+  // A limit past one results page reads the engine's next pages until it has limit, a page adds nothing new, or a page
+  // cannot load; a short answer says which. Answers every result the pages loaded held. step: how far past a page the
+  // next one starts.
+  async function morePages(name: string, first: SearchResult[], limit: number, notes: string[], load: (start: number) => Promise<SearchResult[]>, step: (page: SearchResult[]) => number): Promise<SearchResult[]> {
+    if (limit <= PAGE_RESULTS || first.length === 0 || first.length >= limit) return first;
+    const results = [...first];
+    const seen = new Set(first.map((r) => r.url));
+    for (let start = step(first); results.length < limit; ) {
+      let page: SearchResult[];
+      try {
+        page = await load(start);
+      } catch (e) {
+        notes.push(`${name} gave ${results.length} of the ${limit} results asked; its next page did not load (${message(e)}).`);
+        break;
+      }
+      const fresh = page.filter((r) => !seen.has(r.url));
+      if (fresh.length === 0) {
+        notes.push(`${name} has no more results for this query: ${results.length} of the ${limit} asked.`);
+        break;
+      }
+      for (const r of fresh) {
+        seen.add(r.url);
+        results.push(r);
+      }
+      start += step(page);
+    }
+    return results;
+  }
+
   return {
     // type: library answers from the pages agents already read, no browser.
     async search(query: string, opts: { limit?: number; type?: SearchType } = {}): Promise<WebSearch> {
@@ -360,18 +391,22 @@ export function webSearch(kit: SiteKit) {
       if (type !== "web") {
         try {
           const { results } = await bing.vertical(q, type, { limit, maxWait: MAX_WAIT_MS });
-          return { engine: "bing", results, notes: [], read: [] };
+          const notes: string[] = [];
+          const all = await morePages("Bing", results, limit, notes, async (start) => (await bing.vertical(q, type, { limit, start, maxWait: MAX_WAIT_MS })).results, (page) => page.length);
+          return { engine: "bing", results: all.slice(0, limit), notes, read: [] };
         } catch (e) {
           if (!(e instanceof SearchBusy)) throw e;
           throw busyError([e]);
         }
       }
       const [repeat, local] = await Promise.all([searched(kit, q, REPEAT_MS), readBefore(kit, q)]);
-      if (repeat) return { engine: "stored", results: repeat.results.slice(0, limit), notes: [`The same search ran at ${clock(repeat.at)} (${repeat.engine}); these are its results.`], read: local };
+      if (repeat && (limit <= PAGE_RESULTS || repeat.results.length >= limit)) return { engine: "stored", results: repeat.results.slice(0, limit), notes: [`The same search ran at ${clock(repeat.at)} (${repeat.engine}); these are its results.`], read: local };
       try {
         const found = await engines(q);
-        await kit.invoke("pages", { do: "save_search", query: q, engine: found.engine, results: found.results }).catch(() => undefined);
-        return { ...found, results: found.results.slice(0, limit), read: local };
+        const engine = found.engine === "google" ? google : bing;
+        const results = await morePages(found.engine === "google" ? "Google" : "Bing", found.results, limit, found.notes, async (start) => (await engine.search(q, { start, maxWait: MAX_WAIT_MS })).results, () => PAGE_RESULTS);
+        await kit.invoke("pages", { do: "save_search", query: q, engine: found.engine, results }).catch(() => undefined);
+        return { ...found, results: results.slice(0, limit), read: local };
       } catch (e) {
         const stored = await searched(kit, q, 30 * 86_400_000);
         if (stored) return { engine: "stored", results: stored.results.slice(0, limit), notes: [`No engine answered (${message(e)}); these are the results the same search got on ${new Date(stored.at).toISOString().slice(0, 10)}.`], read: local };
