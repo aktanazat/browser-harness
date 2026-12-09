@@ -50,7 +50,8 @@ export async function withAsyncFileLock<T>(path: string, transaction: () => Prom
 }
 
 async function withChildLock<T>(path: string, transaction: () => Promise<T>): Promise<T> {
-  const child = Bun.spawn([process.execPath, import.meta.path, path], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  // In omp, process.execPath is omp itself: without BUN_BE_BUN it starts an agent session with these arguments as its prompt.
+  const child = Bun.spawn([process.execPath, import.meta.path, path], { env: { ...process.env, BUN_BE_BUN: "1" }, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const ready = child.stdout.getReader();
   try {
     const signal = await ready.read();
