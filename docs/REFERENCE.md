@@ -508,7 +508,7 @@ its instructions said to leave may stay, and the reply says so.
 | `fetch` | 50,000 characters | `maxBytes` (up to 2,000,000), or `save` |
 | `pdf` read | 200,000 characters | `maxBytes` |
 | `save` | 2,000,000 characters; `snapshot` 10,000 lines | `maxBytes` or `maxNodes` |
-| An MCP reply | 30,000 characters, and the whole answer in a file it names | narrow the read (`query`, `root`, `selector`) |
+| An MCP reply | the whole answer the read returned, however long | — |
 
 ## Saving a read to a file
 
@@ -538,11 +538,8 @@ carrying the page in context.
   path.
 - A file in the saved folder is deleted a week after it was saved, as
   another is saved there or the daemon starts. Copy one you want to keep.
-- An MCP reply keeps an answer's first 30,000 characters. A longer answer
-  is saved whole to `~/.local/share/browser-harness/saved/page-<time>.txt`,
-  and the reply ends by saying so and where: read the part you need from
-  that file, or narrow the read. A long `map` answer lists every page
-  first, then gives each page an even share, and a page cut says where.
+- An MCP reply carries the whole answer, however long; a `map` answer
+  carries every page's read whole.
 - `extract`, and each `map` page, past its limit saves itself: its whole
   text, up to 2,000,000 characters, goes to a new file in the saved
   folder; the answer keeps the first 20,000 (or `maxBytes`), `total`
@@ -1423,9 +1420,7 @@ first line counts the pages read, those that loaded but hold no content
   See [Readers](#readers) for the reply fields and how to run a reader by name.
 - `maxBytes` sets how much of each page's text comes back (20,000
   characters unless set); a longer page's whole text goes to a file,
-  which its `value.saved` names. When the combined reply exceeds 30,000
-  characters and a page is cut to its share, its full read is also saved
-  and listed as `saved in <path>` in the header index. With `save`, each
+  which its `value.saved` names. With `save`, each
   page's file holds its whole read and `maxBytes` limits only the reply;
   `query` still keeps only its lines.
 - `expand: true` and `scroll: true` click "Show more" / "more replies"

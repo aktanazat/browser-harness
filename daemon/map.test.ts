@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -160,7 +160,6 @@ function read(tab: number, op: string): { value?: unknown; error?: string } {
   if (url === SPLASH && (probes.get(tab) ?? 0) <= 3) return { value: { url, title: "One moment, please...", text: "Please wait while your request is being verified...", truncated: false } };
   if (Object.hasOwn(AUDITED, url)) return { value: { url, ...AUDITED[url], truncated: false } };
   if (url === QUIET) return { value: { url, title: "Page", text: "", truncated: false } };
-  if (url.startsWith("https://medium.example/page/")) return { value: { url, title: "Medium", text: `${url} ${"word ".repeat(2400)}`, truncated: false } };
   if (url === "https://whitecircle.notion.site/page-1") {
     const n = (notionReads.get(url) ?? 0) + 1;
     notionReads.set(url, n);
@@ -1316,33 +1315,6 @@ test("with follow, wait holds each page followed, a note says so when none of th
   expect(formatResult(answer)).toContain(`map them next (past max, no answer in time, or past map's 50 s): {"urls":["https://www.shop.example/item/3"]}`);
 });
 
-// On 10-23 seven map answers were cut at a reply's 30,000 characters, and
-// three of their pages did not show at all (K6).
-test("a map answer past a reply's length lists every page first, and gives each a share: a short page whole, a long one cut saying where", async () => {
-  const long = `text ${"x".repeat(40_000)}`;
-  const pages: Page[] = [
-    { url: "https://shop.example/1", ok: true, ms: 5, value: long },
-    { url: "https://shop.example/2", ok: true, ms: 5, value: "short" },
-    { url: GONE, ok: false, ms: 5, error: "no tab" },
-    { url: "https://shop.example/3", ok: true, ms: 5, value: long },
-  ];
-  const text = formatResult({ pages }, 30_000);
-  expect(text.length).toBeLessThanOrEqual(30_000);
-  expect(text).toContain(["- https://shop.example/1: read, 40005 characters", "- https://shop.example/2: read, 5 characters", `- ${GONE}: failed: no tab`, "- https://shop.example/3: read, 40005 characters"].join("\n"));
-  expect(text).toContain("## https://shop.example/2 (5 ms)\nshort\n\n");
-  expect(text.match(/\n…cut at \d+ of 40005 characters/g)).toHaveLength(2);
-  expect(text).toContain("## https://shop.example/3 (5 ms)\ntext xxx");
-});
-
-// On 10-29 a map's list of pages gave a 237,685-byte page as about 20,000
-// characters: the part its read kept, not the page.
-test("a map answer past a reply's length gives a page cut at its limit its whole length and the file that holds it", () => {
-  const pages: Page[] = [1, 2].map((n) => ({ url: `https://shop.example/${n}`, ok: true, ms: 5, value: { url: `https://shop.example/${n}`, title: "Item", text: `text ${"x".repeat(19_995)}`, truncated: true, total: 237_685, saved: `/saved/item-${n}.txt` } }));
-  const text = formatResult({ pages }, 30_000);
-  expect(text).toContain("- https://shop.example/1: read, 237685 characters, saved in /saved/item-1.txt\n- https://shop.example/2: read, 237685 characters, saved in /saved/item-2.txt");
-  expect(text.match(/\n…cut at \d+ of 237685 characters/g)).toHaveLength(2);
-});
-
 test("a file its site refuses the extension's own fetch of comes through a page of that site, and the next one through the same tab", async () => {
   const out = mkdtempSync(join(tmpdir(), "refused-"));
   const fetch = (name: string) => runAs(process.pid, () => callTool("download", { url: REFUSED, out: join(out, name) }, true), taskIn("s6", "Lead"));
@@ -1379,7 +1351,6 @@ test("a file its site refuses to a page of the site too fails saying so, and the
 test("a map counts the pages that read as no content apart from those it read", async () => {
   const answer = await mapPages({ urls: [SIGNIN, LAUNCHING, "https://shop.example/counted"] }, callTool);
   expect(formatResult(answer)).toStartWith("3 pages: 1 read, 2 not content (sign-in 1, loading 1), 0 failed\n");
-  expect(formatResult(answer, 400)).toContain(`- ${SIGNIN}: sign-in page, `);
 });
 
 // On 11-13 UKG's firewall answered five evals of a map with "You’ve been
@@ -1609,22 +1580,6 @@ test("map keeps close cancellation live during cleanup and retires an unconfirme
   close.resolve({ ok: false });
   await settled();
   expect(answer.pages[0].closeError).toBe(before);
-});
-
-test("medium map pages truncated under the reply budget are saved automatically unless save is false", async () => {
-  const pages = [0, 1, 2, 3].map((i) => `https://medium.example/page/${i}`);
-  const answer = (await callTool("map", { urls: pages, maxBytes: 25_000 })) as { pages: Page[] };
-  for (const p of answer.pages) {
-    const file = savedPath(p);
-    expect(file).toBeString();
-    expect(existsSync(file)).toBe(true);
-    expect(readFileSync(file, "utf8")).toBe(`${p.url} ${"word ".repeat(2400)}`);
-  }
-  const rendered = formatResult(answer, 30_000);
-  for (const p of answer.pages) expect(rendered).toContain(`saved in ${savedPath(p)}`);
-
-  const unsaved = (await callTool("map", { urls: pages, maxBytes: 25_000, save: false, fresh: true })) as { pages: Page[] };
-  expect(unsaved.pages.every((p) => savedPath(p) === "")).toBe(true);
 });
 
 test("ephemeral map tabs never evict an agent's open tab and never leak on success or failure", async () => {

@@ -18,7 +18,7 @@ import { pickFields, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
 import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
-import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, saveTruncatedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
+import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
 import { met, remembered } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
 import { acts, affectsPage, inLane, ordered, queuing } from "./lanes.ts";
@@ -43,9 +43,9 @@ import { PAGES_TOOL } from "./page-store.ts";
 import { onSearchEngine, searchPage } from "./search-tabs.ts";
 import { cookieStoreAt } from "./safari-cookies.ts";
 import { lineDiff, refLines, snapshotDiff } from "./line-diff.ts";
-import { formatResult, inputSchema, REPLY_CHARS, replyText } from "./tools-format.ts";
+import { formatResult, inputSchema } from "./tools-format.ts";
 import { createDownloadsAndPdf } from "./tools-downloads.ts";
-export { formatResult, inputSchema, lineDiff, refLines, REPLY_CHARS, replyText };
+export { formatResult, inputSchema, lineDiff, refLines };
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -3227,8 +3227,7 @@ export const TOOLS: Record<string, Tool> = {
       const raw = await (a.pages !== undefined ? pagedPages : a.follow === undefined ? mapPages : followPages)(a,
         (tool, args) => callTool(tool, reader && tool === "extract" ? { ...args, site_reader: true } : args, false),
         { signal: signalOfMap(a) });
-      const answer = a.save === false ? raw : await saveTruncatedPages(raw, (x) => formatResult(x), REPLY_CHARS);
-      return mapOffer(a, answer);
+      return mapOffer(a, raw);
     },
   },
   info: { desc: "URL, title, load state, and scroll position of a tab.", params: { tab: TAB }, required: ["tab"], run: (a) => tabInfo({ tab: a.tab as number | undefined }) },

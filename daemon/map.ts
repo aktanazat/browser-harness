@@ -2,13 +2,13 @@
 
 import type { Challenge } from "./challenge.ts";
 import { site, WAIT_NEEDS, waitsOnPage } from "./receipt.ts";
-import { MAP_INDEX, saveAnswer, saveOutput, SAVED_DIR, targetOf, withLimit, writeIndex, type SaveKind, type Target } from "./save.ts";
+import { MAP_INDEX, saveOutput, SAVED_DIR, targetOf, withLimit, writeIndex, type SaveKind, type Target } from "./save.ts";
 import { failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { SEARCH_GAP_MS, turnAt } from "./pace.ts";
 import { classifyPage, partialRead, type PageKind, type PageState } from "./page-state.ts";
 import { keep, recall } from "./reads.ts";
-import { cutFenced, defused } from "./injection.ts";
+import { defused } from "./injection.ts";
 import { BROWSER_NAME, WEBKIT } from "./front.ts";
 
 // How many pages map reads at once.
@@ -973,7 +973,7 @@ export function mapCounts(answer: MapAnswer): { read: number; notContent: number
 }
 
 // map's answer as text: a line counting its pages, then each page under its title and address, as its read prints alone.
-function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: number): { rendered: string; truncated: { row: Row; share: number }[] } {
+export function mapText(answer: MapAnswer, format: (value: unknown) => string): string {
   const rows: Row[] = [];
   const left = new Set(answer.urls);
   const add = (list: (Page | Listing)[], level: string, depth: number) => list.forEach((p, i) => {
@@ -1017,62 +1017,5 @@ function mapLayout(answer: MapAnswer, format: (value: unknown) => string, max: n
       ? [`map them next (past max, no answer in time, or past map's ${BUDGET_MS / 1000} s): ${JSON.stringify({ urls: answer.urls })}`]
       : []),
   ];
-  const text = (bodies: string[], lines: string[]) => [...(lines.length ? [`${lines.join("\n")}\n\n`] : []), ...rows.map((r, i) => `${r.sep}${r.head}${bodies[i] ? `\n${bodies[i]}` : ""}`)].join("");
-  const whole = text(rows.map((r) => r.body), top);
-  if (whole.length <= max) return { rendered: whole, truncated: [] };
-  // A page's size as its read found it: an extract cut at its limit keeps the whole text's length and its file (tools.ts fit), a.
-  const sizes = rows.map((r) => {
-    const v = "value" in r.page && r.page.value && typeof r.page.value === "object" ? r.page.value : {};
-    const saved = "saved" in v && typeof v.saved === "string" ? `, saved in ${v.saved}` : "";
-    return { of: "total" in v && typeof v.total === "number" ? `${v.total} characters` : "bytes" in v && typeof v.bytes === "number" ? `${v.bytes} bytes` : `${r.body.length} characters`, saved };
-  });
-  const index = rows.map((r, i) => {
-    const p = r.page;
-    const state = !p.ok ? `${left.has(p.url) ? "not read" : "failed"}: ${p.error.length > 120 ? `${p.error.slice(0, 120)}…` : p.error}` : "items" in p ? `listing, ${p.items.length} links read` : `${r.wall ? `${r.wall} page` : "read"}, ${sizes[i].of}${sizes[i].saved}`;
-    return `${"  ".repeat(r.depth)}- ${p.url}: ${state}`;
-  });
-  const lines = [...top, `each page below is cut to its share of ${max} characters:`, ...index];
-  // Each body is given the room left, shortest first.
-  let room = max - text(rows.map(() => ""), lines).length - 40 * rows.length;
-  const shares: number[] = [];
-  const order = rows.map((_, i) => i).sort((a, b) => rows[a].body.length - rows[b].body.length);
-  order.forEach((i, k) => {
-    shares[i] = Math.min(rows[i].body.length, Math.max(0, Math.floor(room / (order.length - k))));
-    room -= shares[i];
-  });
-  const truncated = rows.flatMap((row, i) => (shares[i] < row.body.length ? [{ row, share: shares[i] }] : []));
-  const rendered = text(rows.map((r, i) => (shares[i] < r.body.length ? `${cutFenced(r.body, shares[i])}\n…cut at ${shares[i]} of ${sizes[i].of}` : r.body)), lines);
-  return { rendered, truncated };
-}
-
-export function mapText(answer: MapAnswer, format: (value: unknown) => string, max = Infinity): string {
-  return mapLayout(answer, format, max).rendered;
-}
-
-// Persist any page whose share in mapText falls short of its full text so
-// medium pages truncated by the 30,000 / N budget are never lost silently.
-export async function saveTruncatedPages(answer: MapAnswer, format: (value: unknown) => string, max: number): Promise<MapAnswer> {
-  if (max === Infinity) return answer;
-  const clonePage = (p: Page | Listing): Page | Listing => ("items" in p && p.ok ? { ...p, items: p.items.map((item) => ({ ...item })) } : { ...p });
-  const current: MapAnswer = { ...answer, pages: answer.pages.map(clonePage) };
-  for (let pass = 0; pass < 2; pass++) {
-    const layout = mapLayout(current, format, max);
-    if (!layout.truncated.length) break;
-    const targets = layout.truncated.flatMap(({ row }) => {
-      const p = row.page;
-      if (!p.ok || "items" in p) return [];
-      const v = p.value;
-      if (!v || typeof v !== "object" || Array.isArray(v)) return [];
-      const rec = v as Record<string, unknown>;
-      if (typeof rec.saved === "string") return [];
-      const body = typeof rec.text === "string" ? rec.text : typeof rec.snapshot === "string" ? rec.snapshot : row.body;
-      return [{ page: p, rec, body }];
-    });
-    if (!targets.length) break;
-    await Promise.all(targets.map(async ({ page, rec, body }) => {
-      const path = await saveAnswer(body, page.finalUrl ?? page.url);
-      page.value = { ...rec, saved: path, ...(typeof rec.text === "string" && rec.total === undefined ? { total: rec.text.length } : {}) };
-    }));
-  }
-  return current;
+  return [...(top.length ? [`${top.join("\n")}\n\n`] : []), ...rows.map((r) => `${r.sep}${r.head}${r.body ? `\n${r.body}` : ""}`)].join("");
 }

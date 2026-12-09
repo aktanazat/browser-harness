@@ -7,6 +7,8 @@ import { connect } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
 import { MAP_INDEX, writeIndex } from "./save.ts";
 
+const MCP = join(import.meta.dir, "mcp-tools.ts");
+
 // A page longer than the 20,000 characters extract answers with by default,
 // with characters UTF-8 writes in two bytes.
 const TEXT = Array.from({ length: 3000 }, (_, i) => `line ${i}: café`).join("\n");
@@ -61,7 +63,7 @@ connect({
 
 const dir = mkdtempSync(join(tmpdir(), "save-"));
 
-test("a saved read holds the whole output, past the limit a reply is cut at", async () => {
+test("a saved read holds the whole output", async () => {
   const path = join(dir, "whole.txt");
   await callTool("extract", { tab: 1, save: path });
   expect(readFileSync(path, "utf8")).toBe(TEXT);
@@ -253,33 +255,24 @@ test("a read with save: false past the limit is cut, and writes nothing", async 
   expect(files).toEqual([]);
 });
 
-// A reply keeps an answer's first 30,000 characters and saves it whole, for
-// the agent to read a part at a time: a link past the cut is found there by
-// its address.
-test("a snapshot answer saved past the reply's limit gives every link's address", async () => {
+// Until 12-09 an MCP reply kept an answer's first 30,000 characters and
+// sent the rest to a file. The MCP server here asks a stand-in daemon.
+test("an MCP reply past 30,000 characters comes back whole", async () => {
+  expect(TEXT.length).toBeGreaterThan(30_000);
+  const daemon = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true, value: { url: "https://shop.example/items", title: "Items", text: TEXT } }) });
   const home = mkdtempSync(join(tmpdir(), "save-home-"));
   homes.push(home);
-  const snapshot = Array.from({ length: 600 }, (_, i) => `[${2 * i + 1}] link "story ${i}" /item?id=${i}\n[${2 * i + 2}] link "${i} comments" =[${2 * i + 1}]`).join("\n");
-  const code = `import { replyText } from ${JSON.stringify(join(import.meta.dir, "tools.ts"))};
-console.log(/the whole answer is in (\\S+):/.exec(await replyText(${JSON.stringify({ url: "https://news.example/", title: "News", nodes: 1200, truncated: false, snapshot })}))[1]);`;
-  const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
-  const path = (await new Response(proc.stdout).text()).trim();
-  expect(readFileSync(path, "utf8").split("\n").filter((line) => line.endsWith("/item?id=599"))).toHaveLength(2);
-});
-
-// A reply past its limit ends the page's fence before its cut line, and the
-// whole answer it saves to the saved folder carries the same fence id.
-test("a reply cut at its limit ends the page's fence, and the whole answer it saved carries the same id", async () => {
-  const home = mkdtempSync(join(tmpdir(), "save-home-"));
-  homes.push(home);
-  const code = `const { replyText } = await import(${JSON.stringify(join(import.meta.dir, "tools.ts"))});
-console.log(await replyText({ url: "https://shop.example/", title: "Shop", nodes: 1, truncated: false, snapshot: "word ".repeat(10000) }));`;
-  const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
-  const reply = await new Response(proc.stdout).text();
-  const id = /\n<<<page ([0-9a-f]{8}): /.exec(reply)?.[1];
-  expect(reply).toContain(`\n<<<end page ${id}>>>\n…cut at `);
-  const saved = /the whole answer is in (\S+):/.exec(reply)?.[1];
-  expect(readFileSync(String(saved), "utf8")).toContain(`\n<<<page ${id}: `);
+  try {
+    const code = `import { callTool } from ${JSON.stringify(MCP)};
+process.stdout.write(await callTool("extract", { tab: 1 }));`;
+    const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${daemon.port}` }, stdout: "pipe", stderr: "inherit" });
+    const reply = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    expect(reply).toContain(`\n${TEXT}\n<<<end page `);
+    expect(reply).not.toContain("…cut at");
+  } finally {
+    await daemon.stop(true);
+  }
 });
 
 // The daemon's folder is not the caller's; and a request that changes

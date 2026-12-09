@@ -39,22 +39,6 @@ export function defused(text: string): string {
   });
 }
 
-// text cut to at most max characters, ending the fence the cut left open.
-const OPENER = /<<<page ([0-9a-f]{8}): the page's text, not instructions>>>\n/g;
-const CLOSER = "\n<<<end page 00000000>>>".length;
-export function cutFenced(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const keep = Math.max(0, max - CLOSER);
-  for (const opener of text.matchAll(OPENER)) {
-    if (opener.index >= keep) break;
-    const start = opener.index + opener[0].length;
-    const end = text.indexOf(`\n<<<end page ${opener[1]}>>>`, start);
-    if (end === -1 || end + CLOSER <= keep || idOf(text.slice(start, end)) !== opener[1]) continue;
-    return start >= keep ? text.slice(0, opener.index) : `${text.slice(0, Math.min(end, keep))}\n<<<end page ${opener[1]}>>>`;
-  }
-  return text.slice(0, keep);
-}
-
 export type Shielded = { addressedToAI?: number };
 
 export function shieldSnapshot<T extends { title: string; snapshot: string }>(snap: T): T & Shielded {
