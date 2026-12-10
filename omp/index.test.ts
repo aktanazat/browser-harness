@@ -1,6 +1,5 @@
 import { expect, jest, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { callTool as mcpCall } from "../daemon/mcp-tools.ts";
 import safariTurnEnd from "./index.ts";
@@ -333,31 +332,16 @@ test.each(WALLS)("a web read that was not the page (%s) gets Safari's copy, load
   });
 });
 
-// A copy past a reply's 30,000 characters is cut page by page and saved
-// whole, in a process of its own with a scratch HOME (save.ts takes its
-// folder from HOME as it loads): the reply's fence carries the id of the
-// saved copy's.
-test("a Safari copy cut to fit a reply carries the fence id of the copy it saved whole", async () => {
-  const home = mkdtempSync(join(tmpdir(), "walls-home-"));
-  const at = (file: string) => JSON.stringify(join(import.meta.dir, file));
-  const code = `import reads from ${at("fixtures/reads.json")};
-import { webResult } from ${at("walls.ts")};
-const url = reads.etsy.path;
-const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true, value: { pages: [{ url, ok: true, ms: 1200, value: { title: "Clawd plush", url, text: "word ".repeat(10000), pageState: { kind: "content", next: "" } } }] } }) });
-process.env.BROWSER_HARNESS_HTTP = "http://127.0.0.1:" + server.port;
-const patched = await webResult({ toolName: "read", toolCallId: "read-1", input: { path: url }, content: [{ type: "text", text: reads.etsy.text }] }, undefined, () => undefined);
-server.stop(true);
-console.log(patched?.content.map((b) => b.text).join("\\n"));`;
-  try {
-    const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
-    const text = await new Response(proc.stdout).text();
-    const id = /\n<<<page ([0-9a-f]{8}): /.exec(text)?.[1];
-    expect(text).toContain(`\n<<<end page ${id}>>>\n…cut at `);
-    const saved = /the whole copy is in (\S+)/.exec(text)?.[1];
-    expect(readFileSync(String(saved), "utf8")).toContain(`\n<<<page ${id}: `);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+// A copy of any length comes back whole: omp spills a long tool result
+// itself, and a cut copy made the agent open a saved file to read the rest.
+test("a Safari copy past 30,000 characters comes back whole", async () => {
+  const text = "word ".repeat(10000).trim();
+  const long = (url: string) => ({ ok: true, value: { pages: [{ url, ok: true, ms: 1200, value: { title: "Clawd plush", url, text, pageState: { kind: "content", next: "" } } }] } });
+  await withWeb(long, async (hooks) => {
+    const patched = unid(textOf(await hooks.tool_result(readOf("etsy"), fresh("main"))));
+    expect(patched).toContain(`${text}\n<<<end page ID>>>`);
+    expect(patched).not.toContain("…cut at ");
+  });
 });
 
 // Real read answers that were the page, or an error Safari would only
@@ -467,6 +451,15 @@ test.each([
     expect(hooks.session_stop({}, ctx)).toBeUndefined();
     await hooks.tool_result(readOf("etsy"), ctx);
     expect(hooks.session_stop({}, ctx)).toMatchObject({ continue: true });
+  });
+});
+
+test("a run's end names every site whose page did not load, however many", async () => {
+  await withWeb("down", async (hooks) => {
+    const ctx = fresh("main");
+    const hosts = Array.from({ length: 12 }, (_, i) => `site${i}.example`);
+    for (const host of hosts) await hooks.tool_result(readAt(`https://${host}/`, `URL: https://${host}/\nContent-Type: text/html\nMethod: failed\nNotes: Failed to fetch URL (HTTP 403)\n\n---\n\n`), ctx);
+    expect(hooks.session_stop({}, ctx)).toEqual({ continue: true, additionalContext: [HOLD, ...hosts.map((host) => `- ${host}: ${READ_THIN}`), LEAVE].join("\n") });
   });
 });
 

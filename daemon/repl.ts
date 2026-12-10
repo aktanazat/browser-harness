@@ -11,7 +11,6 @@ import { answeredError, failureOf, HarnessError, type Failure } from "./failures
 import { affectsPage } from "./lanes.ts";
 import { lineDiff, WAIT_MAX_MS } from "./tools.ts";
 import { addressedNote } from "./injection.ts";
-import { saveAnswer } from "./save.ts";
 import { redactSecretText, type Redacted } from "./redact.ts";
 import { nearest } from "./guard.ts";
 import { SiteKit } from "./sites/kit.ts";
@@ -24,12 +23,6 @@ import type { TabMetadata } from "./tabs-view.ts";
 import { withReplWait } from "./rpc.ts";
 
 export const REPL_TIMEOUT_MS = 120_000;
-
-// A run's output past this many characters is saved whole, and the result keeps its head and the file's path.
-const SPILL_CHARS = 10_000;
-const SPILL_HEAD_CHARS = 2_000;
-// A failed run's output, and its error, past this many lines are cut to them, the whole saved.
-const ERROR_LINES = 8;
 
 // failure: the error's envelope (failures.ts), as the MCP repl tool and the CLI answer it.
 export type ReplResult = { output: string; error?: string; failure?: Failure; redacted?: Redacted };
@@ -477,14 +470,20 @@ export class Page {
     return this.locator(selector);
   }
   // Ends once the page shows lines it did not have at the last look, as wait's changed does (tools.ts), and returns them.
+  // Without timeout it waits until the page changes, as long as the run itself may go on; each wait call takes 30 s at most.
   async waitForChange(opts: { timeout?: number } = {}): Promise<string[]> {
-    const ms = opts.timeout ?? 10_000;
-    const r = (await this.call("wait", { changed: true, ms })) as { found?: boolean; unanswered?: boolean; added?: string[] };
-    if (r.unanswered === true) throw new Error(`the page gave no answer in time (${BROWSER_NAME} or the page is slow), so whether it changed within ${Math.round(ms / 1000)} s is unknown; wait again`);
-    if (!r.found) throw new Error(`nothing new appeared within ${Math.round(ms / 1000)} s`);
-    // Then reads where the page is, as waitForTimeout does.
-    await this.info();
-    return r.added ?? [];
+    for (let left = opts.timeout ?? Infinity; left > 0;) {
+      const ms = Math.min(left, 30_000);
+      const r = (await this.call("wait", { changed: true, ms })) as { found?: boolean; unanswered?: boolean; added?: string[] };
+      if (r.unanswered === true) throw new Error(`the page gave no answer in time (${BROWSER_NAME} or the page is slow), so whether it changed within ${Math.round(ms / 1000)} s is unknown; wait again`);
+      if (r.found) {
+        // Then reads where the page is, as waitForTimeout does.
+        await this.info();
+        return r.added ?? [];
+      }
+      left -= ms;
+    }
+    throw new Error(`nothing new appeared within ${Math.round((opts.timeout ?? 0) / 1000)} s`);
   }
   // Ends once the page is quiet, ms at most, as a wait with only ms does (tools.ts)
   async waitForTimeout(ms: number): Promise<void> {
@@ -589,25 +588,24 @@ const PAGE_METHODS = [...Object.getOwnPropertyNames(Page.prototype), ...Object.g
 type FetchInit = { method?: string; headers?: unknown; body?: unknown };
 
 // A value from the session's own V8 context, copied into this one so it prints as it would in Node.
-function toHost(v: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
+function toHost(v: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof v === "function") return new Label(`[Function: ${v.name || "anonymous"}]`);
   if (v === null || typeof v !== "object") return v;
   if (seen.has(v)) return new Label("[Circular]");
-  if (depth > 8) return new Label("[…]");
   seen.add(v);
   if (typeof (v as Record<symbol, unknown>)[inspect.custom] === "function") return v;
   if (Buffer.isBuffer(v)) return v;
   if (ArrayBuffer.isView(v)) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
-  if (Array.isArray(v)) return v.map((x) => toHost(x, seen, depth + 1));
+  if (Array.isArray(v)) return v.map((x) => toHost(x, seen));
   const tag = Object.prototype.toString.call(v);
   if (tag === "[object Error]" || ("message" in v && "stack" in v)) return new Label(errorText(v));
-  if (tag === "[object Map]") return new Map([...(v as Map<unknown, unknown>)].map(([k, x]) => [toHost(k, seen, depth + 1), toHost(x, seen, depth + 1)]));
-  if (tag === "[object Set]") return new Set([...(v as Set<unknown>)].map((x) => toHost(x, seen, depth + 1)));
+  if (tag === "[object Map]") return new Map([...(v as Map<unknown, unknown>)].map(([k, x]) => [toHost(k, seen), toHost(x, seen)]));
+  if (tag === "[object Set]") return new Set([...(v as Set<unknown>)].map((x) => toHost(x, seen)));
   if (tag === "[object Date]") return new Date((v as Date).getTime());
   if (tag === "[object RegExp]") return new RegExp((v as RegExp).source, (v as RegExp).flags);
   if (tag === "[object Promise]") return new Label("Promise { <pending>; await it }");
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(v)) out[k] = toHost((v as Record<string, unknown>)[k], seen, depth + 1);
+  for (const k of Object.keys(v)) out[k] = toHost((v as Record<string, unknown>)[k], seen);
   return out;
 }
 
@@ -619,7 +617,7 @@ class Label {
 }
 
 function show(v: unknown): string {
-  return typeof v === "string" ? v : inspect(toHost(v), { depth: 8, maxArrayLength: 500, maxStringLength: 100_000, breakLength: 120 });
+  return typeof v === "string" ? v : inspect(toHost(v), { depth: Infinity, maxArrayLength: Infinity, maxStringLength: Infinity, breakLength: 120 });
 }
 
 // Errors from the session's context fail `instanceof Error` here; read them
@@ -631,14 +629,6 @@ function errorText(e: unknown): string {
   if (name === "AggregateError" && errors.length) return errors.map(syntaxError).join("\n");
   if (name === "BuildMessage") return syntaxError(e);
   return `${name}: ${String(e.message)}`;
-}
-
-// text's first lines, and the file the whole of it was saved to.
-async function cutLines(text: string, what: string, lines = ERROR_LINES): Promise<string> {
-  const all = text.split("\n");
-  if (all.length <= lines) return text;
-  const path = await saveAnswer(text);
-  return `${all.slice(0, lines).join("\n")}\n…${all.length - lines} more lines of ${what}; the whole is in ${path}`;
 }
 
 // A parse error with its line, column, and the line itself.
@@ -783,7 +773,7 @@ export class ReplSession {
     else this.#out.push(line);
   }
 
-  // Runs one call's code after any earlier call has finished.
+  // Runs one call's code after any earlier call has finished. Infinity runs it with no time limit.
   run(code: string, timeoutMs = REPL_TIMEOUT_MS): Promise<ReplResult> {
     const next = this.#chain.then(() => this.#exec(code, timeoutMs));
     this.#chain = next.catch(() => {});
@@ -806,7 +796,7 @@ export class ReplSession {
       this.#abandoned = undefined;
       const { late } = before;
       const ended = `the run before this one, which passed its time limit, has ended${late.error ? ` with an error: ${late.error}` : ""}`;
-      const out = await this.#flush(before.out);
+      const out = this.#flush(before.out);
       if (before.acted) return failed(out, new HarnessError("stale_view", `${ended}; it may have changed a page or sent something. Its output is above. This code did not run: check what that run did, then run this again if it is still needed`, { effect: "none", next: "read what the timed-out run did before running the code again" }));
       prior = `${out === "" ? "" : `${out}\n`}(${ended}, having changed no page${out === "" ? "" : "; its output is above"}. This run's follows.)\n`;
     }
@@ -841,7 +831,7 @@ export class ReplSession {
     try {
       const limit = Promise.withResolvers<never>();
       let running: Promise<unknown>;
-      timer = setTimeout(() => {
+      if (Number.isFinite(timeoutMs)) timer = setTimeout(() => {
         run.abandoned = Date.now();
         this.#abandoned = run;
         run.cancelled = Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
@@ -860,7 +850,7 @@ export class ReplSession {
           await this.#refresh();
           if (run.abandoned !== undefined) throw timedOut;
           const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
-          return await vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: remainingMs, filename: "repl" }) as unknown;
+          return await vm.runInContext(freshDeclarations(js), this.#ctx, { filename: "repl", ...(Number.isFinite(timeoutMs) ? { timeout: remainingMs } : {}) }) as unknown;
         } finally {
           await Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
           while (run.pending.size > 0) await Promise.allSettled([...run.pending]);
@@ -869,20 +859,19 @@ export class ReplSession {
       });
       const value = valueOf(await Promise.race([running, limit.promise]));
       if (value !== undefined) run.out.push(show(value));
-      const output = await this.#flush(run.out, cut);
+      const output = this.#flush(run.out, cut);
       return { output, ...(Object.keys(cut).length ? { redacted: cut } : {}) };
     } catch (e) {
       if (e === timedOut) {
         await run.cancelled;
         const uncertain = run.acted || run.inflight > 0;
-        const result = failed(await this.#flush(run.out.splice(0), cut, ERROR_LINES), new HarnessError("timeout", timedOut.message, uncertain ? { effect: "possibly_effected" } : { effect: "none", next: "wait for the run to end; the session's next run answers what it did" }));
+        const result = failed(this.#flush(run.out.splice(0), cut), new HarnessError("timeout", timedOut.message, uncertain ? { effect: "possibly_effected" } : { effect: "none", next: "wait for the run to end; the session's next run answers what it did" }));
         return { ...result, ...(Object.keys(cut).length ? { redacted: cut } : {}) };
       }
       const where = scriptLines(code, js, e && typeof e === "object" && "stack" in e ? e.stack : undefined);
       const text = redactSecretText(errorText(e), cut);
-      const output = await this.#flush(run.out, cut, ERROR_LINES);
-      const error = this.#quiet ? text : await cutLines(text, "the error");
-      return { output, error: `${error}${where ? `\nat ${where} of the script` : ""}${this.#hint(text)}`, failure: runFailure(e, run), ...(Object.keys(cut).length ? { redacted: cut } : {}) };
+      const output = this.#flush(run.out, cut);
+      return { output, error: `${text}${where ? `\nat ${where} of the script` : ""}${this.#hint(text)}`, failure: runFailure(e, run), ...(Object.keys(cut).length ? { redacted: cut } : {}) };
     } finally {
       clearTimeout(timer);
       if (this.#current === run) this.#current = undefined;
@@ -905,13 +894,8 @@ export class ReplSession {
   }
 
   // A run's output, taken from out, its secret-shaped values cut and counted into cut (redact.ts)
-  async #flush(out: string[], cut: Redacted = {}, lines = Infinity): Promise<string> {
-    const text = redactSecretText(out.splice(0).join("\n"), cut);
-    if (this.#quiet) return text;
-    if (text.split("\n").length > lines) return cutLines(text, "output before the error", lines);
-    if (text.length <= SPILL_CHARS) return text;
-    const path = await saveAnswer(text);
-    return `${text.slice(0, SPILL_HEAD_CHARS)}\n…cut at ${SPILL_HEAD_CHARS} of ${text.length} characters; the whole output is in ${path}: grep it or read the part you need`;
+  #flush(out: string[], cut: Redacted = {}): string {
+    return redactSecretText(out.splice(0).join("\n"), cut);
   }
 
   #print(args: unknown[]): void {
@@ -1033,7 +1017,7 @@ export class ReplSession {
     const snap = (await page.call("snapshot", { root, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, interactive: !!opts.interactive, everyAddress: true })) as { url: string; title: string; snapshot: string; truncated: boolean; addressedToAI?: number; pageState?: PageState; memoryReceipt?: ResearchReceipt; memoryWarning?: string };
     this.showNotes(snap);
     const lines = snap.snapshot.split("\n");
-    const cut = snap.truncated ? [`(cut at ${lines.length} lines: narrow with selector or ref, or raise maxNodes)`] : [];
+    const cut = snap.truncated ? [`(cut at ${lines.length} lines by the maxNodes you set: without maxNodes the snapshot is whole, or narrow with selector or ref)`] : [];
     const warn = [stateLine(snap).trimEnd(), ...(snap.addressedToAI ? [addressedNote(snap.addressedToAI)] : []), ...(snap.memoryWarning ? [`memoryWarning: ${snap.memoryWarning}`] : [])].filter(Boolean);
     const tree = [`title: ${snap.title}`, `url: ${snap.url}`, ...warn, ...lines, ...cut].join("\n");
     const key = `${page.id}|${root ?? ""}|${opts.interactive ? 1 : 0}|${opts.showHidden ? 1 : 0}`;
@@ -1111,13 +1095,10 @@ export class ReplSession {
     if (!via) throw new Error("fetch sends the request from a page, with its cookies: open or attach a tab on that site first (openTab(url))");
     const headers = init.headers instanceof Headers ? Object.fromEntries(init.headers) : (init.headers as Record<string, string> | undefined);
     if (init.body !== undefined && typeof init.body !== "string" && !(init.body instanceof URLSearchParams)) throw new Error("fetch body must be a string or URLSearchParams");
-    const max = 50_000_000;
-    const r = (await this.call("fetch", { tab: via.id, url: url.href, method: init.method, headers, body: init.body === undefined ? undefined : String(init.body), base64: true, maxBytes: max })) as { status: number; url: string; headers?: [string, string][]; data: string; truncated: boolean; total?: number };
+    const r = (await this.call("fetch", { tab: via.id, url: url.href, method: init.method, headers, body: init.body === undefined ? undefined : String(init.body), base64: true })) as { status: number; url: string; headers?: [string, string][]; data: string };
     const empty = r.status === 204 || r.status === 304 || (init.method ?? "GET").toUpperCase() === "HEAD";
     const res = new Response(empty ? null : Buffer.from(r.data, "base64"), { status: r.status, headers: r.headers });
     Object.defineProperty(res, "url", { value: r.url });
-    Object.defineProperty(res, "truncated", { value: r.truncated, enumerable: true });
-    if (r.truncated) this.showHint(`fetch kept the first ${max}${r.total === undefined ? "" : ` of ${r.total}`} bytes of ${url.host}'s answer; res.truncated is true`);
     return res;
   }
 

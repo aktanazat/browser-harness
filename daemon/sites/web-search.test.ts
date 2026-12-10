@@ -1,4 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Invoke } from "../call.ts";
 import { PACE_TOOL } from "../pace.ts";
 import { searchKey } from "../page-store.ts";
@@ -97,6 +100,40 @@ test("a repeat search gets the whole page the first one fetched, whatever its li
   expect(await webSearch(kit).search("Keel site:example.com", { limit: 10 })).toMatchObject({ engine: "stored", results: TEN });
 }));
 
+// Results pages as the engines number them: Google's start=10, 20, ...,
+// Bing's first=11, 21, ...; each engine holds 30 results for the query.
+function paged() {
+  const loaded: string[] = [];
+  const held = (host: string, at: number) => (at >= 30 ? [] : Array.from({ length: 10 }, (_, i) => ({ title: `Keel ${at + i}`, url: `https://${host}.example/keel/${at + i}`, snippet: "Bitfarms is now Keel Infrastructure." })));
+  const send: Invoke = async (tool, args) => {
+    if (tool === "pace") return PACE_TOOL.run(args);
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool !== "search_page") throw new Error(`no ${tool} here`);
+    const url = new URL(String(args.url));
+    loaded.push(url.pathname + url.search.replace(/^\?q=[^&]*/, ""));
+    if (url.hostname === "www.google.com") return { url: url.href, captcha: false, results: held("google", Number(url.searchParams.get("start") ?? 0)), next: null };
+    return { url: url.href, captcha: false, results: held("bing", Number(url.searchParams.get("first") ?? 1) - 1) };
+  };
+  return { loaded, kit: new SiteKit(send) };
+}
+
+test("a limit past one results page reads the engine's next pages until it has that many", () => later(async () => {
+  const { loaded, kit } = paged();
+  const google = await webSearch(kit).search("Keel site:example.com", { limit: 25 });
+  expect(google.results.map((r) => r.url)).toEqual(Array.from({ length: 25 }, (_, i) => `https://google.example/keel/${i}`));
+  expect(google.notes).toEqual([]);
+  const bing = await webSearch(kit).search("Keel Infrastructure", { limit: 25 });
+  expect(bing.results.map((r) => r.url)).toEqual(Array.from({ length: 25 }, (_, i) => `https://bing.example/keel/${i}`));
+  expect(loaded).toEqual(["/search", "/search&start=10", "/search&start=20", "/search&setlang=en-US", "/search&setlang=en-US&first=11", "/search&setlang=en-US&first=21"]);
+}));
+
+test("a limit past what the engine holds answers all it holds and says so", () => later(async () => {
+  const { kit } = paged();
+  const found = await webSearch(kit).search("Keel site:example.com", { limit: 100 });
+  expect(found.results).toHaveLength(30);
+  expect(found.notes).toEqual(["Google has no more results for this query: 30 of the 100 asked."]);
+}));
+
 test("a failing page store leaves the search to the engines", () => later(async () => {
   const { kit } = safari(() => {
     throw new Error("database disk image is malformed");
@@ -192,6 +229,22 @@ test("a github search hands gh each word after --, so a leading dash stays a wor
       signedIn: true,
     });
     expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["search", "issues", "--include-prs", "--limit", "5", "--json", "title,url,body,updatedAt,repository,author", "--", "--web", "repo:me/app", "crash"]);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+// Until 12-09 a GitHub issue's snippet kept 300 characters of its body.
+test("a github search result carries its issue's whole body", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  const body = "word ".repeat(200).trim();
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho '${JSON.stringify([{ title: "Long", url: "https://github.com/me/app/issues/8", body }])}'\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    expect((await webSearch(kit).search("long", { type: "github", limit: 5 })).results[0]?.snippet).toBe(body);
   } finally {
     process.env.PATH = path;
   }
@@ -387,4 +440,39 @@ test("off-topic Bing results fall through to Google when open, and return as fal
       expect.stringMatching(/^Google search is asking for a human check at \S+ in tab 7; .*; this search went on without Google\.$/),
     ],
   });
+}));
+
+// Until 12-09 a calendar search saw a year back and a year ahead, one page of 2,500.
+test("a calendar search reads every page of matches, over all time", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "fake-gws-"));
+  writeFileSync(join(dir, "page1"), JSON.stringify({ items: [{ id: "old", summary: "Lease signing", start: { date: "2019-05-01" } }], nextPageToken: "next" }));
+  writeFileSync(join(dir, "page2"), JSON.stringify({ items: [{ id: "far", summary: "Lease renewal", start: { date: "2031-05-01" } }] }));
+  writeFileSync(join(dir, "gws"), `#!/bin/sh\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$last" >> "${dir}/params"\ncase "$last" in *pageToken*) cat "${dir}/page2" ;; *) cat "${dir}/page1" ;; esac\n`);
+  chmodSync(join(dir, "gws"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    const found = await webSearch(kit).search("lease", { type: "calendar", limit: 5 });
+    expect(found.results.map((r) => r.title).toSorted()).toEqual(["Lease renewal", "Lease signing"]);
+    const params = readFileSync(join(dir, "params"), "utf8").trim().split("\n").map((p) => JSON.parse(p) as Record<string, unknown>);
+    expect(params.map((p) => [p.timeMin, p.timeMax, p.pageToken])).toEqual([[undefined, undefined, undefined], [undefined, undefined, "next"]]);
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Until 12-09 a web search listed 3 of the pages agents already read.
+test("a web search asks the page store for every page agents already read that matches", () => later(async () => {
+  const finds: Record<string, unknown>[] = [];
+  const { kit } = safari((args) => {
+    if (args.do === "find") { finds.push(args); return { pages: [] }; }
+    return args.do === "searched" ? null : { ok: true };
+  });
+  await webSearch(kit).search("Keel rent");
+  expect(finds).toEqual([{ do: "find", query: "Keel rent" }]);
 }));

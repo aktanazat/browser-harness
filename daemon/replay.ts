@@ -66,7 +66,7 @@ export async function readPlaybookResult(call: Call, tab: unknown, selector: str
   const result = fields(fields(await call("eval", { tab, expression: `(() => { const matches = document.querySelectorAll(${JSON.stringify(selector)}); return {count: matches.length, text: matches.length === 1 ? matches[0].innerText : null}; })()` })).result);
   if (result.count !== 1) throw new Error("the result selector must match exactly one element");
   const text = result.text;
-  if (typeof text !== "string" || !text.trim() || text.length > 20_000) throw new Error("the result is empty or too large to return");
+  if (typeof text !== "string" || !text.trim()) throw new Error("the result is empty");
   return text.replace(/\s+/g, " ").trim();
 }
 
@@ -110,12 +110,11 @@ export async function readPlaybookOutput(call: Call, tab: unknown, output: Playb
     const output = ${JSON.stringify(contract)};
     try {
       const elements = Array.from(document.querySelectorAll(output.rows));
-      if ((!elements.length && !${context.allowEmpty === true}) || elements.length > 200) return {error: "the output selector must match between 1 and 200 rows"};
+      if (!elements.length && !${context.allowEmpty === true}) return {error: "the output selector matched no rows"};
       const visible = el => el instanceof HTMLElement && el.getClientRects().length > 0 &&
         !el.closest('[hidden], [aria-hidden="true"], [inert]') && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
       const selected = new Set(elements);
       const rows = [];
-      let size = 0;
       for (const row of elements) {
         if (!visible(row) || row.closest('[aria-busy="true"]')) return {error: "an output row is hidden or still loading"};
         for (let parent = row.parentElement; parent; parent = parent.parentElement) {
@@ -129,9 +128,6 @@ export async function readPlaybookOutput(call: Call, tab: unknown, output: Playb
           if (!visible(el) || el.closest("input, textarea, select, option, script, style, template, iframe, object, embed") ||
             typeof el.innerText !== "string") return {error: "each output field must be visible page text, not a form value or hidden content"};
           const text = el.innerText.replace(/\\s+/g, " ").trim();
-          if (text.length > 2000) return {error: "an output field exceeds 2000 characters"};
-          size += text.length;
-          if (size > 100000) return {error: "the output exceeds 100000 characters"};
           values.push([name, text]);
         }
         if (values.every(([, text]) => !text)) return {error: "an output row has no visible text"};
@@ -147,16 +143,13 @@ export async function readPlaybookOutput(call: Call, tab: unknown, output: Playb
   if (typeof result.error === "string") throw new Error(result.error);
   if (context.origin !== undefined && result.origin !== context.origin) throw new Error("the output page left the learned origin");
   if (context.applied && !inputApplied(result, context.applied, context.vars ?? {})) throw new Error("the page no longer shows the supplied input; no result was returned");
-  if (!Array.isArray(result.rows) || (!result.rows.length && !context.allowEmpty) || result.rows.length > 200) throw new Error("the output did not return between 1 and 200 typed rows");
+  if (!Array.isArray(result.rows) || (!result.rows.length && !context.allowEmpty)) throw new Error("the output returned no typed rows");
   const names = Object.keys(contract.fields);
-  let size = 0;
   const rows: PlaybookRow[] = [];
   for (const value of result.rows) {
     const row = fields(value);
     if (Object.keys(row).length !== names.length || names.some((name) => !Object.hasOwn(row, name)
-      || typeof row[name] !== "string" || row[name].length > 2000) || names.every((name) => !String(row[name]).trim())) throw new Error("the live output does not match its declared fields");
-    size += Object.values(row).reduce<number>((total, text) => total + String(text).length, 0);
-    if (size > 100_000) throw new Error("the output exceeds 100000 characters");
+      || typeof row[name] !== "string") || names.every((name) => !String(row[name]).trim())) throw new Error("the live output does not match its declared fields");
     rows.push(row as PlaybookRow);
   }
   return rows;

@@ -25,7 +25,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 - When a call says he paused or stopped you, do what it says. After Give back, snapshot before acting.
 
 ## Turns
-- Wait for a page condition, not time: `browser wait --tab N --text 'New heading' --snapshot`, `--any '["Done","Error"]'`, `--gone 'Loading'`, `--url part`, `--selector`, or `--changed`; `--ms` caps it (10 s by default). Use words only the result shows.
+- Wait for a page condition, not time: `browser wait --tab N --text 'New heading' --snapshot`, `--any '["Done","Error"]'`, `--gone 'Loading'`, `--url part`, `--selector`, or `--changed`; `--ms` sets how long it waits (10 s by default, up to 110 s): give a slow page the time it needs. Use words only the result shows.
 - `type REF 'text'` replaces the field's text; `--append` keeps it.
 - Run `map` or `repl` calls that may pass 25 s with `async: true`. Never poll or loop on `status`, `doctor`, or `guide`.
 - Read the whole answer. Narrow with `--query` or `--root` rather than piping the answer through a filter. A query is one phrase; `'a|b'` keeps lines with either.
@@ -35,7 +35,7 @@ Details: `browser guide <tool>`, `browser guide reference` (sections), `browser 
 ## Failures
 - `effect: "possibly_effected"`: it may have happened. Never repeat blindly, least of all a send, purchase or submit: take a whole snapshot or extract (no query, root, selector, ref), check, follow `next`. A read-only `eval`/`fetch` retries with `read: true`.
 - A sign-in, subscriber, consent or region wall (`pageState`) is not the content.
-- `extension stuck:`: try once more, then tell him. Never `browser extension reload`. Unexplained failure: `browser doctor` once.
+- `extension stuck:`: the browser is not answering. Keep the task going: read public pages with `read` or `web_fetch` meanwhile, try the call again each minute, and for a disconnected Harness Browser follow `browser --browser webkit doctor`. Tell him only once all of those failed, naming each path and its error. Never `browser extension reload`. Unexplained failure: `browser doctor` once.
 
 ## Sites and sign-in
 - The first call on a site returns `guide:` and `notes`: read them. Learned something the hard way: `learn {site, fact, source}`, one sentence, no secrets.

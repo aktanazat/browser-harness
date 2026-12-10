@@ -34,6 +34,14 @@ test("a site: search asks Bing for the host as words and keeps only that site's 
   expect(asked).toEqual(['openrouter.ai "429" rate']);
 });
 
+// Until 12-09 a search without limit kept the first 10 of the results Bing had rendered.
+test("a search without limit answers every result on the page, and a limit still cuts", async () => {
+  const results = Array.from({ length: 15 }, (_, i) => ({ title: `Result ${i}`, url: `https://example.com/${i}`, snippet: "" }));
+  const search = bingSearch(new SiteKit(async (tool, args) => ({ url: String(args.url), captcha: false, results })));
+  expect((await search.search("example results")).results).toHaveLength(15);
+  expect((await search.search("example results", { limit: 4 })).results).toHaveLength(4);
+});
+
 async function readPage(code: string, batch: (ms: number) => number, pager = false) {
   let elapsed = 0;
   const result = (part: string) => ({

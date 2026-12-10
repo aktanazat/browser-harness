@@ -7,7 +7,8 @@ import { httpPort } from "./front.ts";
 import { alive } from "./owner.ts";
 import { redactUrl, tabSecrets, unsecret } from "./redact.ts";
 
-export type MemoryConfig = { enabled: boolean; researchEnabled: boolean; sites: string[]; excludedSites: string[]; retentionDays: 7 | 30 | 90; summarize: boolean };
+// retentionDays: pages older than this many days are deleted; null keeps every page until forgotten.
+export type MemoryConfig = { enabled: boolean; researchEnabled: boolean; sites: string[]; excludedSites: string[]; retentionDays: number | null; summarize: boolean };
 export type MemoryPage = {
   id: string; url: string; title: string; site: string; visitedAt: number; summary: string; note: string;
   state: "pending" | "ready" | "failed"; error?: string;
@@ -34,19 +35,10 @@ const DATABASE_NAME = "observations.sqlite";
 const DEFAULTS: MemoryConfig = { enabled: false, researchEnabled: false, sites: [], excludedSites: [], retentionDays: 30, summarize: false };
 const MODEL = "claude-haiku-4-5";
 const DAY = 86_400_000;
-const MAX_BODY = 48_000;
-const MAX_SUMMARY = 1_600;
-const MAX_NOTE = 4_000;
-const MAX_PENDING = 16;
-const MAX_PAGES = 1_000;
 const SUMMARY_MS = 60_000;
 const COLUMNS = "id, url, title, site, visitedAt, summary, note, state, error, observation, scope, reason, partial, session, agent, lead, summarySource, summaryEditedAt, noteEditedAt";
 const READABLE_SCOPE = "(observation='viewed' OR (observation='agent_research' AND scope='public'))";
 const RECEIPT_MS = 10 * 60_000;
-// A receipt is held for every eligible read, about 9 in 10 of them, and checked only at save.
-const MAX_CANDIDATES = 128;
-const MAX_CALLER_CANDIDATES = 80;
-const MAX_CANDIDATE_BYTES = 3 * 1_048_576;
 const PAGE_SCHEMA = `CREATE TABLE pages (
   rowid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, url TEXT NOT NULL, site TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
   visitedAt INTEGER NOT NULL, hash TEXT NOT NULL, revision TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
@@ -86,14 +78,14 @@ export function maskText(value: string): string {
   return text;
 }
 
-function cleanText(value: string, limit: number): string {
+function cleanText(value: string): string {
   if (typeof value !== "string") throw new Error("page text must be a string");
-  return maskText(value.slice(0, limit * 2)).slice(0, limit).trim();
+  return maskText(value).trim();
 }
 
 function researchReason(reason: string): string {
   if (typeof reason !== "string" || !reason.trim() || reason.length > 1000) throw new Error("explain why this source is useful in at most 1000 characters; do not include private task details");
-  return cleanText(reason, 1000);
+  return cleanText(reason);
 }
 
 function host(value: string): string {
@@ -115,8 +107,7 @@ function normalizedUrl(value: string): { url: string; site: string } | null {
   parsed.hash = "";
   for (const key of [...parsed.searchParams.keys()]) if (/^(?:utm_.+|fbclid|gclid|msclkid)$/i.test(key)) parsed.searchParams.delete(key);
   parsed.searchParams.sort();
-  const url = cleanText(parsed.href, 8_192);
-  if (url.length > 2_048) return null;
+  const url = cleanText(parsed.href);
   return { url, site: parsed.hostname };
 }
 
@@ -142,10 +133,10 @@ function configWith(current: MemoryConfig, partial: unknown): MemoryConfig {
   const researchEnabled = values.researchEnabled ?? current.researchEnabled;
   if (typeof enabled !== "boolean" || typeof summarize !== "boolean" || typeof researchEnabled !== "boolean" || values.enabled === null || values.summarize === null || values.researchEnabled === null) throw new Error("memory switches must be true or false");
   const retentionDays = values.retentionDays === undefined ? current.retentionDays : values.retentionDays;
-  if (retentionDays !== 7 && retentionDays !== 30 && retentionDays !== 90) throw new Error("retention must be 7, 30, or 90 days");
+  if (retentionDays !== null && !(Number.isSafeInteger(retentionDays) && Number(retentionDays) >= 1)) throw new Error("retention must be a whole number of days, at least 1, or null to keep every page");
   const sites = (value: unknown, previous: string[]): string[] => {
     if (value === undefined) return [...previous];
-    if (!Array.isArray(value) || value.length > 100) throw new Error("choose at most 100 exact website hosts");
+    if (!Array.isArray(value)) throw new Error("sites must be a list of exact website hosts");
     const result: string[] = [];
     for (const candidate of value) {
       if (typeof candidate !== "string") throw new Error("sites must be exact website hosts");
@@ -153,7 +144,7 @@ function configWith(current: MemoryConfig, partial: unknown): MemoryConfig {
     }
     return [...new Set(result)].sort();
   };
-  return { enabled, researchEnabled, summarize, retentionDays, sites: sites(values.sites, current.sites), excludedSites: sites(values.excludedSites, current.excludedSites) };
+  return { enabled, researchEnabled, summarize, retentionDays: retentionDays as number | null, sites: sites(values.sites, current.sites), excludedSites: sites(values.excludedSites, current.excludedSites) };
 }
 
 function publicPage(row: Omit<PageRow, "body" | "hash" | "revision">): MemoryPage {
@@ -178,12 +169,8 @@ function applyScope(row: PageRow, scope: MemorySearch["scope"]): PageRow {
   return row;
 }
 
-function preview(body: string, start = 0): string {
-  return `${start ? "…" : ""}${body.slice(start, start + 600)}${body.length > start + 600 ? "…" : ""}`;
-}
-
 function queryParts(value: string, now: number): { words: string[]; since?: number; until?: number } {
-  if (typeof value !== "string" || value.length > 300) throw new Error("search must be at most 300 characters");
+  if (typeof value !== "string") throw new Error("search must be text");
   let text = value.toLowerCase().trim();
   let since: number | undefined, until: number | undefined;
   const start = new Date(now);
@@ -202,21 +189,12 @@ function queryParts(value: string, now: number): { words: string[]; since?: numb
     }
   }
   const words = [...new Set((text.match(/[\p{L}\p{N}_'-]+/gu) ?? []).filter((word) => !STOP_WORDS.has(word)))];
-  if (words.length > 24) throw new Error("search must contain at most 24 words");
   return { words, since, until };
 }
 
 export function browserRecallQuery(value: string): string {
-  const text = value.slice(0, 2000).toLowerCase().replace(/https?:\/\/\S+/g, " ");
-  const words = [...new Set(text.match(/[\p{L}\p{N}_'-]+/gu) ?? [])].filter((word) => !STOP_WORDS.has(word) && !/^\d+$/.test(word));
-  const kept: string[] = [];
-  let size = 0;
-  for (const word of words) {
-    if (kept.length === 20 || size + word.length + 1 > 300) break;
-    kept.push(word);
-    size += word.length + 1;
-  }
-  return kept.join(" ");
+  const text = value.toLowerCase().replace(/https?:\/\/\S+/g, " ");
+  return [...new Set(text.match(/[\p{L}\p{N}_'-]+/gu) ?? [])].filter((word) => !STOP_WORDS.has(word) && !/^\d+$/.test(word)).join(" ");
 }
 
 async function ompSummary(page: SummaryPage, signal: AbortSignal): Promise<string> {
@@ -248,7 +226,7 @@ async function ompSummary(page: SummaryPage, signal: AbortSignal): Promise<strin
     const match = matches.at(-1);
     if (!match) throw new Error("summary provider returned an invalid response");
     const result: unknown = JSON.parse(match[1]);
-    if (!result || typeof result !== "object" || !("summary" in result) || typeof result.summary !== "string" || result.summary.length > MAX_SUMMARY) throw new Error("summary provider returned an invalid response");
+    if (!result || typeof result !== "object" || !("summary" in result) || typeof result.summary !== "string") throw new Error("summary provider returned an invalid response");
     return result.summary;
   } finally {
     signal.removeEventListener("abort", abort);
@@ -398,7 +376,7 @@ export class BrowserMemory {
     const removedText = this.db.transaction(() => {
       const { config, configRevision } = this.policy();
       const next = configWith(config, partial);
-      const retention = next.retentionDays < config.retentionDays ? next.retentionDays : null;
+      const retention = next.retentionDays !== null && (config.retentionDays === null || next.retentionDays < config.retentionDays) ? next.retentionDays : null;
       const removedSites = config.sites.filter((site) => !next.sites.includes(site));
       const excluded = next.excludedSites.filter((site) => !config.excludedSites.includes(site));
       if (guard) {
@@ -426,11 +404,11 @@ export class BrowserMemory {
   list(options: MemorySearch = {}): { pages: MemoryPage[]; total: number } {
     this.ensureOpen();
     this.prune();
-    const limit = options.limit ?? 20;
     const offset = options.offset ?? 0;
-    if (!Number.isFinite(limit) || limit < 1) throw new Error("search limit must be a positive number");
+    if (options.limit !== undefined && (!Number.isFinite(options.limit) || options.limit < 1)) throw new Error("search limit must be a positive number");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("search offset must be a nonnegative integer");
-    const size = Math.min(100, Math.floor(limit));
+    // Every match unless the caller set a limit; SQLite reads LIMIT -1 as every row.
+    const size = options.limit === undefined ? -1 : Math.floor(options.limit);
     const where: string[] = [READABLE_SCOPE];
     const params: SQLQueryBindings[] = [];
     if (options.site !== undefined && options.site !== "") { where.push("site=?"); params.push(host(options.site)); }
@@ -443,9 +421,9 @@ export class BrowserMemory {
       const filter = `WHERE ${where.join(" AND ")}`;
       return this.db.transaction(() => {
         const total = this.db.query<{ total: number }, SQLQueryBindings[]>(`SELECT count(*) total FROM pages ${filter}`).get(...params)!.total;
-        const rows = this.db.query<PageRow, SQLQueryBindings[]>(`SELECT ${COLUMNS}, substr(body,1,601) body FROM pages ${filter} ORDER BY visitedAt DESC, id LIMIT ? OFFSET ?`)
+        const rows = this.db.query<PageRow, SQLQueryBindings[]>(`SELECT ${COLUMNS}, body FROM pages ${filter} ORDER BY visitedAt DESC, id LIMIT ? OFFSET ?`)
           .all(...params, size, offset);
-        return { pages: rows.map((row) => ({ ...publicPage(applyScope(row, options.scope)), excerpt: preview(row.body) })), total };
+        return { pages: rows.map((row) => ({ ...publicPage(applyScope(row, options.scope)), excerpt: row.body })), total };
       })();
     }
     const fields = ["title", "summary", "note", "body"] as const;
@@ -475,7 +453,7 @@ export class BrowserMemory {
     for (const row of rows) {
       applyScope(row, options.scope);
       const text = fields.map((field) => row[field].toLowerCase());
-      let score = 0, bodyIndex = -1, relevant = true;
+      let score = 0, relevant = true;
       for (const pattern of patterns) {
         let matched = false;
         for (let index = 0; index < text.length; index++) {
@@ -483,15 +461,14 @@ export class BrowserMemory {
           if (!match) continue;
           matched = true;
           score += [8, 5, 6, 1][index];
-          if (index === 3 && (bodyIndex < 0 || match.index < bodyIndex)) bodyIndex = match.index;
         }
         if (!matched) { relevant = false; break; }
       }
       if (!relevant) continue;
-      ranked.push({ page: { ...publicPage(row), excerpt: preview(row.body, Math.max(0, bodyIndex - 100)) }, score });
+      ranked.push({ page: { ...publicPage(row), excerpt: row.body }, score });
     }
     ranked.sort((a, b) => b.score - a.score || b.page.visitedAt - a.page.visitedAt || a.page.id.localeCompare(b.page.id));
-    return { pages: ranked.slice(offset, offset + size).map((entry) => entry.page), total: ranked.length };
+    return { pages: ranked.slice(offset, size < 0 ? undefined : offset + size).map((entry) => entry.page), total: ranked.length };
   }
 
   detail(id: string): (MemoryPage & { body: string }) | null {
@@ -506,8 +483,8 @@ export class BrowserMemory {
     this.prune();
     const metadata = this.db.query<Omit<PageRow, "body" | "hash" | "revision">, [string]>(`SELECT ${COLUMNS} FROM pages WHERE id=? AND ${READABLE_SCOPE}`);
     if (!changes || typeof changes !== "object" || Array.isArray(changes) || Object.keys(changes).some((key) => key !== "summary" && key !== "note")) throw new Error("edit accepts only summary or note");
-    const summary = changes.summary === undefined ? undefined : cleanText(changes.summary, MAX_SUMMARY);
-    const note = changes.note === undefined ? undefined : cleanText(changes.note, MAX_NOTE);
+    const summary = changes.summary === undefined ? undefined : cleanText(changes.summary);
+    const note = changes.note === undefined ? undefined : cleanText(changes.note);
     return this.db.transaction(() => {
       if (!metadata.get(id)) return null;
       if (summary !== undefined) {
@@ -545,9 +522,9 @@ export class BrowserMemory {
   async capture(input: { url: string; title: string; body: string; visitedAt?: number }, generation?: number): Promise<MemoryPage | null> {
     const normalized = normalizedUrl(input.url);
     if (!normalized) return null;
-    const body = cleanText(input.body, MAX_BODY);
+    const body = cleanText(input.body);
     if (!body) return null;
-    const title = cleanText(input.title, 512);
+    const title = cleanText(input.title);
     const supplied = input.visitedAt ?? this.now();
     if (!Number.isSafeInteger(supplied) || supplied < 0) throw new Error("visit time must be milliseconds since the epoch");
     const visitedAt = Math.min(supplied, this.now());
@@ -555,7 +532,7 @@ export class BrowserMemory {
     const captured = this.db.transaction(() => {
       const policy = this.policy();
       const { config } = policy;
-      if ((generation !== undefined && generation !== policy.generation) || !allowsView(config, normalized.site) || visitedAt <= this.now() - config.retentionDays * DAY) return null;
+      if ((generation !== undefined && generation !== policy.generation) || !allowsView(config, normalized.site) || (config.retentionDays !== null && visitedAt <= this.now() - config.retentionDays * DAY)) return null;
       this.expire(config);
       const hash = createHash("sha256").update(body).digest("hex");
       const previous = this.db.query<PageRow, [string]>("SELECT * FROM pages WHERE url=? AND observation='viewed' AND scope=''").get(normalized.url);
@@ -570,7 +547,6 @@ export class BrowserMemory {
         ON CONFLICT(url,observation,scope) DO UPDATE SET title=excluded.title, body=excluded.body, visitedAt=excluded.visitedAt, hash=excluded.hash,
         revision=excluded.revision, summary='', summarySource='none', summaryEditedAt=NULL, state=excluded.state, summaryOwner=excluded.summaryOwner, error=NULL`)
         .run(id, normalized.url, normalized.site, title, body, visitedAt, hash, revision, config.summarize ? "pending" : "ready", config.summarize ? this.jobOwner : null);
-      this.trim();
       const row = this.row(id);
       if (config.summarize && row) job = { id, revision };
       return row;
@@ -594,21 +570,14 @@ export class BrowserMemory {
     this.pruneCandidates(policy.generation);
     if (!Number.isSafeInteger(owner) || owner < 1 || (generation !== undefined && generation !== policy.generation) || !allowsResearch(policy.config, input.url) || typeof input.partial !== "boolean") return null;
     const normalized = normalizedUrl(input.url);
-    const body = cleanText(input.body, MAX_BODY);
+    const body = cleanText(input.body);
     if (!normalized || !body) return null;
     const readAt = input.readAt ?? this.now();
     if (!Number.isSafeInteger(readAt) || readAt <= this.now() - RECEIPT_MS || readAt > this.now()) return null;
-    const bytes = Buffer.byteLength(body, "utf8");
     const again = [...this.candidates].find(([, candidate]) => candidate.owner === owner && candidate.receipt.url === normalized.url);
     if (again) this.candidates.delete(again[0]);
-    while (this.candidates.size >= MAX_CANDIDATES || [...this.candidates.values()].filter((candidate) => candidate.owner === owner).length >= MAX_CALLER_CANDIDATES ||
-        [...this.candidates.values()].reduce((total, candidate) => total + Buffer.byteLength(candidate.body, "utf8"), bytes) > MAX_CANDIDATE_BYTES) {
-      const oldest = [...this.candidates].find(([, candidate]) => candidate.owner === owner) ?? this.candidates.entries().next().value;
-      if (!oldest) break;
-      this.candidates.delete(oldest[0]);
-    }
-    const receipt: ResearchReceipt = { id: randomUUID(), url: normalized.url, readAt, partial: input.partial || input.body.length > MAX_BODY, scope: "public", expiresAt: readAt + RECEIPT_MS };
-    this.candidates.set(receipt.id, { receipt, owner, generation: policy.generation, title: cleanText(input.title, 512), body });
+    const receipt: ResearchReceipt = { id: randomUUID(), url: normalized.url, readAt, partial: input.partial, scope: "public", expiresAt: readAt + RECEIPT_MS };
+    this.candidates.set(receipt.id, { receipt, owner, generation: policy.generation, title: cleanText(input.title), body });
     return { ...receipt };
   }
 
@@ -653,7 +622,6 @@ export class BrowserMemory {
         revision=excluded.revision,summary='',summarySource='none',summaryEditedAt=NULL,state=excluded.state,summaryOwner=excluded.summaryOwner,error=NULL,reason=excluded.reason,partial=excluded.partial,
         session=excluded.session,agent=excluded.agent,lead=excluded.lead`)
         .run(id, url, site, candidate.title, candidate.body, readAt, hash, revision, config.summarize ? "pending" : "ready", config.summarize ? this.jobOwner : null, why, Number(partial), task?.session ?? null, task?.agent ?? null, task?.lead ?? null);
-      this.trim();
       const row = this.row(id);
       if (!row) throw new Error("this source is outside memory retention");
       if (config.summarize) job = { id, revision };
@@ -696,14 +664,10 @@ export class BrowserMemory {
   }
 
   private expire(config: MemoryConfig): boolean {
+    if (config.retentionDays === null) return false;
     const removed = this.db.query<{ id: string }, [number]>("DELETE FROM pages WHERE visitedAt<=? RETURNING id").all(this.now() - config.retentionDays * DAY);
     if (removed.length) this.cancelJobs(new Set(removed.map(({ id }) => id)));
     return removed.length !== 0;
-  }
-
-  private trim(): void {
-    const overflow = this.db.query<{ id: string }, [number]>("SELECT id FROM pages ORDER BY visitedAt DESC, id LIMIT -1 OFFSET ?").all(MAX_PAGES);
-    this.removeRows(overflow.map((row) => row.id));
   }
 
   private reconcileSummary(): void {
@@ -752,10 +716,6 @@ export class BrowserMemory {
   }
 
   private enqueue(id: string, revision: string): void {
-    if (this.queue.length + Number(this.active !== undefined) >= MAX_PENDING) {
-      this.db.query("UPDATE pages SET state='failed', error='summary queue is full; page text is still available' WHERE id=? AND revision=? AND state='pending'").run(id, revision);
-      return;
-    }
     this.queue.push({ id, revision, controller: new AbortController() });
     if (!this.running) void this.runSummaries().catch(() => { this.serviceError = "browser memory summary service is unavailable"; });
   }
@@ -780,8 +740,8 @@ export class BrowserMemory {
         try {
           const summary = await this.summarize({ url: row.url, title: row.title, body: row.body }, job.controller.signal);
           if (this.closed || job.controller.signal.aborted) continue;
-          if (typeof summary !== "string" || summary.length > MAX_SUMMARY || summary.trim().split(/\s+/).length > 120) throw new Error("invalid summary");
-          const cleaned = cleanText(summary, MAX_SUMMARY);
+          if (typeof summary !== "string") throw new Error("invalid summary");
+          const cleaned = cleanText(summary);
           this.db.transaction(() => {
             const { config } = this.policy();
             this.expire(config);

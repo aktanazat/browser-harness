@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeHash } from "../daemon/codehash.ts";
@@ -29,6 +29,7 @@ mkdirSync(routines, { recursive: true });
 mkdirSync(join(home, ".bun", "bin"), { recursive: true });
 writeFileSync(join(home, "omp.ts"), `
 const prompt = Bun.argv.at(-1)!.slice(1);
+await Bun.write(prompt + ".argv", JSON.stringify(Bun.argv.slice(2)));
 const input: unknown = JSON.parse(await Bun.file(prompt).text());
 if (!Array.isArray(input)) {
   const gate = input as { gate: string };
@@ -131,31 +132,47 @@ test("a routine's log has a line for each tool call, with its status and time, b
   expect(lines.join("\n")).not.toContain("482913");
 });
 
-test("a routine that makes more calls than the log keeps logs the first ones, says the rest were not, and still ends with its summary", async () => {
+test("a routine that makes 450 calls logs every one of them, then ends with its summary", async () => {
   const lines = await run("loop", Array.from({ length: 450 }, () => ({ name: "tabs", arguments: {} })));
-  expect(lines.filter((l) => / tabs .*ok \d+ ms$/.test(l)).length).toBeLessThan(450);
-  expect(lines).toHaveLength(lines.filter((l) => / tabs /.test(l)).length + 2);
+  expect(lines.filter((l) => / tabs .*ok \d+ ms$/.test(l))).toHaveLength(450);
+  expect(lines).toHaveLength(451);
   expect(lines.at(-1)).toBe("Summary: the model's closing words.");
 });
 
-test("a completed routine keeps its newest twenty run logs and trims its launchd output in place", async () => {
+test("a completed routine keeps every run log and its whole launchd output", async () => {
   const name = "retention";
   const logs = join(home, "Library/Logs/browser-harness/routines");
   mkdirSync(logs, { recursive: true });
   const old = Array.from({ length: 25 }, (_, i) => `${name}-2020-01-${String(i + 1).padStart(2, "0")}T00-00-00-000Z-1234abcd.log`);
   for (const file of old) writeFileSync(join(logs, file), "past output");
-  const other = join(logs, `${name}-other-2020-01-01T00-00-00-000Z-1234abcd.log`);
-  writeFileSync(other, "other routine");
   const output = join(logs, `${name}.launchd.log`);
-  writeFileSync(output, `${"old line\n".repeat(140000)}newest launchd line\n`);
-  const inode = statSync(output).ino;
+  const launchd = `${"old line\n".repeat(140000)}newest launchd line\n`;
+  writeFileSync(output, launchd);
   await run(name, []);
-  expect(old.map(file => existsSync(join(logs, file)))).toEqual([...Array(6).fill(false), ...Array(19).fill(true)]);
-  expect(readdirSync(logs).filter(file => file.startsWith(`${name}-`) && file !== `${name}-other-2020-01-01T00-00-00-000Z-1234abcd.log`)).toHaveLength(20);
-  expect(readFileSync(other, "utf8")).toBe("other routine");
-  expect(statSync(output).ino).toBe(inode);
-  expect(statSync(output).size).toBeLessThanOrEqual(1024 ** 2);
-  expect(readFileSync(output, "utf8")).toEndWith("newest launchd line\n");
+  expect(old.map(file => existsSync(join(logs, file)))).toEqual(Array(25).fill(true));
+  expect(readdirSync(logs).filter(file => file.startsWith(`${name}-`))).toHaveLength(26);
+  expect(readFileSync(output, "utf8")).toBe(launchd);
+});
+
+test("a model routine runs omp with no time limit of its own", async () => {
+  const name = "unlimited-model";
+  await run(name, []);
+  const argv: string[] = JSON.parse(readFileSync(join(routines, `${name}.md.argv`), "utf8"));
+  expect(argv).not.toContain("--max-time");
+});
+
+test("a script routine texts the phone everything it printed, past 1,500 characters too", async () => {
+  const sent = join(home, "alert-text");
+  const tell = join(home, ".local", "bin", "tell-aktan");
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  writeFileSync(tell, `#!/bin/sh\ncat > ${JSON.stringify(sent)}\n`, { mode: 0o700 });
+  try {
+    const said = Array.from({ length: 300 }, (_, i) => `line ${i} of what the script found`).join("\n");
+    const { code } = await runScript("long-said", `console.log(${JSON.stringify(said)})`, { everyMinutes: 60 }, []);
+    expect(code).toBe(0);
+    expect(said.length).toBeGreaterThan(1500);
+    expect(readFileSync(sent, "utf8")).toBe(`long-said: ${said}\n`);
+  } finally { rmSync(tell, { force: true }); }
 });
 
 // A script routine runs a saved repl script with no model.

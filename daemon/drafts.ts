@@ -14,14 +14,6 @@ import { secretOfField } from "./recordings.ts";
 import { redactSecretText, tabSecrets, unsecret } from "./redact.ts";
 
 export const DRAFT_MS = 24 * 60 * 60 * 1000;
-const FORMS_MAX = 8;
-const FIELDS_MAX = 200;
-const VALUE_MAX = 5_000;
-// A page can fill fields the agent never sees, with any amount of text: a
-// draft keeps this many characters of values at most.
-const DRAFT_CHARS_MAX = 30_000;
-const TEXT_MAX = 2000;
-const LABEL_MAX = 80;
 // A draft is a page read (relay p50 3 ms in the call log of 11-11, against a click's 422 ms)
 const TAKE_MS = 3000;
 // The look after a click waits for the page it led to be ready (probe in
@@ -37,30 +29,20 @@ export type Sent = { origin: string; scope: string; page: string; final: boolean
 export type Look = { frame: number; origin: string; page?: string; forms?: string[]; scopedDraft?: boolean; present: number; empty: number; signIn: boolean; url?: string; title?: string; alerts?: string; text?: string };
 export type Outcome = "unseen" | "kept" | "emptied" | "signIn" | "error" | "sent";
 
-const short = (v: unknown, max = TEXT_MAX): v is string => typeof v === "string" && v.length <= max;
-
-// The run of fields from the first whose values come to DRAFT_CHARS_MAX
-// characters at most.
-function withinChars(fields: DraftField[]): DraftField[] {
-  let chars = 0;
-  return fields.filter((f) => {
-    chars += "value" in f ? [f.value].flat().join("").length : 0;
-    return chars <= DRAFT_CHARS_MAX;
-  });
-}
+const text = (v: unknown): v is string => typeof v === "string";
 
 // A field of formDraft's answer, checked: it comes from the page.
 function fieldOf(v: unknown): DraftField | null {
   if (!v || typeof v !== "object") return null;
   const f = v as Record<string, unknown>;
-  if (!short(f.key) || !short(f.type) || !short(f.autocomplete) || !short(f.name) || !short(f.id) || !short(f.label)) return null;
-  const facts = { key: f.key, type: f.type, autocomplete: f.autocomplete, name: f.name, id: f.id, label: f.label.slice(0, LABEL_MAX) };
+  if (!text(f.key) || !text(f.type) || !text(f.autocomplete) || !text(f.name) || !text(f.id) || !text(f.label)) return null;
+  const facts = { key: f.key, type: f.type, autocomplete: f.autocomplete, name: f.name, id: f.id, label: f.label };
   if (f.value === undefined) return typeof f.checked === "boolean" ? { ...facts, checked: f.checked } : null;
   if (f.checked !== undefined) return null;
-  if (short(f.value, VALUE_MAX)) return f.value === "" ? null : { ...facts, value: f.value };
+  if (text(f.value)) return f.value === "" ? null : { ...facts, value: f.value };
   if (!Array.isArray(f.value)) return null;
-  const values = f.value.filter((x): x is string => short(x));
-  return values.length > 0 && values.length === f.value.length && values.length <= FIELDS_MAX ? { ...facts, value: values } : null;
+  const values = f.value.filter(text);
+  return values.length > 0 && values.length === f.value.length ? { ...facts, value: values } : null;
 }
 
 // A name or an id as words: applicantSSN, applicant_ssn, and applicant-ssn
@@ -90,8 +72,8 @@ const fileOf = (origin: string) => join(folder(), `${hashOf(origin)}.json`);
 function draftOf(v: unknown, origin: string): Draft | null {
   if (!v || typeof v !== "object") return null;
   const d = v as Record<string, unknown>;
-  if (!short(d.form) || !short(d.page) || typeof d.at !== "number" || !Number.isFinite(d.at) || !Array.isArray(d.fields)) return null;
-  return { origin, form: d.form, page: d.page, at: d.at, fields: d.fields.slice(0, FIELDS_MAX).map(fieldOf).filter((f): f is DraftField => f !== null),
+  if (!text(d.form) || !text(d.page) || typeof d.at !== "number" || !Number.isFinite(d.at) || !Array.isArray(d.fields)) return null;
+  return { origin, form: d.form, page: d.page, at: d.at, fields: d.fields.map(fieldOf).filter((f): f is DraftField => f !== null),
     ...(typeof d.revision === "string" ? { revision: d.revision } : {}) };
 }
 
@@ -165,8 +147,8 @@ function takenOf(v: unknown): { final: boolean; form: string; page: string; orig
   if (!v || typeof v !== "object") return null;
   const t = v as Record<string, unknown>;
   const site = typeof t.origin === "string" ? URL.parse(t.origin) : null;
-  if (typeof t.final !== "boolean" || !short(t.form) || !short(t.page, VALUE_MAX) || !site || site.origin !== t.origin || !/^https?:$/.test(site.protocol) || !Array.isArray(t.fields)) return null;
-  return { final: t.final, form: t.form, page: t.page, origin: site.origin, fields: t.fields.slice(0, FIELDS_MAX).map(fieldOf).filter((f): f is DraftField => f !== null) };
+  if (typeof t.final !== "boolean" || !text(t.form) || !text(t.page) || !site || site.origin !== t.origin || !/^https?:$/.test(site.protocol) || !Array.isArray(t.fields)) return null;
+  return { final: t.final, form: t.form, page: t.page, origin: site.origin, fields: t.fields.map(fieldOf).filter((f): f is DraftField => f !== null) };
 }
 
 // Keeps what a click or an Enter is about to send on (formDraft's answer), merged into the draft its form had on this page.
@@ -175,7 +157,7 @@ export async function saveDraft(tab: number, answer: unknown, now?: number): Pro
   if (!taken) return null;
   const form = scopedForm(taken.form);
   const page = hashOf(taken.page);
-  const fields = withinChars(taken.fields).filter((f) => !secret(tab, f));
+  const fields = taken.fields.filter((f) => !secret(tab, f));
   return withLockedDirectory(folder(), () => {
     const at = now ?? Date.now();
     const site = readSite(taken.origin, at);
@@ -183,13 +165,10 @@ export async function saveDraft(tab: number, answer: unknown, now?: number): Pro
     const chosen = new Set(fields.filter((f) => f.type === "radio").map((f) => f.name));
     const merged = new Map((prior?.fields ?? []).filter((f) => f.type !== "radio" || !chosen.has(f.name)).map((f) => [f.key, f]));
     for (const f of fields) merged.set(f.key, f);
-    const sent = new Set(fields);
-    const ranked = [...fields, ...[...merged.values()].filter((f) => !sent.has(f)).reverse()];
-    const keep = new Set(withinChars(ranked).slice(0, FIELDS_MAX));
-    const kept = [...merged.values()].filter((f) => keep.has(f));
+    const kept = [...merged.values()];
     if (kept.filter((f) => f.type !== "checkbox").length < 2) return null;
     const revision = randomUUID();
-    writeSite(taken.origin, [{ origin: taken.origin, form, page, at, fields: kept, revision }, ...site.filter((d) => d !== prior)].slice(0, FORMS_MAX));
+    writeSite(taken.origin, [{ origin: taken.origin, form, page, at, fields: kept, revision }, ...site.filter((d) => d !== prior)]);
     sweepLocked(at);
     return { origin: taken.origin, scope: taken.form, page, final: taken.final, keys: kept.map((f) => f.key), revision };
   });
@@ -223,7 +202,7 @@ export async function withDraft(
     }
     if (!result || typeof result !== "object" || !("draftOffer" in result)) return unconfirmedDraft(result) ?? result;
     const offer = result.draftOffer;
-    if (!offer || typeof offer !== "object" || !("token" in offer) || !short(offer.token)
+    if (!offer || typeof offer !== "object" || !("token" in offer) || !text(offer.token)
       || !("frame" in offer) || typeof offer.frame !== "number" || !Number.isSafeInteger(offer.frame) || offer.frame < 0 || !("draft" in offer)) {
       throw new HarnessError("command_failed", "the browser did not finish preparing the form; read it before trying again", { effect: "none" });
     }
@@ -262,7 +241,7 @@ function lookOf(v: unknown): Look | null {
   const l = v as Record<string, unknown>;
   if (typeof l.frame !== "number" || typeof l.origin !== "string" || typeof l.present !== "number" || typeof l.empty !== "number" || typeof l.signIn !== "boolean") return null;
   const optional = (s: unknown) => (typeof s === "string" ? s : undefined);
-  const forms = Array.isArray(l.forms) ? l.forms.filter((scope): scope is string => short(scope)) : undefined;
+  const forms = Array.isArray(l.forms) ? l.forms.filter(text) : undefined;
   return { frame: l.frame, origin: l.origin, page: optional(l.page), forms, scopedDraft: l.scopedDraft === true, present: l.present, empty: l.empty, signIn: l.signIn, url: optional(l.url), title: optional(l.title), alerts: optional(l.alerts), text: optional(l.text) };
 }
 
@@ -296,7 +275,7 @@ const BACK_ON_FORM = "once back on the form, refill puts back what its fields he
 export async function afterStep(tab: number, sent: Sent, result: unknown, look = true): Promise<unknown> {
   if ("unsaved" in sent) return beside(result, "note", `the form's fields were not saved before this click: ${sent.unsaved}`);
   if (!look) return result;
-  const answer = await bridge.request("probe", [tab, "draft", { form: sent.scope, keys: sent.keys }], LOOK_MS).catch(() => []);
+  const answer = await bridge.request("probe", [tab, "draft", { form: sent.scope, keys: sent.keys }, LOOK_MS], LOOK_MS).catch(() => []);
   const looks = Array.isArray(answer) ? answer.map(lookOf).filter((l): l is Look => l !== null) : [];
   switch (outcome(looks, sent.origin, sent.page)) {
     case "emptied": {
@@ -329,7 +308,7 @@ export async function afterStep(tab: number, sent: Sent, result: unknown, look =
 // Puts back what the tab's forms held before a click or an Enter sent them on, in each frame on a page with a draft kept.
 export async function refill(tab: number, now?: number): Promise<unknown> {
   await sweepDrafts(now);
-  const answer = await bridge.request("probe", [tab, "draft", null], LOOK_MS);
+  const answer = await bridge.request("probe", [tab, "draft", null, LOOK_MS], LOOK_MS);
   const readAt = now ?? Date.now();
   const frames = Array.isArray(answer) ? answer.map(lookOf).filter((l): l is Look => l !== null) : [];
   const seen = new Map<string, number>();
@@ -368,5 +347,5 @@ export async function refill(tab: number, now?: number): Promise<unknown> {
   const named = { ...(left.length ? { left } : {}), ...(missing.length ? { missing } : {}), ...(lost.length ? { lost } : {}) };
   if (filled > 0) return { ok: true, filled, ...named };
   if (lost.length) throw new HarnessError("command_failed", `the page did not keep what refill put into ${lost.join(", ")}`, { next: "read the form, then type those fields" });
-  throw new HarnessError("invalid_argument", `nothing was refilled: ${missing.length ? `none of the saved fields (${missing.slice(0, 5).join(", ")}) is on the page` : "every saved field holds other text or is locked"}`, { retryable: false, next: "go back to the form the click sent on, then refill" });
+  throw new HarnessError("invalid_argument", `nothing was refilled: ${missing.length ? `none of the saved fields (${missing.join(", ")}) is on the page` : "every saved field holds other text or is locked"}`, { retryable: false, next: "go back to the form the click sent on, then refill" });
 }

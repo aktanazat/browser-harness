@@ -63,7 +63,7 @@ export function outputOf(v: unknown): PlaybookOutput {
     return s;
   };
   const entries = Object.entries(o.fields);
-  if (!entries.length || entries.length > 20 || entries.some(([key]) => !/^[a-zA-Z][\w-]{0,63}$/.test(key))) throw new Error("output needs between 1 and 20 public field names");
+  if (!entries.length || entries.some(([key]) => !/^[a-zA-Z][\w-]{0,63}$/.test(key))) throw new Error("output needs at least 1 public field name");
   return { rows: selector(o.rows), fields: Object.fromEntries(entries.map(([key, value]) => [key, selector(value)])) };
 }
 

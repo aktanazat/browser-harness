@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { bridge } from "./bridge.ts";
@@ -70,7 +70,8 @@ const PAGED = "https://shop.example/c?page=";
 // begins in a tab that shows a page.
 const FILE = "https://files.example/prices.csv";
 const BROKEN_FILE = "https://files.example/broken.csv";
-const PRICES = "item,price\nlamp,40\n";
+// Past the 50,000 characters a read of a file kept until 12-09.
+const PRICES = `item,price\n${"lamp,40\n".repeat(8_000)}`;
 const ARCHIVE = "https://files.example/scans.zip";
 const fetchedFiles: string[] = [];
 // A file whose site refuses the extension's own fetch with a 403 and
@@ -160,7 +161,6 @@ function read(tab: number, op: string): { value?: unknown; error?: string } {
   if (url === SPLASH && (probes.get(tab) ?? 0) <= 3) return { value: { url, title: "One moment, please...", text: "Please wait while your request is being verified...", truncated: false } };
   if (Object.hasOwn(AUDITED, url)) return { value: { url, ...AUDITED[url], truncated: false } };
   if (url === QUIET) return { value: { url, title: "Page", text: "", truncated: false } };
-  if (url.startsWith("https://medium.example/page/")) return { value: { url, title: "Medium", text: `${url} ${"word ".repeat(2400)}`, truncated: false } };
   if (url === "https://whitecircle.notion.site/page-1") {
     const n = (notionReads.get(url) ?? 0) + 1;
     notionReads.set(url, n);
@@ -361,10 +361,10 @@ test("map reads as many pages at once as asked, four when not asked", async () =
   expect(await batches({ urls: urls(5), concurrency: 2 })).toEqual([2, 2, 1]);
 });
 
-// Each page at once is a tab in the user's Safari and a page's load on his
-// machine; asking for more does not get more.
-test("map never reads more than four pages at once, its agent's tab limit", async () => {
-  expect(await batches({ urls: urls(10), concurrency: 9 })).toEqual([4, 4, 2]);
+// On 12-05 the owner ordered no limits he did not set: concurrency 9 had
+// been cut to 4 without a word.
+test("map reads as many pages at once as its caller asks, past four", async () => {
+  expect(await batches({ urls: urls(10), concurrency: 9 })).toEqual([9, 1]);
 });
 
 test("a page that fails is reported in its place, and the others are still read", async () => {
@@ -381,7 +381,7 @@ test("a page that fails is reported in its place, and the others are still read"
 test("a map whose every page the extension left unanswered fails as a whole, extension stuck; one page failing on its own still answers the pages", async () => {
   const silent = (tool: string) => (tool === "open" ? Promise.reject(new Error("extension request tabs.list timed out after 5000ms")) : Promise.resolve({ ok: true }));
   const stuck = (tool: string, args: Record<string, unknown>) => (args.url === urls(3)[2] ? Promise.reject(new Error("extension stuck: the Safari extension has answered none of the last 2 tabs.list requests (for 10 s); try again in a minute")) : silent(tool));
-  await expect(mapPages({ urls: urls(3) }, stuck)).rejects.toThrow(/^extension stuck: .* none of map's 3 pages \(its tabs\.list requests went unanswered\); map again in a minute/);
+  await expect(mapPages({ urls: urls(3) }, stuck)).rejects.toThrow(/^extension stuck: .* none of map's 3 pages \(its tabs\.list requests went unanswered\); keep the task going: read public pages with read or web_fetch meanwhile, call again each minute, run browser.* doctor and follow its fix, then .*; tell the user only once each of those failed, naming each path tried$/);
   const oneOwn = (tool: string, args: Record<string, unknown>) => (args.url === urls(3)[0] ? Promise.reject(new Error(`Safari could not open ${urls(3)[0]}: the site did not answer`)) : silent(tool));
   expect((await mapPages({ urls: urls(3) }, oneOwn)).pages.map((p) => p.ok)).toEqual([false, false, false]);
 });
@@ -554,7 +554,7 @@ test("failed file conversion closes only a new temporary tab and preserves the o
 
 // The link carries a fetched file whole, as base64: a 16.5 MB answer
 // dropped it before 10-29, and every agent's call with it.
-test("a file past 50 MB is not fetched over the link; the answer gives its size and how to save it", async () => {
+test("a file past what the link carries in one message is not fetched over it; the answer gives its size and how to save it", async () => {
   const read = await callTool("open", { url: ARCHIVE, background: true }, false);
   expect(read).toMatchObject({ url: ARCHIVE, type: "application/zip", bytes: 300 * 2 ** 20, file: "download", note: expect.stringContaining(`save it with download {url: "${ARCHIVE}"}`) });
   expect(read).not.toHaveProperty("id");
@@ -958,19 +958,20 @@ test("an address the browser cannot show fails in its place before a tab opens f
 
 // omp's MCP client ends a call at 60 s: on 09-30 a map of six pages whose
 // reads took 31.5 s each, three at once, lost all six there (01a0f031).
-test("a map whose pages run long answers within 60 s with the pages it read, names the rest unfinished and gives their addresses to map next, and begins no more", async () => {
+// Its MCP calls carry budgetMs (mcp-tools.ts).
+test("a map whose pages run past its budgetMs answers within it with the pages it read, names the rest unfinished and gives their addresses to map next, and begins no more", async () => {
   jest.useFakeTimers();
   const before = opened.length;
   const from = loaded.length;
   const slow = Array.from({ length: 9 }, (_, i) => `${SLOW}${i}`);
   const began = performance.now();
-  const { pages, urls: left } = await waited(mapPages({ urls: slow, concurrency: 3 }, callTool));
+  const { pages, urls: left } = await waited(mapPages({ urls: slow, concurrency: 3, budgetMs: 50_000 }, callTool));
   expect(performance.now() - began).toBeLessThan(60_000);
   expect(pages.map((p) => [p.url, p.ok])).toEqual(slow.map((url, i) => [url, i < 3]));
-  expect(pages.slice(3).map((p) => (p.ok ? "read" : p.error))).toEqual(Array(6).fill(expect.stringMatching(/unfinished.*again/)));
+  expect(pages.slice(3).map((p) => (p.ok ? "read" : p.error))).toEqual(Array(6).fill("unfinished when map's budgetMs of 50000 ran out; map it again"));
   expect(left).toEqual(slow.slice(3));
   const text = formatResult({ pages, urls: left });
-  expect(text).toStartWith(`9 pages: 3 read, 0 failed, 6 not read\nmap them next (past max, no answer in time, or past map's 50 s): ${JSON.stringify({ urls: slow.slice(3) })}\n`);
+  expect(text).toStartWith(`9 pages: 3 read, 0 failed, 6 not read\nmap them next (past max, no answer in time, or past map's budgetMs): ${JSON.stringify({ urls: slow.slice(3) })}\n`);
   // The three still being read go on in the tabs the first three were read
   // in, each closing its tab as it ends; the three not begun never load.
   for (let i = 0; i < 40; i++) {
@@ -983,11 +984,21 @@ test("a map whose pages run long answers within 60 s with the pages it read, nam
   expect(closed.filter((t) => mine.includes(t)).sort()).toEqual(mine.sort());
 });
 
+// The engram field notes of 12-05: map's fixed 50 s left 769 of 1,208
+// pages of one round unread, on the CLI where no client ends the call.
+test("a map without budgetMs reads every page however long they take", async () => {
+  jest.useFakeTimers();
+  const slow = Array.from({ length: 9 }, (_, i) => `${SLOW}budgetless/${i}`);
+  const { pages, urls: left } = await waited(mapPages({ urls: slow, concurrency: 3 }, callTool));
+  expect(pages.map((p) => [p.url, p.ok])).toEqual(slow.map((url) => [url, true]));
+  expect(left).toBeUndefined();
+});
+
 test("map does not dispatch an action if navigation answers after the deadline", async () => {
   jest.useFakeTimers();
   const url = "https://fixture.example/slow-load", open = Promise.withResolvers<object>(), closed = Promise.withResolvers<void>();
   const actions: string[] = [];
-  const run = mapPages({ urls: [url], what: "eval", expression: "activate()" }, async (tool) => {
+  const run = mapPages({ urls: [url], what: "eval", expression: "activate()", budgetMs: 50_000 }, async (tool) => {
     if (tool === "open") return open.promise;
     if (tool === "close") { closed.resolve(); return { ok: true }; }
     actions.push(tool);
@@ -1007,7 +1018,7 @@ test.each([false, true])("paged map reports page two but offers it again only if
   const first = "https://fixture.example/one", next = "https://fixture.example/two";
   const pending = Promise.withResolvers<object>(), entered = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
   let url = first;
-  const answer = pagedPages({ urls: [first], pages: 2, what: "eval", expression: "activate()" }, async (tool, args) => {
+  const answer = pagedPages({ urls: [first], pages: 2, what: "eval", expression: "activate()", budgetMs: 50_000 }, async (tool, args) => {
     if (tool === "open") return { id: 1, url };
     if (tool === "close") { closed.resolve(); return { ok: true }; }
     if (tool === "goto") {
@@ -1052,7 +1063,7 @@ test("with save, a map past its time writes a file for each page it answers with
   const before = opened.length;
   const from = loaded.length;
   let pages: Page[] = [];
-  void map({ urls: Array.from({ length: 6 }, (_, i) => `${SLOW}${i}`), concurrency: 3, save: dir }).then((p) => {
+  void map({ urls: Array.from({ length: 6 }, (_, i) => `${SLOW}${i}`), concurrency: 3, save: dir, budgetMs: 50_000 }).then((p) => {
     pages = p;
   });
   const tick = async (ms: number) => {
@@ -1133,6 +1144,15 @@ test("with follow, a listing's next page is read while max wants more links, and
   expect(first.pages).toMatchObject([{ ok: true, items: items(1, 3).map((url) => ({ url })), next: `${PAGED}2` }]);
   expect(first.urls).toBeUndefined();
   expect(formatResult(first)).toContain(`map {"urls":["${PAGED}2"]} with the same follow`);
+});
+
+test("with follow and no max, every next page of a listing is read and every link on each", async () => {
+  const items = Array.from({ length: 9 }, (_, i) => `https://shop.example/p/${i + 1}`);
+  const all = await followPages({ urls: [`${PAGED}1`], follow: { match: "/\\/p\\//" } }, callTool);
+  expect(all.pages).toMatchObject([{ url: `${PAGED}1`, ok: true, items: items.map((url) => ({ url, ok: true })) }]);
+  expect(all.pages[0]).not.toHaveProperty("next");
+  expect(all.pages[0]).not.toHaveProperty("unread");
+  expect(all.urls).toBeUndefined();
 });
 
 // On 10-23 saved maps counted three pages not found, three raw 404s, and
@@ -1313,34 +1333,7 @@ test("with follow, wait holds each page followed, a note says so when none of th
   expect(answer.pages).toMatchObject([{ url: LISTING, ok: true, items: [{ ok: false }, { ok: false }], unread: 1 }]);
   expect(answer.note).toStartWith("wait holds each page followed, not the listing");
   expect(answer.urls).toEqual(["https://www.shop.example/item/3"]);
-  expect(formatResult(answer)).toContain(`map them next (past max, no answer in time, or past map's 50 s): {"urls":["https://www.shop.example/item/3"]}`);
-});
-
-// On 10-23 seven map answers were cut at a reply's 30,000 characters, and
-// three of their pages did not show at all (K6).
-test("a map answer past a reply's length lists every page first, and gives each a share: a short page whole, a long one cut saying where", async () => {
-  const long = `text ${"x".repeat(40_000)}`;
-  const pages: Page[] = [
-    { url: "https://shop.example/1", ok: true, ms: 5, value: long },
-    { url: "https://shop.example/2", ok: true, ms: 5, value: "short" },
-    { url: GONE, ok: false, ms: 5, error: "no tab" },
-    { url: "https://shop.example/3", ok: true, ms: 5, value: long },
-  ];
-  const text = formatResult({ pages }, 30_000);
-  expect(text.length).toBeLessThanOrEqual(30_000);
-  expect(text).toContain(["- https://shop.example/1: read, 40005 characters", "- https://shop.example/2: read, 5 characters", `- ${GONE}: failed: no tab`, "- https://shop.example/3: read, 40005 characters"].join("\n"));
-  expect(text).toContain("## https://shop.example/2 (5 ms)\nshort\n\n");
-  expect(text.match(/\n…cut at \d+ of 40005 characters/g)).toHaveLength(2);
-  expect(text).toContain("## https://shop.example/3 (5 ms)\ntext xxx");
-});
-
-// On 10-29 a map's list of pages gave a 237,685-byte page as about 20,000
-// characters: the part its read kept, not the page.
-test("a map answer past a reply's length gives a page cut at its limit its whole length and the file that holds it", () => {
-  const pages: Page[] = [1, 2].map((n) => ({ url: `https://shop.example/${n}`, ok: true, ms: 5, value: { url: `https://shop.example/${n}`, title: "Item", text: `text ${"x".repeat(19_995)}`, truncated: true, total: 237_685, saved: `/saved/item-${n}.txt` } }));
-  const text = formatResult({ pages }, 30_000);
-  expect(text).toContain("- https://shop.example/1: read, 237685 characters, saved in /saved/item-1.txt\n- https://shop.example/2: read, 237685 characters, saved in /saved/item-2.txt");
-  expect(text.match(/\n…cut at \d+ of 237685 characters/g)).toHaveLength(2);
+  expect(formatResult(answer)).toContain(`map them next (past max, no answer in time, or past map's budgetMs): {"urls":["https://www.shop.example/item/3"]}`);
 });
 
 test("a file its site refuses the extension's own fetch of comes through a page of that site, and the next one through the same tab", async () => {
@@ -1379,7 +1372,6 @@ test("a file its site refuses to a page of the site too fails saying so, and the
 test("a map counts the pages that read as no content apart from those it read", async () => {
   const answer = await mapPages({ urls: [SIGNIN, LAUNCHING, "https://shop.example/counted"] }, callTool);
   expect(formatResult(answer)).toStartWith("3 pages: 1 read, 2 not content (sign-in 1, loading 1), 0 failed\n");
-  expect(formatResult(answer, 400)).toContain(`- ${SIGNIN}: sign-in page, `);
 });
 
 // On 11-13 UKG's firewall answered five evals of a map with "You’ve been
@@ -1442,7 +1434,7 @@ test.each([
   const closing = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const later: string[] = [];
-  const result = run({ urls: [url], ...extra }, async (tool) => {
+  const result = run({ urls: [url], budgetMs: 50_000, ...extra }, async (tool) => {
     if (tool === "open") {
       entered.resolve();
       return open.promise;
@@ -1477,7 +1469,7 @@ test.each([
   const open = Promise.withResolvers<object>();
   const entered = Promise.withResolvers<void>();
   const later: string[] = [];
-  const result = run({ urls: [url], ...extra }, async (tool) => {
+  const result = run({ urls: [url], budgetMs: 50_000, ...extra }, async (tool) => {
     if (tool === "open") {
       entered.resolve();
       return open.promise;
@@ -1529,7 +1521,7 @@ test("follow does not start another listing or item wave after its listing budge
   const entered = Promise.withResolvers<void>();
   const loaded: string[] = [];
   const locations = new Map<number, string>();
-  const result = followPages({ urls: [first, slow], follow: { match: "/item/", max: 3 } }, async (tool, args) => {
+  const result = followPages({ urls: [first, slow], follow: { match: "/item/", max: 3 }, budgetMs: 50_000 }, async (tool, args) => {
     if (tool === "close") return { ok: true };
     if (tool === "open" || tool === "goto") {
       loaded.push(String(args.url));
@@ -1611,22 +1603,6 @@ test("map keeps close cancellation live during cleanup and retires an unconfirme
   expect(answer.pages[0].closeError).toBe(before);
 });
 
-test("medium map pages truncated under the reply budget are saved automatically unless save is false", async () => {
-  const pages = [0, 1, 2, 3].map((i) => `https://medium.example/page/${i}`);
-  const answer = (await callTool("map", { urls: pages, maxBytes: 25_000 })) as { pages: Page[] };
-  for (const p of answer.pages) {
-    const file = savedPath(p);
-    expect(file).toBeString();
-    expect(existsSync(file)).toBe(true);
-    expect(readFileSync(file, "utf8")).toBe(`${p.url} ${"word ".repeat(2400)}`);
-  }
-  const rendered = formatResult(answer, 30_000);
-  for (const p of answer.pages) expect(rendered).toContain(`saved in ${savedPath(p)}`);
-
-  const unsaved = (await callTool("map", { urls: pages, maxBytes: 25_000, save: false, fresh: true })) as { pages: Page[] };
-  expect(unsaved.pages.every((p) => savedPath(p) === "")).toBe(true);
-});
-
 test("ephemeral map tabs never evict an agent's open tab and never leak on success or failure", async () => {
   const task = taskIn("s-ephemeral", "Lead");
   await runAs(process.pid, async () => {
@@ -1689,12 +1665,15 @@ test("map forwards expand, scroll, a maxScrolls it was given, gatherMs, and as: 
   extractOpts.length = 0;
   await callTool("map", { urls: ["https://gather.example/1"], as: "chat", expand: true, scroll: true, fresh: true });
   await callTool("map", { urls: ["https://gather.example/2"], scroll: true, maxScrolls: 2, fresh: true });
-  expect(extractOpts).toHaveLength(2);
+  await mapPages({ urls: ["https://gather.example/3"], scroll: true, fresh: true, budgetMs: 20_000 }, callTool);
+  expect(extractOpts).toHaveLength(3);
   expect(extractOpts[0]).toMatchObject({ as: "chat", expand: true, scroll: true });
   // No step count of map's own: the feed is scrolled for as long as gatherMs gives it.
   expect(extractOpts[0]).not.toHaveProperty("maxScrolls");
-  expect((extractOpts[0] as { ms?: number }).ms).toBeGreaterThan(0);
-  expect((extractOpts[0] as { ms?: number }).ms).toBeLessThanOrEqual(12_000);
-  expect(extractOpts[1]).toMatchObject({ scroll: true, maxScrolls: 2 });
-  expect((extractOpts[1] as { ms?: number }).ms).toBeLessThanOrEqual(12_000);
+  // Without budgetMs, a gather has extract's own time, not a shorter one of map's.
+  expect((extractOpts[0] as { ms?: number }).ms).toBe(25_000);
+  expect(extractOpts[1]).toMatchObject({ scroll: true, maxScrolls: 2, ms: 25_000 });
+  // With it, what the budget leaves.
+  expect((extractOpts[2] as { ms?: number }).ms).toBeGreaterThan(0);
+  expect((extractOpts[2] as { ms?: number }).ms).toBeLessThanOrEqual(20_000);
 });

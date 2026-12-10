@@ -26,7 +26,6 @@ export function simplifyForBing(query: string): string {
     .trim()
     .split(/\s+/)
     .filter(Boolean)
-    .slice(0, 10)
     .join(" ");
   return simplified || query.trim();
 }

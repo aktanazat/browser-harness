@@ -61,7 +61,7 @@ extension Host {
         } else if let armed = p["armed"] as? Bool {
           t.dialogArmed = armed
         }
-        Wire.success(id, ["dialogs": Array(t.dialogLog.suffix(20)), "answer": t.dialogAccept ? "accept" : "dismiss"])
+        Wire.success(id, ["dialogs": t.dialogLog, "answer": t.dialogAccept ? "accept" : "dismiss"])
       case "webkit:armDownload":
         let t = try tab(string(p, "context"))
         touch(t)
@@ -76,6 +76,10 @@ extension Host {
       case "webkit:cancelDownload":
         let t = try tab(string(p, "context"))
         cancelArmedDownload(for: t, downloadId: p["downloadId"] as? String)
+        Wire.success(id)
+      case "webkit:answerAuth":
+        guard let challenge = p["challenge"] as? Int else { throw CommandError("challenge must be an integer") }
+        answerAuth(challenge, username: p["username"] as? String, password: p["password"] as? String)
         Wire.success(id)
       case "webkit:pdf":
         let t = try tab(string(p, "context"))
@@ -149,12 +153,12 @@ extension Host {
         if active[from] == tab.id { active[from] = order.last { tabs[$0]?.clientWindow == from } }
         if p["background"] as? Bool != true || active[to] == nil { active[to] = tab.id }
         retireWindowIfEmpty(from)
-        _ = resize(to, width: nil, height: nil)
+        _ = try resize(to, width: nil, height: nil)
         Wire.success(id, ["clientWindow": to])
       case "webkit:setWindowRect":
         let name = try string(p, "clientWindow")
         guard active[name] != nil else { throw CommandError("no such client window: \(name)") }
-        Wire.success(id, resize(name, width: p["width"] as? Double, height: p["height"] as? Double))
+        Wire.success(id, try resize(name, width: p["width"] as? Double, height: p["height"] as? Double))
       case "webkit:webarea":
         let tab = try tab(string(p, "context"))
         touch(tab)

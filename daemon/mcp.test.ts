@@ -81,6 +81,30 @@ test("a nested run is rejected before any outer step acts", async () => {
   expect(reply.result.content[0]?.text).toContain("stopped: the 1 other step did not run");
 });
 
+// Until 12-09 a routine's log stopped after 400 lines or 64 KB, and cut each address at 80 characters.
+test("a routine's log keeps every call, past 400, with its address whole", async () => {
+  const log = `${Bun.env.TMPDIR ?? "/tmp"}/routine-log-${crypto.randomUUID()}.log`;
+  const url = `https://example.com/${"a".repeat(200)}`;
+  const server = Bun.spawn(["bun", `${import.meta.dir}/mcp.ts`], {
+    env: { ...process.env, BROWSER_HARNESS_REMOTE: "1", BROWSER_ROUTINE_LOG: log },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  for (let id = 1; id <= 405; id++) {
+    server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "run", arguments: { url, steps: [{ tool: "not-a-safari-tool" }] } } }) + "\n");
+  }
+  server.stdin.end();
+  await Promise.all([new Response(server.stdout).text(), server.exited]);
+  try {
+    const lines = (await Bun.file(log).text()).trimEnd().split("\n");
+    expect(lines).toHaveLength(405);
+    expect(lines.every((line) => line.includes(JSON.stringify(url)))).toBe(true);
+  } finally {
+    await Bun.file(log).delete();
+  }
+});
+
 test("MCP tools/call emits notifications/progress when _meta.progressToken is set", async () => {
   const server = Bun.spawn(["bun", `${import.meta.dir}/mcp.ts`], {
     env: { ...process.env, BROWSER_HARNESS_REMOTE: "1" },

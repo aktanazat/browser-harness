@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFi
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { replacePrivateText, withLockedDirectory } from "./flock.ts";
+import { withLockedDirectory } from "./flock.ts";
 import { AlertNotSent, alertsOff, sendAlert } from "./tell-aktan.ts";
 
 const execFileAsync = promisify(execFile);
@@ -38,7 +38,6 @@ export async function isAway(): Promise<boolean> {
 
 type Sent = { at: number; pid: number; id?: string; failed?: true; uncertain?: true; confirmed?: true; confirmable?: true; launchd?: true; error?: string };
 const reservation = (entry: Sent) => entry.id ?? `${entry.at} ${entry.pid}`;
-const ERROR_MAX = 200;
 
 function isSent(v: unknown): v is Sent {
   return !!v && typeof v === "object" && "at" in v && typeof v.at === "number" && "pid" in v && typeof v.pid === "number";
@@ -153,15 +152,7 @@ export async function alert(line: string, picture?: string): Promise<void> {
     }
     const launcher = process.env.BROWSER_HARNESS_LAUNCHD ?? process.env.XPC_SERVICE_NAME;
     const entry: Sent = { id: randomUUID(), at: now, pid: process.pid, confirmable: true, ...(launcher?.startsWith("at.aktan.browser-harness.") ? { launchd: true as const } : {}) };
-    if (lines.length - recent.length >= 100) {
-      const latestLaunchd = lines.findLast((entry) => entry.confirmed && entry.launchd);
-      const compacted = latestLaunchd && !recent.some((entry) => entry.confirmed && entry.launchd)
-        ? [latestLaunchd, ...recent, entry]
-        : [...recent, entry];
-      replacePrivateText(log, compacted.map((line) => `${JSON.stringify(line)}\n`).join(""));
-    } else {
-      appendFileSync(log, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    }
+    appendFileSync(log, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     return entry;
   }).catch((error: unknown) => { throw new AlertNotSent(alertFailure(error).why, { cause: error }); });
   try {
@@ -170,7 +161,7 @@ export async function alert(line: string, picture?: string): Promise<void> {
       console.error("[browser-harness] phone alert confirmation not recorded:", alertFailure(error).why);
     });
   } catch (e) {
-    const failed: Sent = { ...sent, failed: true, ...(e instanceof AlertNotSent ? {} : { uncertain: true }), error: (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) };
+    const failed: Sent = { ...sent, failed: true, ...(e instanceof AlertNotSent ? {} : { uncertain: true }), error: e instanceof Error ? e.message : String(e) };
     await withLockedDirectory(folder, () => appendFileSync(log, `${JSON.stringify(failed)}\n`, { mode: 0o600 })).catch((error: unknown) => {
       console.error("[browser-harness] phone alert outcome not recorded:", alertFailure(error).why);
     });

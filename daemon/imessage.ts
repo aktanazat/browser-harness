@@ -124,7 +124,7 @@ export function contactMatches(contact: Contact, query: string): boolean {
 export function contacts(opts: { name: string }): Contact[] {
   const q = String(opts.name ?? "").trim();
   if (!q) throw new Error("contacts needs name");
-  return loadContacts().filter((c) => contactMatches(c, q)).slice(0, 20);
+  return loadContacts().filter((c) => contactMatches(c, q));
 }
 
 // ---------- chats ----------
@@ -208,19 +208,20 @@ function resolveChat(db: Database, q: string, names: Map<string, string>, direct
         if (found.length === 1 || (found[0].style !== 43 && (distinctNames.size === 1 || found.every((c) => label(c) === label(found[0]))))) {
           return found[0];
         }
-        const list = found.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
+        const list = found.map((c) => `${label(c)} (${c.guid})`).join("; ");
         throw new Error(`"${needle}" matches ${found.length} chats; pass one chat id: ${list}`);
       }
     }
   }
   if (!matches.length) throw new Error(`no chat matches "${needle}"`);
   if (matches.length === 1 || (matches[0].style !== 43 && matches.every((c) => label(c) === label(matches[0])))) return matches[0];
-  const list = matches.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
+  const list = matches.map((c) => `${label(c)} (${c.guid})`).join("; ");
   throw new Error(`"${needle}" matches ${matches.length} chats; pass one chat id: ${list}`);
 }
 
 export function chats(opts: { limit?: number } = {}) {
-  const limit = Math.min(Math.max(Number(opts.limit ?? 20), 1), 100);
+  // SQLite reads LIMIT -1 as every row.
+  const limit = opts.limit === undefined ? -1 : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const names = nameIndex(loadContacts());
@@ -234,7 +235,7 @@ export function chats(opts: { limit?: number } = {}) {
     return rows.map((r) => ({
       ...describe(db, r, names),
       unread: r.unread,
-      last: { at: toDate(r.date), fromMe: r.me === 1, text: messageText(r.text, r.body).slice(0, 200) },
+      last: { at: toDate(r.date), fromMe: r.me === 1, text: messageText(r.text, r.body) },
     }));
   } finally {
     db.close();
@@ -285,7 +286,7 @@ function threadContext(db: Database, cols: ThreadCols, rows: ThreadRow[], names:
   for (const r of rows) {
     if (!r.reply) continue;
     const o = original.get(r.reply) as MsgRow | null;
-    replies.set(r.rowid, o ? { rowid: o.rowid, from: sender(o.me, o.handle, names), text: messageText(o.text, o.body).slice(0, 200) } : { unavailable: true });
+    replies.set(r.rowid, o ? { rowid: o.rowid, from: sender(o.me, o.handle, names), text: messageText(o.text, o.body) } : { unavailable: true });
   }
   const targets = new Map(rows.map((r) => [r.guid, r.rowid]));
   const tapbacks = db.query(`
@@ -325,7 +326,8 @@ function withContext(db: Database, cols: ThreadCols, rows: ThreadRow[], names: M
 }
 
 export function history(opts: { chat: string; limit?: number; since?: number }) {
-  const limit = Math.min(Math.max(Number(opts.limit ?? 30), 1), 200);
+  // SQLite reads LIMIT -1 as every row.
+  const limit = opts.limit === undefined ? -1 : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const book = loadContacts();
@@ -346,8 +348,7 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
   const text = String(opts.text ?? "").trim().toLowerCase();
   const from = String(opts.from ?? "").trim();
   if (!text && !from) throw new Error("search needs text and/or from");
-  const limit = Math.min(Math.max(Number(opts.limit ?? 30), 1), 200);
-  const since = toAppleNs(Date.now() - Number(opts.days ?? 90) * 86_400_000);
+  const limit = opts.limit === undefined ? Infinity : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const book = loadContacts();
@@ -364,8 +365,12 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
       if (!fromKeys.size) throw new Error(`no contact or handle matches "${from}"`);
     }
     const cols = threadCols(db);
-    const where = ["m.date >= ?", REAL, "(m.text IS NOT NULL OR m.attributedBody IS NOT NULL)"];
-    const bindings: (number | string)[] = [since];
+    const where = [REAL, "(m.text IS NOT NULL OR m.attributedBody IS NOT NULL)"];
+    const bindings: (number | string)[] = [];
+    if (opts.days !== undefined) {
+      where.push("m.date >= ?");
+      bindings.push(toAppleNs(Date.now() - Number(opts.days) * 86_400_000));
+    }
     if (only !== undefined) {
       where.push("j.chat_id = ?");
       bindings.push(only);
@@ -445,11 +450,14 @@ function messageFiles(db: Database, messages: number[]) {
   return files;
 }
 
-async function attachmentHelper(args: string[], request?: unknown): Promise<{ pressed?: string[]; launched?: number; error?: string; clipboard?: boolean }> {
-  const running = execFileAsync(ATTACHMENTS, args, { timeout: 20000 });
+// The helper presses a control in Messages; it is told its time, so it answers its own error before execFile ends it.
+const HELPER_MS = 20000;
+async function attachmentHelper(args: string[], request?: Record<string, unknown>): Promise<{ pressed?: string[]; launched?: number; error?: string; clipboard?: boolean }> {
+  const timed = args[0] === "quit" ? [...args, "--timeout-ms", String(HELPER_MS - 1000)] : args;
+  const running = execFileAsync(ATTACHMENTS, timed, { timeout: HELPER_MS });
   const kill = () => running.child.kill();
   process.once("exit", kill);
-  running.child.stdin?.end(request === undefined ? undefined : JSON.stringify(request));
+  running.child.stdin?.end(request === undefined ? undefined : JSON.stringify({ ...request, timeoutMs: HELPER_MS - 1000 }));
   try {
     return JSON.parse((await running).stdout);
   } catch (e) {
@@ -498,7 +506,7 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
       const name = basename(target.name || target.path || target.id);
       const siblings = attachmentRows(db, "m.ROWID = ? AND cj.chat_id = ?", [target.message, target.chat]);
       if (siblings.some(row => row.id !== target.id && basename(row.name || row.path || row.id) === name)) {
-        throw new Error(`Messages has multiple files called ${name} in the same message; download the file in Messages and try again`);
+        throw new Error(`Messages has multiple files called ${name} in the same message, so the harness cannot tell which to fetch; download it in Messages with the native-app tools (open the conversation, press that file's download control), then call imessage_files again`);
       }
       const chat = db.query<ChatRow, [number]>(`SELECT ${CHAT_COLS} FROM chat c WHERE c.ROWID = ?`).get(target.chat);
       if (!chat) throw new Error("the attachment's conversation no longer exists");
@@ -511,15 +519,21 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
       launched ??= result.launched;
       if (result.error) throw new Error(result.error);
       if (result.pressed?.length !== 1 || result.pressed[0] !== target.id) throw new Error("Messages did not request the selected attachment download");
-      const deadline = Date.now() + TRANSFER_MS;
+      // A download that keeps moving is waited for however long it takes; it fails on Messages' own failed state,
+      // or once nothing about it (state, file, size) has changed for STALL_MS.
       let seenOtherState = target.state !== TRANSFER_FAILED;
+      let seen = "";
+      let moved = Date.now();
       for (;;) {
         rows = requestedAttachments(db, ids);
         const pending = rows.find((row) => row.id === target.id && !localAttachment(row));
         if (!pending) break;
         if (pending.state !== TRANSFER_FAILED) seenOtherState = true;
         else if (seenOtherState) throw new Error(`Messages failed to download ${pending.name || pending.id}; clipboard unchanged`);
-        if (Date.now() >= deadline) throw new Error(`Messages did not finish downloading ${pending.name || pending.id} within ${TRANSFER_MS / 1000} s; clipboard unchanged`);
+        const file = pending.path ? statSync(pending.path.startsWith("~/") ? join(HOME, pending.path.slice(2)) : pending.path, { throwIfNoEntry: false }) : undefined;
+        const now = `${pending.state} ${pending.path} ${file?.size}`;
+        if (now !== seen) { seen = now; moved = Date.now(); }
+        else if (Date.now() - moved >= STALL_MS) throw new Error(`Messages's download of ${pending.name || pending.id} has not moved for ${STALL_MS / 1000} s (transfer state ${pending.state}); call imessage_files again to ask once more; clipboard unchanged`);
         await Bun.sleep(250);
       }
     }
@@ -639,8 +653,9 @@ export function codeTexts(opts: { after?: number; since?: number; format?: (hand
 // A poll is one read by row id: about a microsecond on a 160,000-message database, so a 90-second wait costs about 2 ms of CPU.
 export const CODE_POLL_MS = 100;
 
+// seconds is the caller's; an MCP client still ends the call at its own deadline (60 or 130 s).
 export async function waitCode(opts: { seconds?: number; since?: number } = {}) {
-  const seconds = Math.min(Math.max(Number(opts.seconds ?? 30), 1), 90);
+  const seconds = Math.max(Number(opts.seconds ?? 30), 1);
   const deadline = Date.now() + seconds * 1000;
   const texts = codeTexts(opts.since === undefined ? {} : { after: Number(opts.since) });
   try {
@@ -701,7 +716,10 @@ const TRANSFER_FAILED = 6;
 // Messages usually writes the attachment row within a second or two.
 // Its absence does not prove that an interrupted send had no effect.
 const ATTACH_APPEAR_MS = 15000;
-const TRANSFER_MS = 120000;
+// How long a sent file may upload before the send reports its outcome as unknown.
+const UPLOAD_MS = 120000;
+// How long a download may sit with nothing about it changing before it counts as stuck.
+const STALL_MS = 120000;
 
 async function runSend<T>(script: string, argv: string[], confirm: () => Promise<T>): Promise<T> {
   let started = false;
@@ -779,7 +797,7 @@ async function sendFile(file: FileToSend, dir: string, index: number, chat: bool
       }
       if (row.error || row.state === TRANSFER_FAILED) throw new Error(`Messages failed to send ${file.name} to ${to} (transfer state ${row.state}, error ${row.error})`);
       if (row.state === TRANSFER_DONE) return row.rowid;
-      if (waited > TRANSFER_MS) throw new Error(`${file.name} was still uploading to ${to} after ${TRANSFER_MS / 1000} s (transfer state ${row.state}).`);
+      if (waited > UPLOAD_MS) throw new Error(`${file.name} was still uploading to ${to} after ${UPLOAD_MS / 1000} s (transfer state ${row.state}).`);
     }
   });
 }
@@ -829,7 +847,7 @@ function oneHandle(to: string): boolean {
   return digits >= 7 && digits <= 15 && /^(?:(?:tel|sms):)?\+?[\d\s().\p{Pd}\u2212]+$/iu.test(to);
 }
 
-export async function send(opts: { to: string; text?: string; files?: string[]; approved?: string | boolean }) {
+export async function send(opts: { to: string; text?: string; files?: string[]; approved?: string | boolean; recent?: number }) {
   const text = String(opts.text ?? "");
   const files = filesToSend(opts.files);
   if (!text.trim() && !files.length) throw new Error("send needs text, files, or both");
@@ -849,11 +867,13 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
     } catch (e) {
       if (!handleLike || !/^no chat matches/.test(String((e as Error).message))) throw e;
     }
+    // SQLite reads LIMIT -1 as every row.
+    const shown = opts.recent === undefined ? -1 : Math.max(Number(opts.recent), 0);
     const recent = c
       ? (db.query(`SELECT ${MSG_COLS} FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
-          WHERE j.chat_id = ? AND ${REAL} ORDER BY m.date DESC LIMIT 4`).all(c.id) as MsgRow[]).reverse().map((r) => {
+          WHERE j.chat_id = ? AND ${REAL} ORDER BY m.date DESC LIMIT ?`).all(c.id, shown) as MsgRow[]).reverse().map((r) => {
           const m = toMessage(r, names);
-          return { from: m.from, text: m.text.slice(0, 200) };
+          return { from: m.from, text: m.text };
         })
       : [];
     draft = {
@@ -933,14 +953,14 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
 export const IMESSAGE_TOOLS: Record<string, Tool> = {
   imessage_chats: {
     desc: "Recent conversations: id, name, unread count, last message.",
-    params: { limit: { type: "number", description: "default 20, max 100" } },
+    params: { limit: { type: "number", description: "default every conversation" } },
     run: async (a) => chats({ limit: a.limit as number | undefined }),
   },
   imessage_history: {
     desc: "Conversation messages and files, oldest first; replyTo is the message a reply answers, reactions the tapbacks on it.",
     params: {
       chat: { type: "string", description: "chat id, phone, email, or contact name" },
-      limit: { type: "number", description: "default 30, max 200" },
+      limit: { type: "number", description: "newest messages to read, default every one" },
       since: { type: "number", description: "only messages after this rowid" },
     },
     required: ["chat"],
@@ -962,15 +982,15 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
       text: { type: "string", description: "words to find, case-insensitive" },
       chat: { type: "string", description: "one conversation: id, phone, email, or name" },
       from: { type: "string", description: "sender: contact name, phone, or email" },
-      days: { type: "number", description: "how far back, default 90" },
-      limit: { type: "number", description: "default 30, max 200" },
+      days: { type: "number", description: "how far back, default all time" },
+      limit: { type: "number", description: "default every match" },
     },
     run: async (a) => search(a as { text?: string; from?: string; chat?: string; days?: number; limit?: number }),
   },
   imessage_wait_code: {
     desc: "Wait for the newest sign-in code texted since a minute ago. Returns {status:'received',code,from,since} or {status:'timeout',since}. Type it into the page; never repeat it in chat.",
     params: {
-      seconds: { type: "number", description: "how long to wait, default 30, max 90" },
+      seconds: { type: "number", description: "how long to wait, default 30; an MCP client ends a call at 60 or 130 s" },
       since: { type: "number", description: "since of an earlier answer, for a later code" },
     },
     run: (a) => waitCode(a as { seconds?: number; since?: number }),
@@ -988,8 +1008,9 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
       text: { type: "string", description: "message text" },
       files: { type: "array", items: { type: "string" }, description: "absolute file paths" },
       approved: { type: "string", description: "draftId of the draft the user approved" },
+      recent: { type: "number", description: "earlier messages shown with the draft, default every one" },
     },
     required: ["to"],
-    run: (a) => send(a as { to: string; text?: string; files?: string[]; approved?: string }),
+    run: (a) => send(a as { to: string; text?: string; files?: string[]; approved?: string; recent?: number }),
   },
 };

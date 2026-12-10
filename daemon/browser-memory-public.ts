@@ -104,21 +104,16 @@ export async function verifyPublicMemorySource(source: { url: string; title: str
   const url = URL.parse(source.url);
   const host = url ? publicHostname(url.hostname) : undefined;
   const { isIP } = await loadNet();
-  if (!url || url.protocol !== "https:" || url.port || url.search || !host || isIP(host) || source.body.length > 24000) return false;
+  if (!url || url.protocol !== "https:" || url.port || url.search || !host || isIP(host)) return false;
   try {
     const response = await publicResponse(url, { accept: "text/html", "accept-encoding": "identity", "cache-control": "no-store", "user-agent": "OpenAI File Downloader, XaiImageApiFetch/1.0" }, AbortSignal.timeout(5000));
-    if (response.statusCode !== 200 || !response.headers["content-type"]?.startsWith("text/html") || Number(response.headers["content-length"] ?? 0) > 524288 || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
+    if (response.statusCode !== 200 || !response.headers["content-type"]?.startsWith("text/html") || (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
       response.destroy();
       return false;
     }
     const chunks: Buffer[] = [];
-    let bytes = 0;
-    for await (const chunk of response) {
-      bytes += chunk.length;
-      if (bytes > 524288) return false;
-      chunks.push(chunk);
-    }
-    const html = Buffer.concat(chunks, bytes).toString("utf8");
+    for await (const chunk of response) chunks.push(chunk);
+    const html = Buffer.concat(chunks).toString("utf8");
     let text = "", title = "";
     await new HTMLRewriter().on("title", { text(chunk) { title += chunk.text; } }).onDocument({ text(chunk) { text += chunk.text; } }).transform(new Response(html)).text();
     const normalize = (value: string) => value.replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (original: string, hex: string | undefined, decimal: string | undefined) => {

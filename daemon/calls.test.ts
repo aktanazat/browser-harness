@@ -61,21 +61,23 @@ test("the call log counts a partial map without logging any page data", async ()
   }
 });
 
-test("calls arriving during rotation are saved and expired entries are removed", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "calls-rotate-"));
+// Until 12-09 lines older than a week were deleted.
+test("the call log keeps every line, however old, and the last day counts only that day", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "calls-keep-"));
   const path = join(dir, "calls.jsonl");
   const t = Date.now();
-  writeFileSync(path, `${JSON.stringify({ t: new Date(t - 8 * 86_400_000).toISOString(), outcome: "expired" })}\n`);
+  const old = Array.from({ length: 40_000 }, (_, i) => `${JSON.stringify({ t: new Date(t - 30 * 86_400_000 + i).toISOString(), tool: "info", outcome: "old" })}\n`).join("");
+  writeFileSync(path, old);
   try {
     openCalls(path);
     const record = { t, ms: 1, owner: undefined, task: undefined, tool: "info", args: {}, reply: { ok: true as const, value: {} }, bytes: 2 };
-    logCall(record);
-    await flushCalls();
-    for (let i = 0; i < 1_002; i++) logCall(record);
-    expect((await lastDay()).calls).toBe(1_003);
+    for (let i = 0; i < 1_003; i++) logCall(record);
+    const day = await lastDay();
+    expect(day.calls).toBe(1_003);
+    expect(day.failures).toEqual({});
     const stored = readFileSync(path, "utf8");
-    expect(stored).not.toContain("expired");
-    expect(stored.trimEnd().split("\n")).toHaveLength(1_003);
+    expect(stored).toStartWith(old);
+    expect(stored.trimEnd().split("\n")).toHaveLength(41_003);
   } finally {
     await flushCalls();
     rmSync(dir, { recursive: true, force: true });

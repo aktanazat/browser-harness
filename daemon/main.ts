@@ -12,12 +12,12 @@ import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { BRIDGE_PAIR_CLOSE, BRIDGE_PAIR_REPAIR, BRIDGE_PAIR_TIMEOUT, BRIDGE_PAIR_WAIT_MS, isPairNonce, pairMatches, pairNonce, pairingProof, readBridgeKey } from "./bridge-pairing.ts";
 import { TOOLS, callTool, endTurn, prepareTurnEnd, loadTabs, routeModelInput, withCallSignal, type TabInfo, type TurnPreparation } from "./tools.ts";
 import { MAP_SIGNAL } from "./map.ts";
-import { flushJournal, note, openJournal, recent, trimLog } from "./journal.ts";
+import { flushJournal, note, openJournal, recent } from "./journal.ts";
 import { flushCalls, lastDay, logCall, logDrop, openCalls } from "./calls.ts";
 import { bridgeHash, codeHash } from "./codehash.ts";
 import { isCurrentUser, isTerminalLogin, ownerOf, runAs, watchOwner } from "./owner.ts";
 import { missionRoute, tracksOwner, watched } from "./mission.ts";
-import { DAEMONS, drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
+import { drivenExtension, httpPort, isFixturePort, MODE, wsPort } from "./front.ts";
 import { loadSpaces } from "./spaces.ts";
 import { loadsFile, openLoads } from "./loads.ts";
 import { fromAutomation, ownsLocalListener, ownsLocalSocket } from "./automation.ts";
@@ -71,9 +71,6 @@ function browserDeploying(): boolean {
 }
 let bridgeDeploy = MODE === "webkit" && browserDeploying();
 const LOGS = join(homedir(), "Library", "Logs", "browser-harness");
-// launchd's log of the daemon (cli/launchd.ts), about 600 lines a day on
-// 10-21: a week or so of it stays.
-trimLog(join(LOGS, DAEMONS[MODE].log), 5000);
 const earlier = openJournal(join(LOGS, `journal-${HTTP_PORT}.jsonl`));
 openCalls(join(LOGS, `calls-${HTTP_PORT}.jsonl`));
 bridge.onDrop = logDrop;

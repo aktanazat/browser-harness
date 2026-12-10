@@ -7,8 +7,10 @@ import { connect } from "./fake-safari.ts";
 import { callTool, formatResult } from "./tools.ts";
 import { MAP_INDEX, writeIndex } from "./save.ts";
 
-// A page longer than the 20,000 characters extract answers with by default,
-// with characters UTF-8 writes in two bytes.
+const MCP = join(import.meta.dir, "mcp-tools.ts");
+
+// A page longer than the 20,000 characters extract once answered with by
+// default, with characters UTF-8 writes in two bytes.
 const TEXT = Array.from({ length: 3000 }, (_, i) => `line ${i}: café`).join("\n");
 const PRIVATE_TEXT = "Private fixture follows.\nPassword: Inert!Fixture456";
 const VALUES: Record<string, unknown> = { html: "<p>hi</p>", rows: [{ a: 1 }], privateText: PRIVATE_TEXT };
@@ -17,17 +19,24 @@ const ARTIFACT = "https://shop.example/api/artifact";
 const LIMITED = "https://shop.example/api/limited";
 const LIMITED_BODY = '{"error":"rate limited"}';
 
-// The page's text as content.js answers extract: up to the reply's limit
-// (maxBytes), or on to whole for the saved folder, with the whole's length
-// when it is past the limit.
+// The page's text as the content.js a deferred bridge restart can leave
+// running answers extract: up to maxBytes, 20,000 when none is given, or on
+// to whole for the saved folder, with the whole's length when it is past the
+// limit. The daemon gets whole reads from it too.
 function extractOf(opts: Record<string, unknown>) {
   const limit = Number(opts.maxBytes) || 20000;
   return { url: "https://shop.example/items", title: "Items", text: TEXT.slice(0, Math.max(limit, Number(opts.whole) || 0)), truncated: TEXT.length > limit, ...(TEXT.length > limit ? { total: TEXT.length } : {}) };
 }
 
 // A story line as content.js prints it: the comment count's address reads
-// "=[3]", the age's ref, unless the read asks for every address.
+// "=[3]", the age's ref, unless the read asks for every address. root
+// "#long" is a list of 12,000 lines, cut at maxNodes, 600 when none is given
+// (as an older content.js does).
 function snapshotOf(opts: Record<string, unknown>) {
+  if (opts.root === "#long") {
+    const lines = Array.from({ length: 12_000 }, (_, i) => `[${i + 1}] button "Item ${i + 1}"`).slice(0, Number(opts.maxNodes) || 600);
+    return { url: "https://news.example/", title: "News", nodes: lines.length, truncated: lines.length < 12_000, snapshot: lines.join("\n") };
+  }
   const comments = opts.everyAddress === true ? "/item?id=1" : "=[3]";
   return { url: "https://news.example/", title: "News", nodes: 2, truncated: false, snapshot: `[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" ${comments}` };
 }
@@ -41,6 +50,12 @@ function answer(op: string, args: unknown[]): unknown {
   asked.push(dom);
   if (dom === "extract") {
     const extract = opts as Record<string, unknown>;
+    if (extract.as === "table") {
+      // a table of 1,000 rows, as an older content.js keeps them: the rows whose JSON fits maxBytes, 20,000 when none is given
+      let used = 0;
+      const rows = Array.from({ length: 1000 }, (_, i) => [`Item ${i}`, `$${i}.00`]).filter((row) => (used += JSON.stringify(row).length + 1) <= (Number(extract.maxBytes) || 20000));
+      return { url: "https://shop.example/items", title: "Items", tables: [{ kind: "table", headers: ["Item", "Price"], rows }], truncated: rows.length < 1000 };
+    }
     return extract.selector === "#none" ? { error: "no content root" } : extractOf(extract);
   }
   if (dom === "snapshot") return snapshotOf(opts as Record<string, unknown>);
@@ -61,7 +76,7 @@ connect({
 
 const dir = mkdtempSync(join(tmpdir(), "save-"));
 
-test("a saved read holds the whole output, past the limit a reply is cut at", async () => {
+test("a saved read holds the whole output", async () => {
   const path = join(dir, "whole.txt");
   await callTool("extract", { tab: 1, save: path });
   expect(readFileSync(path, "utf8")).toBe(TEXT);
@@ -120,6 +135,20 @@ test("a saved snapshot gives every link's address, not the ref of a line that ga
   const path = join(dir, "news.txt");
   await callTool("snapshot", { tab: 1, save: path });
   expect(readFileSync(path, "utf8").split("\n").filter((line) => line.includes("/item?id=1"))).toHaveLength(2);
+});
+
+// Until 12-09 fields judged and answered 20,000 characters of a table's rows.
+test("fields answers every row of a table past 20,000 characters", async () => {
+  const reply = await callTool("extract", { tab: 1, fields: ["item", "price"] }) as { rows: unknown[]; truncated?: boolean };
+  expect(reply.rows).toHaveLength(1000);
+  expect(reply.truncated).toBeUndefined();
+});
+
+// Until 12-09 a saved snapshot stopped at 10,000 lines.
+test("a saved snapshot holds every line, past 10,000", async () => {
+  const path = join(dir, "long.txt");
+  expect(await callTool("snapshot", { tab: 1, root: "#long", save: path })).not.toHaveProperty("truncated");
+  expect(readFileSync(path, "utf8").split("\n")).toHaveLength(12_000);
 });
 
 test("a page's error is preserved without reporting or writing a saved file", async () => {
@@ -190,7 +219,8 @@ test("a read saved to a folder the caller named leaves that folder's old files a
   expect(readdirSync(folder).sort()).toEqual([basename(path), "old.txt", "recent.txt"].sort());
 });
 
-test("saved cleanup removes expired directories and evicts oldest output above its total byte allowance", async () => {
+// Until 12-09 past 100 MiB the oldest saved reads went, minutes-old ones too.
+test("saved cleanup removes expired directories and keeps every read younger than a week, however large", async () => {
   const { saved, path } = await saveWithOldFiles(`await (async () => {
     const fs = require("node:fs");
     const path = require("node:path");
@@ -209,8 +239,8 @@ test("saved cleanup removes expired directories and evicts oldest output above i
     await stop();
     return JSON.stringify(fs.readdirSync(save.SAVED_DIR).sort());
   })()`);
-  expect(JSON.parse(path)).toEqual(["middle.txt", "newest.txt"]);
-  expect(readdirSync(saved).sort()).toEqual(["middle.txt", "newest.txt"]);
+  expect(JSON.parse(path)).toEqual(["middle.txt", "newest.txt", "old-large.txt", "recent.txt"]);
+  expect(readdirSync(saved).sort()).toEqual(["middle.txt", "newest.txt", "old-large.txt", "recent.txt"]);
 });
 
 // A read past the reply's limit saves to the saved folder unasked, so it
@@ -235,9 +265,16 @@ console.log(JSON.stringify({ reply, files: existsSync(SAVED_DIR) ? readdirSync(S
 }
 
 // On 10-29 default reads kept 3.8 to 21.7% of long pages, and said only
-// that they were cut.
-test("a read past the reply's limit answers with its start and the whole text's length, and saves all of it where the reply says", async () => {
+// that they were cut; until 12-09 a read kept 20,000 characters unless asked.
+test("a read without maxBytes answers the whole text and writes no file", async () => {
   const { reply, files } = await readInScratchHome({ tab: 1 });
+  expect(reply).toMatchObject({ text: TEXT, truncated: false });
+  expect(reply).not.toHaveProperty("saved");
+  expect(files).toEqual([]);
+});
+
+test("a read past a maxBytes the caller set answers with its start and the whole text's length, and saves all of it where the reply says", async () => {
+  const { reply, files } = await readInScratchHome({ tab: 1, maxBytes: 20000 });
   expect(reply).toMatchObject({ text: TEXT.slice(0, 20000), truncated: true, total: TEXT.length });
   expect(files).toEqual([basename(String(reply.saved))]);
   expect(readFileSync(String(reply.saved), "utf8")).toBe(TEXT);
@@ -246,40 +283,31 @@ test("a read past the reply's limit answers with its start and the whole text's 
 
 // secret.ts reads the page that shows a sign-in code so: the code must
 // never reach a file.
-test("a read with save: false past the limit is cut, and writes nothing", async () => {
-  const { reply, files } = await readInScratchHome({ tab: 1, save: false });
+test("a read with save: false past a maxBytes is cut, and writes nothing", async () => {
+  const { reply, files } = await readInScratchHome({ tab: 1, maxBytes: 20000, save: false });
   expect(reply).toMatchObject({ text: TEXT.slice(0, 20000), truncated: true });
   expect(reply).not.toHaveProperty("saved");
   expect(files).toEqual([]);
 });
 
-// A reply keeps an answer's first 30,000 characters and saves it whole, for
-// the agent to read a part at a time: a link past the cut is found there by
-// its address.
-test("a snapshot answer saved past the reply's limit gives every link's address", async () => {
+// Until 12-09 an MCP reply kept an answer's first 30,000 characters and
+// sent the rest to a file. The MCP server here asks a stand-in daemon.
+test("an MCP reply past 30,000 characters comes back whole", async () => {
+  expect(TEXT.length).toBeGreaterThan(30_000);
+  const daemon = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true, value: { url: "https://shop.example/items", title: "Items", text: TEXT } }) });
   const home = mkdtempSync(join(tmpdir(), "save-home-"));
   homes.push(home);
-  const snapshot = Array.from({ length: 600 }, (_, i) => `[${2 * i + 1}] link "story ${i}" /item?id=${i}\n[${2 * i + 2}] link "${i} comments" =[${2 * i + 1}]`).join("\n");
-  const code = `import { replyText } from ${JSON.stringify(join(import.meta.dir, "tools.ts"))};
-console.log(/the whole answer is in (\\S+):/.exec(await replyText(${JSON.stringify({ url: "https://news.example/", title: "News", nodes: 1200, truncated: false, snapshot })}))[1]);`;
-  const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
-  const path = (await new Response(proc.stdout).text()).trim();
-  expect(readFileSync(path, "utf8").split("\n").filter((line) => line.endsWith("/item?id=599"))).toHaveLength(2);
-});
-
-// A reply past its limit ends the page's fence before its cut line, and the
-// whole answer it saves to the saved folder carries the same fence id.
-test("a reply cut at its limit ends the page's fence, and the whole answer it saved carries the same id", async () => {
-  const home = mkdtempSync(join(tmpdir(), "save-home-"));
-  homes.push(home);
-  const code = `const { replyText } = await import(${JSON.stringify(join(import.meta.dir, "tools.ts"))});
-console.log(await replyText({ url: "https://shop.example/", title: "Shop", nodes: 1, truncated: false, snapshot: "word ".repeat(10000) }));`;
-  const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
-  const reply = await new Response(proc.stdout).text();
-  const id = /\n<<<page ([0-9a-f]{8}): /.exec(reply)?.[1];
-  expect(reply).toContain(`\n<<<end page ${id}>>>\n…cut at `);
-  const saved = /the whole answer is in (\S+):/.exec(reply)?.[1];
-  expect(readFileSync(String(saved), "utf8")).toContain(`\n<<<page ${id}: `);
+  try {
+    const code = `import { callTool } from ${JSON.stringify(MCP)};
+process.stdout.write(await callTool("extract", { tab: 1 }));`;
+    const proc = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, HOME: home, BROWSER_HARNESS_HTTP: `http://127.0.0.1:${daemon.port}` }, stdout: "pipe", stderr: "inherit" });
+    const reply = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    expect(reply).toContain(`\n${TEXT}\n<<<end page `);
+    expect(reply).not.toContain("…cut at");
+  } finally {
+    await daemon.stop(true);
+  }
 });
 
 // The daemon's folder is not the caller's; and a request that changes

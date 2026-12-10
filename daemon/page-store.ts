@@ -24,8 +24,6 @@ function scheduleRetryMaintenance(): void {
   retryTimer.unref();
 }
 
-// A page's text kept, at most; past it the page is cut.
-const TEXT_MAX = 200_000;
 // Pages kept, newest read first; older ones are dropped on the next put.
 const PAGES_MAX = 10_000;
 // Result lists kept, newest first.
@@ -151,24 +149,23 @@ export class PageStore {
 
   put(page: { url: string; title: string; text: string; source: string; readAt?: number }): boolean {
     const url = canonicalUrl(page.url);
-    const text = page.text.slice(0, TEXT_MAX);
     const now = Date.now();
     const readAt = page.readAt ?? now;
-    if (!url || !text.trim() || readAt < now - KEEP_MS) return false;
+    if (!url || !page.text.trim() || readAt < now - KEEP_MS) return false;
     this.db.query("INSERT INTO pages(url,title,text,source,readAt) VALUES(?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title, text=excluded.text, source=excluded.source, readAt=excluded.readAt WHERE excluded.readAt >= pages.readAt")
-      .run(url, page.title.slice(0, 500), text, page.source, readAt);
+      .run(url, page.title, page.text, page.source, readAt);
     this.maintain(now);
     return true;
   }
 
-  // Pages whose title or text has every word of query, best first, each with the part of its text around the words.
-  find(query: string, limit = 3): PageHit[] {
+  // Pages whose title or text has every word of query, best first, each with its whole stored text; every one unless limit is set.
+  find(query: string, limit?: number): PageHit[] {
     const site = siteOf(query);
     const match = matchOf(query);
     if (!match) return [];
     return this.db.query<PageHit, [string, number, string | null, string | null, string | null, number]>(
-      "SELECT p.url, p.title, p.readAt, snippet(pages_fts, 1, '', '', ' … ', 32) AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND p.readAt >= ? AND (? IS NULL OR address_on_site(p.url, ?, ?)) ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
-    ).all(match, Date.now() - KEEP_MS, site?.host ?? null, site?.host ?? null, site?.path ?? null, limit);
+      "SELECT p.url, p.title, p.readAt, p.text AS excerpt FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid WHERE pages_fts MATCH ? AND p.readAt >= ? AND (? IS NULL OR address_on_site(p.url, ?, ?)) ORDER BY bm25(pages_fts, 4.0, 1.0) LIMIT ?",
+    ).all(match, Date.now() - KEEP_MS, site?.host ?? null, site?.host ?? null, site?.path ?? null, limit ?? -1);
   }
 
   get(url: string): { url: string; title: string; text: string; readAt: number } | undefined {
@@ -293,7 +290,7 @@ export const PAGES_TOOL: Tool = {
       case "put":
         return { stored: pages.put({ url: str(a.url, "url"), title: typeof a.title === "string" ? a.title : "", text: str(a.text, "text"), source: str(a.source, "source"), ...(typeof a.readAt === "number" ? { readAt: a.readAt } : {}) }) };
       case "find":
-        return { pages: pages.find(str(a.query, "query"), typeof a.limit === "number" ? a.limit : 3) };
+        return { pages: pages.find(str(a.query, "query"), typeof a.limit === "number" ? a.limit : undefined) };
       case "get":
         return pages.get(str(a.url, "url")) ?? null;
       case "searched":

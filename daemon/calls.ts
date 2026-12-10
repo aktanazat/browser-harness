@@ -1,7 +1,7 @@
 // The call log: a line for each call the daemon ran (/rpc in main.ts) and for each drop of the extension's link (bridge.ts)
 
 import { mkdirSync } from "node:fs";
-import { appendFile, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { failedValue, failureOf, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
@@ -10,21 +10,18 @@ import { pageHost } from "./notes.ts";
 import { taskParts } from "./owner.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
-const KEPT_MS = 7 * DAY_MS;
-// The file loses its lines older than KEPT_MS when a daemon opens it and
-// after every TRIM_EVERY lines it appends.
-const TRIM_EVERY = 1000;
+// The log keeps every line; the last day is read from its end, this much at a time.
+const CHUNK = 1024 ** 2;
 
 type Line = { t: string } & Record<string, unknown>;
 
-type Log = { path: string; appended: number; queued: string[]; writing?: Promise<void>; trimming?: Promise<void> };
+type Log = { path: string; queued: string[]; writing?: Promise<void> };
 let current: Log | undefined;
 
 // Appends to path from now on; anywhere else (tests) nothing is written.
 export function openCalls(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  current = { path, appended: 0, queued: [] };
-  trim(current);
+  current = { path, queued: [] };
 }
 
 function lines(text: string): Line[] {
@@ -41,56 +38,43 @@ function lines(text: string): Line[] {
   return read;
 }
 
-async function readLog(path: string): Promise<string> {
-  try { return await readFile(path, "utf8"); }
+// The lines from since on: read back from the file's end until a line before since.
+async function linesSince(path: string, since: string): Promise<Line[]> {
+  let file;
+  try { file = await open(path, "r"); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+  try {
+    let end = (await file.stat()).size;
+    let tail = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - CHUNK);
+      const chunk = Buffer.alloc(end - start);
+      await file.read(chunk, 0, chunk.length, start);
+      tail = Buffer.concat([chunk, tail]);
+      end = start;
+      const first = lines(tail.subarray(tail.indexOf(10) + 1).toString("utf8"))[0];
+      if (first && first.t < since) break;
+    }
+    return lines((end > 0 ? tail.subarray(tail.indexOf(10) + 1) : tail).toString("utf8")).filter((line) => line.t >= since);
+  } finally { await file.close(); }
 }
 
 const notWritten = (err: unknown) => console.error("[browser-harness] call log not written:", err instanceof Error ? err.message : err);
 
-function trim(log: Log): void {
-  const pending = `${log.path}.${process.pid}.new`;
-  const since = new Date(Date.now() - KEPT_MS).toISOString();
-  log.appended = 0;
-  log.trimming = (async () => {
-    try {
-      const kept = lines(await readLog(log.path)).filter((line) => line.t >= since);
-      await writeFile(pending, kept.map((line) => `${JSON.stringify(line)}\n`).join(""), { mode: 0o600 });
-      await rename(pending, log.path);
-    } catch (error) {
-      notWritten(error);
-      await rm(pending, { force: true }).catch(notWritten);
-    }
-    while (log.queued.length) {
-      const batch = log.queued;
-      log.queued = [];
-      try { await appendFile(log.path, batch.join(""), { mode: 0o600 }); }
-      catch (error) { notWritten(error); }
-    }
-    log.trimming = undefined;
-    if (log.queued.length) startWrite(log);
-  })();
-}
-
 function startWrite(log: Log): void {
-  if (log.writing || log.trimming || log.queued.length === 0) return;
+  if (log.writing || log.queued.length === 0) return;
   log.writing = (async () => {
     try {
-      while (!log.trimming && log.queued.length > 0) {
+      while (log.queued.length > 0) {
         const batch = log.queued;
         log.queued = [];
         try {
           await appendFile(log.path, batch.join(""), { mode: 0o600 });
-          log.appended += batch.length;
         } catch (error) {
           notWritten(error);
-        }
-        if (log.appended >= TRIM_EVERY) {
-          trim(log);
-          return;
         }
       }
     } finally {
@@ -102,9 +86,8 @@ function startWrite(log: Log): void {
 export async function flushCalls(): Promise<void> {
   const log = current;
   if (!log) return;
-  while (log.writing || log.trimming || log.queued.length > 0) {
-    if (log.trimming) await log.trimming;
-    else if (log.writing) await log.writing;
+  while (log.writing || log.queued.length > 0) {
+    if (log.writing) await log.writing;
     else startWrite(log);
   }
 }
@@ -115,7 +98,7 @@ function append(line: Line) {
   const log = current;
   if (!log) return;
   log.queued.push(`${JSON.stringify(line)}\n`);
-  if (!log.trimming && !log.writing) startWrite(log);
+  if (!log.writing) startWrite(log);
 }
 
 // A call /rpc answered: when it came and how long it took, whose it was.
@@ -156,9 +139,8 @@ export async function lastDay(): Promise<{ since: string; drops: Record<string, 
   const live: CallCounts = { calls: 0, failures: {} };
   const selfTests: CallCounts = { calls: 0, failures: {} };
   const drops: Record<string, number> = {};
-  const entries = log ? lines(await readLog(log.path).catch((error) => { notWritten(error); return ""; })) : [];
+  const entries = log ? await linesSince(log.path, since).catch((error) => { notWritten(error); return []; }) : [];
   for (const line of entries) {
-    if (line.t < since) continue;
     if (typeof line.drop === "string") drops[line.drop] = (drops[line.drop] ?? 0) + 1;
     else if (typeof line.outcome === "string") {
       const bucket = line.selfTest === true ? selfTests : live;

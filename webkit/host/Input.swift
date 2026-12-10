@@ -144,7 +144,7 @@ extension Host {
     case "type":
       let text = try string(p, "text")
       let gap = p["gapMs"] as? Double ?? gapMs
-      guard gap >= 0, gap <= 1000 else { throw CommandError("gapMs must be 0 to 1000") }
+      guard gap >= 0, gap.isFinite else { throw CommandError("gapMs must be a number of ms, 0 or more") }
       type(tab, Array(text), at: 0, gap: gap) {
         self.mark(tab)
         done(["typed": text.count])

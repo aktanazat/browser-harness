@@ -256,8 +256,8 @@ helpers() {
   if $same; then
     for name in $names; do cp -p "$CURRENT/scripts/$name" "$1/scripts/$name"; done
   elif ! (cd "$1" && bun run helpers) >"$1/.helpers.log" 2>&1; then
-    tail -n 20 "$1/.helpers.log"
-    echo "the helpers did not build" >&2
+    cat "$1/.helpers.log"
+    echo "the helpers did not build; the whole log is $1/.helpers.log" >&2
     exit 1
   fi
   for name in $names; do
@@ -271,8 +271,8 @@ helpers() {
        [ -x "$CURRENT/webkit/Harness Browser.app/Contents/MacOS/Harness Browser" ]; then
       cp -Rp "$CURRENT/webkit/Harness Browser.app" "$1/webkit/"
     elif ! "$1/webkit/build-app.sh" "$1/webkit" >"$1/.webkit.log" 2>&1; then
-      tail -n 20 "$1/.webkit.log"
-      echo "Harness Browser did not build" >&2
+      cat "$1/.webkit.log"
+      echo "Harness Browser did not build; the whole log is $1/.webkit.log" >&2
       exit 1
     fi
   fi
@@ -592,8 +592,8 @@ if { [ "$pending_to" = "$sha" ] && [ "$pending_phase" = "Safari app install" ]; 
       signing=(-authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_$ascId.p8" -authenticationKeyID "$ascId" -authenticationKeyIssuerID "$ascIssuer")
     fi
     if ! (cd "$REL/Safari Harness" && xcodebuild -scheme "Safari Harness" -configuration Debug -derivedDataPath "$BUILD" -allowProvisioningUpdates ${signing[@]+"${signing[@]}"} ${pair_args[@]+"${pair_args[@]}"} build) >"$BUILD/build.log" 2>&1; then
-      grep -E "error:|errSec|failed with" "$BUILD/build.log" | head -20 || true
-      echo "the app did not build" >&2
+      grep -E "error:|errSec|failed with" "$BUILD/build.log" || true
+      echo "the app did not build; the whole log is $BUILD/build.log" >&2
       exit 1
     fi
     built="$BUILD/Build/Products/Debug/Safari Harness.app"

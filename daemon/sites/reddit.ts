@@ -194,7 +194,7 @@ export function reddit(kit: SiteKit) {
 
   async function thread(postUrlOrId: string, opts: { sort?: CommentSort; limit?: number }): Promise<Thread> {
     const id = await resolve(postUrlOrId);
-    const limit = opts.limit ?? 50;
+    const limit = opts.limit ?? Infinity;
     const tab = await kit.tab(ORIGIN, PARK_URL);
     await kit.turn(SITE, GAP_MS);
     await kit.invoke("goto", { tab, url: `${ORIGIN}/comments/${id}/?sort=${SORTS[opts.sort ?? "top"]}` });
@@ -232,10 +232,10 @@ export function reddit(kit: SiteKit) {
   }
 
   async function search(query: string, opts: SearchOptions): Promise<{ results: SearchResult[]; nextCursor?: string }> {
-    const limit = opts.limit ?? 25;
+    const limit = opts.limit ?? Infinity;
     const sub = opts.subreddit?.trim().replace(/^\/?r\//i, "").replace(/\/$/, "");
     if (sub !== undefined && !/^\w{2,21}$/.test(sub)) throw new Error(`not a subreddit name: ${opts.subreddit}`);
-    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+    if (opts.limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("limit must be a positive integer");
     const q = new URLSearchParams({ q: query, type: "posts", sort: opts.sort ?? "relevance", t: opts.time ?? "all", ...(sub ? { restrict_sr: "1" } : {}) });
     const initial = searchUrl(`/svc/shreddit/${sub ? `r/${sub}/` : ""}search/?${q}`);
     let cursor = opts.cursor;

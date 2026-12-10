@@ -15,7 +15,7 @@
     hidden: Object.getOwnPropertyDescriptor(Document.prototype, "hidden").get,
   };
   const tell = (name, value) => document.dispatchEvent(new CustomEvent(EVT + name, { detail: JSON.stringify(value) }));
-  const seen = (type, message, answer) => tell("dialog_seen", { type, message: String(message ?? "").slice(0, 500), answer, url: location.href });
+  const seen = (type, message, answer) => tell("dialog_seen", { type, message: String(message ?? ""), answer, url: location.href });
 
   if (!NATIVE_DIALOGS) {
     window.alert = function (message) {
@@ -222,38 +222,18 @@
   const net = { on: true, log: [] };
   const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
   let nextRequest = 0;
-  const LOG_MAX = 100;
-  const URL_MAX = 500;
-  const BODY_MAX = 300;
-  // The whole text of the text or JSON bodies of the requests the log lists, up to KEPT_TEXT_MAX characters each, for net's body:
-  // one body may take the whole KEPT_BUDGET.
-  const KEPT_TEXT_MAX = 2_000_000;
-  const KEPT_BUDGET = 2_000_000;
-  const kept = []; // { entry, text, truncated, arriving, cancel? }
-  const trim = () => {
-    let total = kept.reduce((n, k) => n + k.text.length, 0);
-    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) {
-      const old = kept.shift();
-      total -= old.text.length;
-      old.cancel?.();
-    }
-  };
-  const keep = (k) => {
-    kept.push(k);
-    trim();
-    return k;
-  };
+  // Every request since the page began, with the whole text or JSON body of each, for net's read and body:
+  // the log lives and dies with the page.
+  const kept = []; // { entry, text, arriving, cancel? }
   const listen = EventTarget.prototype.addEventListener;
   const Decoder = TextDecoder;
   const textual = (type) => !/^text\/event-stream(?:\s*;|$)/i.test(type ?? "") && /^text\/|[/+]json\b/i.test(type ?? "");
-  const cut = (s, max) => (s.length > max ? s.slice(0, max) + "…" : s);
   const address = (url) => {
     let href = String(url);
     try { href = new URL(href, document.baseURI).href; } catch {}
-    return cut(href, URL_MAX);
+    return href;
   };
   // The requests that failed, kept apart from the log for an action's receipt (earlier, below)
-  const FAILURES_MAX = 20;
   const failures = [];
   const record = (entry, start, cancelled = false) => {
     if (!net.on) return false;
@@ -261,31 +241,24 @@
     entry.ms = Math.round(performance.now() - start);
     entry.t = Date.now();
     net.log.push(entry);
-    if (net.log.length > LOG_MAX) net.log.shift();
-    if (!cancelled && (entry.error !== undefined || entry.status >= 400)) {
-      failures.push(entry);
-      if (failures.length > FAILURES_MAX) failures.shift();
-    }
+    if (!cancelled && (entry.error !== undefined || entry.status >= 400)) failures.push(entry);
     return true;
   };
 
-  // The copy is read to its end or KEPT_TEXT_MAX; one no longer kept stops
-  // once its start is read.
+  // The copy is read to its end.
   const fetched = (entry, start, res) => {
     entry.status = res.status;
     if (!record(entry, start) || !textual(res.headers.get("content-type"))) return;
     const reader = res.clone().body?.getReader();
     if (!reader) return;
-    const k = keep({ entry, text: "", truncated: false, arriving: true, cancel: () => reader.cancel().catch(() => {}) });
+    const k = { entry, text: "", arriving: true, cancel: () => reader.cancel().catch(() => {}) };
+    kept.push(k);
     const decoder = new Decoder();
     const more = ({ done, value }) => {
       if (!k.arriving || !kept.includes(k)) return;
       k.text += decoder.decode(value, { stream: !done });
-      entry.body = cut(k.text.slice(0, BODY_MAX + 1), BODY_MAX);
-      k.truncated = k.text.length > KEPT_TEXT_MAX;
-      if (k.truncated) k.text = k.text.slice(0, KEPT_TEXT_MAX);
-      trim();
-      if (done || k.truncated || !kept.includes(k)) return;
+      entry.body = k.text;
+      if (done) return;
       return reader.read().then(more);
     };
     reader.read().then(more)
@@ -347,8 +320,8 @@
     const type = xhr.responseType;
     if ((type === "" || type === "text") && textual(xhr.getResponseHeader("content-type"))) {
       const text = xhr.responseText;
-      entry.body = cut(text.slice(0, BODY_MAX + 1), BODY_MAX);
-      keep({ entry, text: text.slice(0, KEPT_TEXT_MAX), truncated: text.length > KEPT_TEXT_MAX, arriving: false });
+      entry.body = text;
+      kept.push({ entry, text, arriving: false });
     }
   };
   ours.open = wrap(plain.open, (open, self, args) => {
@@ -412,21 +385,16 @@
     }
     const k = entry && kept.find((body) => body.entry === entry);
     return k
-      ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
-      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" };
+      ? { text: k.text, truncated: false, arriving: k.arriving }
+      : { error: "that request's body is no longer kept: net keeps the text and JSON bodies of the requests its log lists since net last started, and none of an event stream; fetch its url to ask again, with the page's sign-in" };
   };
   swap(plain, ours);
 
   // ---------- action receipts ----------
   // content.js asks, as it ends an action's watch (withReceipt there), what the page did since the action began.
-  const ERRORS_MAX = 20;
   const appendRecord = Function.call.bind(Array.prototype.push);
-  const removeFirstRecord = Function.call.bind(Array.prototype.shift);
   const errors = []; // { t, message }; console read shows them too (pageCapture in background.js)
-  const thrown = (message) => {
-    appendRecord(errors, { t: Date.now(), message: cut(message, 200) });
-    if (errors.length > ERRORS_MAX) removeFirstRecord(errors);
-  };
+  const thrown = (message) => appendRecord(errors, { t: Date.now(), message });
   addEventListener("error", (e) => thrown(String(e.message)));
   // A script or style sheet that failed to load fires its error at its tag,
   // where only a listener that captures hears it.
@@ -503,18 +471,18 @@
   function captureConsole(cmd) {
     if (cmd === "read") {
       const uncaught = copies(errors).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
-      return { entries: [...uncaught, ...copies(consoleLog)].sort((a, b) => a.t - b.t).slice(-100) };
+      return { entries: [...uncaught, ...copies(consoleLog)].sort((a, b) => a.t - b.t) };
     }
     capturingConsole = cmd === "start";
     consoleLog.length = 0;
     if (capturingConsole && !consoleInstalled) {
       consoleInstalled = true;
-      for (const level of ["log", "warn", "error"]) {
+      for (const level of ["log", "info", "debug", "warn", "error", "trace", "table", "dir", "dirxml", "assert", "count", "timeLog"]) {
         const orig = console[level];
+        if (typeof orig !== "function") continue;
         console[level] = function (...args) {
           if (capturingConsole) {
-            appendRecord(consoleLog, { level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
-            if (consoleLog.length > 500) removeFirstRecord(consoleLog);
+            appendRecord(consoleLog, { level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" "), t: Date.now() });
           }
           return orig.apply(this, args);
         };

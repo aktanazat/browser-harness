@@ -83,7 +83,7 @@ export function googleAccounts(kit: SiteKit): GoogleAccounts {
     await kit.tab(OGS, widget);
     const where = await kit.eval<string>(OGS, "location.href");
     if (!where.startsWith(OGS)) throw new NotSignedIn("Google");
-    const res = await kit.fetch(OGS, widget, { maxBytes: 2_000_000 });
+    const res = await kit.fetch(OGS, widget);
     if (res.status === 401 || res.status === 403 || !res.url.startsWith(OGS)) throw new NotSignedIn("Google", `HTTP ${res.status}`);
     const html = res.text;
     const others = [...html.matchAll(/<a\b[^>]*\bdata-au="(\d+)"[^>]*\bdata-email="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => {
@@ -628,7 +628,7 @@ export function gmail(kit: SiteKit) {
   return {
     // Newest inbox threads: id, from, fromEmail, subject, snippet, date, unread.
     async getInbox(account: number | string = 0, opts: { offset?: number; limit?: number } = {}): Promise<GmailSearch> {
-      return listFrom(await accountIndex(accounts, account), "#inbox", opts.offset ?? 0, opts.limit ?? 50);
+      return listFrom(await accountIndex(accounts, account), "#inbox", opts.offset ?? 0, opts.limit ?? Infinity);
     },
 
     // Threads matching a Gmail search (from:, subject:, has:attachment,
@@ -636,7 +636,7 @@ export function gmail(kit: SiteKit) {
     async search(account: number | string, query: string, opts: { offset?: number; limit?: number } = {}): Promise<GmailSearch> {
       const q = query.trim();
       if (!q) throw new Error("search needs a query");
-      return listFrom(await accountIndex(accounts, account), `#search/${encodeURIComponent(q).replace(/%20/g, "+")}`, opts.offset ?? 0, opts.limit ?? 50, true);
+      return listFrom(await accountIndex(accounts, account), `#search/${encodeURIComponent(q).replace(/%20/g, "+")}`, opts.offset ?? 0, opts.limit ?? Infinity, true);
     },
 
     // Waits for new mail matching a Gmail search (from:apple.com), for an agent waiting on a code, a link, or a reply.
@@ -646,7 +646,7 @@ export function gmail(kit: SiteKit) {
       const n = await accountIndex(accounts, account);
       const since = opts.since === undefined ? Date.now() - 60_000 : new Date(opts.since).getTime();
       if (Number.isNaN(since)) throw new Error(`since is ms since 1970 or an ISO date, not ${JSON.stringify(opts.since)}`);
-      const end = Date.now() + Math.min(Math.max(Number(opts.ms ?? 25_000), 0), 30_000);
+      const end = Date.now() + Math.max(Number(opts.ms ?? 25_000), 0);
       for (;;) {
         // Gmail's after: cut falls up to a minute from the times its rows show (2026-09-30), so the search reaches five minutes back and.
         const after = Math.floor(since / 1000) - 300 - (looks++ % 60);
@@ -864,12 +864,11 @@ export function googleSheets(kit: SiteKit) {
   async function fetchSheet(file: SelectedFile, route: string): Promise<string> {
     await editorTab(kit, file, "spreadsheets", "Google Sheets");
     const url = new URL(`${docsPath(file.ref, "spreadsheets")}/${route}`);
-    const res = await kit.fetch(DOCS, url.href, { maxBytes: 50_000_000 });
+    const res = await kit.fetch(DOCS, url.href);
     const answered = URL.parse(res.url);
     if (res.status === 401 || res.status === 403 || answered?.origin !== DOCS) throw new NotSignedIn("Google Sheets", `HTTP ${res.status}`);
     if (file.actor && answered.pathname !== url.pathname) throw new Error("Google Sheets answered from a different address than the requested account's file");
     if (res.status !== 200) throw new Error(`Google Sheets answered HTTP ${res.status} for ${url}; the spreadsheet may not be shared with this account`);
-    if (res.truncated) throw new Error("the sheet is larger than 50 MB; read a range instead");
     return res.text;
   }
 

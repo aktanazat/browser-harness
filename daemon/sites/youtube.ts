@@ -74,7 +74,7 @@ async function innertube(kit: SiteKit, endpoint: string, body: Json, drop: strin
       body: JSON.stringify(Object.assign({ context }, ${JSON.stringify(body)})),
     });
     const text = await res.text();
-    if (!res.ok) throw new Error("YouTube answered HTTP " + res.status + " for " + endpoint + ": " + text.slice(0, 200));
+    if (!res.ok) throw new Error("YouTube answered HTTP " + res.status + " for " + endpoint + ": " + text);
     const out = JSON.parse(text);
     for (const path of ${JSON.stringify(drop)}) {
       const keys = path.split(".");
@@ -383,9 +383,9 @@ export function youtube(kit: SiteKit) {
   const next = (id: string) => innertube(kit, "next", { videoId: id }, NEXT_DROP);
 
   return {
-    // Videos matching query, in YouTube's order; limit defaults to 10.
+    // Videos matching query, in YouTube's order: every result page unless limit is given.
     async search(query: string, opts: { limit?: number } = {}): Promise<VideoHit[]> {
-      const limit = opts.limit ?? 10;
+      const limit = opts.limit ?? Infinity;
       const hits: VideoHit[] = [];
       // EgIQAQ== is the "videos only" filter, as the page sends it.
       let body: Json = { query, params: "EgIQAQ==" };
@@ -468,12 +468,12 @@ export function youtube(kit: SiteKit) {
       return { videoId: id, lang: track?.lang ?? "", name: track?.name ?? "", auto: track?.auto ?? false, segments: panel.segments, text: panel.segments.map((s) => s.text).join(" ") };
     },
 
-    // Top-level comments in YouTube's "top comments" order; limit defaults
-    // to 20, and continuation from one answer pages to the next.
+    // Top-level comments in YouTube's "top comments" order: every one unless limit is given;
+    // continuation from one answer pages to the next.
     async getComments(idOrUrl: string, opts: { limit?: number; continuation?: string } = {}): Promise<Comments> {
       const id = videoId(idOrUrl);
-      const limit = opts.limit ?? 20;
-      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+      const limit = opts.limit ?? Infinity;
+      if (opts.limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("limit must be a positive integer");
       const source = `YouTube:comments:${id}`;
       let start = pagePoint(opts.continuation, source);
       if (start.cursor === undefined) {

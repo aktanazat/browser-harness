@@ -1,7 +1,7 @@
 // The tools an MCP server offers, as one release has them.
 
 import { join } from "node:path";
-import { TOOLS, codeFrom, inputSchema, replyText, type Tool } from "./tools.ts";
+import { TOOLS, codeFrom, formatResult, inputSchema, type Tool } from "./tools.ts";
 import { CALLER_GROUPS, CALLER_TOOLS } from "./caller.ts";
 import { invoke, pageAfterRefusal } from "./call.ts";
 import { checkCall } from "./guard.ts";
@@ -11,6 +11,9 @@ import { redactedLine } from "./redact.ts";
 import type { ReplResult, ReplSession } from "./repl.ts";
 import { verbatim, withTask } from "./rpc.ts";
 import { BROWSER_NAME } from "./front.ts";
+
+// Ten seconds before the MCP client's 60 s: five for map's cleanup, five for the answer's way back.
+const MAP_BUDGET_MS = 50_000;
 
 // This connection's own REPL session: its bindings last as long as the
 // connection runs this release, and its tabs close with it.
@@ -92,7 +95,9 @@ export type CallOptions = { signal?: AbortSignal; onProgress?: (progress: number
 export async function callTool(name: string, args: Record<string, unknown>, opts?: CallOptions): Promise<string> {
   opts?.signal?.throwIfAborted();
   const { __safariTask, __safariVerbatim } = args;
-  const input = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
+  const given = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
+  // omp's MCP client ends a call at 60 s: a map answers with what it read by then, unless the caller set its own budget.
+  const input = name === "map" && given.budgetMs === undefined ? { ...given, budgetMs: MAP_BUDGET_MS } : given;
   const task = typeof __safariTask === "string" && __safariTask.trim() ? __safariTask : undefined;
   return withTask(task, async () => {
     const run = () => invoke(name, input, true, false, undefined, opts);
@@ -101,9 +106,9 @@ export async function callTool(name: string, args: Record<string, unknown>, opts
         if (!(error instanceof HarnessError) || opts?.signal?.aborted) throw error;
         const page = await pageAfterRefusal(error, name, input);
         if (page === undefined) throw error;
-        throw new HarnessError(error.code, `${error.message}\n\nThe page now (tab ${input.tab}):\n${await replyText(page)}`, error);
+        throw new HarnessError(error.code, `${error.message}\n\nThe page now (tab ${input.tab}):\n${formatResult(page)}`, error);
       });
-    const answer = await replyText(value);
+    const answer = formatResult(value);
     const runSteps: unknown[] | undefined = name === "run" && value !== null && typeof value === "object"
       && "steps" in value && Array.isArray(value.steps) ? value.steps : undefined;
     const failed = runSteps?.find((step) => step !== null && typeof step === "object" && "error" in step);

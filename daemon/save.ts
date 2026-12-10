@@ -13,7 +13,6 @@ const HEAD_CHARS = 500;
 // Saved reads hold page text, signed-in sites' too: the saved folder keeps
 // a week of them.
 const KEPT_MS = 7 * 24 * 60 * 60_000;
-const KEPT_BYTES = 100 * 1024 ** 2;
 const SWEEP_MS = 60 * 60_000;
 
 export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
@@ -22,20 +21,9 @@ export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
 // host and the time.
 export type Target = { path: string } | { dir: string };
 
-// A saved read goes to a file, not into a model's context, so it is read far past the limit a reply keeps to.
-export const SAVED_CHARS = 2_000_000;
-const LIMITS: Record<SaveKind, Record<string, number | boolean>> = {
-  extract: { maxBytes: SAVED_CHARS },
-  fetch: { maxBytes: SAVED_CHARS },
-  snapshot: { maxNodes: 10_000, everyAddress: true },
-  eval: {},
-};
-
-// The read's arguments with its limit raised, unless the caller set one.
-export function withLimit(kind: SaveKind, args: Record<string, unknown>): Record<string, unknown> {
-  const raised = { ...args };
-  for (const [name, value] of Object.entries(LIMITS[kind])) raised[name] ??= value;
-  return raised;
+// The read's arguments for a saved read: a saved snapshot names every element's address, unless the caller set otherwise.
+export function savedArgs(kind: SaveKind, args: Record<string, unknown>): Record<string, unknown> {
+  return kind === "snapshot" ? { ...args, everyAddress: args.everyAddress ?? true } : args;
 }
 
 // save: true for the saved folder, or an absolute path.
@@ -95,30 +83,16 @@ async function write(target: Target, url: string, file: File): Promise<string> {
   }
 }
 
-async function savedSize(path: string): Promise<number> {
-  const info = await lstat(path);
-  if (!info.isDirectory()) return info.size;
-  const sizes = await Promise.all((await readdir(path)).map(name => savedSize(join(path, name))));
-  return sizes.reduce((total, size) => total + size, 0);
-}
-
+// Removes what the saved folder has held past KEPT_MS, and nothing younger.
 async function pruneSaved(): Promise<void> {
-  const names = await readdir(SAVED_DIR).catch(() => []);
-  const entries = (await Promise.all(names.map(async (name) => {
+  const before = Date.now() - KEPT_MS;
+  for (const name of await readdir(SAVED_DIR).catch(() => [])) {
     const path = join(SAVED_DIR, name);
     try {
-      return { path, at: (await lstat(path)).mtimeMs, bytes: await savedSize(path) };
+      if ((await lstat(path)).mtimeMs < before) await rm(path, { recursive: true, force: true });
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-      throw error;
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
-  }))).filter(entry => entry !== undefined).sort((a, b) => a.at - b.at);
-  const before = Date.now() - KEPT_MS;
-  let bytes = entries.reduce((total, entry) => total + entry.bytes, 0);
-  for (const entry of entries) {
-    if (entry.at >= before && bytes <= KEPT_BYTES) break;
-    await rm(entry.path, { recursive: true, force: true });
-    bytes -= entry.bytes;
   }
 }
 

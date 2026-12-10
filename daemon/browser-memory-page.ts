@@ -164,7 +164,6 @@ const SCRIPT = String.raw`
       const normalized = url.hostname.replace(/\.$/, "");
       if (!result.includes(normalized)) result.push(normalized);
     }
-    if (result.length > 100) throw new Error("use no more than 100 hosts per list.");
     return result;
   }
 
@@ -194,9 +193,12 @@ const SCRIPT = String.raw`
     const sites = byId("sites");
     const excluded = byId("excluded-sites");
     const retention = byId("retention");
+    const forever = byId("keep-forever");
     if (sites.value !== config.sites.join("\n")) sites.value = config.sites.join("\n");
     if (excluded.value !== config.excludedSites.join("\n")) excluded.value = config.excludedSites.join("\n");
-    if (retention.value !== String(config.retentionDays)) retention.value = String(config.retentionDays);
+    forever.checked = config.retentionDays === null;
+    retention.disabled = forever.checked;
+    if (config.retentionDays !== null && retention.value !== String(config.retentionDays)) retention.value = String(config.retentionDays);
     byId("summarize").checked = config.summarize;
     byId("research").checked = config.researchEnabled;
   }
@@ -322,7 +324,6 @@ const SCRIPT = String.raw`
     summaryInput.id = detail.id + "-summary";
     summaryLabel.htmlFor = summaryInput.id;
     summaryInput.rows = 6;
-    summaryInput.maxLength = 1600;
     summaryInput.autocomplete = "off";
     summaryField.append(summaryLabel, summaryInput);
     const noteField = make("div", "field");
@@ -331,7 +332,6 @@ const SCRIPT = String.raw`
     noteInput.id = detail.id + "-note";
     noteLabel.htmlFor = noteInput.id;
     noteInput.rows = 3;
-    noteInput.maxLength = 4000;
     noteInput.autocomplete = "off";
     noteField.append(noteLabel, noteInput);
     const editActions = make("div", "actions");
@@ -614,6 +614,7 @@ const SCRIPT = String.raw`
   });
   byId("settings-form").addEventListener("input", () => {
     configDirty = true;
+    byId("retention").disabled = byId("keep-forever").checked;
     setText(byId("settings-error"), "");
     updateControls();
   });
@@ -622,7 +623,9 @@ const SCRIPT = String.raw`
     if (!configDirty || writing || !settingsBase) return;
     let config;
     try {
-      config = { sites: hosts(byId("sites").value), excludedSites: hosts(byId("excluded-sites").value), retentionDays: Number(byId("retention").value), summarize: byId("summarize").checked, researchEnabled: byId("research").checked };
+      const days = Number(byId("retention").value);
+      if (!byId("keep-forever").checked && (!Number.isSafeInteger(days) || days < 1)) throw new Error("keep pages for a whole number of days, 1 or more, or until you forget them.");
+      config = { sites: hosts(byId("sites").value), excludedSites: hosts(byId("excluded-sites").value), retentionDays: byId("keep-forever").checked ? null : days, summarize: byId("summarize").checked, researchEnabled: byId("research").checked };
     } catch (error) {
       setText(byId("settings-error"), error.message);
       return;
@@ -630,7 +633,7 @@ const SCRIPT = String.raw`
     const base = settingsBase.config;
     const removals = base.sites.filter((host) => !config.sites.includes(host));
     const exclusions = config.excludedSites.filter((host) => !base.excludedSites.includes(host)).sort();
-    const retention = config.retentionDays < base.retentionDays ? config.retentionDays : null;
+    const retention = config.retentionDays !== null && (base.retentionDays === null || config.retentionDays < base.retentionDays) ? config.retentionDays : null;
     const effects = [];
     if (retention !== null) effects.push("forget pages older than " + retention + " days");
     if (removals.length) effects.push("forget personal browsing pages from " + removals.join(", "));
@@ -749,7 +752,7 @@ export function browserMemoryPage(token: string): Response {
 </div>
 <p id="host-policy" class="help message">example.com does not include mail.example.com. removing a browsing site forgets its personal pages. excluding a site forgets both kinds. pausing keeps saved pages. forms and filled editors are skipped.</p>
 <div class="setting-bottom">
-<div class="field"><label for="retention">keep pages for</label><select id="retention"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div>
+<div class="field"><label for="retention">keep pages for · days</label><input id="retention" type="number" min="1" step="1" inputmode="numeric" value="30"><label class="check" for="keep-forever"><input id="keep-forever" type="checkbox">until I forget them</label></div>
 <div><label class="check" for="summarize"><input id="summarize" type="checkbox" aria-describedby="provider-permission">allow ai-provider summaries</label><p id="provider-permission" class="help">this sends selected page text to your ai provider for summaries. saved pages and search stay on this mac. relevant saved text may also be included in ai tasks.</p></div>
 </div>
 <div class="actions"><button id="save-settings" class="primary" type="submit" disabled>save settings</button><button id="reset-settings" type="button" disabled>discard changes</button></div>

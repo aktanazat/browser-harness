@@ -12,7 +12,7 @@ const PDFKIT = join(import.meta.dir, "..", "scripts", "pdfkit");
 // Runs the helper and parses its one JSON line; failures carry its stderr.
 async function pdfkit(args: string[], timeout: number): Promise<unknown> {
   try {
-    const { stdout } = await execFileAsync(PDFKIT, args, { timeout, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(PDFKIT, args, { timeout, maxBuffer: Infinity });
     return JSON.parse(stdout);
   } catch (e) {
     const stderr = typeof e === "object" && e !== null && "stderr" in e ? String(e.stderr).trim() : "";
@@ -26,7 +26,8 @@ export async function renderPdf(html: string, baseUrl: string, out: string): Pro
   try {
     const src = join(staging, "page.html");
     await writeFile(src, html, { flag: "wx", mode: 0o600 });
-    const r = await pdfkit(["render", src, baseUrl, out], 70000);
+    // The helper fails 2 s before execFile kills it, and prints once images settle or 20 s pass.
+    const r = await pdfkit(["render", src, baseUrl, out, "--timeout-ms", "68000", "--settle-ms", "20000"], 70000);
     return r as { path: string; pages: number; bytes: number };
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -34,9 +35,9 @@ export async function renderPdf(html: string, baseUrl: string, out: string): Pro
 }
 
 // Text of every page of the PDF at path, pages separated by "\n\f\n",
-// clipped to maxBytes (default 200000).
-export async function pdfText(path: string, maxBytes = 200000): Promise<{ pages: number; text: string; truncated: boolean }> {
-  const r = await pdfkit(["text", path, "--max-bytes", String(maxBytes)], 30000);
+// clipped to maxBytes when given.
+export async function pdfText(path: string, maxBytes?: number): Promise<{ pages: number; text: string; truncated: boolean }> {
+  const r = await pdfkit(["text", path, ...(maxBytes === undefined ? [] : ["--max-bytes", String(maxBytes)])], 30000);
   return r as { pages: number; text: string; truncated: boolean };
 }
 

@@ -198,7 +198,7 @@ function summary(b: Rec) {
 
 type Tree = { blocks: Map<string, Rec>; collections: Map<string, string>; truncated: boolean };
 
-// The block and its descendants, a level per request, up to max blocks;
+// The block and its descendants, a level per request, up to max blocks (Infinity for all);
 // database blocks also get their collection's name.
 async function loadTree(kit: SiteKit, userId: string, rootId: string, max: number): Promise<Tree> {
   const blocks = new Map<string, Rec>();
@@ -300,6 +300,23 @@ type Space = Account["spaces"][number];
 const SEARCH_FILTERS = { isDeletedOnly: false, excludeTemplates: false, navigableBlockContentOnly: true, requireEditPermissions: false, ancestors: [], createdBy: [], editedBy: [], lastEditedTime: {}, createdTime: {}, inTeams: [] };
 const DAY_MS = 86_400_000;
 
+// Notion's search and database reads take a limit and no cursor: a read asks
+// FIRST_ASK first and doubles the ask while Notion answers it in full, until
+// it answers less (that is all), more than the caller wants, or no more than
+// the ask before (Notion stops there; capped).
+const FIRST_ASK = 100;
+async function grown<T>(want: number, read: (limit: number) => Promise<{ items: T[]; more: boolean }>): Promise<{ items: T[]; more: boolean; capped: boolean }> {
+  let limit = Math.min(FIRST_ASK, want + 1);
+  let before = -1;
+  for (;;) {
+    const got = await read(limit);
+    if (!got.more || got.items.length > want) return { ...got, capped: false };
+    if (got.items.length <= before) return { ...got, capped: true };
+    before = got.items.length;
+    limit = Math.min(limit * 2, want + 1);
+  }
+}
+
 function hitOf(hit: SearchHit, b: Rec | null, space: Space) {
   return {
     id: hit.id,
@@ -330,58 +347,61 @@ function client(kit: SiteKit, account: Account) {
   return {
     account,
 
-    // Pages and databases matching query in the account's spaces, or in one.
+    // Pages and databases matching query in the account's spaces, or in one: every match unless limit is given.
     async search(query: string, opts: { limit?: number; spaceId?: string } = {}) {
       const spaces = spacesOf(opts.spaceId);
-      const pageLimit = 100;
-      const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 20), 1), pageLimit);
+      const want = opts.limit === undefined ? Infinity : Math.max(Math.trunc(opts.limit), 1);
       const results: ReturnType<typeof hitOf>[] = [];
       let hasMore: boolean | null = false;
       for (const space of spaces) {
-        const remaining = limit - results.length;
-        const ask = Math.min(pageLimit, remaining + 1);
-        const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query, spaceId: space.id, limit: ask, filters: SEARCH_FILTERS, sort: { field: "relevance" }, source: "quick_find" }, userId);
-        const hits = r.results ?? [];
-        for (let i = 0; i < Math.min(hits.length, remaining); i++) {
-          const hit = hits[i];
-          results.push(hitOf(hit, record(r.recordMap, "block", hit.id), space));
-        }
-        if (hits.length > remaining || (typeof r.total === "number" && r.total > hits.length)) {
+        const remaining = want - results.length;
+        let map: RecordMap | undefined;
+        let total: number | undefined;
+        const got = await grown(remaining, async (limit) => {
+          const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query, spaceId: space.id, limit, filters: SEARCH_FILTERS, sort: { field: "relevance" }, source: "quick_find" }, userId);
+          const hits = r.results ?? [];
+          map = r.recordMap;
+          total = r.total;
+          return { items: hits, more: typeof r.total === "number" ? r.total > hits.length : hits.length >= limit };
+        });
+        for (const hit of got.items.slice(0, remaining)) results.push(hitOf(hit, record(map, "block", hit.id), space));
+        if (got.items.length > remaining || (typeof total === "number" && total > got.items.length)) {
           hasMore = true;
-          if (results.length === limit) break;
-        } else if (hasMore === false && r.total === undefined && hits.length === ask) {
-          hasMore = null;
-        }
+          if (results.length === want) break;
+        } else if (got.capped && hasMore === false) hasMore = null;
       }
       return { results, hasMore };
     },
 
-    // Pages edited after since (default: a day ago), newest first, as the app's search sorted by last edit finds them.
+    // Pages edited after since (default: every page), newest first, as the app's search sorted by last edit finds them; every one unless limit is given.
     async recent(opts: { since?: Date | string | number; limit?: number; spaceId?: string } = {}) {
-      const since = opts.since === undefined ? Date.now() - DAY_MS : new Date(opts.since).getTime();
-      if (Number.isNaN(since)) throw new Error(`since "${String(opts.since)}" is not a date or time`);
+      const since = opts.since === undefined ? undefined : new Date(opts.since).getTime();
+      if (since !== undefined && Number.isNaN(since)) throw new Error(`since "${String(opts.since)}" is not a date or time`);
       const spaces = spacesOf(opts.spaceId);
-      const limit = Math.min(Math.max(Number(opts.limit ?? 50), 1), 500);
+      const want = opts.limit === undefined ? Infinity : Math.max(Number(opts.limit), 1);
       // The filter takes a day, in a time zone of Notion's choosing; a day
       // early keeps every edit after since, and the rest are dropped here.
-      const startDate = new Date(since - DAY_MS).toISOString().slice(0, 10);
-      const filters = { ...SEARCH_FILTERS, lastEditedTime: { starting: { type: "date", start_date: startDate } } };
+      const filters = since === undefined ? SEARCH_FILTERS : { ...SEARCH_FILTERS, lastEditedTime: { starting: { type: "date", start_date: new Date(since - DAY_MS).toISOString().slice(0, 10) } } };
+      const after = (b: Rec | null): b is Rec => !!b && b.alive !== false && typeof b.last_edited_time === "number" && (since === undefined || b.last_edited_time > since);
       const pages = [];
       let hasMore = false;
       for (const space of spaces) {
-        const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query: "", spaceId: space.id, limit, filters, sort: { field: "lastEdited", direction: "desc" }, source: "quick_find" }, userId);
-        const hits = r.results ?? [];
-        for (const hit of hits) {
-          const b = record(r.recordMap, "block", hit.id);
-          if (!b || b.alive === false || typeof b.last_edited_time !== "number" || b.last_edited_time <= since) continue;
-          pages.push(hitOf(hit, b, space));
+        let map: RecordMap | undefined;
+        const got = await grown(want, async (limit) => {
+          const r = await post<SearchAnswer>(kit, "search", { type: "BlocksInSpace", query: "", spaceId: space.id, limit, filters, sort: { field: "lastEdited", direction: "desc" }, source: "quick_find" }, userId);
+          const hits = r.results ?? [];
+          map = r.recordMap;
+          const last = hits.length >= limit ? hits.at(-1) : undefined;
+          return { items: hits, more: last !== undefined && after(record(r.recordMap, "block", last.id)) };
+        });
+        for (const hit of got.items) {
+          const b = record(map, "block", hit.id);
+          if (after(b)) pages.push(hitOf(hit, b, space));
         }
-        const last = hits.length >= limit ? hits.at(-1) : undefined;
-        const oldest = last ? record(r.recordMap, "block", last.id) : null;
-        if (typeof oldest?.last_edited_time === "number" && oldest.last_edited_time > since) hasMore = true;
+        if (got.more) hasMore = true;
       }
       pages.sort((a, b) => b.lastEditedTime.localeCompare(a.lastEditedTime));
-      return { pages: pages.slice(0, limit), hasMore: hasMore || pages.length > limit };
+      return { pages: pages.slice(0, want), hasMore: hasMore || pages.length > want };
     },
 
     // A page's title, properties, and child block ids.
@@ -398,7 +418,7 @@ function client(kit: SiteKit, account: Account) {
     },
 
     // The rows of a database (a full-page or inline database, or a linked
-    // view of one), up to limit, each with its properties by name.
+    // view of one), every one unless limit is given, each with its properties by name.
     async queryDatabase(databaseId: string, opts: { limit?: number } = {}) {
       const id = uuid(databaseId);
       const b = record(await records(kit, userId, [{ table: "block", id }]), "block", id);
@@ -408,17 +428,21 @@ function client(kit: SiteKit, account: Account) {
       const [viewId] = ids(b.view_ids);
       if (!collectionId || !viewId) throw new Error(`Notion block ${id} is a ${str(b.type) || "block"}, not a database; getPage or blockToMarkdown reads it`);
       const spaceId = str(b.space_id);
-      const limit = Math.min(Math.max(Number(opts.limit ?? 100), 1), 500);
-      const r = await post<QueryAnswer>(kit, "queryCollection", {
-        clientType: "notion_app",
-        collectionView: { id: viewId, spaceId },
-        source: { type: "collection", id: collectionId, spaceId },
-        loader: { reducers: { results: { type: "results", limit } }, searchQuery: "", sort: [], userId, userTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-      }, userId);
-      const found = r.result?.reducerResults?.results;
+      const want = opts.limit === undefined ? Infinity : Math.max(Number(opts.limit), 1);
+      let r: QueryAnswer = {};
+      const got = await grown(want, async (limit) => {
+        r = await post<QueryAnswer>(kit, "queryCollection", {
+          clientType: "notion_app",
+          collectionView: { id: viewId, spaceId },
+          source: { type: "collection", id: collectionId, spaceId },
+          loader: { reducers: { results: { type: "results", limit } }, searchQuery: "", sort: [], userId, userTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+        }, userId);
+        const found = r.result?.reducerResults?.results;
+        return { items: ids(found?.blockIds), more: !!found?.hasMore };
+      });
       const collection = record(r.recordMap, "collection", collectionId) ?? record(await records(kit, userId, [{ table: "collection", id: collectionId }]), "collection", collectionId);
       const schema = schemaOf(collection);
-      const rows = ids(found?.blockIds).map((rowId) => record(r.recordMap, "block", rowId)).filter((row): row is Rec => !!row && row.alive !== false);
+      const rows = got.items.slice(0, want).map((rowId) => record(r.recordMap, "block", rowId)).filter((row): row is Rec => !!row && row.alive !== false);
       const names = await namesOf(kit, userId, [...new Set(rows.flatMap((row) => usersOf(row, schema)))], r.recordMap);
       return {
         id,
@@ -431,7 +455,7 @@ function client(kit: SiteKit, account: Account) {
           lastEditedTime: iso(row.last_edited_time),
           url: pageUrl(str(row.id)),
         })),
-        hasMore: !!found?.hasMore,
+        hasMore: got.more || got.items.length > want,
       };
     },
 
@@ -442,10 +466,10 @@ function client(kit: SiteKit, account: Account) {
       return summary(b);
     },
 
-    // The block and everything under it as Markdown, up to maxBlocks blocks.
+    // The block and everything under it as Markdown, up to maxBlocks blocks when given.
     async blockToMarkdown(blockId: string, opts: { maxBlocks?: number } = {}) {
       const id = uuid(blockId);
-      const max = Math.min(Math.max(Number(opts.maxBlocks ?? 500), 1), 5000);
+      const max = opts.maxBlocks === undefined ? Infinity : Math.max(Number(opts.maxBlocks), 1);
       const tree = await loadTree(kit, userId, id, max);
       if (!tree.blocks.has(id)) throw new Error(`Notion has no block ${id} that this account can read`);
       return render(tree, id);

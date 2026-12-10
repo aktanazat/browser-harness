@@ -128,6 +128,18 @@ test("any finds the visits holding any of several texts, each with the one it ho
   });
 });
 
+// Until 12-09 browsing_history kept 30 days and 30 rows (at most 200).
+test("without days or limit, browsing_history answers every address over all time; days and limit narrow it when set", () => {
+  const dir = mkdtempSync(join(tmpdir(), "safari-history-"));
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const visits = Array.from({ length: 250 }, (_, i) => ({ url: `https://site.example/${i}`, at: now - (i < 10 ? 400 * 86_400_000 : 0) - i * 1000, title: `Page ${i}` }));
+  const db = historyWith(dir, visits);
+  const loads = join(dir, "loads.jsonl");
+  expect(browsingHistory({}, { history: db, loads }).history).toHaveLength(250);
+  expect(browsingHistory({ days: 30 }, { history: db, loads }).history).toHaveLength(240);
+  expect(browsingHistory({ limit: 5 }, { history: db, loads }).history).toHaveLength(5);
+});
+
 // The storage sweep (storage-sweep.ts) deletes the LocalStorage of sites
 // only agents visited, so a site he visited even once must count as his.
 test("the user's hosts are those of his own visits; a host only agents' loads went through is not one", () => {
@@ -146,7 +158,8 @@ test("the user's hosts are those of his own visits; a host only agents' loads we
   expect(agent).toEqual(new Map([["both.example", at + 120_000], ["research.example", at]]));
 });
 
-test("the loads file keeps at most the latest 10,000 recent loads", () => {
+// Until 12-09 the loads file kept the latest 10,000, so older agent visits read as the user's.
+test("the loads file keeps every load, old ones too", () => {
   const dir = mkdtempSync(join(tmpdir(), "safari-history-"));
   const loads = join(dir, "loads.jsonl");
   const day = 86_400_000;
@@ -156,5 +169,5 @@ test("the loads file keeps at most the latest 10,000 recent loads", () => {
   writeFileSync(loads, [...old, ...recent].join("\n") + "\n");
   openLoads(loads);
   const kept = readLoads(loads, 0);
-  expect([kept.length, kept[0].urls[0]]).toEqual([10_000, "https://site1000.example/"]);
+  expect([kept.length, kept[0].urls[0]]).toEqual([12_000, "https://site0.example/"]);
 });

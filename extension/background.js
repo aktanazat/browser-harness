@@ -313,10 +313,11 @@ const VIEWPORT_MS = 1000;
 // This load of the extension.
 const LOAD = crypto.randomUUID();
 
+// The address a wait's page was at, for its meanwhile: whole, but without its query, where sign-in tickets ride.
 function waitAddress(value) {
   try {
     const url = new URL(value);
-    return /^https?:$/.test(url.protocol) ? `${url.origin}${url.pathname}`.slice(0, 120) : null;
+    return /^https?:$/.test(url.protocol) ? `${url.origin}${url.pathname}` : null;
   } catch { return null; }
 }
 
@@ -338,7 +339,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
     const was = moved ? await from : undefined;
     const meanwhile = res?.value?.meanwhile;
     if (!was || !Array.isArray(meanwhile) || meanwhile.some((l) => l.startsWith("url was: "))) return res;
-    return { ...res, value: { ...res.value, meanwhile: [`url was: ${was}`, ...meanwhile.filter((l) => l !== "the page did not change")].slice(0, 3) } };
+    return { ...res, value: { ...res.value, meanwhile: [`url was: ${was}`, ...meanwhile.filter((l) => l !== "the page did not change")] } };
   };
   for (;;) {
     await waitReady(tabId, Math.min(15000, deadline - Date.now() - 1000));
@@ -959,12 +960,11 @@ async function snapshotFrame(tabId, args, until, frameId, received, token) {
   return res;
 }
 
-const CHILD_READ_MS = 10000;
 const FRAME_READ_INCOMPLETE = {
   reason: "some embedded frames could not be read",
-  hint: "Try again once the page finishes loading.",
+  hint: "Read again with more time (timeout), or once the page finishes loading.",
 };
-const FRAME_READ_HINT = "Some embedded frames could not be read. Try again once the page finishes loading.";
+const FRAME_READ_HINT = "Some embedded frames could not be read in the call's time. Read again with more time (timeout), or once the page finishes loading.";
 
 // Puts each embedded frame's own snapshot under its <iframe> line, with
 // its refs prefixed by the frame's id. Frames nest, so this recurses.
@@ -979,7 +979,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
   let truncated = false;
   let unread = false;
   const visited = new Set([frameId]);
-  const limit = opts.maxNodes || 600;
+  const limit = opts.maxNodes || Infinity;
   const alts = String(opts.query ?? "").replace(/^\(\?i\)/, "").toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
   const prints = (head) => !opts.query || alts.some((a) => head.toLowerCase().includes(a));
   const collect = async (piece, owner, available) => {
@@ -1008,7 +1008,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
         if (room <= 0) break;
         if (Date.now() >= until) { unread = true; break; }
         const childArgs = [{ ...opts, root: undefined, refPrefix: `f${childId}:`, maxNodes: room }];
-        const res = await snapshotFrame(tabId, childArgs, Math.min(until, Date.now() + CHILD_READ_MS), childId, received, token).catch(() => null);
+        const res = await snapshotFrame(tabId, childArgs, until, childId, received, token).catch(() => null);
         if (typeof res?.value?.snapshot !== "string") continue;
         const child = await collect(res.value, childId, room);
         used += child.count;
@@ -1061,7 +1061,8 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     frameWaits.get(tabId)?.get(domArgs[0])?.stop();
     return { value: { ok: true } };
   }
-  const deadline = Date.now() + timeoutMs;
+  const began = Date.now();
+  const deadline = began + timeoutMs;
   const read = async (op, args, id = 0, kept = null) => {
     const res = await toTab(tabId, op, args, timeLeft(deadline), id, kept, false, deadline);
     if (op === "formDraft" && res?.value && typeof args[2] === "string") {
@@ -1116,12 +1117,13 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
       if (r && !(typeof r.error === "string" && MISS.test(r.error))) return prefixed(r, id);
     }
   }
-  if (domOp === "extract") res = await extractFrames(tabId, res, (args && args[0]) || {}, deadline);
+  if (domOp === "extract") res = await extractFrames(tabId, res, (args && args[0]) || {}, deadline, undefined, undefined, began + (Number(args?.[0]?.ms) || 0));
   return frame || frameId === 0 ? res : prefixed(res, frameId);
 }
 
-// extract adds the text of each embedded frame shown in what it read, after the frame's own, under the <iframe>'s name.
-async function extractFrames(tabId, res, opts, until, tokens, visited = new Set()) {
+// extract adds the text of each embedded frame shown in what it read, after the frame's own, under the <iframe>'s name; a
+// gather (expand, scroll) goes on in each frame until gatherEnd, when the top frame's gather was asked to end.
+async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(), gatherEnd = Date.now()) {
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
   const { frames, ...own } = value;
@@ -1133,10 +1135,10 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
     if (!child || visited.has(child.frameId) || Date.now() >= until) { unread = true; return null; }
     const { frameId, token } = child;
     visited.add(frameId);
-    const childUntil = Math.min(until, Date.now() + CHILD_READ_MS);
-    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil, token).catch(() => null);
+    const gathering = opts.expand === true || opts.scroll === true;
+    const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, ...(gathering ? { ms: Math.max(0, gatherEnd - Date.now()) } : {}) }], until - Date.now(), frameId, null, false, until, token).catch(() => null);
     if (!read?.value) { unread = true; return null; }
-    const inner = (await extractFrames(tabId, read, opts, until, tokens, visited))?.value;
+    const inner = (await extractFrames(tabId, read, opts, until, tokens, visited, gatherEnd))?.value;
     unread ||= !!inner?.incomplete;
     return inner?.text ? { name, inner } : null;
   }))).filter(Boolean);
@@ -1146,12 +1148,13 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
   const pieces = [...(own.text ? [{ text: own.text, total: own.total ?? own.text.length }] : []), ...parts.map((p) => ({ text: `${p.name}:\n${p.inner.text}`, total: p.name.length + 2 + (p.inner.total ?? p.inner.text.length) }))];
   const total = pieces.reduce((n, p) => n + p.total, 2 * (pieces.length - 1));
   const notes = [own.text ? note : undefined, ...parts.map((p) => p.inner.note)].filter(Boolean);
-  const limit = opts.maxBytes || 20000;
+  const limit = opts.maxBytes || Infinity;
+  const text = pieces.map((p) => p.text).join("\n\n");
   return {
     ...res,
     value: {
       ...rest,
-      text: pieces.map((p) => p.text).join("\n\n").slice(0, Math.max(limit, opts.whole || 0)),
+      text: opts.whole ? text : text.slice(0, limit),
       truncated: own.truncated || total > limit,
       ...(total > limit && !unread ? { total } : {}),
       ...(incomplete && { incomplete }),
@@ -1191,9 +1194,6 @@ function rememberSnapshot(tabId, current, narrow) {
       else if (stored.url === saved.url) {
         stored.last = Math.max(stored.last, saved.last);
         stored.fingerprints = { ...saved.fingerprints, ...stored.fingerprints };
-        const refs = Object.keys(stored.fingerprints);
-        // Match the number of refs the page itself can keep.
-        for (let i = 0; i < refs.length - 5000; i++) delete stored.fingerprints[refs[i]];
       }
     }
   }
@@ -1250,6 +1250,9 @@ function waitMembers(found) {
 
 const waitShape = (entry) => JSON.stringify(entry?.required ?? entry?.children ?? null);
 
+// A run's look (wait {look}) is a baseline each frame takes at once; a frame silent this long is held by a dialog or a
+// stuck load, and the top document's baseline does not wait on it.
+const FRAMES_MS = 500;
 async function waitInFrames(tabId, args, timeoutMs) {
   // A run needs the top document's baseline. A frame can vanish before
   // taking its own; it cannot then answer a changed-since-baseline wait.
@@ -1343,7 +1346,7 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
       if (!replacedTop) return end(meanwhile.length ? { ...value, meanwhile } : value);
       end({
         ...value,
-        meanwhile: [...(firstAddress ? [`url was: ${firstAddress}`] : []), ...meanwhile.filter((line) => line !== "the page did not change")].slice(0, 3),
+        meanwhile: [...(firstAddress ? [`url was: ${firstAddress}`] : []), ...meanwhile.filter((line) => line !== "the page did not change")],
       });
     };
     const end = (value, winner, error) => {
@@ -1537,11 +1540,11 @@ function watchFrameConditions(tabId, selector, want, timeoutMs, id) {
   });
 }
 
-// Asks every frame of the tab what it holds (__safariHarnessProbe in content.js), top page first.
-const FRAMES_MS = 500;
-async function probeFrames(tabId, what, arg) {
+// Asks every frame of the tab what it holds (__safariHarnessProbe in content.js), top page first, within the caller's timeoutMs.
+async function probeFrames(tabId, what, arg, timeoutMs = 30000) {
+  const until = Date.now() + timeoutMs;
   keepAwake(tabId);
-  await waitReady(tabId, 15000);
+  await waitReady(tabId, Math.min(15000, until - Date.now()));
   await unlessSilent(tabId, 0);
   await entering.get(tabId);
   const ask = (frames) => api.scripting.executeScript({
@@ -1555,7 +1558,8 @@ async function probeFrames(tabId, what, arg) {
     await ensureContent(tabId, 0);
     [top] = await ask({ frameIds: [0] });
   }
-  const embedded = await bounded(ask({ allFrames: true }), "probe frames", Date.now() + FRAMES_MS).catch(() => []);
+  // The reply leaves a second before the caller stops waiting, as toTab's does.
+  const embedded = await bounded(ask({ allFrames: true }), "probe frames", until - 1000).catch(() => []);
   let documentId;
   if (what === "challenge" && arg?.identifyDocument === true && typeof top?.result?.document === "string") {
     const completeTop = embedded.find((r) => r.frameId === 0);
@@ -1607,7 +1611,7 @@ async function capture(tabId, op, args) {
   }
   if (cmd !== "read") return { ok: true };
   const entries = results.flatMap((r) => (Array.isArray(r.result) ? r.result.map((e) => (r.frameId ? { ...e, frame: r.frameId } : e)) : []));
-  return { entries: entries.sort((a, b) => a.t - b.t).slice(-100) };
+  return { entries: entries.sort((a, b) => a.t - b.t) };
 }
 
 async function readNetBody(tabId, frameId, key, deadline) {
@@ -1654,7 +1658,7 @@ function pageCapture(kind, cmd, pageKey) {
   if (kind === "net") {
     const net = page?.net;
     if (!net) return null;
-    if (cmd === "read") return net.log.slice(-100);
+    if (cmd === "read") return net.log;
     if (page.setNet) { page.setNet(cmd === "start"); return true; }
     if (cmd === "start") page.logNet?.();
     net.on = cmd === "start";
@@ -1891,8 +1895,6 @@ async function pageValue(tabId, op, args) {
   return res && res.value;
 }
 
-// The most pixels the daemon decodes from one PNG (MAX_PIXELS in daemon/png.ts): a full-page shot stops short of it, and says it was cut.
-const FULL_PAGE_PIXELS = 64 * 1024 * 1024;
 // A page's animations stall in a tab behind another, and an agent worked around them by hand before its shots (S99PartA).
 const SETTLE_MS = 1000;
 
@@ -2023,7 +2025,7 @@ async function screenshot(tabId, opts) {
 async function screenshotInWindow(tabId, windowId, opts) {
   // Tile height and overlap are original raster pixels, independent of DPR.
   const tileHeight = opts.tileHeight ?? 1400;
-  if (opts.tiles && (!Number.isInteger(tileHeight) || tileHeight < 256 || tileHeight > 8192)) throw new Error("tileHeight must be an integer from 256 to 8192 raster pixels");
+  if (opts.tiles && (!Number.isInteger(tileHeight) || tileHeight <= 64)) throw new Error("tileHeight must be an integer over 64 raster pixels, the tiles' overlap");
   const beforeDocument = await upgradeDocumentId(tabId);
   const secrets = opts.secrets ?? [];
   const [front] = await api.tabs.query({ active: true, windowId });
@@ -2103,9 +2105,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
       let retaken = false;
       let height = page.page.height;
       const overlap = Math.min(4, Math.floor(viewport.height / 4));
-      // Whether a screen taken at y would stitch past FULL_PAGE_PIXELS.
-      const past = (y) => shots.length > 0 && shots[0].width * Math.ceil((y + viewport.height) * shots[0].height / viewport.height) > FULL_PAGE_PIXELS;
-      for (let y = 0; y < page.page.height && !past(y); y = Math.max(0, covered - offset - overlap)) {
+      for (let y = 0; y < page.page.height; y = Math.max(0, covered - offset - overlap)) {
         // A page whose layout follows its scroll moves its content across the seam: Wikipedia's header is 5 px shorter once scrolled.
         const seam = shots.length ? (await pageValue(tabId, "seam", [covered - offset]))?.top : undefined;
         await pageValue(tabId, "eval", [`(scrollTo({left:0,top:${y},behavior:"instant"}), 1)`]);
@@ -2414,7 +2414,7 @@ async function handle(msg) {
             api.tabs.remove(tabId).catch(() => {});
           }
         }
-        throw new Error("Safari did not close the tab: a native sheet (a sign-in or permission prompt) or a window off screen holds it. Tell the user; closing again will not help");
+        throw new Error("Safari did not close the tab: a native sheet (a sign-in or permission prompt) or a window off screen holds it, and closing again will not help. Answer the sheet with the native-app tools (macos-harness: read Safari's sheet; a sign-in takes the login passwords keeps for the site, else the site's reset flow), then close again; hand off only for a payment, legal, or device-only prompt");
       } finally {
         for (const t of timers) clearTimeout(t);
         api.tabs.onRemoved.removeListener(onRemoved);
@@ -2477,7 +2477,7 @@ async function handle(msg) {
       return { ...result, memorySource };
     }
     case "probe":
-      return probeFrames(args[0], args[1], args[2]);
+      return probeFrames(args[0], args[1], args[2], args[3]);
     case "daemonPort": {
       port = args[0];
       await api.storage.local.set({ daemonPort: port });
@@ -3541,7 +3541,7 @@ let memoryRevision = -1;
 let memoryTimer;
 
 async function publicMemorySource(tabId, source, version) {
-  if (!source || typeof source.url !== "string" || typeof source.body !== "string" || source.body.length < 40 || source.body.length > 24000) return false;
+  if (!source || typeof source.url !== "string" || typeof source.body !== "string" || source.body.length < 40) return false;
   if (version !== memoryRevision || memoryPolicy.researchEnabled !== true) return false;
   let url;
   try { url = new URL(source.url); } catch { return false; }

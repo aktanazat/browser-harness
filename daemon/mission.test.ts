@@ -257,6 +257,22 @@ test.each(["invalid_argument", "eval_compile_refused", "stale_view", "privacy"] 
   expect(failed).toMatchObject({ code, error: "the request was refused" });
   expect(failed).not.toHaveProperty("failureContext");
 });
+
+// Until 12-09 a record kept an agent's last 200 calls, its window showed 50, and args, errors and titles were cut.
+test("an agent's window shows every call it made, each with its arguments and error whole", async () => {
+  const a = agent();
+  const tab = await open(a.pid, "https://whole-record.example/");
+  for (let i = 0; i < 250; i++) await watched(a.pid, "info", { tab, ref: `step-${i}` }, async () => ({ url: "https://whole-record.example/" }));
+  const selector = `main > section.results ${"div.card ".repeat(30)}> a.title`;
+  const why = `the page did not answer: ${"a long reason ".repeat(40)}end`;
+  await expect(watched(a.pid, "click", { tab, selector }, async () => { throw new HarnessError("timeout", why); })).rejects.toThrow("end");
+  const { agent: { calls } } = await shown(pageOf(tab));
+  expect(calls.filter((c) => c.tool === "info")).toHaveLength(250);
+  expect(calls.find((c) => c.tool === "open")).toBeDefined();
+  const click = calls.find((c) => c.tool === "click") as { args: string; error?: string };
+  expect(click.args).toContain(JSON.stringify(selector));
+  expect(click.error).toBe(why);
+});
 // What a button on the page sends: the secret the page was served with,
 // from the page's own origin. Each change is what a page of another site,
 // or a guess, could send instead.
@@ -747,7 +763,6 @@ test.each([
   { tool: "snapshot", args: { interactive: true }, value: fullView },
   { tool: "snapshot", args: { diff: true }, value: fullView },
   { tool: "extract", args: {}, value: { text: "Continue", truncated: true } },
-  { tool: "extract", args: {}, value: { text: "Continue", truncated: true, total: 3_000_000, saved: "/saved/book.txt" } },
   { tool: "snapshot", args: {}, value: { ...fullView, truncated: true } },
   { tool: "snapshot", args: {}, value: { ...fullView, snapshot: "+ [1] button Continue", changes: "delta" } },
   { tool: "snapshot", args: { since: "old-revision" }, value: { snapshot: "", update: { kind: "delta", revision: "new-revision", baseRevision: "old-revision", edits: [{ start: 0, deleteCount: 1, lines: ["Continue"] }] } } },

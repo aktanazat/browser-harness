@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { authLogin } from "./bridge.ts";
 import { OffscreenCanvas } from "./raster.ts";
 
 function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr: string; exitCode: number | null }) => void, background?: string) {
@@ -90,6 +91,23 @@ function bridgeFixture(run: (dir: string, start: () => { stdout: string; stderr:
               }
               if (method === "webkit:messageReply") {
                 console.log("messageReply:" + JSON.stringify(params));
+                return {};
+              }
+              if (method === "webkit:answerAuth") {
+                console.log("answerAuth:" + JSON.stringify(params));
+                return {};
+              }
+              // Test-only actions: the fake app raises what a page would.
+              if (method === "webkit:input" && params.action === "fixture-dialogs") {
+                for (let i = 0; i < params.n; i++) this.receive({ method: "webkit.dialogSeen", params: { context: "one", dialog: { type: "alert", message: "dialog " + i, answer: null, url: "https://example.test/" } } });
+                return {};
+              }
+              if (method === "webkit:input" && params.action === "fixture-finish-download") {
+                setTimeout(() => this.receive({ method: "webkit.downloadFinished", params: { context: "one", downloadId: "dl-1", path: "/tmp/fixture.bin", name: "fixture.bin", size: 3, mimeType: "application/octet-stream", url: "https://example.test/f" } }), params.ms);
+                return {};
+              }
+              if (method === "webkit:input" && params.action === "fixture-auth") {
+                this.receive({ method: "webkit.authChallenge", params: { context: "one", challenge: 7, host: "example.test", port: 443, protocol: "https", realm: "Fixture", method: "NSURLAuthenticationMethodHTTPBasic", proxy: false, failures: 0 } });
                 return {};
               }
               if (method === "browsingContext.captureScreenshot") return { data: "iVBORw0=", width: 10, height: 10 };
@@ -373,3 +391,63 @@ test("bridge exposes random pageKey, forwards fastRead and native harness ops, a
     process.exit(0);
   });
 `));
+
+// Until 12-09 the bridge kept a tab's last 50 dialogs, and an action that raised more lost the first ones.
+test("an action's dialogs come back every one, past 50", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain('dialogs 60 first "dialog 0" last "dialog 59"');
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    const since = browser.harness.dialogSeq();
+    await browser.harness.input(tab.id, "fixture-dialogs", { n: 60 });
+    const seen = browser.harness.dialogsSince(tab.id, since);
+    console.log("dialogs " + seen.length + " first " + JSON.stringify(seen[0].message) + " last " + JSON.stringify(seen.at(-1).message));
+    process.exit(0);
+  });
+`));
+
+// Until 12-09 a wait for an armed download answered null at its time and forgot the download, which went on to finish.
+// The bridge runs as its own process here, on its real clock: the fake app finishes the download 50 ms on, past the 5 ms wait.
+test("a download still running when its wait's time ends is kept, and a later wait gets the file", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain('download {"downloadId":"dl-1","running":true} then /tmp/fixture.bin');
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    const { downloadId } = await browser.harness.armDownload(tab.id);
+    await browser.harness.input(tab.id, "fixture-finish-download", { ms: 50 });
+    const first = await browser.harness.waitDownload(downloadId, 5);
+    const second = await browser.harness.waitDownload(downloadId);
+    console.log("download " + JSON.stringify(first) + " then " + second?.path);
+    process.exit(0);
+  });
+`));
+
+test("an HTTP sign-in the vault keeps no login for is answered with none, so only a shown tab asks the user", () => bridgeFixture((_dir, start) => {
+  const result = start();
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain('answerAuth:{"challenge":7}');
+}, `
+  browser.runtime.onStartup.addListener(async () => {
+    const [tab] = await browser.tabs.query({});
+    await browser.harness.input(tab.id, "fixture-auth", {});
+    // The bridge answers the app in its own task; the fake app logs the answer before this process exits.
+    await new Promise((r) => setTimeout(r, 50));
+    process.exit(0);
+  });
+`));
+
+test("an HTTP sign-in takes the one login the vault keeps for its https host, and never a proxy's, a retry's, or an ambiguous one", async () => {
+  const kept = { "example.test": [{ host: "example.test", username: "ada", password: "fixture-pass" }], "two.test": [{ host: "two.test", username: "a", password: "p" }, { host: "two.test", username: "b", password: "q" }] } as Record<string, { host: string; username: string; password: string }[]>;
+  const vault = { logins: async (host: string) => kept[host] ?? [] };
+  const asked = { host: "example.test", protocol: "https", proxy: false, failures: 0 };
+  expect(await authLogin(vault, asked)).toEqual(kept["example.test"][0]);
+  expect(await authLogin(vault, { ...asked, protocol: "http" })).toBeUndefined();
+  expect(await authLogin(vault, { ...asked, proxy: true })).toBeUndefined();
+  expect(await authLogin(vault, { ...asked, failures: 1 })).toBeUndefined();
+  expect(await authLogin(vault, { ...asked, host: "two.test" })).toBeUndefined();
+  expect(await authLogin(vault, { ...asked, host: "none.test" })).toBeUndefined();
+});

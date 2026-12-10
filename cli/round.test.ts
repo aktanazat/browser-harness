@@ -10,7 +10,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "round-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 // A web of pages by address, searched by words, with map saving what it reads.
-function web(pages: Record<string, string>, found: Record<string, string[]>, opts: { perMap?: number; down?: Set<string>; room?: number; stuck?: Set<string> } = {}) {
+function web(pages: Record<string, string>, found: Record<string, string[]>, opts: { perMap?: number; down?: Set<string>; room?: number; stuck?: Set<string>; late?: Map<string, number> } = {}) {
   const sent: { tool: string; args: Record<string, unknown> }[] = [];
   let n = 0;
   const call: Call = async (tool, args) => {
@@ -26,7 +26,9 @@ function web(pages: Record<string, string>, found: Record<string, string[]>, opt
     return {
       pages: now.map((url, i) => {
         // map answers a page it ran out of time on as a failure, not as one left to read
-        if (i >= (opts.room ?? now.length) || opts.stuck?.has(url)) return { ok: false, url, error: "unfinished when map's 50 s ran out; map it again, in a call with fewer pages" };
+        const late = opts.late?.get(url) ?? 0;
+        if (late > 0) opts.late?.set(url, late - 1);
+        if (i >= (opts.room ?? now.length) || opts.stuck?.has(url) || late > 0) return { ok: false, url, error: "unfinished when map's 50 s ran out; map it again, in a call with fewer pages" };
         if (!Object.hasOwn(pages, url)) return { ok: false, url, error: "the page did not load" };
         const saved = join(args.save as string, `page-${++n}.txt`);
         writeFileSync(saved, pages[url]);
@@ -96,7 +98,19 @@ test("a rare term is printed whole when a common one would fill the budget, and 
   expect(out).toMatch(/interlock input\s+1 \/ 1 {3}1 of 1\n/);
   const left = Number(/voltage\s+800 \/ 1 {3}\d+ of \d+ {3}<- (\d+) left/.exec(out)?.[1]);
   expect(left).toBeGreaterThan(0);
-  expect(out.length).toBeLessThan(6000);
+  const more = /\| (\d+) more hits from line ([\d, ]+)\n/.exec(out);
+  expect(Number(more?.[1])).toBe(left);
+  expect(more?.[2].split(", ")).toHaveLength(left);
+});
+
+test("without a budget every hit line and its neighbours print whole, however long", async () => {
+  const neighbour = `context ${"x".repeat(2_000)}`;
+  const page = `${"word ".repeat(3_000)}the needle sits here ${"word ".repeat(300)}`;
+  const w = web({ "https://long.test/": `${neighbour}\n\n${page}\n\n${neighbour}` }, {});
+  const out = await round(parsePlan("read: https://long.test/\nterm: needle"), dir, w.call);
+  expect(out).toContain(`  3: ${page}\n`);
+  expect(out).toContain(`  1: ${neighbour}\n`);
+  expect(out).toContain(`  5: ${neighbour}`);
 });
 
 test("a term scoped to a glob is looked up only in the documents the glob names", async () => {
@@ -122,7 +136,7 @@ test("an empty plan is refused with the verbs, not run as a round of nothing", (
   expect(() => parsePlan("\n# nothing yet\n")).toThrow(/the plan is empty[\s\S]*search: words/);
 });
 
-test("a page map ran out of time on is read in a second, smaller call, and one that never finishes is named once", async () => {
+test("a page map ran out of time on is read in a smaller call, and one that never finishes, even alone, is named once", async () => {
   const pages = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`https://site-${i}.test/`, `page ${i}`]));
   const stuck = new Set(["https://site-7.test/"]);
   const w = web(pages, {}, { room: 9, stuck });
@@ -130,7 +144,28 @@ test("a page map ran out of time on is read in a second, smaller call, and one t
   const sizes = w.sent.filter((s) => s.tool === "map").map((s) => (s.args.urls as string[]).length);
   expect(Math.max(...sizes)).toBe(12);
   expect(sizes.slice(3).every((n) => n <= 4)).toBe(true);
+  expect(sizes.at(-1)).toBe(1);
   expect(out).toContain("pages: 29 read and saved whole, 1 not read");
   expect(out).toContain("not read: https://site-7.test/ (unfinished when map's 50 s ran out");
-  expect(w.read().filter((u) => u === "https://site-7.test/")).toHaveLength(2);
+  expect(w.read().filter((u) => u === "https://site-7.test/")).toHaveLength(3);
+});
+
+test("pages map runs out of time on twice are sent again until they are read", async () => {
+  const pages = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`https://site-${i}.test/`, `page ${i}`]));
+  const w = web(pages, {}, { late: new Map([["https://site-2.test/", 2], ["https://site-3.test/", 2]]) });
+  const out = await round(parsePlan(Object.keys(pages).map((u) => `read: ${u}`).join("\n")), dir, w.call);
+  expect(out).toContain("pages: 6 read and saved whole, 0 not read");
+  expect(w.read().filter((u) => u === "https://site-2.test/")).toHaveLength(3);
+});
+
+test("a term is looked up in a saved document of any extension, and a file that is not text is named", async () => {
+  mkdirSync(join(dir, "docs"));
+  writeFileSync(join(dir, "docs", "spec.html"), "<p>WDI must toggle within 200 ms</p>");
+  writeFileSync(join(dir, "docs", "export.tsv"), "pin\tWDI\twatchdog input");
+  writeFileSync(join(dir, "docs", "scan.pdf"), Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 1, 2]));
+  const out = await round(parsePlan("term: WDI"), dir, web({}, {}).call);
+  expect(out).toContain("<p>WDI must toggle within 200 ms</p>");
+  expect(out).toContain("pin\tWDI\twatchdog input");
+  expect(out).toMatch(/WDI\s+2 \/ 2/);
+  expect(out).toContain("not looked up, not text: docs/scan.pdf");
 });

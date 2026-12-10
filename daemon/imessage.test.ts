@@ -153,3 +153,53 @@ test("history resolves a chat by contact name across shadowed address books and 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// Until 12-09 chats kept 20, history and search 30 (at most 200), search 90
+// days, and a last message or quoted reply 200 characters.
+test("without a limit, chats, history and search answer every row over all time, each text whole", () => {
+  const home = mkdtempSync(join(tmpdir(), "bh-imsg-whole-"));
+  try {
+    const book = join(home, "Library", "Application Support", "AddressBook", "AddressBook-v22.abcddb");
+    mkdirSync(dirname(book), { recursive: true });
+    using contacts = new Database(book);
+    contacts.exec(`
+      CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME, ZMIDDLENAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION);
+      CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER);
+      CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZADDRESS);
+    `);
+    const path = join(home, "Library", "Messages", "chat.db");
+    mkdirSync(dirname(path), { recursive: true });
+    using db = new Database(path);
+    db.exec(`
+      CREATE TABLE chat (guid, chat_identifier, display_name, service_name, style);
+      CREATE TABLE handle (id);
+      CREATE TABLE chat_handle_join (chat_id, handle_id);
+      CREATE TABLE chat_message_join (chat_id, message_id, message_date);
+      CREATE TABLE message (guid, date, text, attributedBody, is_from_me, is_read, item_type, error, cache_has_attachments, handle_id, associated_message_type, associated_message_guid);
+      CREATE TABLE attachment (guid, transfer_name, mime_type, total_bytes, filename, transfer_state, hide_attachment);
+      CREATE TABLE message_attachment_join (message_id, attachment_id);
+      INSERT INTO chat VALUES ('iMessage;-;+16505550199', '+16505550199', NULL, 'iMessage', 45);
+      INSERT INTO handle VALUES ('+16505550199');
+      INSERT INTO chat_handle_join VALUES (1, 1);
+    `);
+    const appleNs = (ms: number) => (ms - 978_307_200_000) * 1e6;
+    const long = `${"L".repeat(300)} msg last`;
+    const insert = db.prepare("INSERT INTO message VALUES (?, ?, ?, NULL, 0, 1, 0, 0, 0, 1, 0, NULL)");
+    const join_ = db.prepare("INSERT INTO chat_message_join VALUES (1, ?, ?)");
+    for (let i = 1; i <= 250; i++) {
+      // the first ten are a year old
+      const at = appleNs(Date.now() - (i <= 10 ? 400 : 1) * 86_400_000 + i * 1000);
+      insert.run(`m${i}`, at, i === 250 ? long : `msg ${i}`);
+      join_.run(i, at);
+    }
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "-e", `import { chats, history, search } from ${JSON.stringify(import.meta.resolve("./imessage.ts"))};
+        console.log(JSON.stringify({ last: chats()[0].last.text, history: history({ chat: "+16505550199" }).messages.length, search: search({ text: "msg" }).length }));`],
+      env: { ...process.env, HOME: home },
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(JSON.parse(child.stdout.toString())).toEqual({ last: long, history: 250, search: 250 });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

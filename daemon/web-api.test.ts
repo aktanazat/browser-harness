@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import * as dispatch from "./tools.ts";
 import { HarnessError } from "./failures.ts";
 import { currentOwner, runAs } from "./owner.ts";
-import { answer, answered, apiKey, apiRoute, ask, askHistory, decodeBytes, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, research, savedFacts, search, stopHaikuWorker, withText } from "./web-api.ts";
+import { answer, answered, apiKey, apiRoute, ask, askHistory, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, research, savedFacts, search, stopHaikuWorker, withText } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -444,6 +444,23 @@ test("withText and answered backfill past failed or bot-checked candidates while
   });
 });
 
+// Until 12-09 a search's read pages kept 8,000 characters each unless max was set.
+test("a search read without max carries each read page's whole text", async () => {
+  const long = "x".repeat(30_000);
+  const reader = async (url: string, max: number | undefined) => ({ url, title: "", via: "plain" as const, ms: 0, text: max === undefined ? long : long.slice(0, max) });
+  const out = await answered({ query: "q", engine: "custom", results: [{ title: "A", url: "https://a.example/", snippet: "s" }], notes: [], ms: 1 }, 1, false, undefined, reader);
+  expect(out.results[0]?.text).toBe(long);
+});
+
+// Until 12-09 a package's page kept 20 dependencies and 6 project links.
+test("a PyPI page lists every dependency and project link", () => {
+  const deps = Array.from({ length: 25 }, (_, i) => `dep${i}>=1`);
+  const urls = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Link ${i}`, `https://example.com/${i}`]));
+  const text = formatPypiJson({ info: { name: "demo", requires_dist: deps, project_urls: urls } })?.text ?? "";
+  expect(text).toContain(`Dependencies (25): ${deps.join("; ")}`);
+  for (const [name, url] of Object.entries(urls)) expect(text).toContain(`${name}: ${url}`);
+});
+
 test("PyPI project URLs resolve to JSON API and read fast-paths via /pypi/<pkg>/json", async () => {
   expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/"))?.href).toBe("https://pypi.org/pypi/demo/json");
   expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/1.2.3/"))?.href).toBe("https://pypi.org/pypi/demo/1.2.3/json");
@@ -465,7 +482,7 @@ test("PyPI project URLs resolve to JSON API and read fast-paths via /pypi/<pkg>/
     pypi: () => new URL(`${base}/pypi/demo/json`),
     fetch: async (target) => {
       const r = await fetch(target);
-      return { url: target, type: r.headers.get("content-type") ?? "", plain: await r.text(), truncated: false };
+      return { url: target, type: r.headers.get("content-type") ?? "", plain: await r.text() };
     },
   });
   expect(got).toMatchObject({
@@ -537,6 +554,15 @@ test("read in agent mode blocks browser redirects from public URLs onto private 
   }
 });
 
+test("a read without max answers the page's whole text, past 20,000 and 200,000 characters, and one with max cuts it there", async () => {
+  const text = "word ".repeat(50_000).trim();
+  const deps = { pypi: () => undefined, fetch: async (target: URL) => ({ url: target, type: "text/plain", plain: text }) };
+  const whole = await read("https://public.example/long.txt", undefined, "public", undefined, deps);
+  expect(whole.text).toBe(text);
+  expect(whole.truncated).toBeUndefined();
+  expect(await read("https://public.example/long.txt", 1000, "public", undefined, deps)).toMatchObject({ text: text.slice(0, 1000), truncated: true });
+});
+
 test("answered skips page reads for imessage and snippetOnly sources", async () => {
   let reads = 0;
   const says = `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: "Answered from snippets [1]." }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
@@ -551,14 +577,7 @@ test("answered skips page reads for imessage and snippetOnly sources", async () 
   expect(reads).toBe(0);
 });
 
-test("decodeBytes strips incomplete trailing UTF-8 sequence when truncated", () => {
-  const raw = new TextEncoder().encode("hello €");
-  const cut = raw.subarray(0, raw.length - 1);
-  expect(decodeBytes(cut, "text/plain; charset=utf-8", false)).toBeUndefined();
-  expect(decodeBytes(cut, "text/plain; charset=utf-8", true)).toBe("hello ");
-});
-
-test("plainFetch decompresses gzip, deflate, and br responses and caps decompressed bytes", async () => {
+test("plainFetch decompresses gzip, deflate, and br responses and keeps every decompressed byte, past 4 MB too", async () => {
   const mkResponse = (payload: Buffer, encoding: string) => {
     const stream = new PassThrough() as unknown as IncomingMessage & PassThrough;
     stream.statusCode = 200;
@@ -573,12 +592,10 @@ test("plainFetch decompresses gzip, deflate, and br responses and caps decompres
   ] as const) {
     const res = await plainFetch(new URL("https://example.com/doc"), undefined, async () => mkResponse(payload, encoding));
     expect(res.plain).toBe(`${encoding === "gzip" ? "gzipped" : encoding === "deflate" ? "deflated" : "brotli"} ok`);
-    expect(res.truncated).toBe(false);
   }
   const big = gzipSync(Buffer.alloc(4 * 1024 * 1024 + 512, 65));
-  const capped = await plainFetch(new URL("https://example.com/big"), undefined, async () => mkResponse(big, "gzip"));
-  expect(capped.truncated).toBe(true);
-  expect(capped.plain?.length).toBe(4 * 1024 * 1024);
+  const whole = await plainFetch(new URL("https://example.com/big"), undefined, async () => mkResponse(big, "gzip"));
+  expect(whole.plain?.length).toBe(4 * 1024 * 1024 + 512);
 });
 
 test("persistent Haiku worker reuses one child process across consecutive calls", async () => {
@@ -637,4 +654,133 @@ printf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ 
   } finally {
     callSpy.mockRestore();
   }
+});
+
+// The plain reader's own limits, until 12-09: 8 redirects, 8 s a page, 12 s
+// for a search's reads, 5 tries past the pages asked for.
+const fakeResponse = (status: number, headers: Record<string, string>, body = "") => {
+  const stream = new PassThrough() as unknown as IncomingMessage & PassThrough;
+  stream.statusCode = status;
+  stream.headers = headers;
+  queueMicrotask(() => stream.end(body));
+  return stream;
+};
+
+test("the plain reader follows a page's redirects as browsers do, past 8 of them", async () => {
+  const res = await plainFetch(new URL("https://example.com/hop/15"), undefined, async (url) => {
+    const n = Number(url.pathname.split("/").at(-1));
+    return n > 0 ? fakeResponse(302, { location: `/hop/${n - 1}` }) : fakeResponse(200, { "content-type": "text/plain" }, "landed");
+  });
+  expect(res.plain).toBe("landed");
+});
+
+// Real time: the reader's old limit was AbortSignal.timeout, which fake timers do not move.
+test("the plain reader waits for a page slower than 8 s, and only its caller's signal ends the wait", async () => {
+  const res = await plainFetch(new URL("https://example.com/slow"), undefined, async (_url, _headers, signal) => {
+    await Bun.sleep(8_500);
+    signal?.throwIfAborted();
+    return fakeResponse(200, { "content-type": "text/plain" }, "slow but here");
+  });
+  expect(res.plain).toBe("slow but here");
+  const stop = new AbortController();
+  const stopped = plainFetch(new URL("https://example.com/slow"), stop.signal, async (_url, _headers, signal) => {
+    await Bun.sleep(50);
+    signal?.throwIfAborted();
+    return fakeResponse(200, {}, "");
+  });
+  stop.abort();
+  await expect(stopped).rejects.toThrow();
+}, 15_000);
+
+test("a search's reads wait past 12 s for a slow page and try every result until the pages asked for are read", async () => {
+  jest.useFakeTimers();
+  try {
+    const hits = Array.from({ length: 9 }, (_, i) => ({ title: `Result ${i}`, url: `https://read.example/${i}`, snippet: "s" }));
+    const reader = async (url: string) => {
+      const i = Number(url.split("/").at(-1));
+      if (i < 7) throw new Error("bot check");
+      if (i === 8) await new Promise((resolve) => setTimeout(resolve, 13_000));
+      return { url, title: "", text: `page ${i}`, via: "plain" as const, ms: 0 };
+    };
+    const reading = withText({ query: "q", engine: "custom", results: hits, notes: [], ms: 1 }, 2, undefined, false, reader);
+    for (let i = 0; i < 30; i++) {
+      const flushed = Promise.withResolvers<void>();
+      setImmediate(flushed.resolve);
+      await flushed.promise;
+      jest.advanceTimersByTime(500);
+    }
+    const out = await reading;
+    expect(out.map((h) => h.text ?? h.error)).toEqual([...Array(7).fill("bot check"), "page 7", "page 8"]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+// A vault whose Haiku keeps each request body it was sent in sent/, and
+// answers the first too long for its context window, as Anthropic does.
+function recordingVault(sent: string, tooLongFirst: boolean, reply: string) {
+  const ok = JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: reply }], usage: { input_tokens: 1, output_tokens: 1 } }) });
+  const long = JSON.stringify({ status: 400, body: JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "prompt is too long: 300000 tokens > 200000 maximum" } }) });
+  return `#!/bin/sh
+mkdir -p "${sent}"
+n=$(ls "${sent}" | wc -l | tr -d ' ')
+head -n1 > "${sent}/$n.json"
+if [ "${tooLongFirst ? "1" : "0"}" = 1 ] && [ "$n" = 0 ]; then printf '%s' '${long}'; else printf '%s' '${ok}'; fi
+`;
+}
+const bodiesIn = (sent: string) => Array.from({ length: 10 }, (_, n) => join(sent, `${n}.json`)).filter(existsSync)
+  .map((f) => JSON.parse(JSON.parse(readFileSync(f, "utf8")).body) as { max_tokens: number; system: string; messages: { content: string }[] });
+
+test("an answer is written from every result's whole text, as long as the question needs", async () => {
+  const sent = join(dir, "answer-sent");
+  const hits = Array.from({ length: 8 }, (_, i) => ({ title: `WAL notes ${i}`, url: `https://wal.example/${i}`, snippet: "write-ahead logging" }));
+  const text = (i: number) => `page ${i} ${"wal ".repeat(3_000)}end ${i}`;
+  const reader = async (url: string) => ({ url, title: "", text: text(Number(url.split("/").at(-1))), via: "plain" as const, ms: 0 });
+  await withVault(recordingVault(sent, false, "Written from all eight [1]-[8]."), async () => {
+    const out = await answered({ query: "what is wal", engine: "custom", results: hits, notes: [], ms: 1 }, 0, true, undefined, reader);
+    expect(out.said?.answer).toBe("Written from all eight [1]-[8].");
+  });
+  const [body] = bodiesIn(sent);
+  for (let i = 0; i < 8; i++) expect(body!.messages[0]!.content).toContain(text(i));
+  expect(body!.system).not.toContain("at most");
+  expect(body!.max_tokens).toBe(64_000);
+});
+
+test("sources past the model's context window are cut to fit and the answer says so", async () => {
+  const sent = join(dir, "fit-sent");
+  const sources = Array.from({ length: 3 }, (_, i) => ({ title: `T${i}`, url: `https://fit.example/${i}`, snippet: "s", site: "fit.example", text: "x".repeat(30_000) }));
+  let said: Awaited<ReturnType<typeof answer>> | undefined;
+  await withVault(recordingVault(sent, true, "Fits now [1]."), async () => {
+    said = await answer("what fits", sources);
+  });
+  expect(said).toMatchObject({ answer: "Fits now [1].", fitted: expect.stringContaining("to fit Claude Haiku's context window") });
+  const [first, second] = bodiesIn(sent);
+  expect(second!.messages[0]!.content.length).toBeLessThan(first!.messages[0]!.content.length * 0.7);
+});
+
+test("research searches every query its plan gives, past 3, and reads every result they find", async () => {
+  const sent = join(dir, "research-sent");
+  const searches: string[] = [];
+  const callSpy = spyOn(dispatch, "callTool").mockImplementation(async (name, args) => {
+    if (name === "search_page") {
+      const q = new URL(String(args.url)).searchParams.get("q") ?? "";
+      searches.push(q);
+      return { url: String(args.url), captcha: false, results: Array.from({ length: 10 }, (_, i) => ({ title: `${q} wal ${i}`, url: `${base}/article?q=${encodeURIComponent(q)}&i=${i}`, snippet: "write-ahead logging wal" })) };
+    }
+    return {};
+  });
+  const plan = JSON.stringify({ queries: ["wal history", "wal benchmarks", "wal criticism", "wal in postgres", "wal in sqlite"] });
+  try {
+    await withVault(recordingVault(sent, false, plan), async () => {
+      const out = await research("what is wal");
+      expect(out.queries).toHaveLength(6);
+      expect(searches.toSorted()).toEqual(["what is wal", "wal history", "wal benchmarks", "wal criticism", "wal in postgres", "wal in sqlite"].toSorted());
+      expect(out.sources).toHaveLength(60);
+    });
+  } finally {
+    callSpy.mockRestore();
+  }
+  const [, brief] = bodiesIn(sent);
+  expect(brief!.system).not.toContain("450 words");
+  expect(brief!.messages[0]!.content).toContain("[60]");
 });

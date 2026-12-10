@@ -62,7 +62,7 @@ All examples below are scrubbed of secrets, tokens, credentials, and personal UR
 - **Observed symptom:** In multiple `web_search(..., read=2/3)` and `web_research` calls today, top ranks returned:
   `not read: could not read ... a bot check stands in for the page` (`researchgate.net`, `reuters.com`, `pypi.org`, `chemrxiv.org`, `sciencedirect.com`, `dotmed.com`), leaving fewer than `n` readable pages even when ranks 4-10 were readable (`github.com`, `arxiv.org`, `openmhp.com`, `pmc.ncbi.nlm.nih.gov`).
 - **Recommended fix & test:**
-  - Maintain a small candidate buffer past `n`: when a candidate in the top `n` is skipped for cached domain bot-check cooldown or returns an immediate bot/consent wall (`not_content`), automatically fetch the next ranked candidate up to a reasonable ceiling (`maxAttempts = n + 5`) so `read: n` delivers `n` readable pages whenever available.
+  - Maintain a small candidate buffer past `n`: when a candidate in the top `n` is skipped for cached domain bot-check cooldown or returns an immediate bot/consent wall (`not_content`), automatically fetch the next ranked candidate, through every result the search returned, so `read: n` delivers `n` readable pages whenever available.
   - Add a plain unauthenticated JSON/API fast-path for `pypi.org/project/<pkg>/...` via `https://pypi.org/pypi/<pkg>/json` (project metadata + description + latest version) in `web_fetch` / search reads so PyPI package lookups never hit the HTML bot check.
 
 ### 7. Heavy SPA support: Discord (`discord.com`), Notion (`notion.site`), and Meta Dev Portal (`dev.meta.ai`)

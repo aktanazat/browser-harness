@@ -16,8 +16,8 @@ The `googleSheets` global reads a spreadsheet through its export endpoints with 
 
 ```js
 const info = await googleSheets.getSpreadsheetInfo("https://docs.google.com/spreadsheets/d/<id>/edit#gid=0");
-const rows = await googleSheets.readSheet(info.id, { sheet: info.sheets[0].name, range: "A1:F50" });
-console.table(rows.slice(0, 10));
+const rows = await googleSheets.readSheet(info.id, { sheet: info.sheets[0].name });
+console.table(rows);
 ```
 
 A link with `/u/<n>/` or an explicit `account` selects the signed-in

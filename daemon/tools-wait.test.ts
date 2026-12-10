@@ -22,7 +22,8 @@ function blankPage(entries: { level: string; text: string; t: number; uncaught?:
 // On 10-09 an agent waited 25 s on a page whose script had thrown, then
 // read an empty console (S99PartB); a blank snapshot names those errors,
 // and so does a wait that ends on such a page.
-test("a quiet wait that ends on a blank page that hit errors is a miss naming the latest 3", async () => {
+// Until 12-09 the hint named only the latest 3.
+test("a quiet wait that ends on a blank page that hit errors is a miss naming every one", async () => {
   blankPage([
     { level: "error", text: "TypeError: undefined is not an object (evaluating 'a.b')", t: 1, uncaught: true },
     { level: "log", text: "booting", t: 2 },
@@ -34,7 +35,7 @@ test("a quiet wait that ends on a blank page that hit errors is a miss naming th
     ok: false,
     found: false,
     empty: true,
-    hint: "the page went quiet but shows nothing, and it hit 4 errors, the latest: failed to load https://cdn.example/app.js; ReferenceError: Can't find variable: config; Unhandled Promise Rejection: Error: 401. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload)",
+    hint: "the page went quiet but shows nothing, and it hit 4 errors: TypeError: undefined is not an object (evaluating 'a.b'); failed to load https://cdn.example/app.js; ReferenceError: Can't find variable: config; Unhandled Promise Rejection: Error: 401. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload)",
   });
 });
 

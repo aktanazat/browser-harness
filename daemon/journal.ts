@@ -142,18 +142,7 @@ export function note(kind: string, fields: Record<string, unknown> = {}): void {
   scheduleDrain();
 }
 
-export function recent(n = 20): JournalEvent[] {
-  return events.slice(-n);
-}
-
-// Keeps a log's last max lines.
-export function trimLog(path: string, max: number): void {
-  let lines: string[];
-  try {
-    lines = readFileSync(path, "utf8").split("\n");
-  } catch {
-    return; // no log yet
-  }
-  // the last is what follows the final newline
-  if (lines.length - 1 > max) writeFileSync(path, lines.slice(-max - 1).join("\n"));
+// The kept events, oldest first; n, when the caller gives it, the last n of them.
+export function recent(n?: number): JournalEvent[] {
+  return n === undefined ? [...events] : events.slice(-n);
 }

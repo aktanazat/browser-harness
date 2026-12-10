@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { INPUT_TOOLS } from "./input.ts";
 import { watched } from "./mission.ts";
 import { runAs } from "./owner.ts";
 import * as daemonRpc from "./rpc.ts";
-import { callTool, routeModelInput } from "./tools.ts";
+import { callTool, routeModelInput, TOOLS } from "./tools.ts";
 
 type Page = {
   owner?: number;
@@ -18,6 +18,8 @@ type Page = {
   documentChanged?: boolean;
   moveAtAdmission?: string;
   legacyRouting?: true;
+  // each reply wait's ms; the clock moves on by it and the wait finds nothing
+  waits?: number[];
 };
 
 type Mac = {
@@ -112,6 +114,14 @@ function mac(page: Page = {}): Mac {
     const call = () => callTool(tool, args, model, daemonRpc.takesNews());
     return watched(page.owner, tool, args, () => runAs(page.owner, () => routed ? routeModelInput(call) : call()));
   });
+  if (page.waits) {
+    const waits = page.waits;
+    spyOn(TOOLS.wait, "run").mockImplementation(async (args) => {
+      waits.push(Number(args.ms));
+      setSystemTime(new Date(Date.now() + Number(args.ms)));
+      return { found: false };
+    });
+  }
   return m;
 }
 
@@ -236,4 +246,23 @@ test("a press-and-hold longer than ten seconds reaches the page whole, with a de
   const clicks = sent.mock.calls.filter(([op, args]) => op === "native.input" && Array.isArray(args) && args[1] === "click");
   expect(clicks).toHaveLength(1);
   expect(clicks[0]?.[2]).toBeGreaterThan(25_000);
+});
+
+test("a press-and-hold past 110 seconds is held as long as asked", async () => {
+  const m = mac();
+  expect(await INPUT_TOOLS.real_input.run({ tab: 21, do: "click", ref: "#hold", holdMs: 200_000 })).toMatchObject({ ok: true });
+  expect(m.native.filter(([a]) => a === "click")).toEqual([["click", { x: 140, y: 160, count: 1, button: "left", holdMs: 200_000 }]]);
+});
+
+test("a reply waited for past 110 seconds is waited for all the time asked, a wait at a time", async () => {
+  const waits: number[] = [];
+  mac({ waits });
+  try {
+    expect(await INPUT_TOOLS.real_input.run({ tab: 21, do: "type", ref: "#message", text: "hello\n", reply: 250_000 })).toMatchObject({ ok: true, reply: null });
+  } finally {
+    setSystemTime();
+  }
+  expect(waits.slice(0, 2)).toEqual([110_000, 110_000]);
+  expect(waits).toHaveLength(3);
+  expect(waits[2]).toBeGreaterThan(29_000);
 });

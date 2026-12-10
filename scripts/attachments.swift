@@ -1,4 +1,4 @@
-// Messages attachment download buttons and Finder-style file clipboard writes. fetch reads {guid, conversation, file:{id,name}}.
+// Messages attachment download buttons and Finder-style file clipboard writes. fetch reads {guid, conversation, file:{id,name}, timeoutMs?}.
 import AppKit
 import ApplicationServices
 import Foundation
@@ -11,6 +11,8 @@ struct Request: Decodable {
     let guid: String
     let conversation: [String]
     let file: Attachment
+    // How long the caller waits; with none, the search goes on until the button shows or the caller stops it.
+    let timeoutMs: Double?
 }
 struct Failure: Error { let message: String }
 
@@ -113,14 +115,15 @@ func fetch(_ request: Request) {
         guard let guid = UUID(uuidString: request.guid) else { throw Failure(message: "invalid message guid") }
         try openMessage(guid)
         let start = Date()
-        let deadline = start.addingTimeInterval(10)
+        let deadline = request.timeoutMs.map { start.addingTimeInterval($0 / 1000) }
         var reopened = false
         repeat {
             // Pump AppKit's running-application cache as Messages starts.
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             if let running = messages() {
                 let app = AXUIElementCreateApplication(running.processIdentifier)
-                AXUIElementSetMessagingTimeout(app, 1)
+                // An accessibility call answers within the caller's time, not the system's 6 s, as Messages starts.
+                if let deadline { AXUIElementSetMessagingTimeout(app, Float(max(0.1, deadline.timeIntervalSinceNow))) }
                 if let button = try downloadButton(app, request: request, guid: guid),
                    isDownload(button, guid: guid, name: request.file.name) {
                     guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
@@ -135,8 +138,8 @@ func fetch(_ request: Request) {
                 try openMessage(guid)
                 reopened = true
             }
-        } while Date() < deadline
-        throw Failure(message: "Messages could not verify the download button on the exact message; download the file in Messages and try again")
+        } while deadline.map({ Date() < $0 }) ?? true
+        throw Failure(message: "Messages did not show the download button on the exact message within \(Int((request.timeoutMs ?? 0) / 1000)) s; nothing was pressed. Fetch again with more time, or press the attachment's download control in Messages with the native-app tools (macos-harness), then fetch again")
     } catch {
         result["error"] = (error as? Failure)?.message ?? error.localizedDescription
     }
@@ -167,16 +170,18 @@ do {
     case "copy": try copyFiles(Array(args.dropFirst()))
     case "quit":
         guard let raw = args.dropFirst().first, let pid = pid_t(raw) else { throw Failure(message: "quit needs the launched Messages pid") }
+        // How long the caller waits for Messages to close (--timeout-ms N); with none, until it does.
+        let deadline = args.firstIndex(of: "--timeout-ms").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
+            .map { Date().addingTimeInterval($0 / 1000) }
         if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == "com.apple.MobileSMS" {
             guard app.terminate() else { throw Failure(message: "could not close the Messages app opened for downloads") }
-            let deadline = Date().addingTimeInterval(5)
-            while !app.isTerminated, Date() < deadline {
+            while !app.isTerminated, deadline.map({ Date() < $0 }) ?? true {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
-            guard app.isTerminated else { throw Failure(message: "Messages did not close after its downloads finished") }
+            guard app.isTerminated else { throw Failure(message: "Messages did not close in the time given after its downloads finished") }
         }
         printJSON(["closed": true])
-    default: throw Failure(message: "usage: attachments fetch < request.json | copy PATH... | quit PID")
+    default: throw Failure(message: "usage: attachments fetch < request.json | copy PATH... | quit PID [--timeout-ms N]")
     }
 } catch {
     FileHandle.standardError.write(Data(((error as? Failure)?.message ?? error.localizedDescription).utf8))

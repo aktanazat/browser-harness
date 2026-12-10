@@ -39,3 +39,29 @@ ${fails ? "echo 'synthetic print failure' >&2; exit 1" : `printf '%%PDF-1.7\\n' 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Until 12-09 a PDF's text read kept 200,000 characters unless maxBytes was set.
+test("a PDF's text read without maxBytes comes back whole, past 200,000 characters; maxBytes cuts it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pdf-text-test-"));
+  try {
+    const [daemon, scripts] = [join(root, "daemon"), join(root, "scripts")];
+    await Promise.all([mkdir(daemon), mkdir(scripts)]);
+    const source = join(daemon, "pdf.ts");
+    await copyFile(join(import.meta.dir, "pdf.ts"), source);
+    const built = Bun.spawnSync(["swiftc", "-O", join(import.meta.dir, "..", "scripts", "pdfkit.swift"), "-o", join(scripts, "pdfkit")]);
+    expect(built.exitCode, built.stderr.toString()).toBe(0);
+    const { pdfText, renderPdf } = await import(pathToFileURL(source).href) as typeof Pdf;
+    const lines = Array.from({ length: 12_000 }, (_, i) => `Line ${i} of a long document.`);
+    const pdf = join(root, "long.pdf");
+    await renderPdf(`<!doctype html>${lines.map((line) => `<p>${line}</p>`).join("")}`, "https://fixture.example/", pdf);
+    const whole = await pdfText(pdf);
+    expect(whole.truncated).toBe(false);
+    expect(whole.text.length).toBeGreaterThan(200_000);
+    expect(whole.text).toContain(lines.at(-1));
+    const cut = await pdfText(pdf, 1_000);
+    expect(cut.truncated).toBe(true);
+    expect(cut.text.length).toBeLessThanOrEqual(1_000);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);

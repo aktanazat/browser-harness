@@ -15,6 +15,8 @@ const NEAR_MS = SEARCH_GAP_MS;
 const SITE_QUERY = /(?:^|\s)(?:site|inurl|intitle|filetype):/i;
 // A query asked again this soon is answered from the store.
 const REPEAT_MS = 10 * 60_000;
+// A results page holds about this many; a larger limit reads the engine's next pages.
+const PAGE_RESULTS = 10;
 
 export type PageHit = { url: string; title: string; readAt: number; excerpt: string };
 // signedIn: the results are the owner's own (SIGNED_IN), read only in the browser.
@@ -40,8 +42,7 @@ const DRIVE_KINDS: Record<string, string> = {
   "application/vnd.google-apps.form": "Google Forms",
   "application/vnd.google-apps.folder": "Drive folder",
 };
-const YEAR_MS = 365 * 86_400_000;
-// Calendar answers at most this many events a page.
+// Calendar answers at most this many events a page; pageToken reads the next.
 const CALENDAR_PAGE = 2500;
 
 // A Gmail page fans out into thread reads. Share the workers across
@@ -136,7 +137,7 @@ const eventAt = (t: CalendarTime | undefined) => Date.parse(t?.dateTime ?? t?.da
 async function texts(q: string, limit: number): Promise<SearchResult[]> {
   const { search, chatLinks } = await import("../imessage.ts");
   try {
-    const found = search({ text: q, days: 3650, limit });
+    const found = search({ text: q, limit });
     const links = chatLinks(found.map((m) => m.chat));
     return found.flatMap((m) => {
       const url = links.get(m.chat);
@@ -185,12 +186,18 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     });
   }
   if (type === "calendar") {
-    // The year behind and the year ahead, one result a recurring event:
-    // the occurrence nearest now.
+    // Every event matching, past and future, page after page; one result a
+    // recurring event: the occurrence nearest now.
     const now = Date.now();
-    const found = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", timeMin: new Date(now - YEAR_MS).toISOString(), timeMax: new Date(now + YEAR_MS).toISOString(), maxResults: CALENDAR_PAGE }, undefined, signal)) as { items?: CalendarEvent[] };
+    const items: CalendarEvent[] = [];
+    for (let pageToken: string | undefined; ;) {
+      const page = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", maxResults: CALENDAR_PAGE, ...(pageToken ? { pageToken } : {}) }, undefined, signal)) as { items?: CalendarEvent[]; nextPageToken?: string };
+      items.push(...(page.items ?? []));
+      if (!page.nextPageToken) break;
+      pageToken = page.nextPageToken;
+    }
     const nearest = new Map<string, CalendarEvent>();
-    for (const e of found.items ?? []) {
+    for (const e of items) {
       const key = e.recurringEventId ?? e.id;
       const kept = nearest.get(key);
       if (!kept || Math.abs(eventAt(e.start) - now) < Math.abs(eventAt(kept.start) - now)) nearest.set(key, e);
@@ -201,7 +208,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
       .map((e) => {
         const at = eventAt(e.start);
         const when = Number.isFinite(at) ? new Date(at).toLocaleString("en-US", e.start?.dateTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium", timeZone: "UTC" }) : "";
-        const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim().slice(0, 300)].filter(Boolean).join(" · ");
+        const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim()].filter(Boolean).join(" · ");
         const by = e.organizer?.displayName ?? e.organizer?.email;
         return { title: e.summary || "(no title)", url: e.htmlLink ?? "https://calendar.google.com/", key: `calendar:${e.recurringEventId ?? e.id}`, snippet: about, site: "Google Calendar", ...(by ? { by } : {}), ...(when ? { age: when } : {}) };
       });
@@ -243,7 +250,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
   // The words go after --, one argument each, as typed in gh.
   const [out, err, code] = await runAccountCommand([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], signal);
   if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
-  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
+  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " "), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
 }
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);
@@ -270,9 +277,9 @@ async function searched(kit: SiteKit, query: string, maxAge: number): Promise<St
   return r && typeof r === "object" && "results" in r && Array.isArray(r.results) && "at" in r && typeof r.at === "number" && "engine" in r && typeof r.engine === "string" ? { engine: r.engine, results: r.results, at: r.at } : undefined;
 }
 
-// Pages agents already read that have every word of query, best first.
-async function readBefore(kit: SiteKit, query: string, limit = 3): Promise<PageHit[]> {
-  const r = await kit.invoke("pages", { do: "find", query, limit }).catch(() => undefined);
+// Pages agents already read that have every word of query, best first: every one unless limit is given.
+async function readBefore(kit: SiteKit, query: string, limit?: number): Promise<PageHit[]> {
+  const r = await kit.invoke("pages", { do: "find", query, ...(limit === undefined ? {} : { limit }) }).catch(() => undefined);
   return r && typeof r === "object" && "pages" in r && Array.isArray(r.pages) ? r.pages : [];
 }
 
@@ -338,6 +345,35 @@ export function webSearch(kit: SiteKit) {
     throw new HarnessError("unavailable", `no search engine answered: ${notes.join(" ")}`);
   }
 
+  // A limit past one results page reads the engine's next pages until it has limit, a page adds nothing new, or a page
+  // cannot load; a short answer says which. Answers every result the pages loaded held. step: how far past a page the
+  // next one starts.
+  async function morePages(name: string, first: SearchResult[], limit: number, notes: string[], load: (start: number) => Promise<SearchResult[]>, step: (page: SearchResult[]) => number): Promise<SearchResult[]> {
+    if (limit <= PAGE_RESULTS || first.length === 0 || first.length >= limit) return first;
+    const results = [...first];
+    const seen = new Set(first.map((r) => r.url));
+    for (let start = step(first); results.length < limit; ) {
+      let page: SearchResult[];
+      try {
+        page = await load(start);
+      } catch (e) {
+        notes.push(`${name} gave ${results.length} of the ${limit} results asked; its next page did not load (${message(e)}).`);
+        break;
+      }
+      const fresh = page.filter((r) => !seen.has(r.url));
+      if (fresh.length === 0) {
+        notes.push(`${name} has no more results for this query: ${results.length} of the ${limit} asked.`);
+        break;
+      }
+      for (const r of fresh) {
+        seen.add(r.url);
+        results.push(r);
+      }
+      start += step(page);
+    }
+    return results;
+  }
+
   return {
     // type: library answers from the pages agents already read, no browser.
     async search(query: string, opts: { limit?: number; type?: SearchType } = {}): Promise<WebSearch> {
@@ -360,18 +396,22 @@ export function webSearch(kit: SiteKit) {
       if (type !== "web") {
         try {
           const { results } = await bing.vertical(q, type, { limit, maxWait: MAX_WAIT_MS });
-          return { engine: "bing", results, notes: [], read: [] };
+          const notes: string[] = [];
+          const all = await morePages("Bing", results, limit, notes, async (start) => (await bing.vertical(q, type, { limit, start, maxWait: MAX_WAIT_MS })).results, (page) => page.length);
+          return { engine: "bing", results: all.slice(0, limit), notes, read: [] };
         } catch (e) {
           if (!(e instanceof SearchBusy)) throw e;
           throw busyError([e]);
         }
       }
       const [repeat, local] = await Promise.all([searched(kit, q, REPEAT_MS), readBefore(kit, q)]);
-      if (repeat) return { engine: "stored", results: repeat.results.slice(0, limit), notes: [`The same search ran at ${clock(repeat.at)} (${repeat.engine}); these are its results.`], read: local };
+      if (repeat && (limit <= PAGE_RESULTS || repeat.results.length >= limit)) return { engine: "stored", results: repeat.results.slice(0, limit), notes: [`The same search ran at ${clock(repeat.at)} (${repeat.engine}); these are its results.`], read: local };
       try {
         const found = await engines(q);
-        await kit.invoke("pages", { do: "save_search", query: q, engine: found.engine, results: found.results }).catch(() => undefined);
-        return { ...found, results: found.results.slice(0, limit), read: local };
+        const engine = found.engine === "google" ? google : bing;
+        const results = await morePages(found.engine === "google" ? "Google" : "Bing", found.results, limit, found.notes, async (start) => (await engine.search(q, { start, maxWait: MAX_WAIT_MS })).results, () => PAGE_RESULTS);
+        await kit.invoke("pages", { do: "save_search", query: q, engine: found.engine, results }).catch(() => undefined);
+        return { ...found, results: results.slice(0, limit), read: local };
       } catch (e) {
         const stored = await searched(kit, q, 30 * 86_400_000);
         if (stored) return { engine: "stored", results: stored.results.slice(0, limit), notes: [`No engine answered (${message(e)}); these are the results the same search got on ${new Date(stored.at).toISOString().slice(0, 10)}.`], read: local };

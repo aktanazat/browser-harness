@@ -58,7 +58,8 @@ afterEach(() => {
 });
 const watchedPort = () => spyOn(daemonRpc, "rpc").mockImplementation((tool: string, args: Record<string, unknown> = {}, model = false) => watched(process.pid, tool, args, () => callTool(tool, args, model)));
 
-test("Harness Browser types a recent Gmail code through Workspace and never returns its digits", async () => {
+// Until 12-09 the Gmail look stopped after 3 pages of 20, and a code had 30 s to come whatever the caller set.
+test("Harness Browser types a recent Gmail code through Workspace, past 3 pages, and never returns its digits", async () => {
   const home = await mkdtemp(join(tmpdir(), "harness-mail-"));
   const calls: string[] = [];
   const daemon = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
@@ -74,8 +75,8 @@ const query = JSON.parse(json);
 if ([flag, account, service, users, resource, params, query.userId].join(" ") !== "--account personal gmail users messages --params me") process.exit(1);
 if (method === "list") {
   if (!/^from:example[.]test after:[0-9]+$/.test(query.q)) process.exit(1);
-  console.log(JSON.stringify(query.pageToken ? { messages: [{ id: "correct" }] } :
-    { nextPageToken: "next", messages: [{ id: "old" }, { id: "other" }] }));
+  const page = Number(query.pageToken ?? 0);
+  console.log(JSON.stringify(page < 5 ? { nextPageToken: String(page + 1), messages: page === 0 ? [{ id: "old" }, { id: "other" }] : [] } : { messages: [{ id: "correct" }] }));
 } else {
   const id = query.id;
   const data = (html) => ({ data: Buffer.from(html).toString("base64url") });
@@ -105,6 +106,17 @@ if (method === "list") {
     expect({ status, err }).toEqual({ status: 0, err: "" });
     expect(JSON.parse(out)).toEqual({ ok: true, typed: "code, 6 chars", source: "mail from sender@example.test" });
     expect(calls).toEqual(["info", "keep_secret"]);
+    const quick = Bun.spawn([process.execPath, "-e", `
+      import { typeSecret } from "./daemon/secret.ts";
+      try { await typeSecret({ tab: 7, text: "{{code}}", secret: "mail", sender: "nobody.example", codeMs: 0 }, false, async () => ({ ok: true })); }
+      catch (e) { console.log(e.message); }
+    `], {
+      cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe", timeout: 4000,
+      env: { HOME: home, PATH: `${home}:${process.env.PATH}`, BROWSER_HARNESS_MODE: "webkit", BROWSER_HARNESS_HTTP: `http://127.0.0.1:${daemon.port}` },
+    });
+    const said = await new Response(quick.stdout).text();
+    expect(said).toContain("came in Gmail in 0 s");
+    expect(said).toContain("call type again to keep waiting (codeMs sets how long)");
   } finally {
     daemon.stop(true);
     await rm(home, { recursive: true });

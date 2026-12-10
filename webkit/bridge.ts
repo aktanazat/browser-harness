@@ -11,6 +11,7 @@ import { bridgeHash } from "../daemon/codehash.ts";
 import { replacePrivateText } from "../daemon/flock.ts";
 import { DAEMONS, WEBKIT_EXTENSION_ID as EXTENSION_ID } from "../daemon/front.ts";
 import { receiveSafariCookies, recheckSafariCookies, type CookiePreparation, type SafariCookie } from "../daemon/safari-cookies.ts";
+import { memSecretVault, type Login, type Vault } from "../daemon/vault.ts";
 import { Host, type HostEvent } from "./host.ts";
 import { createImageBitmap, FileReader, OffscreenCanvas } from "./raster.ts";
 
@@ -225,6 +226,17 @@ function browserIds(path: string): { tab: number; win: number } {
 
 const ID_BATCH = 64;
 
+// An HTTP sign-in the app asks the bridge to answer (webkit.authChallenge in Host.swift).
+export type AuthChallenge = { host: string; protocol: string; proxy: boolean; failures: number };
+
+// The vault's login for an HTTP sign-in, as passwords fill picks one: only over https to the site itself (never a
+// proxy), only the one login the vault keeps for that host, and never again once the site refused it.
+export async function authLogin(vault: Pick<Vault, "logins">, challenge: AuthChallenge): Promise<Login | undefined> {
+  if (challenge.protocol !== "https" || challenge.proxy || challenge.failures > 0 || !challenge.host) return undefined;
+  const logins = await vault.logins(challenge.host);
+  return logins.length === 1 ? logins[0] : undefined;
+}
+
 class Browser {
   readonly tabs = new Map<number, Tab>();
   readonly frames = new Map<string, Frame>();
@@ -255,7 +267,7 @@ class Browser {
     message: new Ev(), port: new Ev(), frameGone: new Ev(),
   };
 
-  constructor(readonly host: Host, readonly idsFile: string, ids: { tab: number; win: number }) {
+  constructor(readonly host: Host, readonly idsFile: string, ids: { tab: number; win: number }, readonly vault: Pick<Vault, "logins"> = memSecretVault()) {
     this.#nextTab = ids.tab;
     this.#nextWin = ids.win;
     this.#reserved = ids;
@@ -433,10 +445,11 @@ class Browser {
         if (tab === undefined || !params.dialog) return;
         const list = this.#dialogLogs.get(tab) ?? [];
         list.push({ seq: ++this.#dialogSeq, item: params.dialog });
-        if (list.length > 50) list.shift();
         this.#dialogLogs.set(tab, list);
         return;
       }
+      case "webkit.authChallenge":
+        return void this.#answerAuth(params);
       case "webkit.downloadFinished":
       case "webkit.downloadFailed": {
         const downloadId = params.downloadId;
@@ -542,6 +555,23 @@ class Browser {
     }
   }
 
+  // The app holds the page's sign-in until this answers: with the vault's login, or none (then the user answers it
+  // only on a tab shown to him).
+  async #answerAuth(params: Record<string, unknown>) {
+    const challenge = params.challenge;
+    const asked: AuthChallenge = {
+      host: typeof params.host === "string" ? params.host : "",
+      protocol: typeof params.protocol === "string" ? params.protocol : "",
+      proxy: params.proxy === true,
+      failures: typeof params.failures === "number" ? params.failures : 0,
+    };
+    const login = await authLogin(this.vault, asked).catch((e: unknown) => {
+      console.error(`[webkit] the login vault did not answer the sign-in to ${asked.host}: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    });
+    await this.host.call("webkit:answerAuth", { challenge, ...(login ? { username: login.username, password: login.password } : {}) }).catch(() => {});
+  }
+
   dialogSeq(): number {
     return this.#dialogSeq;
   }
@@ -557,7 +587,9 @@ class Browser {
     return res;
   }
 
-  waitDownload(downloadId: string, timeoutMs = 15000): Promise<unknown> {
+  // A download runs to its end; with timeoutMs, the wait answers { downloadId, running: true } at that time and keeps
+  // the download for a later wait.
+  waitDownload(downloadId: string, timeoutMs?: number): Promise<unknown> {
     const entry = this.#armedDownloads.get(downloadId);
     if (!entry) return Promise.resolve(null);
     if (entry.done) {
@@ -565,11 +597,11 @@ class Browser {
       return entry.done.ok ? Promise.resolve(entry.done.value) : Promise.reject(new Error(entry.done.error));
     }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.#armedDownloads.get(downloadId) === entry) {
-          this.#armedDownloads.delete(downloadId);
-          resolve(null);
-        }
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+        if (this.#armedDownloads.get(downloadId) !== entry) return;
+        entry.resolve = undefined;
+        entry.reject = undefined;
+        resolve({ downloadId, running: true });
       }, timeoutMs);
       entry.resolve = (v) => { clearTimeout(timer); resolve(v); };
       entry.reject = (e) => { clearTimeout(timer); reject(e); };

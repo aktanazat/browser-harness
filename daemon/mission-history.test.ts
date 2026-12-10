@@ -152,35 +152,56 @@ test("capture summaries come only from actual evidence results and never collect
   expect(captureSummaries({ files: [{ evidence }], pages: [{ evidence }] })).toEqual([{ ...summary, masked: 2, url: "https://example.com" }]);
 });
 
-test("history has fixed session, call, byte and age bounds", async () => {
+// Until 12-09 a run kept 16 capture receipts from the first 100 items, 6 levels deep.
+test("capture summaries walk the whole result, past 16 receipts, 100 items and 6 levels", () => {
+  const sha = (i: number) => i.toString(16).padStart(64, "0");
+  const many = Array.from({ length: 150 }, (_, i) => ({ evidence: { ...summary, sha256: sha(i + 1) } }));
+  let deep: Record<string, unknown> = { evidence: { ...summary, sha256: sha(999) } };
+  for (let i = 0; i < 10; i++) deep = { value: deep };
+  const cyclic: Record<string, unknown> = { evidence: { ...summary, sha256: sha(1000) } };
+  cyclic.value = cyclic;
+  expect(captureSummaries({ results: [...many, deep, cyclic] }).map((s) => s.sha256)).toEqual([...many.map((m) => m.evidence.sha256), sha(999), sha(1000)]);
+});
+
+// Until 12-09 a failed call kept the last 5 failing requests and 3 console errors, and a context past 4 KB was dropped.
+test("a failed call keeps every failing request and console error in its window", async () => {
+  const history = new MissionHistory(knownTool, join(folder(), "history.json"), () => now);
+  const network = Array.from({ length: 60 }, (_, i) => ({ t: now + 10 + i, method: "GET", url: `https://fixture.example/api/${i}`, status: 503 }));
+  const console = Array.from({ length: 40 }, (_, i) => ({ t: now + 10 + i, uncaught: true, error: "TypeError: broken" }));
+  await history.save(mission({ calls: [{ t: now, ms: 100, tool: "click", tab: 7, outcome: "failed", failureContext: { at: now + 100, tab: 7, page: "https://fixture.example/", network, console, unavailable: [] } }] }));
+  const context = history.list()[0].calls[0].failureContext;
+  expect(context?.network).toHaveLength(60);
+  expect(context?.console).toHaveLength(40);
+});
+
+// Until 12-09 duration was clamped to a day, tiles to 1,000, sizes to 100,000 pixels, and a picture past 16 MiB was dropped.
+test("a call records its real duration, tile count, capture size and picture size", async () => {
+  const path = join(folder(), "history.json");
+  const history = new MissionHistory(knownTool, path, () => now);
+  const entry = mission();
+  const id = randomUUID();
+  const saved = await capture(history.pictureOutput(entry.id, id));
+  const big = { ...summary, height: 250_000, tiles: 2_000 };
+  await history.save({ ...entry, calls: [{ t: now, ms: 3 * 86_400_000, tool: "shot", outcome: "done", evidence: [big], picture: { ...picture(id, saved), bytes: 40 * 1024 * 1024 } }] });
+  const call = new MissionHistory(knownTool, path, () => now).list()[0].calls[0];
+  expect(call).toMatchObject({ ms: 3 * 86_400_000, evidence: [{ height: 250_000, tiles: 2_000 }], picture: { id, bytes: 40 * 1024 * 1024 } });
+});
+
+// Until 12-09 history kept 100 sessions of 200 calls, 2 MiB on disk, for 30 days.
+test("history keeps every session and call, past 100 sessions, 200 calls, 2 MiB and 30 days", async () => {
   let time = now;
   const path = join(folder(), "history.json");
   const history = new MissionHistory(knownTool, path, () => time);
   for (let i = 0; i < 105; i++) history.save(mission({ active: now + i, calls: Array.from({ length: 205 }, (_, j) => ({ t: now + j, tool: "click", tab: j + 1, outcome: "done" })) }));
-  expect(history.list()).toHaveLength(100);
-  expect(history.list().every((m) => m.calls.length === 200)).toBe(true);
-  for (let i = 0; i < 3; i++) history.save(mission({ active: now + 200 + i, calls: Array.from({ length: 200 }, (_, j) => ({ t: now + j, tool: "shot", outcome: "done", evidence: Array.from({ length: 16 }, () => summary) })) }));
-  await history.flush();
-  expect(statSync(path).size).toBeLessThanOrEqual(2 * 1024 * 1024);
-  time += 31 * 24 * 60 * 60_000;
-  expect(history.list()).toEqual([]);
-  await history.cleanup();
-  expect(JSON.parse(readFileSync(path, "utf8")).missions).toEqual([]);
-});
-
-test("the byte limit preserves the newest contiguous sessions when saving a large burst", async () => {
-  const path = join(folder(), "history.json");
-  const history = new MissionHistory(knownTool, path, () => now);
   const evidence = Array.from({ length: 16 }, () => summary);
-  const calls = Array.from({ length: 200 }, (_, j) => ({ t: now + j, tool: "shot", outcome: "done", evidence }));
-  const entries = Array.from({ length: 8 }, (_, j) => mission({ active: now + j, calls }));
-  await history.save(...entries);
-  const retained = history.list();
-  expect(retained.length).toBeGreaterThan(1);
-  expect(retained.length).toBeLessThan(entries.length);
-  expect(retained.map((r) => r.id)).toEqual(entries.slice(-retained.length).toReversed().map((r) => r.id));
-  expect(statSync(path).size).toBeLessThanOrEqual(2 * 1024 * 1024);
-  expect(new MissionHistory(knownTool, path, () => now).list().map((r) => r.id)).toEqual(retained.map((r) => r.id));
+  for (let i = 0; i < 8; i++) history.save(mission({ active: now + 200 + i, calls: Array.from({ length: 200 }, (_, j) => ({ t: now + j, tool: "shot", outcome: "done", evidence })) }));
+  await history.flush();
+  expect(statSync(path).size).toBeGreaterThan(2 * 1024 * 1024);
+  time += 31 * 24 * 60 * 60_000;
+  expect(history.list()).toHaveLength(113);
+  expect(history.list().filter((m) => m.calls.length === 205)).toHaveLength(105);
+  await history.cleanup();
+  expect(new MissionHistory(knownTool, path, () => time).list()).toHaveLength(113);
 });
 
 test("overlapping saves leave the last complete history on disk, including an exit during an unfinished write", async () => {
@@ -242,52 +263,49 @@ test("retained action pictures survive a fresh store while arbitrary local paths
   expect((await verifyEvidence(kept.receipt)).image).toEqual(Buffer.from(PIXEL, "base64"));
 });
 
-test("picture count retention removes only expired generated capture bundles and leaves explicit gaps", async () => {
+// Until 12-09 pictures past the newest 100 were expired and deleted.
+test("every action picture is kept, past 100, and cleanup removes only unreferenced bundles", async () => {
   const path = join(folder(), "history.json");
   const history = new MissionHistory(knownTool, path, () => now);
   const entry = mission();
   const calls = [];
-  let expired: CaptureResult | undefined;
+  let first: CaptureResult | undefined;
   for (let i = 0; i < 101; i++) {
     const id = randomUUID();
     const saved = await capture(history.pictureOutput(entry.id, id));
-    expired ??= saved;
+    first ??= saved;
     calls.push({ t: now + i, tool: "click", outcome: "done", picture: picture(id, saved) });
   }
+  const orphan = await capture(history.pictureOutput(entry.id, randomUUID()));
   await history.save({ ...entry, calls });
-  expect(history.list()[0].calls[0].picture).toMatchObject({ missing: "picture expired" });
-  expect(history.list()[0].calls.filter((c) => c.picture && "receipt" in c.picture)).toHaveLength(100);
+  expect(history.list()[0].calls.filter((c) => c.picture && "receipt" in c.picture)).toHaveLength(101);
   const unrelated = join(dirname(history.pictureOutput(entry.id, randomUUID())), "unrelated.txt");
   writeFileSync(unrelated, "keep this");
-  await history.cleanup();
-  if (!expired) throw new Error("expired picture fixture missing");
-  expect(existsSync(expired.evidence.path)).toBe(false);
+  await new MissionHistory(knownTool, path, () => now).cleanup();
+  if (!first) throw new Error("first picture fixture missing");
+  expect(existsSync(first.evidence.path)).toBe(true);
+  expect(existsSync(orphan.evidence.path)).toBe(false);
   expect(readFileSync(unrelated, "utf8")).toBe("keep this");
-  const kept = history.list()[0].calls.at(-1)?.picture;
-  if (!kept || !("receipt" in kept)) throw new Error("newest picture missing");
-  expect((await verifyEvidence(kept.receipt)).image.byteLength).toBe(Buffer.from(PIXEL, "base64").byteLength);
 });
 
-test("age retention deletes generated images and restart cleanup removes an orphaned generated picture", async () => {
+// Until 12-09 pictures were deleted after 30 days.
+test("pictures stay past 30 days", async () => {
   let time = now;
   const path = join(folder(), "history.json");
   const history = new MissionHistory(knownTool, path, () => time);
   const entry = mission();
   const id = randomUUID();
   const saved = await capture(history.pictureOutput(entry.id, id));
-  const orphan = await capture(history.pictureOutput(entry.id, randomUUID()));
   await history.save({ ...entry, calls: [{ t: now, tool: "click", outcome: "done", picture: picture(id, saved) }] });
+  time += 31 * 24 * 60 * 60_000;
   const restarted = new MissionHistory(knownTool, path, () => time);
   await restarted.cleanup();
-  expect(existsSync(orphan.evidence.path)).toBe(false);
+  expect(restarted.list()[0].calls[0].picture).toMatchObject({ id, receipt: saved.evidence.path });
   expect(existsSync(saved.evidence.path)).toBe(true);
-  time += 31 * 24 * 60 * 60_000;
-  expect(restarted.list()).toEqual([]);
-  await restarted.cleanup();
-  expect(existsSync(saved.evidence.path)).toBe(false);
 });
 
-test("retained PNG storage stays within its byte budget after cleanup and restart", async () => {
+// Until 12-09 stored pictures past 128 MiB were expired.
+test("retained PNG storage keeps every picture past 128 MiB after cleanup and restart", async () => {
   const path = join(folder(), "history.json");
   const history = new MissionHistory(knownTool, path, () => now);
   const entry = mission();
@@ -304,23 +322,17 @@ test("retained PNG storage stays within its byte budget after cleanup and restar
   const image = Buffer.concat([original.subarray(0, headerBytes), block, original.subarray(headerBytes + packedLength + 12)]);
   const data = image.toString("base64");
   const calls = [];
-  const paths = new Set<string>();
   for (let i = 0; i < 8; i++) {
     const id = randomUUID();
     const saved = await saveCapture({ ...fixture, data }, history.pictureOutput(entry.id, id));
-    const verified = await verifyEvidence(saved.evidence.path);
-    paths.add(saved.path);
-    paths.add(verified.path);
     calls.push({ t: now + i, tool: "click", outcome: "done", picture: { ...picture(id, saved), bytes: image.byteLength } });
   }
+  expect(image.byteLength * 2 * 8).toBeGreaterThan(128 * 1024 * 1024);
   await history.save({ ...entry, calls });
   const restarted = new MissionHistory(knownTool, path, () => now);
   await restarted.cleanup();
-  const storedBytes = [...paths].reduce((sum, file) => sum + (existsSync(file) ? statSync(file).size : 0), 0);
-  expect(storedBytes).toBeLessThanOrEqual(128 * 1024 * 1024);
-  const retained = restarted.list()[0].calls;
-  expect(retained[0].picture).toMatchObject({ missing: "picture expired" });
-  const newest = retained.at(-1)?.picture;
-  if (!newest || !("receipt" in newest)) throw new Error("newest picture missing");
-  expect((await verifyEvidence(newest.receipt)).image.equals(image)).toBe(true);
+  for (const call of restarted.list()[0].calls) {
+    if (!call.picture || !("receipt" in call.picture)) throw new Error("picture missing");
+    expect((await verifyEvidence(call.picture.receipt)).image.equals(image)).toBe(true);
+  }
 });

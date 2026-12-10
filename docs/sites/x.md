@@ -34,6 +34,6 @@ Pass `nextCursor` unchanged with the same feed or search settings. It may resume
   The draft names the signed-in sender. If X cannot confirm that sender before the write, it stops. If X cannot confirm the result, check X before making another draft.
 
 ```js
-const { tweets, nextCursor } = await x.search("from:X", { count: 10, product: "Latest" });
-tweets.map((t) => `${t.author.handle}: ${t.text.slice(0, 80)}`);
+const { tweets } = await x.search("from:X", { product: "Latest" });
+tweets.map((t) => `${t.author.handle}: ${t.text}`);
 ```

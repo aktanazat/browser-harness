@@ -123,6 +123,9 @@ final class Host: NSObject {
   var replyHandlers: [Int: (tab: String, handler: (Any?, String?) -> Void)] = [:]
   var nextReplyId = 1
   var keyResults: [String: KeyWait] = [:]
+  // HTTP sign-ins waiting for the bridge to answer them from the login vault (webkit.authChallenge, webkit:answerAuth).
+  var authWaits: [Int: (tab: String, challenge: URLAuthenticationChallenge, done: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void)] = [:]
+  var nextAuth = 1
   var cookieIdentity: Task<String?, Never>?
   var idleHibernateSeconds: TimeInterval = 300
   var hibernationTimer: Timer?
@@ -523,6 +526,10 @@ final class Host: NSObject {
   func close(_ tab: Tab) {
     cancelNavigation(tab, "the tab closed")
     cancelArmedDownload(for: tab)
+    for (id, wait) in authWaits where wait.tab == tab.id {
+      authWaits.removeValue(forKey: id)
+      wait.done(.cancelAuthenticationChallenge, nil)
+    }
     for (rid, entry) in replyHandlers where entry.tab == tab.id {
       replyHandlers.removeValue(forKey: rid)
       entry.handler(nil, "the tab closed")
@@ -563,10 +570,13 @@ final class Host: NSObject {
     return ["x": 0, "y": 0, "width": size.width, "height": size.height]
   }
 
-  func resize(_ clientWindow: String, width: Double?, height: Double?) -> JSON {
+  // Any size a window can take: AppKit and WebKit take sizes far past any display (40,000 points checked on 12-09).
+  func resize(_ clientWindow: String, width: Double?, height: Double?) throws -> JSON {
     let was = sizes[clientWindow] ?? Host.defaultSize
     let size = NSSize(width: width ?? was.width, height: height ?? was.height)
-    guard (100...16_384).contains(size.width), (100...16_384).contains(size.height) else { return windowRect(clientWindow) }
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+      throw CommandError("width and height must be numbers over 0")
+    }
     sizes[clientWindow] = size
     for t in tabs.values where t.clientWindow == clientWindow && t.shownOver == nil {
       t.window.setContentSize(size)
@@ -862,6 +872,8 @@ extension Host: WKNavigationDelegate {
     decisionHandler(.allow)
   }
 
+  // An HTTP sign-in (Basic, Digest, NTLM) is answered from the login vault the bridge reads, as passwords fill does; with
+  // no single saved login for the site, the user answers it only on a tab shown to him in a handoff.
   func webView(_ web: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let space = challenge.protectionSpace
@@ -870,9 +882,27 @@ extension Host: WKNavigationDelegate {
     guard methods.contains(space.authenticationMethod) else {
       return completionHandler(.performDefaultHandling, nil)
     }
-    guard let tab = navigatingTab(web), tab.shownOver != nil, tab.window.attachedSheet == nil else {
-      return completionHandler(.cancelAuthenticationChallenge, nil)
+    guard let tab = navigatingTab(web) else { return completionHandler(.cancelAuthenticationChallenge, nil) }
+    let id = nextAuth
+    nextAuth += 1
+    authWaits[id] = (tab.id, challenge, completionHandler)
+    Wire.event("webkit.authChallenge", [
+      "context": tab.id, "challenge": id, "host": space.host, "port": space.port,
+      "protocol": space.protocol ?? "", "realm": space.realm ?? "", "method": space.authenticationMethod,
+      "proxy": space.isProxy(), "failures": challenge.previousFailureCount,
+    ])
+  }
+
+  // The bridge's answer to an HTTP sign-in: the vault's login, or none.
+  func answerAuth(_ id: Int, username: String?, password: String?) {
+    guard let wait = authWaits.removeValue(forKey: id) else { return }
+    if let username, let password {
+      return wait.done(.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
     }
+    guard let tab = tabs[wait.tab], tab.shownOver != nil, tab.window.attachedSheet == nil else {
+      return wait.done(.cancelAuthenticationChallenge, nil)
+    }
+    let space = wait.challenge.protectionSpace
     let alert = NSAlert()
     alert.messageText = "Sign in to \(space.host)"
     alert.informativeText = space.isProxy() ? "The network proxy requires a username and password." : "This page requires a username and password."
@@ -881,22 +911,22 @@ extension Host: WKNavigationDelegate {
     let fields = NSStackView()
     fields.orientation = .vertical
     fields.alignment = .leading
-    let username = NSTextField(string: challenge.proposedCredential?.user ?? "")
-    username.placeholderString = "Username"
-    let password = NSSecureTextField(string: "")
-    password.placeholderString = "Password"
-    for field in [username, password] {
+    let usernameField = NSTextField(string: wait.challenge.proposedCredential?.user ?? "")
+    usernameField.placeholderString = "Username"
+    let passwordField = NSSecureTextField(string: "")
+    passwordField.placeholderString = "Password"
+    for field in [usernameField, passwordField] {
       fields.addArrangedSubview(field)
       field.widthAnchor.constraint(equalToConstant: 240).isActive = true
     }
     fields.setFrameSize(fields.fittingSize)
     alert.accessoryView = fields
-    alert.window.initialFirstResponder = username
+    alert.window.initialFirstResponder = usernameField
     alert.beginSheetModal(for: tab.window) { response in
       guard response == .alertFirstButtonReturn, tab.shownOver != nil else {
-        return completionHandler(.cancelAuthenticationChallenge, nil)
+        return wait.done(.cancelAuthenticationChallenge, nil)
       }
-      completionHandler(.useCredential, URLCredential(user: username.stringValue, password: password.stringValue, persistence: .forSession))
+      wait.done(.useCredential, URLCredential(user: usernameField.stringValue, password: passwordField.stringValue, persistence: .forSession))
     }
   }
 
@@ -1070,12 +1100,11 @@ extension Host: WKUIDelegate {
     let frameUrl = frame.flatMap { ($0 as NSObject).responds(to: NSSelectorFromString("request")) ? $0.request.url?.absoluteString : nil }
     let entry: JSON = [
       "type": type,
-      "message": String(message.prefix(500)),
+      "message": message,
       "answer": answer,
       "url": frameUrl ?? tab.address?.absoluteString ?? "",
     ]
     tab.dialogLog.append(entry)
-    if tab.dialogLog.count > 50 { tab.dialogLog.removeFirst(tab.dialogLog.count - 50) }
     Wire.event("webkit.dialogSeen", ["context": tab.id, "dialog": entry])
   }
 

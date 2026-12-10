@@ -103,3 +103,24 @@ test("a read closes a held replacement for a gone tab and retries in a fresh own
   expect(opened).toEqual([home, home, home]);
   expect(owned).toEqual([1, 2, 3]);
 });
+
+// Until 12-09 a site reader's request kept 20,000,000 bytes and failed past them.
+test("a site's JSON answer past 20,000,000 characters is read whole", async () => {
+  const body = JSON.stringify({ items: "x".repeat(20_100_000) });
+  // the page's fetch as content.js answers it: cut at a maxBytes it was given
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    const limit = typeof args.maxBytes === "number" ? args.maxBytes : Infinity;
+    return { status: 200, url: String(args.url), type: "application/json", text: body.slice(0, limit), truncated: body.length > limit };
+  };
+  const got = await new SiteKit(send).json<{ items: string }>(SITE, `${SITE}/api/items`);
+  expect(got.items).toHaveLength(20_100_000);
+});
+
+// Until 12-09 a site's error answer was cut to 300 characters, and a non-JSON answer to 200.
+test("a site's error answer and a non-JSON answer come back whole in the error", async () => {
+  const explanation = `quota exceeded: ${"detail ".repeat(100)}end`;
+  const send = (status: number): Invoke => async (tool, args) => tool === "open" ? { id: 1 } : { status, url: String(args.url), type: "text/plain", text: explanation, truncated: false };
+  await expect(new SiteKit(send(500)).json(SITE, `${SITE}/api`)).rejects.toThrow(`HTTP 500: ${explanation}`);
+  await expect(new SiteKit(send(200)).json(SITE, `${SITE}/api`)).rejects.toThrow(`did not answer with JSON: ${explanation}`);
+});

@@ -15,7 +15,7 @@ browser repl "const p = await openTab('https://example.com')"
 browser repl "console.log(await p.title())"   # your next call still has p
 browser repl --session work "const p = await openTab('https://example.com')"
 browser repl --session work "console.log((await snapshot(p)).tree)"
-echo "console.log((await gmail.search(0, 'from:bank', {limit: 5})).results)" | browser repl --session work
+echo "console.log((await gmail.search(0, 'from:bank')).results)" | browser repl --session work
 browser repl --session work --file /tmp/work.js   # in the message that writes it; the repl tool: {file}
 browser repl --list                  # sessions still running
 browser repl --close work            # end one; its tabs close, kept ones stay
@@ -89,7 +89,7 @@ process-wide ownership.
 
 - `snapshot(page, {interactive, showHidden, ref, selector, maxNodes})`, or
   `page.snapshot({...})`, returns `{tree, diff}`: the outline with `[ref]`s
-  (600 lines unless `maxNodes`; past that it says where it was cut), and
+  (every line unless `maxNodes`; past that it says where it was cut), and
   what changed since this session's last snapshot of the same view. A link
   in `.tree` gives its address, never the snapshot tool's `=[15]`.
 - `page.content()`, `page.title()`, `page.url()`, `page.evaluate(fn, arg)`
@@ -102,7 +102,7 @@ process-wide ownership.
   call; a bare `sleep(ms)` makes none.
 - `page.extract(selector?)`, or `page.extract({selector, query, expand,
   scroll})`, returns `{url, title, text, truncated}`: the words are in
-  `.text`. Past 20,000 characters (`maxBytes`) `.text` holds the start,
+  `.text`, whole. Past a `maxBytes` you set `.text` holds the start,
   `.total` counts the whole, and `.saved` is the file that holds all of
   it. `expand` and `scroll` read all of a thread or feed first
   (`browser guide reference extract`).
@@ -175,7 +175,7 @@ action result is not safe to repeat until a fresh read shows what happened.
   `page.type(target, text, opts)`. `waitForChange({timeout})` ends once the page
   shows lines it did not have at the last look (results after a click,
   more of a feed after a scroll) and returns them; it throws when none
-  come within the timeout (10 s). `waitForTimeout(ms)` ends as soon as the
+  come within `timeout`, which defaults to as long as the call may run. `waitForTimeout(ms)` ends as soon as the
   page is quiet, ms at most; past a minute of such waits in 10 minutes,
   the output says once to wait on the page (`waitForSelector`,
   `waitForChange`) instead. `waitForURL` takes a function, a
@@ -183,7 +183,7 @@ action result is not safe to repeat until a fresh read shows what happened.
   `{a,b}` either, `?` itself; it covers the whole url); text with no `*` or
   `{` matches any url containing it. `waitForFunction(fn, arg, {timeout})`
   runs fn in the page every quarter second until it returns something
-  truthy (30 s at most), and returns that.
+  truthy (within `timeout`, 30 s unless set), and returns that.
 - Downloads: `const [d] = await Promise.all([page.waitForEvent('download'),
   page.locator('Export').click()]); await d.saveAs('report.csv')`.
   The click must produce a download the browser can verify. Unrelated
@@ -194,9 +194,8 @@ action result is not safe to repeat until a fresh read shows what happened.
   On a remote host without a caller identity, only the action's own popup
   result can satisfy the wait.
 - `fetch(url, init)` sends the request from a session tab on that site, with
-  its cookies, and returns a real `Response` (binary bodies included). A
-  body past 50 MB is cut: `res.truncated` is true, and a `hint:` line gives
-  the whole size.
+  its cookies, and returns a real `Response` (binary bodies included), its
+  whole body.
 
 ## Site globals
 
@@ -286,11 +285,8 @@ and whose `exists()` says whether it is there.
   element left or the tab loaded another address: take a new `snapshot`
   and use the new refs.
 - Large results go to a file (`fs.writeFile('rows.json', ...)`); print a
-  count and the path, not the whole thing. Output past 10,000 characters
-  is saved whole to `~/.local/share/browser-harness/saved/page-<time>.txt`,
-  and the answer is its first 2,000 characters and that path. A run that
-  fails keeps 8 lines of its output, and 8 of its error, the rest saved
-  the same way.
+  count and the path, not the whole thing. The answer carries the run's
+  whole output, and a failed run's whole error.
 - A name the script got wrong comes back with its nearest (`getTab is not
   defined` → `hint: did you mean getTabs?`); a page method called on
   something that is not a page (a `listBrowserTabs()` row) says so.

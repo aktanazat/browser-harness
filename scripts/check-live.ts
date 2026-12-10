@@ -162,8 +162,8 @@ await withPage(FORM, FORM_JS, async (tab) => {
   const snap = (await call("snapshot", { tab })).snapshot as string;
 
   const q = await call("snapshot", { tab, query: "size" });
-  check("snapshot query keeps only matching lines, without dropdown options or a label over its field",
-    /^\[\d+\] combobox "Size" \{value="pick", 3 options\}$/.test(q.snapshot), q.snapshot);
+  check("snapshot query keeps only matching lines, with the dropdown's options and without a label over its field",
+    /^\[\d+\] combobox "Size" \{value="pick", options=\["pick","US 7","US 8"\]\}$/.test(q.snapshot), q.snapshot);
 
   check("a div with role=button is named by its text", /\] button "Menu"/.test(snap), snap);
 
@@ -592,8 +592,8 @@ await withPage("<p>calls</p>", LOAD_CALLS_JS, async (tab) => {
   }
   const missing = net.find((e) => e.url === `${HOME}nope`);
   const long = net.find((e) => e.url.startsWith("data:text/plain,"));
-  check("net shows requests from before any start, made with the page's own copy of fetch, with the start of each body",
-    missing?.status === 404 && /^<!doctype html>/i.test(missing.body ?? "") && long?.status === 200 && long.body === "a".repeat(300) + "…", net);
+  check("net shows requests from before any start, made with the page's own copy of fetch, with each whole body",
+    missing?.status === 404 && /^<!doctype html>/i.test(missing.body ?? "") && long?.status === 200 && long.body === "a".repeat(100000), net);
   check("the page still reads each whole body itself", got.long === 100000 && (got.missing ?? 0) > 300, got);
 });
 
@@ -1067,7 +1067,7 @@ async function within(ms: number, done: () => Promise<boolean>) {
   return done();
 }
 
-// ---------- snapshot size ----------
+// ---------- snapshot completeness ----------
 
 // A shop-like listing: every card links twice with a long tracking query,
 // has an image-only link, and the page carries a 60-option dropdown.
@@ -1078,13 +1078,10 @@ const CARDS = Array.from({ length: 40 }, (_, i) =>
 const OPTIONS = Array.from({ length: 60 }, (_, i) => `<option>Choice ${i}</option>`).join("");
 const LISTING = `<select aria-label="Sort">${OPTIONS}</select><ul>${CARDS}</ul>`;
 
-// 40 cards x 2 lines, plus the dropdown: about 110 bytes a card.
-const LISTING_MAX_BYTES = 5000;
-
 await withPage(LISTING, "", async (tab) => {
   const s = await call("snapshot", { tab });
-  const bytes = new TextEncoder().encode(s.snapshot).length;
-  check(`listing snapshot stays under ${LISTING_MAX_BYTES} bytes (was ${bytes})`, bytes <= LISTING_MAX_BYTES, `${bytes} bytes`);
+  check("a listing snapshot names every dropdown option and each link's whole address",
+    s.snapshot.includes('"Choice 0"') && s.snapshot.includes('"Choice 59"') && s.snapshot.includes(`/itm/100039${TRACK}`), s.snapshot);
 });
 
 // ---------- snapshot work ----------

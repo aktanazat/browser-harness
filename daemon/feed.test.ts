@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { feedPages, type FeedDeps, type NetEntry } from "./feed.ts";
 
 const PAGE = "https://shop.example/widgets";
@@ -41,6 +41,19 @@ test("net pages reads past 20 next pages when asked", async () => {
   const { deps, fetched } = shop("https://shop.example/api/items?page=1", "https://shop.example/api/items?page=2");
   await feedPages(1, { pages: 25 }, deps);
   expect(fetched).toHaveLength(25);
+});
+
+// Until 12-09 rows past 20,000 characters of JSON went to a file unless maxBytes was set.
+test("net pages answers every row, past 20,000 characters too, and saves none", async () => {
+  const { deps } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  const long = Array.from({ length: 3 }, (_, i) => ({ id: 7 + i, name: `Widget number ${7 + i}`, about: "x".repeat(10_000) }));
+  deps.fetch = async (_tab, url) => ({ status: 200, url, type: "application/json", text: JSON.stringify({ items: long }) });
+  let saves = 0;
+  deps.save = async () => { saves++; return "/fixture/feed.jsonl"; };
+  const result = await feedPages(1, { pages: 1 }, deps);
+  expect(result).toMatchObject({ count: 9, rows: [...rows(1), ...rows(4), ...long] });
+  expect(result).not.toHaveProperty("truncated");
+  expect(saves).toBe(0);
 });
 
 test("net continues the selected filter, not a newer list sharing its endpoint", async () => {
@@ -181,4 +194,87 @@ test("another continuation cannot read past an undelivered feed batch", async ()
     await delivering;
   }
   expect(await feedPages(1, more, deps)).toHaveProperty("rows", rows(13));
+});
+
+afterEach(() => setSystemTime());
+
+// A shop whose list ends: page 6 has no rows.
+function endingShop() {
+  const { deps, fetched } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  deps.fetch = async (_tab, url) => {
+    fetched.push(url);
+    const page = Number(new URL(url).searchParams.get("page"));
+    return { status: 200, url, text: page >= 6 ? '{"items":[]}' : reply(3 * page - 2) };
+  };
+  return { deps, fetched };
+}
+
+// Until 12-09 a continue without pages read one page.
+test("a continue without pages reads every page to the list's end", async () => {
+  const { deps, fetched } = endingShop();
+  const first = await feedPages(1, { pages: 1 }, deps) as { continue: string };
+  const rest = await feedPages(1, { continue: first.continue }, deps);
+  expect(rest).toMatchObject({ pages: 2, rows: [...rows(10), ...rows(13)], ended: expect.stringContaining("no rows") });
+  expect(fetched.map((url) => new URL(url).searchParams.get("page"))).toEqual(["3", "4", "5", "6"]);
+});
+
+// Until 12-09 a call that ran out of its 50 s gave no continue handle.
+test("a call that runs out of its time answers a continue handle that reads on", async () => {
+  const { deps } = endingShop();
+  const fetch = deps.fetch;
+  let now = Date.UTC(2026, 11, 9, 12);
+  setSystemTime(now);
+  deps.fetch = async (tab, url) => { now += 30_000; setSystemTime(now); return fetch(tab, url); };
+  const first = await feedPages(1, { pages: 10 }, deps) as { continue?: string; paused?: string; rows: unknown[] };
+  expect(first.paused).toContain("50 s ran out");
+  expect(first.continue).toEqual(expect.any(String));
+  const rest = await feedPages(1, { continue: first.continue }, deps);
+  expect(rest).toHaveProperty("rows.0", rows(13)[0]);
+});
+
+test("a page the site rate-limits answers a continue handle to read on after the wait", async () => {
+  const { deps } = endingShop();
+  const fetch = deps.fetch;
+  let limited = true;
+  deps.fetch = async (tab, url) => {
+    if (limited) { limited = false; return { status: 429, url, headers: [["Retry-After", "30"]] }; }
+    return fetch(tab, url);
+  };
+  const first = await feedPages(1, { pages: 1 }, deps) as { continue?: string; paused?: string };
+  expect(first.paused).toContain("HTTP 429, retry after 30");
+  expect(await feedPages(1, { pages: 1, continue: first.continue }, deps)).toHaveProperty("rows", rows(7));
+});
+
+// Until 12-09 a handle ran out after 10 minutes idle.
+test("a continue handle still reads on after an hour", async () => {
+  const { deps } = endingShop();
+  setSystemTime(Date.UTC(2026, 11, 9, 12));
+  const first = await feedPages(1, { pages: 1 }, deps) as { continue: string };
+  setSystemTime(Date.UTC(2026, 11, 9, 13));
+  expect(await feedPages(1, { pages: 1, continue: first.continue }, deps)).toHaveProperty("rows", rows(10));
+});
+
+// Until 12-09 only the last 12 eligible requests were looked at.
+test("the list's request is found behind more than 12 later JSON requests", async () => {
+  const { deps } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  const entries = await deps.entries(1);
+  for (let i = 0; i < 15; i++) entries.push({ url: `https://shop.example/api/other${i}`, method: "GET", kind: "fetch", status: 200, t: 10 + i, body: '{"config":[{"flag":"unrelated setting"}]}' });
+  expect(await feedPages(1, { pages: 1 }, deps)).toHaveProperty("rows.6", rows(7)[0]);
+});
+
+// Until 12-09 the error named the first 5.
+test("a feed that cannot be read names every request it refused", async () => {
+  const { deps } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  const entries = await deps.entries(1);
+  entries.splice(0, entries.length, ...Array.from({ length: 7 }, (_, i) => ({ url: `https://shop.example/api/list${i}?sig=abc`, method: "GET", kind: "fetch", status: 200, t: i, body: reply(1) })));
+  const error = await feedPages(1, { pages: 1 }, deps).catch((e: Error) => e.message);
+  for (let i = 0; i < 7; i++) expect(error).toContain(`/api/list${i}: its query carries a signed`);
+});
+
+// Until 12-09 a path past 500 characters was refused.
+test("a feed whose path is past 500 characters is read", async () => {
+  const path = `${PAGE}/${"seg/".repeat(130)}list`;
+  const { deps, fetched } = shop(`${path}?page=1`, `${path}?page=2`);
+  await feedPages(1, { pages: 1 }, deps);
+  expect(fetched).toEqual([`${path}?page=3`]);
 });

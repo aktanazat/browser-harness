@@ -10,6 +10,7 @@ import { CODE_POLL_MS, codeTexts, handleKey, type CodeText, type CodeTexts } fro
 import { rpc } from "./rpc.ts";
 import { codeSenders } from "./site-guides.ts";
 import { credentialSite } from "./vault.ts";
+import { WAIT_MAX_MS } from "./tools.ts";
 
 const CODE = "{{code}}";
 
@@ -75,8 +76,6 @@ async function shownCode(from: unknown, selector: unknown, model: boolean): Prom
 
 // ---------- codes the site sent ----------
 
-// How long a sent code may take to come.
-const WAIT_MS = 30_000;
 // Gmail waits 10 s on a text, as a code texted at once needs no Gmail tab,
 // which takes 10 s to open (the median of the week to 11-11).
 const MAIL_AFTER_MS = 10_000;
@@ -196,8 +195,8 @@ async function watchWorkspaceMail(from: string, since: number) {
       const messages: { key: string; at: number; email: string; text: string }[] = [];
       const senderQuery = /[\s"]/.test(from) ? JSON.stringify(from) : from;
       let pageToken: string | undefined;
-      for (let page = 0; page < 3; page++) {
-        const list = await request("list", { q: `from:${senderQuery} after:${Math.floor(since / 1000) - 60}`, maxResults: 20, ...(pageToken ? { pageToken } : {}) }) as {
+      for (;;) {
+        const list = await request("list", { q: `from:${senderQuery} after:${Math.floor(since / 1000) - 60}`, ...(pageToken ? { pageToken } : {}) }) as {
           messages?: { id: string }[]; nextPageToken?: string;
         };
         for (const { id } of list.messages ?? []) {
@@ -308,6 +307,10 @@ async function watchMail(mailHost: string | undefined, sender: string | undefine
   };
 }
 
+// Each wait that ended with no code, by tab and host: how far back it
+// looked, and when it ended.
+const unfinished = new Map<string, { since: number; ended: number }>();
+
 // The code the page's site sent for a, by text unless source is "mail",
 // and by mail unless it is "sms" or sender is a number: the newest.
 async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | undefined): Promise<Sent> {
@@ -317,6 +320,16 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   const named = site === undefined ? undefined : textNaming(site.domain, site.brand);
   const listed = host === undefined ? [] : codeSenders(host);
   const start = Date.now();
+  // A call after a miss, as missed() tells the caller to make, keeps
+  // waiting: it looks back as far as the missed wait did, which by default
+  // (WAIT_MAX_MS) lasts longer than BEFORE_MS.
+  const wait = `${String(a.tab)} ${host ?? ""}`;
+  const earlier = unfinished.get(wait);
+  const since = earlier !== undefined && start - earlier.ended <= BEFORE_MS ? earlier.since : start - BEFORE_MS;
+  unfinished.delete(wait);
+  // How long a sent code may take to come: the caller's codeMs, else the longest one call waits.
+  const waitMs = a.codeMs === undefined ? WAIT_MAX_MS : Number(a.codeMs);
+  if (!Number.isFinite(waitMs) || waitMs < 0) throw new Error("codeMs must be 0 or more milliseconds");
   const typed = typedKeys();
   const skipped = new Set<string>();
   const problems: string[] = [];
@@ -328,7 +341,7 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   if (source !== "mail") {
     try {
       texts = codeTexts({
-        since: start - BEFORE_MS,
+        since,
         format: (handle) => {
           if (!host || !(sender === undefined ? listed.some((number) => fromSender(handle, number)) : byPhone(sender) && fromSender(handle, sender))) return undefined;
           return site?.domain === "google.com" ? "google" : "presented";
@@ -347,10 +360,13 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
       found.sort((x, y) => x.at - y.at);
       const best = found.at(-1);
       if (best) return best;
-      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(site?.domain, sender, a.account, start - BEFORE_MS, typed, skipped, found);
+      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(site?.domain, sender, a.account, since, typed, skipped, found);
       const failed = mail?.failed();
       if (failed !== undefined && !texts) throw new Error(`Gmail could not be read: ${failed}${problems.length ? `; ${problems.join("; ")}` : ""}`);
-      if (Date.now() >= start + WAIT_MS) throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems));
+      if (Date.now() >= start + waitMs) {
+        unfinished.set(wait, { since, ended: Date.now() });
+        throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems, waitMs));
+      }
       await Bun.sleep(CODE_POLL_MS);
     }
   } finally {
@@ -361,16 +377,16 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
 
 // What a wait that found no code says: where it looked, what it passed
 // over and why, and what to do, never a code.
-function missed(host: string | undefined, sender: string | undefined, byText: boolean, mail: MailWatch | undefined, skipped: Set<string>, problems: string[]): string {
+function missed(host: string | undefined, sender: string | undefined, byText: boolean, mail: MailWatch | undefined, skipped: Set<string>, problems: string[], waitMs: number): string {
   const where = [...(byText ? ["by text"] : []), ...(mail ? ["in Gmail"] : [])].join(" or ");
   const unnamed = [...(byText ? ["texts without its name"] : []), ...(mail ? ["mails from another domain"] : [])].join(" or ");
   const failed = mail?.failed();
   return [
-    `no code ${host ? `for ${host} ` : ""}came ${where} in ${WAIT_MS / 1000} s`,
+    `no code ${host ? `for ${host} ` : ""}came ${where} in ${waitMs / 1000} s`,
     ...(skipped.size ? [`passed over ${[...skipped].join("; ")}`] : []),
     ...(failed !== undefined ? [`Gmail could not be read: ${failed}`] : mail && !mail.looked() ? ['Gmail had not loaded by then; secret "mail" opens it at once'] : []),
     ...problems,
-    "have the site send it again, then call type again",
+    "call type again to keep waiting (codeMs sets how long); have the site send a new code only if it says this one expired or never sent it",
     ...(sender === undefined && unnamed ? [`a site that ${unnamed} needs sender: the number or domain its guide or page gives`] : []),
   ].join("; ");
 }

@@ -1,6 +1,6 @@
 // File downloads, download batching, file-URL handling, and PDF capture/reading.
 
-import { bridge } from "./bridge.ts";
+import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { named, TEXT_MAX } from "./challenge.ts";
 import { followTab } from "./continuity.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -138,7 +138,7 @@ async function saveFile(f: FilePayload, url: string, out: string | undefined, fo
   if (wrongKind) {
     const name = file === undefined ? nameOf(f, url) : basename(file);
     const path = await writeUnique(file === undefined ? into ?? folder : dirname(file), `${prefix ?? ""}${name}.rejected.json`, data);
-    return { ok: false as const, path, name: basename(path), size: f.size, type: f.type, warning: `the site answered JSON, not a .${kind} file; that is most often an error, and it reads: ${data.toString("utf8", 0, 200)}` };
+    return { ok: false as const, path, name: basename(path), size: f.size, type: f.type, warning: `the site answered JSON, not a .${kind} file; that is most often an error, and it reads: ${data.toString("utf8")}` };
   }
   let path: string;
   if (file === undefined) path = await writeUnique(into ?? folder, (prefix ?? "") + nameOf(f, url), data);
@@ -197,8 +197,8 @@ async function pdfRead(path: string, maxBytes: number | undefined, note?: string
 }
 
 // An address Safari saves as a file shows no page.
-const FILE_TEXT_MAX = 50_000;
-const FILE_READ_MAX = 50 * 2 ** 20;
+// The largest file the extension's link carries as one base64 message (MESSAGE_MAX), with 64 KiB left for its address and type.
+const FILE_READ_MAX = Math.floor((MESSAGE_MAX - 64 * 1024) / 4) * 3;
 const TEXT_TYPE = /^(?:text\/|application\/(?:json|xml|javascript|x-ndjson|[\w.+-]+\+(?:json|xml))\b)/i;
 
 export type DownloadsDeps = {
@@ -226,6 +226,15 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
     return (await listTabs()).filter(onSite).map((t) => t.id);
   }
   const agentTabOn = async (url: string) => (await agentTabsOn(url))[0];
+
+  // A PDF's page count and first non-empty line, whole: a sample of its text finds the line, and the whole text is read only when the line runs to the sample's end.
+  async function firstLineOf(path: string): Promise<{ pages: number; firstLine?: string }> {
+    const first = (text: string) => text.split("\n").map((l) => l.trim()).find((l) => l !== "");
+    const sample = await pdfText(path, 2000);
+    const line = first(sample.text);
+    const cut = sample.truncated && (line === undefined || sample.text.trimEnd().endsWith(line));
+    return cut ? { pages: sample.pages, firstLine: first((await pdfText(path)).text) } : { pages: sample.pages, firstLine: line };
+  }
 
   // The extension's own fetch carries none of a site's cookies in Safari, so a site behind a bot check refuses it.
   async function fetchedOnSite(url: string, refused: unknown, skip?: number): Promise<{ via: number; file: FilePayload; note: string }> {
@@ -298,7 +307,11 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
       return saveFile(isFile(f) ? f : await fileAfterClick(f), "", out, saveIn);
     } catch (e) {
       if (armed?.downloadId && e instanceof Error && /^(the click started no download the page could see|the click went to the page |the page answered no file$)/.test(e.message)) {
-        const native = await bridge.request("download.wait", [armed.downloadId, 15000]).catch(() => null) as { path?: string; name?: string; size?: number; mimeType?: string; url?: string } | null;
+        type Native = { running?: boolean; path?: string; name?: string; size?: number; mimeType?: string; url?: string } | null;
+        const wait = () => bridge.request("download.wait", [armed.downloadId, 30000], 35000).catch(() => null) as Promise<Native>;
+        // A download still running is waited on until Safari finishes or fails it.
+        let native = await wait();
+        while (native?.running) native = await wait();
         if (native?.path) {
           nativeUsed = true;
           try {
@@ -361,7 +374,7 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
     const f = (await bridge.request("fetchFile", [url], 120000)) as FilePayload;
     const text = TEXT_TYPE.test(f.type) ? Buffer.from(f.data, "base64").toString("utf8") : undefined;
     if (text === undefined) return { url, ...(await saveFile(f, url, undefined, DOWNLOADS)) };
-    return { url, type: f.type, text: text.slice(0, FILE_TEXT_MAX), ...(text.length > FILE_TEXT_MAX ? { truncated: true, total: text.length, saved: (await saveFile(f, url, undefined, DOWNLOADS)).path } : {}) };
+    return { url, type: f.type, text };
   }
 
   async function fileOpened(t: TabInfo, close: boolean): Promise<unknown> {
@@ -432,10 +445,9 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
         await mkdir(dirname(out), { recursive: true });
         const buf = Buffer.from(native.data, "base64");
         await writeFile(out, buf);
-        const read = await pdfText(out, 2000).catch(() => null);
+        const read = await firstLineOf(out).catch(() => null);
         const pages = read?.pages ?? Math.max(1, (buf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length);
-        const firstLine = read?.text.split("\n").map((l) => l.trim()).find((l) => l !== "");
-        return { path: out, pages, bytes: buf.length, ...(firstLine ? { firstLine: firstLine.slice(0, 200) } : {}) };
+        return { path: out, pages, bytes: buf.length, ...(read?.firstLine ? { firstLine: read.firstLine } : {}) };
       }
     }
     // Reading the page is an eval, which a page that navigates meanwhile
@@ -452,8 +464,8 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
     await mkdir(dirname(out), { recursive: true });
     // Its first line says what the PDF shows: on 09-29 GEICO's page printed twice as its notice that the browser was too old, and.
     const saved = await renderPdf(html, url, out);
-    const firstLine = (await pdfText(saved.path, 2000)).text.split("\n").map((l) => l.trim()).find((l) => l !== "");
-    return firstLine === undefined ? saved : { ...saved, firstLine: firstLine.slice(0, 200) };
+    const { firstLine } = await firstLineOf(saved.path);
+    return firstLine === undefined ? saved : { ...saved, firstLine };
   }
 
   return { download, downloadAll, downloadHint, fileOpened, pdf };

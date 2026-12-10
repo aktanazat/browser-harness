@@ -23,4 +23,4 @@ This is the user's payroll: contractor payments, pay stubs, and the bank account
 - `browser fetch` of the View address returns the page's HTML; from a shell, pipe `browser fetch --json` into the JSON parser.
 
 ## Page behavior
-- One snapshot of the signed-in home page took 22 s. Read with `extract` and a `query`, or a `snapshot` `query`, rather than the whole page.
+- One snapshot of the signed-in home page took 22 s. Read it with a whole `extract`, which is fast, rather than a whole `snapshot`.

@@ -74,12 +74,46 @@ test("Notion search reports the global limit when results span workspaces", asyn
   expect(await n.search("fixture", { limit: 2, spaceId: SPACE })).toMatchObject({ results: [{ id: first.id }], hasMore: false });
 });
 
-test("Notion search does not claim completeness when the service fills its largest page without a total", async () => {
+test("Notion search with a limit says hasMore when the service fills the ask without a total", async () => {
   const n = await safari({ search: body => {
     const hits = Array.from({ length: Number(body.limit) }, (_, i) => ({ id: `fixture-page-${i}` }));
     return { results: hits };
   } });
-  expect(await n.search("fixture", { limit: 100 })).toMatchObject({ hasMore: null });
+  expect(await n.search("fixture", { limit: 100 })).toMatchObject({ hasMore: true });
+});
+
+// Until 12-09 search gave 20 (at most 100), recent 50 pages of the last day (at most 500), queryDatabase 100 rows (at most 500).
+const many = (count: number) => Array.from({ length: count }, (_, i) => ({ ...page(0, new Date(Date.UTC(2025, 0, 1) + i * 86_400_000).toISOString()), id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` }));
+
+test("Notion search and recent without a limit answer every match, over all time", async () => {
+  const pages = many(600);
+  const n = await safari({ search: edits(pages) });
+  const found = await n.search("fixture");
+  expect([found.results.length, found.hasMore]).toEqual([600, false]);
+  const recent = await n.recent();
+  expect([recent.pages.length, recent.hasMore]).toEqual([600, false]);
+  expect(recent.pages.at(-1)?.lastEditedTime).toBe("2025-01-01T00:00:00.000Z");
+});
+
+test("queryDatabase without a limit answers every row, past 500", async () => {
+  const db = "00000000-0000-4000-8000-0000000000d1";
+  const collection = "00000000-0000-4000-8000-0000000000c1";
+  const rows = many(700).map((p) => ({ ...p, parent_table: "collection", parent_id: collection }));
+  const n = await safari({
+    syncRecordValues: () => ({ recordMap: { block: { [db]: rec({ id: db, type: "collection_view_page", collection_id: collection, view_ids: ["00000000-0000-4000-8000-0000000000f1"], space_id: SPACE }) } } }),
+    queryCollection: (body) => {
+      const limit = Number(((body.loader as Rec).reducers as { results: { limit: number } }).results.limit);
+      const shown = rows.slice(0, limit);
+      return {
+        result: { type: "reducer", reducerResults: { results: { type: "results", blockIds: shown.map((r) => r.id), hasMore: rows.length > limit } } },
+        recordMap: { block: Object.fromEntries(shown.map((r) => [r.id, rec(r)])), collection: { [collection]: rec({ id: collection, name: [["Tasks"]], schema: {} }) } },
+      };
+    },
+  });
+  const read = await n.queryDatabase(db);
+  expect([read.rows.length, read.hasMore]).toEqual([700, false]);
+  const some = await n.queryDatabase(db, { limit: 650 });
+  expect([some.rows.length, some.hasMore]).toEqual([650, true]);
 });
 
 // Notion filters edits by the day only: pages edited earlier on since's
@@ -127,6 +161,21 @@ test("Markdown fetches visible descendants and table cells, not the contents of 
   expect(markdown).toContain("| Visible cell |");
   expect(markdown).not.toContain("stopped");
   expect(asked).toEqual(Array.from({ length: 8 }, (_, index) => id(index + 1)));
+});
+
+// Until 12-09 a page's Markdown stopped at 500 blocks unless maxBlocks was set.
+test("Markdown without maxBlocks reads every block of a page, past 500", async () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const children = Array.from({ length: 600 }, (_, i) => i + 2);
+  const blocks = [{ id: id(1), type: "page", properties: { title: [["Root"]] }, content: children.map(id) },
+    ...children.map((n) => ({ id: id(n), type: "text", properties: { title: [[`Paragraph ${n}`]] }, content: [] }))];
+  const n = await safari({ syncRecordValues: (body) => {
+    const batch = (body.requests as { pointer: { id: string } }[]).map(({ pointer }) => pointer.id);
+    return { recordMap: { block: Object.fromEntries(blocks.filter((b) => batch.includes(b.id)).map((b) => [b.id, rec(b)])) } };
+  } });
+  const markdown = await n.blockToMarkdown(id(1));
+  expect(markdown).toContain("Paragraph 601");
+  expect(markdown).not.toContain("stopped");
 });
 
 // A database page read through getPage has no rows and no properties; its

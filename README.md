@@ -298,7 +298,7 @@ browser select 5 "US 8" --tab 7         # dropdown option by label
 browser upload ~/photo.jpg --tab 7      # the page's file input
 browser back --tab 7
 browser wait --text "Welcome" --tab 7   # returns the moment it is on the page
-browser extract --tab 7                 # the first 20,000 characters; a longer page's whole text goes to a file it names
+browser extract --tab 7                 # the page's whole text
 browser extract --save --tab 7          # the whole text to a file; prints its path, size, and start
 browser extract --expand --tab 7        # every comment behind its Load more; --scroll gathers a feed
 browser extract --as table --tab 7      # tables and product lists as rows of JSON

@@ -179,24 +179,26 @@ afterEach(() => {
   for (const path of saved.splice(0)) rmSync(path, { force: true });
 });
 
-// On 10-14 two runs reading a site's bundle printed 30 KB of minified source.
-test("a run's output past 10 000 characters is saved whole, and the result keeps its head and the file's path", async () => {
+// Until 12-09 output past 10,000 characters came back as its first 2,000
+// and a file.
+test("a run's output past 10,000 characters comes back whole", async () => {
   const r = await session().repl.run("console.log('a'.repeat(6_000))\nconsole.log('b'.repeat(6_000))");
-  const path = /the whole output is in (\S+): grep it/.exec(r.output)?.[1];
-  if (path) saved.push(path);
-  expect(r.output).toStartWith(`${"a".repeat(2_000)}\n…cut at 2000 of 12001 characters`);
-  expect(readFileSync(String(path), "utf8")).toBe(`${"a".repeat(6_000)}\n${"b".repeat(6_000)}`);
+  expect(r.output).toBe(`${"a".repeat(6_000)}\n${"b".repeat(6_000)}`);
 });
 
-// On 10-22 a failed script's answer began with a page's whole snapshot,
-// its error at the end.
-test("a failed run's output past 8 lines is cut to them, the whole saved", async () => {
-  const r = await session().repl.run("for (let i = 0; i < 20; i++) console.log(`line ${i}`)\nthrow new Error('boom')");
-  const path = /the whole is in (\S+)$/.exec(r.output)?.[1];
-  if (path) saved.push(path);
-  expect(r.output.split("\n").slice(0, 9)).toEqual([...Array.from({ length: 8 }, (_, i) => `line ${i}`), `…12 more lines of output before the error; the whole is in ${path}`]);
-  expect(readFileSync(String(path), "utf8").split("\n")).toHaveLength(20);
-  expect(r.error).toStartWith("Error: boom");
+// Until 12-09 a failed run kept 8 lines of its output and of its error.
+test("a failed run's output and its error come back whole, past 8 lines too", async () => {
+  const r = await session().repl.run("for (let i = 0; i < 20; i++) console.log(`line ${i}`)\nthrow new Error(Array.from({ length: 12 }, (_, i) => `boom ${i}`).join('\\n'))");
+  expect(r.output).toBe(Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n"));
+  expect(r.error).toStartWith(`Error: ${Array.from({ length: 12 }, (_, i) => `boom ${i}`).join("\n")}`);
+});
+
+test("a printed value comes back whole: a list past 500 items, a string past 100,000 characters, nesting past 8 levels", async () => {
+  const r = await session().repl.run("({ list: Array.from({ length: 600 }, (_, i) => i), text: 'x'.repeat(100_005), deep: { a: { b: { c: { d: { e: { f: { g: { h: { i: 'bottom' } } } } } } } } } })");
+  expect(r.output).toContain("599");
+  expect(r.output).not.toContain("more item");
+  expect(r.output).toContain(`'${"x".repeat(100_005)}'`);
+  expect(r.output).toContain("i: 'bottom'");
 });
 
 // On 10-22 getTab(745000) failed "getTab is not defined", and
@@ -465,19 +467,23 @@ test("a waitForSelector the page gave no answer says whether it appeared is unkn
 // A script after a click or a scroll can rarely name the text to come, so
 // it slept: in the two weeks of logs before 10-19, 1,935 s past the sleep
 // budget in 19 sessions, whose hint said to wait on text or a selector.
-test("page.waitForChange waits for lines the page did not have, as wait's changed does, and returns them", async () => {
+// Until 12-09 a waitForChange without timeout gave up after 10 s.
+test("page.waitForChange waits for lines the page did not have, as wait's changed does, and returns them; without timeout, until they come", async () => {
   const asked: Record<string, unknown>[] = [];
+  let quiet = 0;
   const invoke = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
     if (tool === "open") return { id: 7, url: String(args.url), title: "Example" };
     if (tool === "tabs") return { tabs: [{ id: 7, url: "https://example.com/", title: "Example" }] };
     if (tool !== "wait") return { ok: true };
     asked.push(args);
-    return args.ms === 1000 ? { ok: false, found: false, waitedMs: 1000 } : { ok: true, found: true, waitedMs: 400, added: ["Result one", "Result two"] };
+    if (args.ms === 1000 || quiet-- > 0) return { ok: false, found: false, waitedMs: Number(args.ms) };
+    return { ok: true, found: true, waitedMs: 400, added: ["Result one", "Result two"] };
   };
   const repl = new ReplSession("test", { cwd: mkdtempSync(join(tmpdir(), "repl-test-")), invoke });
+  quiet = 2;
   expect(await repl.run("await openTab('https://example.com')\nawait page.click('More')\nconst lines = await page.waitForChange()\nlines.join(' | ')")).toEqual({ output: "Result one | Result two" });
   expect((await repl.run("await page.waitForChange({ timeout: 1000 })")).error).toContain("nothing new appeared within 1 s");
-  expect(asked).toEqual([{ tab: 7, changed: true, ms: 10_000 }, { tab: 7, changed: true, ms: 1000 }]);
+  expect(asked).toEqual([...Array(3).fill({ tab: 7, changed: true, ms: 30_000 }), { tab: 7, changed: true, ms: 1000 }]);
 });
 
 // In the two weeks of logs before 10-19, three scripts took a locator's nth
@@ -712,18 +718,14 @@ test.each([
   expect((await repl.run(code)).failure).toMatchObject(failure);
 });
 
-test("a timed-out run redacts and truncates its output without losing the timeout failure", async () => {
+test("a timed-out run redacts its whole output without losing the timeout failure", async () => {
   const { repl, gate } = heldSession();
   const key = ["gh", "p_", "Fixture0123456789abcdefghijklmnopqrst"].join("");
   try {
     const result = await repl.run(`console.log(${JSON.stringify(key)}); for (let i = 1; i < 12; i++) console.log("line " + i); await openTab("https://slow.example/")`, 20);
-    const path = /the whole is in (\S+)$/.exec(result.output)?.[1];
-    if (path) saved.push(path);
     expect(result.failure).toMatchObject({ code: "timeout", effect: "none" });
     expect(result.redacted).toEqual({ github: 1 });
-    expect(result.output.split("\n")).toHaveLength(9);
-    expect(result.output).toStartWith("[REDACTED:github]\nline 1\n");
-    expect(readFileSync(String(path), "utf8")).toBe(["[REDACTED:github]", ...Array.from({ length: 11 }, (_, i) => `line ${i + 1}`)].join("\n"));
+    expect(result.output).toBe(["[REDACTED:github]", ...Array.from({ length: 11 }, (_, i) => `line ${i + 1}`)].join("\n"));
   } finally {
     gate.resolve();
     await afterTimedOut(repl, "null");

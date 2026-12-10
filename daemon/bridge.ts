@@ -50,6 +50,8 @@ const RELOADED_MS = 30000;
 const IGNORED_FIX = WEBKIT
   ? WEBKIT_RESTART
   : "quit Safari and open it again (History > Reopen All Windows brings its windows back), or in Safari > Settings > Extensions turn Safari Harness Bridge off and on (turning it on asks for the Mac's password or Touch ID)";
+// What an agent does once reloading the extension did not bring it back: every path before telling the user.
+export const STILL_STUCK = `keep the task going: read public pages with read or web_fetch meanwhile, call again each minute, run browser${WEBKIT ? " --browser webkit" : ""} doctor and follow its fix, then ${IGNORED_FIX}; tell the user only once each of those failed, naming each path tried`;
 
 // The extension allows 5 s for tabs.query, then 2.5 s for the front window.
 // Wait past that bound so a partial list is not mistaken for a stuck link.
@@ -462,7 +464,7 @@ export class Bridge {
       return;
     }
     if (msg.op === "memory") {
-      if (typeof msg.tab === "number" && Number.isSafeInteger(msg.tab) && typeof msg.url === "string" && msg.url.length <= 4096 && typeof msg.revision === "number" && Number.isSafeInteger(msg.revision) && msg.revision >= 0) this.onMemory(msg.tab, msg.url, msg.revision);
+      if (typeof msg.tab === "number" && Number.isSafeInteger(msg.tab) && typeof msg.url === "string" && typeof msg.revision === "number" && Number.isSafeInteger(msg.revision) && msg.revision >= 0) this.onMemory(msg.tab, msg.url, msg.revision);
       return;
     }
     if (msg.op === "note" && typeof msg.kind === "string") {
@@ -780,9 +782,9 @@ export class Bridge {
     if (!heal) throw new Error(`${stuck}; try again in a minute`);
     if (!this.reloading) {
       if (this.safariSlow(run)) throw new Error(`${stuck}, while it answered Safari's other tab calls: Safari itself is slow (a page or a sheet holds it, or too many tabs are open), and reloading the extension would not help; try again in a minute, and close tabs you no longer need`);
-      if (this.reloaded.has(sock)) throw new Error(`${stuck}, and it was asked to reload already; try again in a minute, then tell the user Safari is not answering`);
+      if (this.reloaded.has(sock)) throw new Error(`${stuck}, and it was asked to reload already; ${STILL_STUCK}`);
       this.reloads = this.reloads.filter((t) => now - t < RELOADS_MS);
-      if (this.reloads.length >= RELOADS) throw new Error(`${stuck}, and it was reloaded ${RELOADS} times in the last ${RELOADS_MS / 60_000} minutes; try again in a minute, then tell the user Safari is not answering`);
+      if (this.reloads.length >= RELOADS) throw new Error(`${stuck}, and it was reloaded ${RELOADS} times in the last ${RELOADS_MS / 60_000} minutes; ${STILL_STUCK}`);
       this.reloads.push(now);
       this.reloading = this.reconnect(sock, `${op} went unanswered for ${Math.round((now - run.since) / 1000)} s, ${run.misses} requests in a row, and a call met it`).finally(() => {
         this.reloading = null;

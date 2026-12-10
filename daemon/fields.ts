@@ -196,7 +196,7 @@ export function pickFields(sources: RowsSource[], fields: unknown): Fielded {
   }
   const missing = names.filter((n) => !pick.found.has(n));
   const taken = new Set([...pick.found.values()].map((f) => f.col));
-  const unused = missing.length ? pick.columns.filter((c) => c.filled && !taken.has(c)).slice(0, 12).map((c) => ({ column: mark(c.name), sample: mark(samplesOf(c, 1)[0].slice(0, 80)) })) : [];
+  const unused = missing.length ? pick.columns.filter((c) => c.filled && !taken.has(c)).map((c) => ({ column: mark(c.name), sample: mark(samplesOf(c, 1)[0]) })) : [];
   return {
     rows,
     fields: report,

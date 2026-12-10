@@ -1,7 +1,11 @@
+import { constants } from "node:buffer";
 import type * as Zlib from "node:zlib";
 
-export const MAX_BYTES = 256 * 1024 * 1024;
-export const MAX_PIXELS = 64 * 1024 * 1024;
+// The largest buffer this runtime can make: a decoded image past it cannot be
+// held at all, so a header that claims more is refused before anything is
+// allocated. The RGBA copy takes four bytes a pixel.
+export const MAX_BYTES = constants.MAX_LENGTH;
+export const MAX_PIXELS = Math.floor(constants.MAX_LENGTH / 4);
 export const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
@@ -18,7 +22,7 @@ function paeth(a: number, b: number, c: number): number {
   return da <= db && da <= dc ? a : db <= dc ? b : c;
 }
 function parsePngChunks(bytes: Buffer, crc32: PngCodec["crc32"]) {
-  if (bytes.length > MAX_BYTES || bytes.length < 45 || !bytes.subarray(0, 8).equals(SIGNATURE)) throw new Error("capture is not a valid PNG");
+  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(SIGNATURE)) throw new Error("capture is not a valid PNG");
   let width = 0, height = 0, depth = 0, color = -1, channels = 0;
   let palette: Buffer | undefined, transparency: Buffer | undefined;
   let ended = false, dataEnded = false;

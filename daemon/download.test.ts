@@ -107,9 +107,10 @@ test("a download by ref whose second fetch fails too says both failed and where 
   refuse = undefined;
 });
 
-test("JSON rejected in place of a requested file is saved separately and quoted", async () => {
+// Until 12-09 the quoted answer was cut to its first 200 bytes.
+test("JSON rejected in place of a requested file is saved separately and quoted whole", async () => {
   refuse = undefined;
-  const error = JSON.stringify({ resultCode: 35, userString: "This key was already downloaded." });
+  const error = JSON.stringify({ resultCode: 35, userString: `This key was already downloaded. ${"Ask the account holder to revoke it and create a new key. ".repeat(5)}` });
   served = { url: KEY_URL, type: "application/json", body: Buffer.from(error) };
   const out = join(dir, "AuthKey_X.p8");
   const result = await download({ url: KEY_URL, out }, dir);
@@ -204,7 +205,8 @@ test("a GET the page's rules refuse is asked again by the extension, saying so; 
     await expect(pageFetch({ tab: 7, url: RAW, pageOnly: true })).rejects.toThrow("raw.githubusercontent.com exists");
     refuse = "unknown bg op fetchLimited";
     await expect(pageFetch({ tab: 7, url: RAW })).rejects.toThrow("reload the browser extension");
-    expect(limited).toEqual([[RAW, 50000, false], [RAW, 50000, false], [RAW, 50000, true], [RAW, 3, true], [RAW, 3, false], [RAW, 50000, false]]);
+    const whole = Number.MAX_SAFE_INTEGER;
+    expect(limited).toEqual([[RAW, whole, false], [RAW, whole, false], [RAW, whole, true], [RAW, 3, true], [RAW, 3, false], [RAW, whole, false]]);
     expect(fetched).toEqual(Array(limited.length).fill(RAW));
   } finally {
     refuse = undefined;
