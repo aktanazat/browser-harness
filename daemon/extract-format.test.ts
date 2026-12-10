@@ -72,3 +72,12 @@ test("a Messages history heads with its chat and keeps each message's time, rowi
   expect(text).toContain("Fixture Person (2026-11-17T10:00:00.000Z, #41): see attached [photo.jpg: id local, /tmp/photo.jpg; cloud.jpg: id cloud, not downloaded]");
   expect(text).toContain("me (2026-11-17T10:01:00.000Z, #42): thanks");
 });
+
+// Until 12-09 a table, image or field list cut by the caller's maxBytes said to narrow the read, not that maxBytes cut it.
+test("a list read cut by maxBytes says the read is whole without it", () => {
+  for (const value of [
+    { url: "https://shop.example/", title: "Shop", tables: [[["a"]]], truncated: true },
+    { url: "https://shop.example/", title: "Shop", images: [{ src: "https://shop.example/a.png" }], truncated: true },
+    { url: "https://shop.example/", title: "Shop", fields: {}, rows: [{ price: "$1" }], truncated: true },
+  ]) expect(formatResult(value)).toContain("truncated at the maxBytes you set; without maxBytes, or with save, the read is whole");
+});

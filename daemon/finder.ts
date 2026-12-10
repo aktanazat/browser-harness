@@ -16,7 +16,6 @@ export type Found = { path: string; name: string; kind: string; modified: string
 export type Hit = { path: string; kind: string; size: number | null; modified: number | null };
 export type Search = (roots: string[], query: string) => Promise<Hit[]>;
 
-const MAX = 8;
 // mdfind prints each match as `path   kMDItemKind = …   kMDItemFSSize = …`,
 // these attributes in this order, ended by NUL; one it lacks reads (null).
 const ATTRS = ["kMDItemKind", "kMDItemFSSize", "kMDItemContentModificationDate"];
@@ -38,7 +37,7 @@ function hitOf(line: string): Hit {
 
 const spotlight: Search = async (roots, query) => {
   const args = [...roots.flatMap((r) => ["-onlyin", r]), ...ATTRS.flatMap((a) => ["-attr", a]), "-0", query];
-  const { stdout } = await execFileAsync("mdfind", args, { timeout: 15000, maxBuffer: 64 << 20 }).catch((e: { killed?: boolean; stdout?: string }) => {
+  const { stdout } = await execFileAsync("mdfind", args, { timeout: 15000, maxBuffer: Infinity }).catch((e: { killed?: boolean; stdout?: string }) => {
     if (e.killed) throw new Error("Spotlight did not answer within 15 s");
     // a query it cannot read is reported on stdout: "Failed to create query for '…'."
     const why = String(e.stdout ?? "").trim();
@@ -61,7 +60,7 @@ export async function findFiles(query: string, opts: { roots?: string[]; search?
     const score = want.filter((w) => basename(h.path).toLowerCase().includes(w)).length;
     files.set(h.path, { kind: h.kind, size: h.size, modified: h.modified ?? 0, score });
   }
-  const found = [...files].sort(([, a], [, b]) => b.score - a.score || b.modified - a.modified).slice(0, MAX).map(([path, f]) => ({
+  const found = [...files].sort(([, a], [, b]) => b.score - a.score || b.modified - a.modified).map(([path, f]) => ({
     path,
     name: basename(path),
     kind: f.kind,
@@ -71,7 +70,7 @@ export async function findFiles(query: string, opts: { roots?: string[]; search?
   return {
     found,
     next: found.length
-      ? "nothing is attached yet: pick one, asking the user if more than one could be right, then call upload with paths: [its path]"
-      : "no file in iCloud Drive, Documents, Desktop, or Downloads matched; try other words, or ask the user where it is",
+      ? "nothing is attached yet: pick the one the task means (tell look-alikes apart by name, date and size, or read them), ask the user only if two could still be right, then call upload with paths: [its path]"
+      : "no file in iCloud Drive, Documents, Desktop, or Downloads matched; try other words (part of its name, its kind), then look for it as a mail attachment (gws) or a Messages attachment (imessage_files)",
   };
 }

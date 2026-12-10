@@ -13,7 +13,6 @@ const HEAD_CHARS = 500;
 // Saved reads hold page text, signed-in sites' too: the saved folder keeps
 // a week of them.
 const KEPT_MS = 7 * 24 * 60 * 60_000;
-const KEPT_BYTES = 100 * 1024 ** 2;
 const SWEEP_MS = 60 * 60_000;
 
 export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
@@ -84,30 +83,16 @@ async function write(target: Target, url: string, file: File): Promise<string> {
   }
 }
 
-async function savedSize(path: string): Promise<number> {
-  const info = await lstat(path);
-  if (!info.isDirectory()) return info.size;
-  const sizes = await Promise.all((await readdir(path)).map(name => savedSize(join(path, name))));
-  return sizes.reduce((total, size) => total + size, 0);
-}
-
+// Removes what the saved folder has held past KEPT_MS, and nothing younger.
 async function pruneSaved(): Promise<void> {
-  const names = await readdir(SAVED_DIR).catch(() => []);
-  const entries = (await Promise.all(names.map(async (name) => {
+  const before = Date.now() - KEPT_MS;
+  for (const name of await readdir(SAVED_DIR).catch(() => [])) {
     const path = join(SAVED_DIR, name);
     try {
-      return { path, at: (await lstat(path)).mtimeMs, bytes: await savedSize(path) };
+      if ((await lstat(path)).mtimeMs < before) await rm(path, { recursive: true, force: true });
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-      throw error;
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
-  }))).filter(entry => entry !== undefined).sort((a, b) => a.at - b.at);
-  const before = Date.now() - KEPT_MS;
-  let bytes = entries.reduce((total, entry) => total + entry.bytes, 0);
-  for (const entry of entries) {
-    if (entry.at >= before && bytes <= KEPT_BYTES) break;
-    await rm(entry.path, { recursive: true, force: true });
-    bytes -= entry.bytes;
   }
 }
 

@@ -128,6 +128,19 @@ test("a draft without approval sends nothing", async () => {
   expect(db.query("SELECT COUNT(*) n FROM message").get()).toEqual({ n: 1 });
 });
 
+// Until 12-09 a draft showed only the last 4 messages.
+test("a draft shows every earlier message of its chat, or the number asked for", async () => {
+  for (let i = 0; i < 6; i++) {
+    const rowid = outgoing(`earlier ${i}`, 1, i % 2);
+    db.query("UPDATE message SET date = ? WHERE ROWID = ?").run(812678400000000000 + (i + 1) * 1e9, rowid);
+  }
+  const all = await waited(send(MESSAGE));
+  expect(all).toMatchObject({ status: "draft" });
+  expect("recent" in all ? all.recent.map((r) => r.text) : []).toEqual([TEXT, ...Array.from({ length: 6 }, (_, i) => `earlier ${i}`)]);
+  const two = await waited(send({ ...MESSAGE, recent: 2 }));
+  expect("recent" in two ? two.recent.map((r) => r.text) : []).toEqual(["earlier 4", "earlier 5"]);
+});
+
 test("a bare number drafts to its one-to-one chat or a new one, never a group it is in", async () => {
   db.exec(`
     INSERT INTO chat VALUES ('iMessage;+;chat100','chat100','Trip','iMessage',43);

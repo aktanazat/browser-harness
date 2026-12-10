@@ -1,6 +1,6 @@
 // The pages agents' tabs load, so browsing_history can tell the user's visits from theirs: Safari's History.db records both alike.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { dataFile } from "./phone.ts";
 import { redactUrl } from "./redact.ts";
@@ -9,14 +9,8 @@ import { redactUrl } from "./redact.ts";
 // 1970), and the addresses it went through, as addressKey gives them.
 export type Load = { from: number; to: number; urls: string[] };
 
-// Agents loaded at least 1,877 pages on 09-28 (example.com and the daemon's
-// pages alone), so the file keeps several days of loads, in 2 MB or so.
-const MAX = 10_000;
-const TRIM_EVERY = 500;
-
+// Every load is kept: one dropped would make an agent's visit read as the user's.
 let file: string | undefined;
-let size = 0;
-let appended = 0;
 
 // The file the daemon on port keeps them in, beside its tabs (main.ts).
 export function loadsFile(port: number | string): string {
@@ -30,29 +24,13 @@ export function addressKey(url: string): string {
   return redactUrl(u?.href ?? url);
 }
 
-// Keep no more than MAX loads, even when all are recent. The new file
-// takes the old one's place in one rename, so readers never see half a write.
-function rewrite(path: string, next?: string) {
-  let lines: string[] = [];
-  try {
-    lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
-  } catch {
-    // no loads yet
-  }
-  if (next !== undefined) lines.push(next);
-  if (lines.length > MAX) lines = lines.slice(-MAX);
-  const part = `${path}.${process.pid}.new`;
-  writeFileSync(part, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600 });
-  renameSync(part, path);
-  size = lines.length;
-  appended = 0;
-}
-
-// Keeps the loads an earlier daemon noted in path, and notes new ones there.
+// Keeps the loads an earlier daemon noted in path, private to the user, and notes new ones there.
 export function openLoads(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
+  try { chmodSync(path, 0o600); } catch (e) {
+    if (!(e instanceof Error && "code" in e && e.code === "ENOENT")) throw e;
+  }
   file = path;
-  rewrite(path);
 }
 
 // Notes a load the extension saw in an owned tab.
@@ -62,13 +40,7 @@ export function noteLoad(load: { from: number; to: number; urls: (string | undef
   if (urls.length === 0) return;
   // The page has loaded by now: a file the daemon cannot write (its folder deleted, the disk full) must not fail the call, as the.
   try {
-    const line = JSON.stringify({ from: load.from, to: load.to, urls });
-    if (size >= MAX && appended + 1 >= TRIM_EVERY) rewrite(file, line);
-    else {
-      appendFileSync(file, `${line}\n`, { mode: 0o600 });
-      size++;
-      appended++;
-    }
+    appendFileSync(file, `${JSON.stringify({ from: load.from, to: load.to, urls })}\n`, { mode: 0o600 });
   } catch (err) {
     console.error("[browser-harness] load not noted:", err instanceof Error ? err.message : err);
   }

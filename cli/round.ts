@@ -77,8 +77,8 @@ function loadLedger(dir: string): Ledger {
 }
 
 // The documents of a folder: the pages map saved under pages/, and what the
-// agent put under docs/ itself (a PDF's text, an API's answer). Its own notes
-// and the digests sit beside them and are not looked up.
+// agent put under docs/ itself (a PDF's text, an API's answer), whatever their
+// extension. Its own notes and the digests sit beside them and are not looked up.
 function documents(dir: string): string[] {
   const found: string[] = [];
   const walk = (at: string) => {
@@ -86,7 +86,7 @@ function documents(dir: string): string[] {
     for (const name of readdirSync(at).sort()) {
       const path = join(at, name);
       if (statSync(path).isDirectory()) walk(path);
-      else if (/\.(txt|md|json|csv)$/.test(name)) found.push(relative(dir, path));
+      else found.push(relative(dir, path));
     }
   };
   walk(join(dir, "pages"));
@@ -100,8 +100,10 @@ type MapReply = { pages?: MapPage[]; urls?: string[] };
 // map reads four pages at a time for 50 s and answers every page it was sent:
 // one it did not finish, or never began, comes back as a failure ("unfinished
 // when map's 50 s ran out"). Sent 150 addresses at once, one run lost 769 of
-// 1,208 pages that way. So a call holds what 50 s has room for, and a page map
-// ran out of time on is sent once more, among few enough that it starts at once.
+// 1,208 pages that way. So a call holds what 50 s has room for, and the pages
+// map ran out of time on are sent again, among few enough that they start at
+// once, for as long as a pass finishes any; then each alone. A page that runs
+// out of map's 50 s alone cannot be read by map, and is reported not read.
 const PAGES_PER_MAP = 12;
 const PAGES_PER_RETRY = 4;
 const UNFINISHED = /^unfinished when map's /;
@@ -138,9 +140,22 @@ async function mapSome(urls: string[], dir: string, round: number, ledger: Ledge
 }
 
 async function readPages(urls: string[], dir: string, round: number, ledger: Ledger, call: Call): Promise<void> {
-  const again: string[] = [];
-  for (let i = 0; i < urls.length; i += PAGES_PER_MAP) again.push(...await mapSome(urls.slice(i, i + PAGES_PER_MAP), dir, round, ledger, call));
-  for (let i = 0; i < again.length; i += PAGES_PER_RETRY) await mapSome(again.slice(i, i + PAGES_PER_RETRY), dir, round, ledger, call);
+  const pass = async (pending: string[], per: number): Promise<string[]> => {
+    const left: string[] = [];
+    for (let i = 0; i < pending.length; i += per) left.push(...await mapSome(pending.slice(i, i + per), dir, round, ledger, call));
+    return left;
+  };
+  let again = await pass(urls, PAGES_PER_MAP);
+  let per = PAGES_PER_RETRY;
+  while (again.length) {
+    const alone = per === 1 || again.length === 1;
+    const left = await pass(again, per);
+    if (left.length === again.length) {
+      if (alone) break;
+      per = 1;
+    }
+    again = left;
+  }
 }
 
 function matcher(term: string): RegExp {
@@ -330,8 +345,7 @@ export function digest({ docs, terms, prints, outlines, budget = Infinity, shown
   return [...index, ...table, ...sections];
 }
 
-function loadDoc(dir: string, file: string, ledger: Ledger, round: number): Doc {
-  const text = readFileSync(join(dir, file), "utf8");
+function loadDoc(file: string, text: string, ledger: Ledger, round: number): Doc {
   const page = Object.entries(ledger.pages).find(([, p]) => p.file === file);
   ledger.docs[file] ??= round;
   return { file, lines: text.split("\n"), chars: text.length, fresh: ledger.docs[file] === round, ...(page ? { address: page[0], ...(page[1].title ? { title: page[1].title } : {}) } : {}) };
@@ -364,7 +378,13 @@ export async function round(plan: Plan, dir: string, call: Call): Promise<string
   await readPages(fresh, dir, n, ledger, call);
   const refused = fresh.filter((u) => ledger.pages[u]?.error);
 
-  const docs = documents(dir).map((file) => loadDoc(dir, file, ledger, n));
+  // every file is looked up but one with a NUL byte, which is not text (a PDF or image saved beside its text)
+  const binary: string[] = [];
+  const docs = documents(dir).flatMap((file) => {
+    const bytes = readFileSync(join(dir, file));
+    if (bytes.includes(0)) { binary.push(file); return []; }
+    return [loadDoc(file, bytes.toString("utf8"), ledger, n)];
+  });
   const local = (file: string) => (isAbsolute(file) ? relative(dir, file) : file);
   const body = digest({
     docs, terms: plan.terms, budget: plan.budget, shown: ledger.shown,
@@ -380,6 +400,7 @@ export async function round(plan: Plan, dir: string, call: Call): Promise<string
     ...refused.map((u) => `  not read: ${u} (${ledger.pages[u].error})`),
     ...fresh.filter((u) => ledger.pages[u]?.note).map((u) => `  saved, but ${ledger.pages[u].note}: ${u}`),
     `corpus: ${count(docs.length, "document")}, ${count(docs.reduce((sum, d) => sum + d.chars, 0), "character")}; ${docs.filter((d) => d.fresh).length} new this round`,
+    ...binary.map((file) => `  not looked up, not text: ${file}`),
     "",
   ];
   const text = [...head, ...body].join("\n");

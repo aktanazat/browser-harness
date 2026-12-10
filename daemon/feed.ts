@@ -4,7 +4,7 @@ import { currentOwner, currentTask } from "./owner.ts";
 import { gateOfStep, playbookUrl } from "./recordings.ts";
 import { jsonWall } from "./page-state.ts";
 
-// net {tab, pages}: the JSON list behind a page, read a page at a time the way the page itself asks for its next one.
+// net {tab, pages}: the JSON list behind a page, read page after page the way the page itself asks for its next one.
 
 export type NetEntry = { request?: string; url: string; method?: string; kind?: string; status?: number; t: number; ms?: number; frame?: number; body?: string; error?: string };
 export type Fetched = { status?: number; url?: string; type?: string | null; text?: string; truncated?: boolean; headers?: [string, string][]; note?: string };
@@ -48,7 +48,6 @@ type State = {
   owner: string;
   tab: number;
   pageUrl: string;
-  expires: number;
   endpoint: string;
   rows: RowsPath;
   pager: Pager;
@@ -62,11 +61,12 @@ type State = {
   reading?: true;
 };
 
+// One call reads for at most this long, so it answers inside the MCP client's
+// 60 s deadline; its continue handle reads on from there.
 const BUDGET_MS = 50_000;
 const GAP_MS = 1_000;
-const HANDLE_MS = 10 * 60_000;
-const MAX_BODIES = 12;
 const MAX_ROWS_SCORED = 200;
+// A handle lives while its owner reads the same tab on the same page.
 const held = new Map<string, State>();
 
 const isRow = (value: unknown): value is Row => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -97,7 +97,7 @@ export function siteOf(host: string): string {
 // An exact public path the feed may ask again.
 function endpointOf(value: unknown): string {
   const url = playbookUrl(value);
-  if (value !== url || url.length > 500) throw new Error("the observed endpoint must be an exact public path without a query, fragment, credentials, or a shortened URL");
+  if (value !== url) throw new Error("the observed endpoint must be an exact public path without a query, fragment, credentials, or a shortened URL");
   const gate = gateOfStep({ kind: "navigate", url });
   if ((gate !== undefined && gate !== "account settings") || /\/(?:log[-_]?out|sign[-_]?out)(?:\/|$)/i.test(new URL(url).pathname)) throw new Error("this endpoint may sign in or change the account; use the normal authorized browser flow instead");
   return url;
@@ -557,14 +557,15 @@ function fresh(list: Row[], state: Pick<State, "idKey" | "seen">, seenBefore?: S
 
 const SCROLL = "scroll instead: extract {tab, scroll: true} lets the page ask for its next pages itself";
 
-type Paged = { pages: number; rows: Row[]; stopped?: string; ended?: string };
+// stopped: the list cannot be read on; paused: it can, from the continue handle.
+type Paged = { pages: number; rows: Row[]; stopped?: string; ended?: string; paused?: string };
 
 async function readOn(state: State, want: number, deps: FeedDeps, started: number, prior?: Pick<State, "seen" | "prints">): Promise<Paged> {
   const sleep = deps.sleep ?? Bun.sleep;
   const out: Paged = { pages: 0, rows: [] };
   let lastAt = 0;
   while (out.pages < want) {
-    if (Date.now() - started > BUDGET_MS) return { ...out, stopped: `the call's ${BUDGET_MS / 1000} s ran out` };
+    if (Date.now() - started > BUDGET_MS) return { ...out, paused: `the call's ${BUDGET_MS / 1000} s ran out` };
     if (state.total !== undefined && state.seen.size + (prior?.seen.size ?? 0) >= state.total) return { ...out, ended: `all ${state.total} rows the reply counts are read` };
     const next = nextValue(state.pager, state.last, state.rows);
     if ("end" in next) return { ...out, ended: next.end };
@@ -582,8 +583,8 @@ async function readOn(state: State, want: number, deps: FeedDeps, started: numbe
     lastAt = Date.now();
     if (got.status !== state.status) {
       const after = got.headers?.find(([name]) => /^retry-after$/i.test(name))?.[1];
-      const why = got.status === 429 ? `the site rate-limited the next page (HTTP 429${after ? `, retry after ${after}` : ""}); wait before reading it again`
-        : got.status === 401 || got.status === 403 ? `the site refused the next page (HTTP ${got.status}): the page's own request likely carries a header this one lacks; ${SCROLL}`
+      if (got.status === 429) return { ...out, paused: `the site rate-limited the next page (HTTP 429${after ? `, retry after ${after}` : ""}); wait, then read on with the continue handle` };
+      const why = got.status === 401 || got.status === 403 ? `the site refused the next page (HTTP ${got.status}): the page's own request likely carries a header this one lacks; ${SCROLL}`
         : `the next page answered HTTP ${got.status ?? "nothing"} where the page's request got ${state.status}; ${SCROLL}`;
       return { ...out, stopped: why };
     }
@@ -624,7 +625,7 @@ async function answer(state: State, observed: Row[], paged: Paged, maxBytes: num
   const saved = kept < lines.length ? await deps.save(lines.join("\n"), state.pageUrl) : undefined;
   const more = paged.ended === undefined && paged.stopped === undefined;
   const next = more && handle
-    ? `net {tab, pages: N, continue: "${handle}"} reads the pages after these`
+    ? `${paged.paused ? `${paged.paused}; ` : ""}net {tab, continue: "${handle}"} reads the pages after these`
     : paged.stopped ?? "the list ended; nothing more to read here";
   return {
     feed: {
@@ -641,6 +642,7 @@ async function answer(state: State, observed: Row[], paged: Paged, maxBytes: num
     ...(saved ? { truncated: true, saved, shown: kept } : {}),
     ...(paged.ended ? { ended: paged.ended } : {}),
     ...(paged.stopped ? { stopped: paged.stopped } : {}),
+    ...(paged.paused ? { paused: paged.paused } : {}),
     ...(more && handle ? { continue: handle } : {}),
     ...(notes.length ? { note: notes.join("; ") } : {}),
     ...(places.n ? { addressedToAI: places.n } : {}),
@@ -652,12 +654,9 @@ function ownerKey(): string {
   return `${currentOwner() ?? "-"}:${currentTask() ?? "-"}`;
 }
 
-function sweep(): void {
-  const now = Date.now();
-  for (const [handle, state] of held) if (!state.reading && state.expires < now) held.delete(handle);
-}
-
+// pages, when the caller gives it: how many next pages to read; without it, every one.
 function pagesOf(value: unknown): number {
+  if (value === undefined) return Infinity;
   const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1) throw new Error("pages is how many next pages to read, 1 or more");
   return n;
@@ -679,19 +678,20 @@ async function wholeBody(tab: number, entry: NetEntry, deps: FeedDeps): Promise<
 
 // net {tab, pages, body?, continue?, maxBytes?}.
 export async function feedPages(tab: number, args: Record<string, unknown>, deps: FeedDeps): Promise<unknown> {
-  sweep();
   const started = Date.now();
-  const want = pagesOf(args.pages ?? 1);
+  const want = pagesOf(args.pages);
   const maxBytes = typeof args.maxBytes === "number" && args.maxBytes > 0 ? args.maxBytes : Infinity;
   const pageUrl = await deps.pageUrl(tab);
   if (args.continue !== undefined) {
     const handle = args.continue;
     const state = typeof handle === "string" ? held.get(handle) : undefined;
-    if (typeof handle !== "string" || !state || state.owner !== ownerKey() || state.tab !== tab) throw new Error(`that continue handle is not this agent's for tab ${tab}, or it ran out after ${HANDLE_MS / 60_000} minutes; start again with net {tab, pages}`);
-    if (state.pageUrl !== pageUrl) throw new Error("the tab left the page this feed was read from; start again with net {tab, pages}");
+    if (typeof handle !== "string" || !state || state.owner !== ownerKey() || state.tab !== tab) throw new Error(`that continue handle is not this agent's for tab ${tab}; start again with net {tab, pages}`);
+    if (state.pageUrl !== pageUrl) {
+      held.delete(handle);
+      throw new Error("the tab left the page this feed was read from; start again with net {tab, pages}");
+    }
     if (state.reading) throw new Error("already reading from that continue handle; wait for its result before continuing");
     state.reading = true;
-    state.expires = Date.now() + HANDLE_MS;
     try {
       const next: State = { ...state, seen: new Set(), prints: new Set() };
       const paged = await readOn(next, want, deps, started, state);
@@ -701,7 +701,6 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
         for (const print of next.prints) state.prints.add(print);
         state.last = next.last;
         state.total = next.total;
-        state.expires = Date.now() + HANDLE_MS;
       } else held.delete(handle);
       return result;
     } finally {
@@ -724,7 +723,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
     const why = feedRefusal(entry.url, pageUrl);
     if (why) throw new Error(`that request is not read again: ${why}`);
     picked = [{ index, entry }];
-  } else picked = entries.flatMap((entry, index) => (allowed(index, entry) ? [{ index, entry }] : [])).slice(-MAX_BODIES);
+  } else picked = entries.flatMap((entry, index) => (allowed(index, entry) ? [{ index, entry }] : []));
 
   const scoredOf = async (shown: (text: string) => boolean) => {
     const scored: Candidate[] = [];
@@ -743,12 +742,12 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
     await deps.scroll(tab).catch(() => undefined);
     entries = await deps.entries(tab);
     refused = [];
-    picked = entries.flatMap((entry, index) => (allowed(index, entry) ? [{ index, entry }] : [])).slice(-MAX_BODIES);
+    picked = entries.flatMap((entry, index) => (allowed(index, entry) ? [{ index, entry }] : []));
     scored = await scoredOf(textShownOn(await deps.pageText(tab)));
   }
   const best = scored[0];
   if (!fits(best)) {
-    const refusals = refused.length ? ` Refused: ${refused.slice(0, 5).join("; ")}.` : "";
+    const refusals = refused.length ? ` Refused: ${refused.join("; ")}.` : "";
     const early = scored.length === 0 && picked.length > 0 ? " Its replies may still be arriving: wait for words of the list (wait {tab, text}) and ask again." : "";
     throw new Error(`none of the JSON the page fetched holds rows the page shows, after a scroll to make it ask for more (${scored.length} JSON replies read).${refusals}${early} Read the requests with net {tab, urls: true} and name one with body, or ${SCROLL}`);
   }
@@ -763,7 +762,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
     const eligible = list.filter((entry) => !tried.has(keyOf(entry)) && basic(entry) && entry.status === best.entry.status &&
       endpoint(entry.url) === point && feedRefusal(entry.url, pageUrl) === undefined &&
       changedKeys(seed.url, entry.url, volatileQueryValues(seed, { url: entry.url, entry })).length <= 1);
-    for (const entry of eligible.slice(-MAX_BODIES)) {
+    for (const entry of eligible) {
       const key = keyOf(entry);
       tried.add(key);
       const body = scoredBodies.get(key) ?? await wholeBody(tab, entry, deps);
@@ -791,7 +790,6 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
     owner: ownerKey(),
     tab,
     pageUrl,
-    expires: Date.now() + HANDLE_MS,
     endpoint: point,
     rows: best.rows,
     pager: pager ?? { kind: "page", key: "", base: 1 },
@@ -812,10 +810,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   const paged = await readOn(state, want, deps, started);
   const handle = paged.ended === undefined && paged.stopped === undefined ? randomBytes(12).toString("base64url") : undefined;
   const result = await answer(state, observed, paged, maxBytes, handle, deps, notes);
-  if (handle) {
-    state.expires = Date.now() + HANDLE_MS;
-    held.set(handle, state);
-  }
+  if (handle) held.set(handle, state);
   return result;
 }
 

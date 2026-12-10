@@ -441,3 +441,38 @@ test("off-topic Bing results fall through to Google when open, and return as fal
     ],
   });
 }));
+
+// Until 12-09 a calendar search saw a year back and a year ahead, one page of 2,500.
+test("a calendar search reads every page of matches, over all time", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "fake-gws-"));
+  writeFileSync(join(dir, "page1"), JSON.stringify({ items: [{ id: "old", summary: "Lease signing", start: { date: "2019-05-01" } }], nextPageToken: "next" }));
+  writeFileSync(join(dir, "page2"), JSON.stringify({ items: [{ id: "far", summary: "Lease renewal", start: { date: "2031-05-01" } }] }));
+  writeFileSync(join(dir, "gws"), `#!/bin/sh\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$last" >> "${dir}/params"\ncase "$last" in *pageToken*) cat "${dir}/page2" ;; *) cat "${dir}/page1" ;; esac\n`);
+  chmodSync(join(dir, "gws"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    const found = await webSearch(kit).search("lease", { type: "calendar", limit: 5 });
+    expect(found.results.map((r) => r.title).toSorted()).toEqual(["Lease renewal", "Lease signing"]);
+    const params = readFileSync(join(dir, "params"), "utf8").trim().split("\n").map((p) => JSON.parse(p) as Record<string, unknown>);
+    expect(params.map((p) => [p.timeMin, p.timeMax, p.pageToken])).toEqual([[undefined, undefined, undefined], [undefined, undefined, "next"]]);
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Until 12-09 a web search listed 3 of the pages agents already read.
+test("a web search asks the page store for every page agents already read that matches", () => later(async () => {
+  const finds: Record<string, unknown>[] = [];
+  const { kit } = safari((args) => {
+    if (args.do === "find") { finds.push(args); return { pages: [] }; }
+    return args.do === "searched" ? null : { ok: true };
+  });
+  await webSearch(kit).search("Keel rent");
+  expect(finds).toEqual([{ do: "find", query: "Keel rent" }]);
+}));

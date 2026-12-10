@@ -767,7 +767,7 @@ export class ReplSession {
     else this.#out.push(line);
   }
 
-  // Runs one call's code after any earlier call has finished.
+  // Runs one call's code after any earlier call has finished. Infinity runs it with no time limit.
   run(code: string, timeoutMs = REPL_TIMEOUT_MS): Promise<ReplResult> {
     const next = this.#chain.then(() => this.#exec(code, timeoutMs));
     this.#chain = next.catch(() => {});
@@ -825,7 +825,7 @@ export class ReplSession {
     try {
       const limit = Promise.withResolvers<never>();
       let running: Promise<unknown>;
-      timer = setTimeout(() => {
+      if (Number.isFinite(timeoutMs)) timer = setTimeout(() => {
         run.abandoned = Date.now();
         this.#abandoned = run;
         run.cancelled = Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
@@ -844,7 +844,7 @@ export class ReplSession {
           await this.#refresh();
           if (run.abandoned !== undefined) throw timedOut;
           const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
-          return await vm.runInContext(freshDeclarations(js), this.#ctx, { timeout: remainingMs, filename: "repl" }) as unknown;
+          return await vm.runInContext(freshDeclarations(js), this.#ctx, { filename: "repl", ...(Number.isFinite(timeoutMs) ? { timeout: remainingMs } : {}) }) as unknown;
         } finally {
           await Promise.allSettled([...run.cleanup].map((cancel) => cancel()));
           while (run.pending.size > 0) await Promise.allSettled([...run.pending]);
@@ -1011,7 +1011,7 @@ export class ReplSession {
     const snap = (await page.call("snapshot", { root, maxNodes: opts.maxNodes, showHidden: !!opts.showHidden, interactive: !!opts.interactive, everyAddress: true })) as { url: string; title: string; snapshot: string; truncated: boolean; addressedToAI?: number; pageState?: PageState; memoryReceipt?: ResearchReceipt; memoryWarning?: string };
     this.showNotes(snap);
     const lines = snap.snapshot.split("\n");
-    const cut = snap.truncated ? [`(cut at ${lines.length} lines: narrow with selector or ref, or raise maxNodes)`] : [];
+    const cut = snap.truncated ? [`(cut at ${lines.length} lines by the maxNodes you set: without maxNodes the snapshot is whole, or narrow with selector or ref)`] : [];
     const warn = [stateLine(snap).trimEnd(), ...(snap.addressedToAI ? [addressedNote(snap.addressedToAI)] : []), ...(snap.memoryWarning ? [`memoryWarning: ${snap.memoryWarning}`] : [])].filter(Boolean);
     const tree = [`title: ${snap.title}`, `url: ${snap.url}`, ...warn, ...lines, ...cut].join("\n");
     const key = `${page.id}|${root ?? ""}|${opts.interactive ? 1 : 0}|${opts.showHidden ? 1 : 0}`;

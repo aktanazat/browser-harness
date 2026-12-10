@@ -158,7 +158,8 @@ test("the user's hosts are those of his own visits; a host only agents' loads we
   expect(agent).toEqual(new Map([["both.example", at + 120_000], ["research.example", at]]));
 });
 
-test("the loads file keeps at most the latest 10,000 recent loads", () => {
+// Until 12-09 the loads file kept the latest 10,000, so older agent visits read as the user's.
+test("the loads file keeps every load, old ones too", () => {
   const dir = mkdtempSync(join(tmpdir(), "safari-history-"));
   const loads = join(dir, "loads.jsonl");
   const day = 86_400_000;
@@ -168,5 +169,5 @@ test("the loads file keeps at most the latest 10,000 recent loads", () => {
   writeFileSync(loads, [...old, ...recent].join("\n") + "\n");
   openLoads(loads);
   const kept = readLoads(loads, 0);
-  expect([kept.length, kept[0].urls[0]]).toEqual([10_000, "https://site1000.example/"]);
+  expect([kept.length, kept[0].urls[0]]).toEqual([12_000, "https://site0.example/"]);
 });

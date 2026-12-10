@@ -28,7 +28,7 @@ test("find never returns a path outside its folders, through .., or a look-alike
   expect(found.map((f) => f.path)).toEqual([card]);
 });
 
-test("find returns at most eight files, named for more of the words first, then newest, and no folders", async () => {
+test("find returns every file, named for more of the words first, then newest, and no folders", async () => {
   const both = [hit(`${DOCS}/Insurance Card back.jpg`, 30), hit(`${DOCS}/insurance card front.jpg`, 10)];
   const one = [hit(`${DOCS}/old card.png`, 500), hit(`${DOCS}/card scan.pdf`, 5)];
   const other = Array.from({ length: 8 }, (_, i) => hit(`${DOCS}/scan ${i}.pdf`, i * 60));
@@ -39,6 +39,7 @@ test("find returns at most eight files, named for more of the words first, then 
     "insurance card front.jpg", "Insurance Card back.jpg",
     "card scan.pdf", "old card.png",
     "scan 0.pdf", "scan 1.pdf", "scan 2.pdf", "scan 3.pdf",
+    "scan 4.pdf", "scan 5.pdf", "scan 6.pdf", "scan 7.pdf",
   ]);
   // a leading dash would reach mdfind as an option
   expect(asked).toEqual(["insurance card"]);

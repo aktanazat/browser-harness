@@ -42,8 +42,7 @@ const DRIVE_KINDS: Record<string, string> = {
   "application/vnd.google-apps.form": "Google Forms",
   "application/vnd.google-apps.folder": "Drive folder",
 };
-const YEAR_MS = 365 * 86_400_000;
-// Calendar answers at most this many events a page.
+// Calendar answers at most this many events a page; pageToken reads the next.
 const CALENDAR_PAGE = 2500;
 
 // A Gmail page fans out into thread reads. Share the workers across
@@ -138,7 +137,7 @@ const eventAt = (t: CalendarTime | undefined) => Date.parse(t?.dateTime ?? t?.da
 async function texts(q: string, limit: number): Promise<SearchResult[]> {
   const { search, chatLinks } = await import("../imessage.ts");
   try {
-    const found = search({ text: q, days: 3650, limit });
+    const found = search({ text: q, limit });
     const links = chatLinks(found.map((m) => m.chat));
     return found.flatMap((m) => {
       const url = links.get(m.chat);
@@ -187,12 +186,18 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
     });
   }
   if (type === "calendar") {
-    // The year behind and the year ahead, one result a recurring event:
-    // the occurrence nearest now.
+    // Every event matching, past and future, page after page; one result a
+    // recurring event: the occurrence nearest now.
     const now = Date.now();
-    const found = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", timeMin: new Date(now - YEAR_MS).toISOString(), timeMax: new Date(now + YEAR_MS).toISOString(), maxResults: CALENDAR_PAGE }, undefined, signal)) as { items?: CalendarEvent[] };
+    const items: CalendarEvent[] = [];
+    for (let pageToken: string | undefined; ;) {
+      const page = (await gws("Google Calendar", ["calendar", "events", "list"], { calendarId: "primary", q, singleEvents: true, orderBy: "startTime", maxResults: CALENDAR_PAGE, ...(pageToken ? { pageToken } : {}) }, undefined, signal)) as { items?: CalendarEvent[]; nextPageToken?: string };
+      items.push(...(page.items ?? []));
+      if (!page.nextPageToken) break;
+      pageToken = page.nextPageToken;
+    }
     const nearest = new Map<string, CalendarEvent>();
-    for (const e of found.items ?? []) {
+    for (const e of items) {
       const key = e.recurringEventId ?? e.id;
       const kept = nearest.get(key);
       if (!kept || Math.abs(eventAt(e.start) - now) < Math.abs(eventAt(kept.start) - now)) nearest.set(key, e);
@@ -272,9 +277,9 @@ async function searched(kit: SiteKit, query: string, maxAge: number): Promise<St
   return r && typeof r === "object" && "results" in r && Array.isArray(r.results) && "at" in r && typeof r.at === "number" && "engine" in r && typeof r.engine === "string" ? { engine: r.engine, results: r.results, at: r.at } : undefined;
 }
 
-// Pages agents already read that have every word of query, best first.
-async function readBefore(kit: SiteKit, query: string, limit = 3): Promise<PageHit[]> {
-  const r = await kit.invoke("pages", { do: "find", query, limit }).catch(() => undefined);
+// Pages agents already read that have every word of query, best first: every one unless limit is given.
+async function readBefore(kit: SiteKit, query: string, limit?: number): Promise<PageHit[]> {
+  const r = await kit.invoke("pages", { do: "find", query, ...(limit === undefined ? {} : { limit }) }).catch(() => undefined);
   return r && typeof r === "object" && "pages" in r && Array.isArray(r.pages) ? r.pages : [];
 }
 

@@ -8,7 +8,7 @@ import * as client from "./rpc.ts";
 import { invoke } from "./call.ts";
 import { playbooksTool, sweepPlaybookLearning } from "./playbooks.ts";
 import { loadRecording, saveRecording } from "./recordings.ts";
-import { replay } from "./replay.ts";
+import { readPlaybookOutput, readPlaybookResult, replay } from "./replay.ts";
 
 // User-visible risks: storing a failed/private run, typing into a changed
 // field, crossing an approval gate, and silently bringing rediscovery back.
@@ -268,7 +268,7 @@ test("routine model calls write no playbook inventory, even with old lock files"
   expect(readdirSync(dir)).toEqual(["42-tabs.json.flock"]);
 });
 
-test("learning requires a recent verified ownership receipt rather than a legacy tab list", async () => {
+test("learning requires a verified ownership receipt rather than a legacy tab list, however long ago the tab was opened", async () => {
   const p = fixture();
   const dir = join(home, "playbook-learning");
   mkdirSync(dir);
@@ -278,11 +278,12 @@ test("learning requires a recent verified ownership receipt rather than a legacy
   await expect(playbooksTool(request, p.call)).rejects.toThrow("background tab");
   await invoke("open", { url, background: true }, true);
   p.ageReceipt();
-  await expect(playbooksTool(request, p.call)).rejects.toThrow("recently");
+  await expect(playbooksTool(request, p.call)).resolves.toMatchObject({ ok: true, learning: true });
+  await expect(playbooksTool({ do: "cancel", tab: 7 }, p.call)).resolves.toEqual({ ok: true, cancelled: true });
   await invoke("open", { url, background: true }, true);
   p.released();
   await expect(playbooksTool(request, p.call)).rejects.toThrow("background tab");
-  expect(readdirSync(dir)).toEqual(["42-tabs.json"]);
+  expect(readdirSync(dir).filter((name) => name.endsWith(".json"))).toEqual(["42-tabs.json"]);
 });
 
 test("the daemon's start removes the learning files of agents that have exited, and keeps a running agent's", async () => {
@@ -382,4 +383,16 @@ test("closing from the CLI releases learning before the next ordinary read", asy
   p.calls.length = 0;
   await invoke("snapshot", { tab: 8 }, true);
   expect(p.calls).toEqual(["snapshot"]);
+});
+
+// Until 12-09 a result past 20,000 characters, or rows past 200, a field past 2,000 or 100,000 in all, were refused.
+test("a playbook's result and rows come back whole, however many and however long", async () => {
+  const long = "word ".repeat(5_000).trim();
+  const rows = Array.from({ length: 250 }, (_, i) => ({ subject: `${i} ${long}` }));
+  const call = async (_tool: string, args: Record<string, unknown>) => ({
+    ok: true,
+    result: String(args.expression).includes("const output =") ? { rows, origin: "https://shop.example" } : { count: 1, text: long },
+  });
+  expect(await readPlaybookResult(call, 1, "#total")).toBe(long);
+  expect(await readPlaybookOutput(call, 1, { rows: ".item", fields: { subject: ".subject" } }, { origin: "https://shop.example" })).toEqual(rows);
 });
