@@ -470,7 +470,6 @@ const ANSWER_MODEL = "claude-haiku-5-5";
 const ANSWER_KEY = "SEARCH_ANSWERS_ANTHROPIC_API_KEY";
 const PRICE_IN = 0.1 / 1e6;
 const PRICE_OUT = 0.5 / 1e6;
-const ANSWER_MS = 30_000;
 // The most a Claude Haiku reply may hold; a model that holds less names its
 // own most when asked for more (haiku), and the call goes again with it.
 const OUTPUT_TOKENS = 64_000;
@@ -521,11 +520,10 @@ for await (const chunk of Bun.stdin.stream()) {
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
     if (msg.cancel) { controllers.get(msg.id)?.abort(); continue; }
-    const { id, body, timeoutMs = ${ANSWER_MS} } = msg;
+    const { id, body } = msg;
     const ac = new AbortController();
     controllers.set(id, ac);
     clearTimeout(idleTimer);
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
     fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": key },
@@ -535,7 +533,6 @@ for await (const chunk of Bun.stdin.stream()) {
       .then(async (res) => ({ id, status: res.status, body: await res.text() }))
       .catch((err) => ({ id, error: err instanceof Error ? err.message : String(err) }))
       .then((out) => {
-        clearTimeout(timer);
         controllers.delete(id);
         process.stdout.write(JSON.stringify(out) + "\\n");
         resetIdle();
@@ -549,7 +546,6 @@ type HaikuPending = {
   id: number;
   resolve: (res: { status: number; body: string }) => void;
   reject: (err: unknown) => void;
-  timer: ReturnType<typeof setTimeout>;
   cleanupSignal: () => void;
 };
 type HaikuWorker = {
@@ -568,7 +564,6 @@ export function stopHaikuWorker(): void {
   if (!w || w.dead) return;
   w.dead = true;
   for (const req of w.pending.values()) {
-    clearTimeout(req.timer);
     req.cleanupSignal();
     req.reject(new HarnessError("unavailable", "the answer worker stopped"));
   }
@@ -591,7 +586,6 @@ function handleHaikuOutput(w: HaikuWorker, line: string): void {
     if (req) w.pending.delete(req.id);
   }
   if (!req) return;
-  clearTimeout(req.timer);
   req.cleanupSignal();
   if (typeof out.error === "string") {
     req.reject(new HarnessError("unavailable", `the answer call failed: ${out.error}`));
@@ -644,7 +638,6 @@ function spawnHaikuWorker(vault: string): HaikuWorker {
     if (w.pending.size === 0) return;
     const detail = code !== 0 ? `the answer call failed: ${err.trim().split("\n").slice(-1)[0] || `exit ${code}`}` : "the answer call returned no result";
     for (const req of w.pending.values()) {
-      clearTimeout(req.timer);
       req.cleanupSignal();
       req.reject(new HarnessError("unavailable", detail));
     }
@@ -669,28 +662,21 @@ async function callHaikuWorker(body: string, signal?: AbortSignal): Promise<{ st
   if (haikuWorker && (haikuWorker.dead || haikuWorker.child.killed || haikuWorker.child.exitCode !== null || haikuWorker.vault !== vault)) stopHaikuWorker();
   const w = (haikuWorker ??= spawnHaikuWorker(vault));
   const id = ++haikuReqSeq;
+  // No deadline of its own: the caller's signal (the MCP or CLI call) ends it.
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      if (!w.pending.delete(id)) return;
-      cleanupSignal();
-      writeWorkerMessage(w, { id, cancel: true });
-      reject(new HarnessError("timeout", `the answer took over ${(ANSWER_MS + 10_000) / 1000} s`));
-    }, ANSWER_MS + 10_000);
-    (timer as unknown as { unref?: () => void }).unref?.();
     const onAbort = () => {
       if (!w.pending.delete(id)) return;
-      clearTimeout(timer);
       cleanupSignal();
       writeWorkerMessage(w, { id, cancel: true });
       reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
     };
     const cleanupSignal = () => signal?.removeEventListener("abort", onAbort);
-    w.pending.set(id, { id, resolve, reject, timer, cleanupSignal });
+    w.pending.set(id, { id, resolve, reject, cleanupSignal });
     if (signal) {
       if (signal.aborted) return onAbort();
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    writeWorkerMessage(w, { id, body, timeoutMs: ANSWER_MS });
+    writeWorkerMessage(w, { id, body });
   });
 }
 

@@ -7,7 +7,7 @@ import { requireNativeInputTurn } from "./mission.ts";
 import { pageErrorsOf } from "./receipt.ts";
 import { rpc as callDaemon } from "./rpc.ts";
 import { qaAround, refuseSlackSend, slackEnter, type SlackAct } from "./slack-send.ts";
-import { CODE_ACCOUNT, CODE_SENDER, REF, TAB, TOOLS, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
+import { CODE_ACCOUNT, CODE_MS, CODE_SENDER, REF, TAB, TOOLS, type Tool, WAIT_MAX_MS, X, Y } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -389,7 +389,7 @@ function inputTool(): Tool {
     unlisted: {
       secret: TOOLS.type.params.secret,
       x: X, y: Y,
-      append: { type: "boolean", description: "keep the field's text" }, sender: CODE_SENDER, account: CODE_ACCOUNT,
+      append: { type: "boolean", description: "keep the field's text" }, sender: CODE_SENDER, account: CODE_ACCOUNT, codeMs: CODE_MS,
       routeOrigin: { type: "string", description: "origin bound to a native input referral" },
     },
     required: ["tab", "do"],
