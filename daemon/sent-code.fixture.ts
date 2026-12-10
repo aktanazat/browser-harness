@@ -23,7 +23,7 @@ const { recent } = await import("./journal.ts");
 const { affectsPage } = await import("./lanes.ts");
 const { watched } = await import("./mission.ts");
 const daemonRpc = await import("./rpc.ts");
-const { callTool } = await import("./tools.ts");
+const { callTool, WAIT_MAX_MS } = await import("./tools.ts");
 // secret.ts loads Gmail's kit as a mailed code is first looked for; loaded
 // from disk then, it would take real time while the fake clock runs on.
 await import("./sites/google.ts");
@@ -367,15 +367,23 @@ test("a mailed code is typed in one call, not the mail's ZIP code, and its Gmail
   expect(readFileSync(CALLS, "utf8")).not.toContain(CODE);
 });
 
-test("a code that never comes types nothing after 30 s, and says where it looked and what it passed over, never a code", async () => {
+test("a code that never comes types nothing after the longest one call waits, and says where it looked and what it passed over, never a code", async () => {
   setTimeout(() => text(`Other Example: ${OTHER} is your sign-in code.\n\n@other.example #${OTHER}`, Date.now(), 2), 1_000);
   const start = Date.now();
   const error = await waited(invoke("type", CALL, true)).then(() => undefined, (e: Error) => e.message);
-  expect(error).toBe("no code for shop.example came by text or in Gmail in 30 s; passed over a code for other.example (text from 22395); have the site send it again, then call type again; a site that texts without its name or mails from another domain needs sender: the number or domain its guide or page gives");
-  expect(Date.now() - start).toBeGreaterThanOrEqual(30_000);
-  expect(Date.now() - start).toBeLessThan(31_000);
+  expect(error).toBe(`no code for shop.example came by text or in Gmail in ${WAIT_MAX_MS / 1000} s; passed over a code for other.example (text from 22395); call type again to keep waiting (codeMs sets how long); have the site send a new code only if it says this one expired or never sent it; a site that texts without its name or mails from another domain needs sender: the number or domain its guide or page gives`);
+  expect(Date.now() - start).toBeGreaterThanOrEqual(WAIT_MAX_MS);
+  expect(Date.now() - start).toBeLessThan(WAIT_MAX_MS + 1_000);
   expect(fields).toEqual([]);
   expect(gmailTabs.size).toBe(0);
+});
+
+test("codeMs sets how long a call waits for a sent code", async () => {
+  const start = Date.now();
+  const error = await waited(invoke("type", { ...CALL, codeMs: 300_000 }, true)).then(() => undefined, (e: Error) => e.message);
+  expect(error).toStartWith("no code for shop.example came by text or in Gmail in 300 s");
+  expect(Date.now() - start).toBeGreaterThanOrEqual(300_000);
+  expect(fields).toEqual([]);
 });
 
 // A code that comes while Gmail is searched is typed at once, and the tab
@@ -391,7 +399,9 @@ test("a code texted while Gmail searches is typed, and no Gmail tab is left open
 });
 
 // 11-11 review: a text that named no site was taken, so a code another
-// site texted in the same minute went into the page that asked.
+// site texted in the same minute went into the page that asked. The call
+// with sender, made after the first wait ends, still finds the code texted
+// as that wait began.
 test("a texted code that does not name the page's site is passed over, unless it comes from the sender given", async () => {
   text(`Chase: ${OTHER} is your one-time passcode.`, Date.now() - 20_000, 2);
   setTimeout(() => text(`${CODE} is your verification code.`), 1_000);
@@ -426,7 +436,7 @@ test("a page anyone can make on a shared domain takes no code sent for another h
   setTimeout(() => text(`G-${OTHER} is your Google verification code.`, Date.now(), 2), 1_000);
   mailbox = [{ thread: "19a0c3d4e5f60718", at: Date.now() + 2_000, email: "no-reply@accounts.google.com", subject: "Your Google verification code", body: `Your verification code is ${OTHER}.` }];
   const error = await waited(invoke("type", CALL, true)).then(() => undefined, (e: Error) => e.message);
-  expect(error).toStartWith("no code for docs.google.com came by text or in Gmail in 30 s");
+  expect(error).toStartWith(`no code for docs.google.com came by text or in Gmail in ${WAIT_MAX_MS / 1000} s`);
   page = "https://attacker.herokuapp.com/verify";
   setTimeout(() => text(`Your code is ${OTHER}.\n\n@victim.herokuapp.com #${OTHER}`, Date.now(), 2), 1_000);
   await waited(invoke("type", { ...CALL, secret: "sms" }, true)).catch(() => undefined);
@@ -435,7 +445,7 @@ test("a page anyone can make on a shared domain takes no code sent for another h
 
 // 11-11 review: a code texted 11 s in was typed at 35.7 s, after a Gmail
 // that took 25 s to open, and a wait for none ended then too.
-test("a wait ends as a code comes, or at 30 s, however long Gmail takes to open, and its tab closes once open", async () => {
+test("a wait ends as a code comes, or when its time is up, however long Gmail takes to open, and its tab closes once open", async () => {
   openMs = 25_000;
   setTimeout(() => text(`shop.example: ${CODE} is your verification code.`), 11_000);
   let start = Date.now();
@@ -443,8 +453,8 @@ test("a wait ends as a code comes, or at 30 s, however long Gmail takes to open,
   expect(Date.now() - start).toBeLessThan(12_000);
   start = Date.now();
   const error = await waited(invoke("type", CALL, true)).then(() => undefined, (e: Error) => e.message);
-  expect(error).toStartWith("no code for shop.example came by text or in Gmail in 30 s");
-  expect(Date.now() - start).toBeLessThan(31_000);
+  expect(error).toStartWith(`no code for shop.example came by text or in Gmail in ${WAIT_MAX_MS / 1000} s`);
+  expect(Date.now() - start).toBeLessThan(WAIT_MAX_MS + 1_000);
   await waited(Bun.sleep(30_000));
   expect(gmailTabs.size).toBe(0);
   expect(nextTab).toBe(GMAIL_TABS + 2);

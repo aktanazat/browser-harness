@@ -51,7 +51,7 @@ const rows: Row[] = modes.map(mode => (
       { op: "eval", args: ["document.querySelector('#choice').value='B'"] },
       { op: "element", args: ["#choice", "value"], answer: { value: { value: "B" } } },
       { pageEval: "prepare()" },
-      { op: "select", args: ["#choice", "B"], answer: { value: { ok: true, value: "B", receipt: { states: [{ who: 'combobox "Choice"', before: ['value="B"', "2 options"], after: ['value="A"', "2 options"] }] } } } },
+      { op: "select", args: ["#choice", "B"], answer: { value: { ok: true, value: "B", receipt: { states: [{ who: 'combobox "Choice"', before: ['value="B"', 'options=["A","B"]'], after: ['value="A"', 'options=["A","B"]'] }] } } } },
       { op: "eval", args: ["document.querySelector('#choice').value"], answer: { value: { result: "A" } } },
     ],
   },

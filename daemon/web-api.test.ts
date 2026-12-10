@@ -765,7 +765,7 @@ test("research searches every query its plan gives, past 3, and reads every resu
     if (name === "search_page") {
       const q = new URL(String(args.url)).searchParams.get("q") ?? "";
       searches.push(q);
-      return { url: String(args.url), captcha: false, results: Array.from({ length: 10 }, (_, i) => ({ title: `${q} wal ${i}`, url: `https://${q.replace(/\W/g, "")}.example/${i}`, snippet: "write-ahead logging wal" })) };
+      return { url: String(args.url), captcha: false, results: Array.from({ length: 10 }, (_, i) => ({ title: `${q} wal ${i}`, url: `${base}/article?q=${encodeURIComponent(q)}&i=${i}`, snippet: "write-ahead logging wal" })) };
     }
     return {};
   });

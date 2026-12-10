@@ -307,6 +307,10 @@ async function watchMail(mailHost: string | undefined, sender: string | undefine
   };
 }
 
+// Each wait that ended with no code, by tab and host: how far back it
+// looked, and when it ended.
+const unfinished = new Map<string, { since: number; ended: number }>();
+
 // The code the page's site sent for a, by text unless source is "mail",
 // and by mail unless it is "sms" or sender is a number: the newest.
 async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | undefined): Promise<Sent> {
@@ -316,6 +320,13 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   const named = site === undefined ? undefined : textNaming(site.domain, site.brand);
   const listed = host === undefined ? [] : codeSenders(host);
   const start = Date.now();
+  // A call after a miss, as missed() tells the caller to make, keeps
+  // waiting: it looks back as far as the missed wait did, which by default
+  // (WAIT_MAX_MS) lasts longer than BEFORE_MS.
+  const wait = `${String(a.tab)} ${host ?? ""}`;
+  const earlier = unfinished.get(wait);
+  const since = earlier !== undefined && start - earlier.ended <= BEFORE_MS ? earlier.since : start - BEFORE_MS;
+  unfinished.delete(wait);
   // How long a sent code may take to come: the caller's codeMs, else the longest one call waits.
   const waitMs = a.codeMs === undefined ? WAIT_MAX_MS : Number(a.codeMs);
   if (!Number.isFinite(waitMs) || waitMs < 0) throw new Error("codeMs must be 0 or more milliseconds");
@@ -330,7 +341,7 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
   if (source !== "mail") {
     try {
       texts = codeTexts({
-        since: start - BEFORE_MS,
+        since,
         format: (handle) => {
           if (!host || !(sender === undefined ? listed.some((number) => fromSender(handle, number)) : byPhone(sender) && fromSender(handle, sender))) return undefined;
           return site?.domain === "google.com" ? "google" : "presented";
@@ -349,10 +360,13 @@ async function sentCode(a: Record<string, unknown>, source: "sms" | "mail" | und
       found.sort((x, y) => x.at - y.at);
       const best = found.at(-1);
       if (best) return best;
-      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(site?.domain, sender, a.account, start - BEFORE_MS, typed, skipped, found);
+      if (mailable && !mail && Date.now() >= mailFrom) mail = await watchMail(site?.domain, sender, a.account, since, typed, skipped, found);
       const failed = mail?.failed();
       if (failed !== undefined && !texts) throw new Error(`Gmail could not be read: ${failed}${problems.length ? `; ${problems.join("; ")}` : ""}`);
-      if (Date.now() >= start + waitMs) throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems, waitMs));
+      if (Date.now() >= start + waitMs) {
+        unfinished.set(wait, { since, ended: Date.now() });
+        throw new Error(missed(host, sender, texts !== undefined, mail, skipped, problems, waitMs));
+      }
       await Bun.sleep(CODE_POLL_MS);
     }
   } finally {

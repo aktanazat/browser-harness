@@ -132,10 +132,10 @@ test("a routine's log has a line for each tool call, with its status and time, b
   expect(lines.join("\n")).not.toContain("482913");
 });
 
-test("a routine that makes more calls than the log keeps logs the first ones, says the rest were not, and still ends with its summary", async () => {
+test("a routine that makes 450 calls logs every one of them, then ends with its summary", async () => {
   const lines = await run("loop", Array.from({ length: 450 }, () => ({ name: "tabs", arguments: {} })));
-  expect(lines.filter((l) => / tabs .*ok \d+ ms$/.test(l)).length).toBeLessThan(450);
-  expect(lines).toHaveLength(lines.filter((l) => / tabs /.test(l)).length + 2);
+  expect(lines.filter((l) => / tabs .*ok \d+ ms$/.test(l))).toHaveLength(450);
+  expect(lines).toHaveLength(451);
   expect(lines.at(-1)).toBe("Summary: the model's closing words.");
 });
 
