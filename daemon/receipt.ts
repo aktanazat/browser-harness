@@ -20,8 +20,8 @@ export type RawReceipt = {
   states: StateChange[];
   // a dialog that opened: one the page drew, or alert, confirm, or prompt
   dialog: string | null;
-  // the page's lines new since the action began, the first 20; a page whose
-  // content.js predates them sends none
+  // the page's lines new since the action began; a page whose content.js
+  // predates them sends none
   said?: string[];
   // the address the requests are judged against
   page: string;
@@ -42,7 +42,7 @@ export type Effect = {
   focus?: string;
   states?: string[];
   dialog?: string;
-  // what the page said: the lines the action brought up, when they are few
+  // what the page said: every line the action brought up
   said?: string[];
   net?: string[];
 };
@@ -54,7 +54,6 @@ export const STILL_LOADING = "the page is still waiting, 3 s on, on a request th
 
 // A click that did nothing, or changed only an element or two in place (a pressed button's own look), comes with what failed.
 const SLIGHT_MAX = 2;
-const RECENT_LINES_MAX = 5;
 // With no word of what came before (a page script older than earlier),
 // the note claims nothing about it.
 const slightly = (changed: number, recent: boolean, known: boolean) => `only ${changed} element${changed === 1 ? "" : "s"} changed in place, with no request, new text, focus, or state change: if you expected more, the page likely ignored this${recent ? "; recent lists what failed on the page in the 2 minutes before, which may be why" : known ? "; nothing failed or threw on the page in the 2 minutes before" : ""}`;
@@ -63,8 +62,7 @@ const slightly = (changed: number, recent: boolean, known: boolean) => `only ${c
 // that failed, as net lines, then the errors the page threw.
 function recentLines(raw: RawReceipt): string[] {
   if (!raw.earlier) return [];
-  const lines = [...netLines(raw.earlier.requests, [], raw.page).filter((l) => l.startsWith("failed: ")), ...raw.earlier.errors.map((e) => `page error: ${redactUrl(e)}`)];
-  return lines.length > RECENT_LINES_MAX ? [...lines.slice(0, RECENT_LINES_MAX), `and ${lines.length - RECENT_LINES_MAX} more`] : lines;
+  return [...netLines(raw.earlier.requests, [], raw.page).filter((l) => l.startsWith("failed: ")), ...raw.earlier.errors.map((e) => `page error: ${redactUrl(e)}`)];
 }
 
 // A page that refused what an action started because Safari did not have it in front, or because no real click started it.
@@ -74,9 +72,6 @@ const NEEDS_FRONT = "the page refused because Safari was not in front or the cli
 const SITE_REFUSAL = /too many (attempts|requests|tries)|maximum (number of )?attempts|try again later|unusual (activity|traffic)|suspicious activity|automated (queries|requests|traffic)|are you a robot|temporarily (blocked|locked|restricted)|rate limit|something went wrong|error processing/i;
 const CHECK_FIRST = "the error does not show whether the action took effect; check the current page or transaction state without repeating the action";
 const BACK_OFF = "the site limited this request (HTTP 429); honor its Retry-After or stated wait, and check what happened without repeating the action";
-// An effect quotes the lines an action brought up when they are this few
-// (a message); more are a new section, which added counts.
-const SAID_SHOWN = 3;
 
 // The page's errors as an action's answer carries them, their secret parameters cut as addresses' are (redact.ts), and the next.
 export function pageErrorsOf(errors: string[]): { pageErrors?: string[]; next?: string } {
@@ -113,10 +108,7 @@ export function urlMatch(href: string, pattern: string): boolean {
   return re ? new RegExp(re[1], re[2]).test(href) : pattern.split("|").some((part) => part !== "" && href.includes(part));
 }
 
-// How many request lines a receipt lists; the rest are counted.
-const NET_LINES_MAX = 10;
-
-// The requests a receipt reports: failed ones first ("failed: POST /api/cart 500"), then the rest, then those still out.
+// The requests a receipt reports, every one: failed ones first ("failed: POST /api/cart 500"), then the rest, then those still out.
 export function netLines(requests: NetEntry[], pending: NetEntry[], page: string): string[] {
   const host = URL.parse(page)?.host;
   const where = (e: NetEntry) => {
@@ -125,12 +117,11 @@ export function netLines(requests: NetEntry[], pending: NetEntry[], page: string
   };
   const done = requests.filter((e) => keepRequest(e, page));
   const failed = done.filter((e) => e.error !== undefined || (e.status ?? 0) >= 400);
-  const lines = [
+  return [
     ...failed.map((e) => `failed: ${e.method} ${where(e)} ${e.error ?? e.status}`),
     ...done.filter((e) => !failed.includes(e)).map((e) => `${e.method} ${where(e)} ${e.status}`),
     ...pending.filter((e) => keepRequest(e, page)).map((e) => `pending: ${e.method} ${where(e)}`),
   ];
-  return lines.length > NET_LINES_MAX ? [...lines.slice(0, NET_LINES_MAX), `and ${lines.length - NET_LINES_MAX} more`] : lines;
 }
 
 // A state word's key, so a value's old and new pair up: value="1" and
@@ -168,12 +159,11 @@ export function effectOf(raw: RawReceipt): { effect: Effect | "none"; next?: str
     ...(raw.focus !== null ? { focus: redactUrl(raw.focus) } : {}),
     ...(states.length ? { states } : {}),
     ...(raw.dialog !== null ? { dialog: redactUrl(raw.dialog) } : {}),
-    ...(said.length && said.length <= SAID_SHOWN ? { said } : {}),
+    ...(said.length ? { said } : {}),
     ...(net.length ? { net } : {}),
   };
   const errors = pageErrorsOf(raw.errors);
-  // judged on the raw receipt: lines past what said quotes are a section
-  // the action showed, and a tab with no request log cannot say none went
+  // judged on the raw receipt: a tab with no request log cannot say none went
   const changes = Object.keys(effect).length;
   const slight = changes === 1 && raw.changed > 0 && raw.changed <= SLIGHT_MAX && !raw.said?.length && raw.requests !== null;
   const toggleStuck = raw.unchangedToggle && raw.url === null && raw.dialog === null && !states.length && !net.length && !raw.errors.length && !pending.length && !said.length

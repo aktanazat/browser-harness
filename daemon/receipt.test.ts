@@ -105,9 +105,9 @@ test("a click that did nothing, or changed an element or two in place, lists wha
   // an effect with more to it stands without them
   expect(effectOf({ ...QUIET, changed: 1, added: 4, earlier })).toEqual({ effect: { added: 4, changed: 1 } });
   expect(effectOf({ ...QUIET, changed: 9, earlier })).toEqual({ effect: { changed: 9 } });
-  // a section it showed (more lines than said quotes) is not little
+  // a section it showed (new lines) is not little, and every line of it is quoted
   const shown = effectOf({ ...QUIET, changed: 1, said: ["Review", "Amount", "From", "To"], earlier: { requests: [], errors: [] } });
-  expect([shown.effect, shown.next, shown.recent]).toEqual([{ changed: 1 }, undefined, undefined]);
+  expect([shown.effect, shown.next, shown.recent]).toEqual([{ changed: 1, said: ["Review", "Amount", "From", "To"] }, undefined, undefined]);
   // with no request log, or no word of what came before, "nothing failed" is not known
   expect(effectOf({ ...QUIET, requests: null, pending: null, changed: 1, earlier: { requests: [], errors: [] } }).next).toBeUndefined();
   const unknown = effectOf({ ...QUIET, changed: 1 }).next ?? "";
@@ -146,9 +146,10 @@ test("rate limits require backoff, and an ambiguous action error never asks for 
   expect(effectOf({ ...QUIET, added: 1, said: ["Saved"] }).next).toBeUndefined();
 });
 
-test("an effect quotes the few lines an action brought up, and only counts a whole new section", () => {
+// Until 12-09 four or more new lines came as a count alone.
+test("an effect quotes every line an action brought up", () => {
   expect(effectOf({ ...QUIET, added: 2, said: ["Code sent", "Check your email"] }).effect).toEqual({ added: 2, said: ["Code sent", "Check your email"] });
-  expect(effectOf({ ...QUIET, added: 9, said: ["Item 1", "Item 2", "Item 3", "Item 4"] }).effect).toEqual({ added: 9 });
+  expect(effectOf({ ...QUIET, added: 9, said: ["Item 1", "Item 2", "Item 3", "Item 4"] }).effect).toEqual({ added: 9, said: ["Item 1", "Item 2", "Item 3", "Item 4"] });
 });
 
 test("failed requests lead the net lines, paths without their queries, then the rest, then those still out", () => {
@@ -179,9 +180,12 @@ test("an action whose own request is still out says to wait for the page to go q
   expect(effectOf({ ...QUIET, pending: [own], errors: ["NotAllowedError: denied"] }).next).toMatch(/\breal_input\b/);
 });
 
-test("a receipt lists ten requests and counts the rest", () => {
+// Until 12-09 a receipt listed ten requests and counted the rest, and five earlier failures.
+test("a receipt lists every request, and every earlier failure", () => {
   const requests = Array.from({ length: 13 }, (_, i) => ({ method: "GET", url: `https://shop.example.com/api/${i}`, status: 200 }));
-  expect(effectOf({ ...QUIET, requests })).toEqual({ effect: { net: [...requests.slice(0, 10).map((_, i) => `GET /api/${i} 200`), "and 3 more"] } });
+  expect(effectOf({ ...QUIET, requests })).toEqual({ effect: { net: requests.map((_, i) => `GET /api/${i} 200`) } });
+  const errors = Array.from({ length: 7 }, (_, i) => `TypeError: failure ${i}`);
+  expect(effectOf({ ...QUIET, earlier: { requests: [], errors } }).recent).toEqual(errors.map((e) => `page error: ${e}`));
 });
 
 test("a control's state change reads as what it is now and no longer is", () => {

@@ -19,7 +19,6 @@ type Choice = { code: number; stdout: string; stderr: string };
 type Judge = (criteria: Record<string, string>, state: { goal: string; origin: string; params: string[] }) => Promise<Choice>;
 const fields = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const missing = (e: unknown) => e instanceof Error && "code" in e && e.code === "ENOENT";
-const MAX_AGE = 30 * 60_000;
 
 function read<T>(path: string): T | undefined {
   try { return JSON.parse(readFileSync(path, "utf8")) as T; }
@@ -64,19 +63,15 @@ async function learningTab(tab: number, call: Call): Promise<Extract<LearningAdm
   return row;
 }
 
-async function recentLearningTab(tab: number, call: Call): Promise<LearnableTab | undefined> {
-  const receipt = (await learningTab(tab, call))?.learning;
-  return receipt && Date.now() - receipt.openedAt <= MAX_AGE ? receipt : undefined;
+// The receipt of a tab this agent opened and still owns; a learn session lasts as long as it.
+async function ownLearningTab(tab: number, call: Call): Promise<LearnableTab | undefined> {
+  return (await learningTab(tab, call))?.learning;
 }
 
 const learningFile = /^(\d+)-(\d+)(?:-([0-9a-f-]{36}))?\.json$/;
 function activeLearning() {
-  const recent = Date.now() - 2 * MAX_AGE;
   try {
-    return readdirSync(learningDir()).filter((name) => {
-      const entry = learningFile.exec(name);
-      return entry !== null && (entry[3] === undefined || Number(entry[2]) >= recent);
-    });
+    return readdirSync(learningDir()).filter((name) => learningFile.test(name));
   }
   catch (e) { if (missing(e)) return []; throw e; }
 }
@@ -89,15 +84,14 @@ async function optedIn(owner: number, tab: number, call: Call, active = activeLe
   return active.includes(name) ? join(learningDir(), name) : undefined;
 }
 
-// At startup, remove departed agents' recordings-in-progress and old receipts.
+// At startup, remove departed agents' recordings-in-progress and receipts.
 export function sweepPlaybookLearning(): void {
   const dir = dataFile("playbook-learning");
   let names: string[];
   try { names = readdirSync(dir); } catch (e) { if (missing(e)) return; throw e; }
   for (const name of names) {
     const owner = /^(\d+)-(?:tabs|\d+(?:-[0-9a-f-]{36})?)\.json(?:\.f?lock)?$/.exec(name)?.[1];
-    const session = learningFile.exec(name);
-    if ((owner !== undefined && !alive(Number(owner))) || (session?.[3] !== undefined && Date.now() - Number(session[2]) > 2 * MAX_AGE)) remove(join(dir, name));
+    if (owner !== undefined && !alive(Number(owner))) remove(join(dir, name));
   }
 }
 
@@ -201,7 +195,6 @@ export async function learnAgentAction(tool: string, a: Record<string, unknown>,
     }
     let step: AgentStep | undefined;
     try {
-      if (Date.now() - s.startedAt > MAX_AGE) throw new Error("learning expired");
       if (!readOnly) {
         if (!["click", "type", "select", "press", "goto"].includes(tool) || real) throw new Error("unsupported action");
         if (["click", "type"].includes(tool) && typeof await call("real_site", { tab: a.tab }) === "string") throw new Error("real-input site");
@@ -236,7 +229,7 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
   switch (a.do ?? "list") {
     case "preview": {
       const { tab } = await scope(a.tab);
-      if (!await recentLearningTab(tab, call)) throw new Error("preview needs a recent background tab this agent opened");
+      if (!await ownLearningTab(tab, call)) throw new Error("preview needs a background tab this agent opened");
       const before = fields(await call("info", { tab: a.tab })).url;
       const url = playbookUrl(before);
       const rows = await readPlaybookOutput(call, a.tab, outputOf(a.output), { origin: new URL(url).origin });
@@ -245,12 +238,11 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
     }
     case "learn": {
       const { tab, owner } = await scope(a.tab);
-      const receipt = await recentLearningTab(tab, call);
-      if (!receipt) throw new Error("learn only a background tab this agent opened recently");
+      const receipt = await ownLearningTab(tab, call);
+      if (!receipt) throw new Error("learn only a background tab this agent opened");
       const path = join(learningDir(), learningName(owner, receipt));
       return locked(path, async () => {
-        const pending = read<Learning>(path);
-        if (pending && Date.now() - pending.startedAt <= MAX_AGE) throw new Error("this tab already has a learn session; save or cancel it first");
+        if (read<Learning>(path)) throw new Error("this tab already has a learn session; save or cancel it first");
         const goal = publicLabel(a.goal);
         if (!Array.isArray(a.params) || !a.params.every((p) => typeof p === "string" && /^[a-zA-Z][\w-]{0,63}$/.test(p)) || new Set(a.params).size !== a.params.length) throw new Error("params must list unique public parameter names, never values");
         const params: string[] = a.params;
@@ -293,7 +285,7 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
         const session = read<Learning>(path);
         if (!session) throw new Error("this tab has no opted-in learn session");
         session.tab = tab;
-        if (session.failed || Date.now() - session.startedAt > MAX_AGE) throw new Error(session.failed ?? "learning expired");
+        if (session.failed) throw new Error(session.failed);
         const verify = checkOf({ ...(a.text === undefined ? {} : { text: a.text }), ...(a.selector === undefined ? {} : { selector: a.selector }) });
         const rec: AgentRecording = { url: session.url, goal: session.goal, params: session.params, before: session.before, startedAt: session.startedAt, steps: session.steps, source: "agent", verified: true, verify,
           ...(a.resultSelector === undefined ? {} : { resultSelector: publicLabel(a.resultSelector) }),
@@ -355,7 +347,7 @@ export async function playbooksTool(a: Record<string, unknown>, call: Call = rpc
       const goal = publicLabel(a.goal);
       if (a.url === undefined) {
         const { tab } = await scope(a.tab);
-        if (!await recentLearningTab(tab, call)) return abstain("the page context is not a recent background tab of this agent");
+        if (!await ownLearningTab(tab, call)) return abstain("the page context is not a background tab of this agent");
       }
       const url = playbookUrl(a.url ?? fields(await call("info", { tab: a.tab })).url);
       const matching = listPlaybooks().playbooks.filter(({ recording: rec }) => rec.url === url

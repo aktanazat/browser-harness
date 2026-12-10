@@ -19,3 +19,14 @@ test("fields reads a JSON feed's rows by their keys", () => {
   const picked = pickFields([[{ name: "serde", downloads: 1736, updated_at: "2026-07-18" }, { name: "tokio", downloads: 900, updated_at: "2026-07-02" }]], ["title", "date"]);
   expect(picked.rows).toEqual([{ title: "serde", date: "2026-07-18" }, { title: "tokio", date: "2026-07-02" }]);
 });
+
+// Until 12-09 a missing field listed 12 unused columns, each sample cut at 80 characters.
+test("a missing field lists every unused column with its whole first value", () => {
+  const long = `a description that runs on ${"and on ".repeat(20)}to its end`;
+  const headers = Array.from({ length: 15 }, (_, i) => `col${i}`);
+  const row = headers.map((_, i) => (i === 14 ? long : `value ${i}`));
+  const out = pickFields([{ headers, rows: [row] }], ["sku"]);
+  expect(out.missing).toEqual(["sku"]);
+  expect(out.unused).toHaveLength(15);
+  expect(out.unused?.at(-1)).toEqual({ column: "col14", sample: long });
+});

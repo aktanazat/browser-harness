@@ -33,6 +33,9 @@ function cutLine(text: string, v: { truncated?: boolean; total?: number; saved?:
   return `\n…showing ${shown}; full text in ${v.saved}`;
 }
 
+// A list read cut only because the caller set maxBytes.
+const LIST_CUT = "\n…truncated at the maxBytes you set; without maxBytes, or with save, the read is whole";
+
 // A dialog a gather's clicks or scrolls raised, as the read reports it: a
 // confirm the page asked went unseen, and its answer shaped the list.
 function raisedLine(d: Raised): string {
@@ -78,7 +81,7 @@ export function formatResult(value: unknown): string {
     const warn = `${stateLine(value)}${v.addressedToAI ? `${addressedNote(v.addressedToAI)}\n` : ""}`;
     const head = `# ${defused(String(v.title))} — ${v.url}`;
     if (typeof v.snapshot === "string") {
-      const note = v.truncated ? "; truncated: narrow with query or root, raise maxNodes, or save it to a file" : "";
+      const note = v.truncated ? "; truncated at the maxNodes you set: without maxNodes the snapshot is whole, or narrow with query or root, or save it to a file" : "";
       const changed = v.changes === "delta" ? "; changes since your last snapshot of this tab: - gone, + new; for the whole page, snapshot {tab, full: true}"
         : v.changes === "unchanged" ? "; unchanged since your last snapshot of this tab; for the whole page, snapshot {tab, full: true}" : "";
       const check = v.challenge ? `challenge: ${JSON.stringify(v.challenge)}\n` : "";
@@ -91,7 +94,7 @@ export function formatResult(value: unknown): string {
       // fetch and pdf read: their other fields, then the text as it is
       const { text, ...rest } = v;
       const { total } = value as { total?: unknown };
-      const cut = v.truncated ? `showing the first ${text.length}${typeof total === "number" ? ` of ${total}` : ""} characters; maxBytes or save reads more\n` : "";
+      const cut = v.truncated ? `showing the first ${text.length}${typeof total === "number" ? ` of ${total}` : ""} characters; without maxBytes, or with save, the read is whole\n` : "";
       return `${JSON.stringify(rest)}\n${cut}\n${fence(text)}`;
     }
     if (v.page !== undefined) {
@@ -112,11 +115,11 @@ export function formatResult(value: unknown): string {
     if ("fields" in value && Array.isArray((value as Partial<Fielded>).rows)) {
       const { fields, missing, unused, source, sources, rows, truncated, next } = value as Fielded & { truncated?: boolean; next?: string };
       const report = JSON.stringify({ fields, ...(missing ? { missing } : {}), ...(unused ? { unused } : {}), ...(sources ? { source, sources } : {}) });
-      return `${head}\n${warn}\n${fence([report, ...rows.map((r) => JSON.stringify(r))].join("\n"))}${truncated ? "\n…truncated: narrow with selector or query" : ""}${next ? `\nnext: ${next}` : ""}`;
+      return `${head}\n${warn}\n${fence([report, ...rows.map((r) => JSON.stringify(r))].join("\n"))}${truncated ? LIST_CUT : ""}${next ? `\nnext: ${next}` : ""}`;
     }
     // extract as table: each table as one line of JSON
     if (Array.isArray(v.tables)) {
-      const note = v.truncated ? "\n…truncated: narrow with selector or query" : "";
+      const note = v.truncated ? LIST_CUT : "";
       const { next } = value as { next?: unknown };
       return `${head}\n\n${fence(v.tables.map((t) => JSON.stringify(t)).join("\n"))}${note}${typeof next === "string" ? `\nnext: ${next}` : ""}`;
     }
@@ -129,7 +132,7 @@ export function formatResult(value: unknown): string {
     }
     // extract as images: a picture a line, its size and alt after it
     if (Array.isArray(v.images)) {
-      const note = v.truncated ? "\n…truncated: narrow with selector or query" : "";
+      const note = v.truncated ? LIST_CUT : "";
       const lines = v.images.map((i) => [i.src, ...(i.width ? [`${i.width}x${i.height ?? "?"}`] : []), ...(i.from ? [`(${i.from})`] : []), ...(i.alt ? [JSON.stringify(i.alt)] : [])].join(" "));
       return `${head}\n${warn}\n${lines.length ? fence(lines.join("\n")) : "no pictures found"}${note}`;
     }

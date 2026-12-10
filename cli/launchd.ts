@@ -24,12 +24,6 @@ const BUN = join(HOME, ".bun", "bin", "bun");
 const ROUTINE_PREFIX = "at.aktan.browser-harness.routine.";
 const OMP = join(HOME, ".bun", "bin", "omp");
 const PATH = [join(HOME, ".bun", "bin"), join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
-// A script routine's run ends here, as a model routine's does at omp's --max-time.
-const SCRIPT_MS = 30 * 60_000;
-// A script's words are cut to this in the text to the phone; the log keeps all.
-const SAID_MAX = 1500;
-const RUN_LOGS = 20;
-const LAUNCHD_LOG_BYTES = 1024 ** 2;
 
 // Preamble written into every routine prompt file, so the file on disk is
 // exactly what omp receives.
@@ -337,13 +331,13 @@ export async function routineAddWatch(name: string | undefined, url: string, rea
   });
 }
 
-const watchOf = (w: Watch) => ("search" in w ? `${w.type === "web" ? "" : `${w.type} `}search for ${w.search}${w.digest ? ", with a digest" : ""}` : `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`);
+const watchOf = (w: Watch) => ("search" in w ? `${w.type === "web" ? "" : `${w.type} `}search for ${w.search}${w.limit === undefined ? "" : `, ${w.limit} results`}${w.digest ? ", with a digest" : ""}` : `${w.kind ? `${w.kind} ` : ""}${w.how} ${w.what} on ${w.url}`);
 
 // A watch that runs a search and texts the phone when results no earlier
 // run found come up.
-export async function routineAddSearchWatch(name: string | undefined, query: string, type: string | undefined, schedule: Schedule, digest = false): Promise<string> {
+export async function routineAddSearchWatch(name: string | undefined, query: string, type: string | undefined, schedule: Schedule, digest = false, limit?: number): Promise<string> {
   const n = checkName(name);
-  const watch = parseSearchWatch(query, type, digest);
+  const watch = parseSearchWatch(query, type, digest, limit);
   return replaceRoutine(n, async () => {
     if (existsSync(join(ROUTINES, `${n}.md`)) || existsSync(join(ROUTINES, `${n}.js`))) throw new Error(`routine ${n} runs a model or a script; remove it first, or give the watch another name`);
     await rm(stateFile(n), { force: true });
@@ -430,36 +424,10 @@ export async function routineRemove(name: string | undefined): Promise<string> {
   });
 }
 
-async function pruneRoutineLogs(n: string): Promise<void> {
-  const dir = join(LOGS, "routines");
-  const logs = (await readdir(dir)).filter(name => name.startsWith(`${n}-`)
-    && /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{8}\.log$/.test(name.slice(n.length + 1))).sort().reverse();
-  await Promise.all(logs.slice(RUN_LOGS).map(name => rm(join(dir, name), { force: true })));
-  let file: FileHandle;
-  try { file = await open(join(dir, `${n}.launchd.log`), "r+"); } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
-    throw error;
-  }
-  try {
-    const { size } = await file.stat();
-    if (size <= LAUNCHD_LOG_BYTES) return;
-    const tail = Buffer.allocUnsafe(LAUNCHD_LOG_BYTES);
-    const { bytesRead } = await file.read(tail, 0, tail.length, size - tail.length);
-    const last = tail.subarray(0, bytesRead);
-    const nl = last.indexOf(10);
-    const kept = nl >= 0 && nl + 1 < last.length ? last.subarray(nl + 1) : last;
-    await file.write(kept, 0, kept.length, 0);
-    await file.truncate(kept.length);
-  } finally { await file.close(); }
-}
-
 async function recordRun(n: string, ran: RunResult, dry = false): Promise<RunResult> {
   const dir = join(LOGS, "routines");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `${n}.last`), `${new Date().toISOString()} exit ${ran.code}${dry ? " (dry)" : ""} ${ran.log}${ran.note ? ` ${ran.note.split("\n")[0]}` : ""}\n`);
-  await pruneRoutineLogs(n).catch((error: unknown) => {
-    console.error(`[browser-harness] routine logs could not be expired: ${error instanceof Error ? error.message : String(error)}`);
-  });
   return ran;
 }
 
@@ -471,7 +439,7 @@ async function runModel(meta: RoutineMeta, promptPath: string, log: string, lock
     return current !== undefined && current.generation === meta.generation
       && (!current.paused || (consumed && current.pauseReason === "one-off schedule consumed"));
   };
-  const args = ["-p", "--mode", "text", "--auto-approve", "--no-session", "--max-time", "30m"];
+  const args = ["-p", "--mode", "text", "--auto-approve", "--no-session"];
   if (meta.model) args.push("--model", meta.model);
   args.push(`@${promptPath}`);
   const output = await open(log, "a", 0o600);
@@ -558,21 +526,19 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
 }
 
 // One run of a saved script in a session of its own, as `browser repl` runs
-// one. What it printed, or why it failed, goes to the log and to the phone.
+// one, with no time limit. What it printed, or why it failed, goes to the log
+// and to the phone, whole.
 async function runScript(n: string, code: string, log: string, dry: boolean): Promise<{ code: number; note: string }> {
   await connectHost();
   const session = new ReplSession(`routine-${n}`, { cwd: join(LOGS, "routines", n), quiet: true });
   let r: { output: string; error?: string };
   try {
-    r = await session.run(`const DRY = ${dry};\n${code}`, SCRIPT_MS);
+    r = await session.run(`const DRY = ${dry};\n${code}`, Infinity);
   } finally {
     await session.close();
   }
   const said = r.error === undefined ? r.output || "(the script printed nothing)" : `failed: ${r.error}${r.output ? `\n${r.output}` : ""}`;
   await writeFile(log, `${said}\n`);
-  if (!dry) {
-    const text = said.length > SAID_MAX ? `${said.slice(0, SAID_MAX - 1)}…` : said;
-    await alert(`${n}: ${text}`).catch((error: unknown) => appendFile(log, `--- phone alert ${alertFailureText(error)}\n`));
-  }
+  if (!dry) await alert(`${n}: ${said}`).catch((error: unknown) => appendFile(log, `--- phone alert ${alertFailureText(error)}\n`));
   return { code: r.error === undefined ? 0 : 1, note: said };
 }

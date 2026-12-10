@@ -139,7 +139,8 @@ test("an availability watch alerts with the slot's text the first time one opens
   ]);
 });
 
-test("a watch keeps its last 100 readings, oldest first, in a file only the user can read", async () => {
+// Until 12-09 a watch kept its last 100 readings, each cut at 2,000 characters, and an alert cut each value at 200.
+test("a watch keeps every reading whole, oldest first, in a file only the user can read, and alerts with values whole", async () => {
   // an hour apart, so each change's alert stays under the 6 an hour
   const start = Date.UTC(2026, 10, 1);
   for (let i = 1; i <= 105; i++) {
@@ -147,15 +148,34 @@ test("a watch keeps its last 100 readings, oldest first, in a file only the user
     page = { value: `${i} left` };
     await runWatch("stock", WATCH);
   }
+  const long = `${"a slot description ".repeat(150)}end`;
+  setSystemTime(start + 106 * 3_600_000);
+  page = { value: long };
+  await runWatch("stock", WATCH);
   const series = history("stock");
-  expect(series).toHaveLength(100);
-  expect([series[0].value, series[99].value]).toEqual(["6 left", "105 left"]);
+  expect(series).toHaveLength(106);
+  expect([series[0].value, series[105].value]).toEqual(["1 left", long.trim()]);
+  expect(texts.at(-1)).toBe(`stock: 105 left -> ${long.trim()} (https://shop.example/item)`);
   expect(statSync(join(dir, "state/stock.json")).mode & 0o777).toBe(0o600);
+});
+
+// Until 12-09 a --text watch read the first 500,000 characters of the page.
+test("a text watch reads the page's whole text for its pattern", async () => {
+  const asked: Record<string, unknown>[] = [];
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "open") return { id: 9, url: args.url, title: "Rates" };
+    if (tool === "close") return undefined;
+    if (tool === "extract") { asked.push(args); return { url: WATCH.url, title: "Rates", text: `${"filler ".repeat(100_000)}30-year fixed 6.1%`, truncated: false }; }
+    throw new Error(`the page has no ${tool}`);
+  });
+  expect(await runWatch("rate", { url: WATCH.url, how: "text", what: "30-year fixed ([0-9.]+)%" })).toEqual({ code: 0, note: "first run: recorded 6.1" });
+  expect(asked[0]).not.toHaveProperty("maxBytes");
 });
 
 // A search watch runs a web search on its schedule and texts the phone the
 // results no earlier run found; its first run only records.
-test("a search watch alerts only on results no earlier run found, naming the first three and counting the rest", async () => {
+// Until 12-09 the alert named three new results and counted the rest, a digest read five, and the search took 10 results.
+test("a search watch alerts only on results no earlier run found, naming every one with its address", async () => {
   let shown: string[] = [];
   spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
     if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
@@ -169,7 +189,26 @@ test("a search watch alerts only on results no earlier run found, naming the fir
   expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "nothing new in 2 results" });
   shown = ["c", "a", "d", "e", "f"];
   expect((await runWatch("pg", watch)).code).toBe(0);
-  expect(texts).toEqual(['pg: 4 new for "postgres 19": Story c (news.example); Story d (news.example); Story e (news.example) and 1 more. https://news.example/c']);
+  expect(texts).toEqual([`pg: 4 new for "postgres 19": ${["c", "d", "e", "f"].map((s) => `Story ${s} (news.example) https://news.example/${s}`).join("; ")}`]);
+});
+
+test("a search watch takes the limit it was added with, and a digest reads every new result", async () => {
+  const shown = Array.from({ length: 30 }, (_, i) => ({ title: `Story ${i}`, url: `https://news.example/${i}`, snippet: "" }));
+  let pages = 0;
+  let asked: { results?: unknown[] } | undefined;
+  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
+    if (tool === "pages") return args.do === "find" ? { pages: [] } : args.do === "searched" ? null : { ok: true };
+    if (tool === "search_page") { const first = pages++ * 10; return { url: String(args.url), captcha: false, results: shown.slice(first, first + 10) }; }
+    if (tool === "web_answer") { asked = args; return { answer: "Many stories." }; }
+    throw new Error(`no ${tool} here`);
+  });
+  const watch = parseSearchWatch("postgres 19", "news", true, 25);
+  pages = 0;
+  expect(await runWatch("pg", { ...watch })).toEqual({ code: 0, note: "first run: recorded 25 results" });
+  writeFileSync(join(dir, "state/pg.json"), JSON.stringify({ readings: [{ at: 1, value: "", keys: [] }] }));
+  pages = 0;
+  expect((await runWatch("pg", watch)).code).toBe(0);
+  expect(asked?.results).toHaveLength(25);
 });
 
 test("a search watch remembers all ten results even when their addresses exceed the history preview", async () => {
@@ -236,7 +275,7 @@ test("a digest search watch sends a summary of only the new results, and the tit
   answering = false;
   shown = ["d", "c", "a"];
   expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/d; alerted the user (no digest: answers need the key)" });
-  expect(texts).toEqual(['pg: 1 new for "postgres 19". Postgres 19 adds C [1].\n[1] https://news.example/c', 'pg: 1 new for "postgres 19": Story d (news.example). https://news.example/d']);
+  expect(texts).toEqual(['pg: 1 new for "postgres 19". Postgres 19 adds C [1].\n[1] https://news.example/c', 'pg: 1 new for "postgres 19": Story d (news.example) https://news.example/d']);
 });
 
 test("a digest whose pages had text addressed to AI agents is not sent; the titles go instead", async () => {
@@ -252,7 +291,7 @@ test("a digest whose pages had text addressed to AI agents is not sent; the titl
   await runWatch("pg", watch);
   shown = ["c", "a"];
   expect(await runWatch("pg", watch)).toEqual({ code: 0, note: "1 new: https://news.example/c; alerted the user (no digest: their pages had text addressed to AI agents)" });
-  expect(texts).toEqual(['pg: 1 new for "postgres 19": Story c (news.example). https://news.example/c']);
+  expect(texts).toEqual(['pg: 1 new for "postgres 19": Story c (news.example) https://news.example/c']);
 });
 
 test("canonicalKey deduplicates utm params, hashes, and sealed Google /goto results across runs", async () => {

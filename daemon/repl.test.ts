@@ -467,19 +467,23 @@ test("a waitForSelector the page gave no answer says whether it appeared is unkn
 // A script after a click or a scroll can rarely name the text to come, so
 // it slept: in the two weeks of logs before 10-19, 1,935 s past the sleep
 // budget in 19 sessions, whose hint said to wait on text or a selector.
-test("page.waitForChange waits for lines the page did not have, as wait's changed does, and returns them", async () => {
+// Until 12-09 a waitForChange without timeout gave up after 10 s.
+test("page.waitForChange waits for lines the page did not have, as wait's changed does, and returns them; without timeout, until they come", async () => {
   const asked: Record<string, unknown>[] = [];
+  let quiet = 0;
   const invoke = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
     if (tool === "open") return { id: 7, url: String(args.url), title: "Example" };
     if (tool === "tabs") return { tabs: [{ id: 7, url: "https://example.com/", title: "Example" }] };
     if (tool !== "wait") return { ok: true };
     asked.push(args);
-    return args.ms === 1000 ? { ok: false, found: false, waitedMs: 1000 } : { ok: true, found: true, waitedMs: 400, added: ["Result one", "Result two"] };
+    if (args.ms === 1000 || quiet-- > 0) return { ok: false, found: false, waitedMs: Number(args.ms) };
+    return { ok: true, found: true, waitedMs: 400, added: ["Result one", "Result two"] };
   };
   const repl = new ReplSession("test", { cwd: mkdtempSync(join(tmpdir(), "repl-test-")), invoke });
+  quiet = 2;
   expect(await repl.run("await openTab('https://example.com')\nawait page.click('More')\nconst lines = await page.waitForChange()\nlines.join(' | ')")).toEqual({ output: "Result one | Result two" });
   expect((await repl.run("await page.waitForChange({ timeout: 1000 })")).error).toContain("nothing new appeared within 1 s");
-  expect(asked).toEqual([{ tab: 7, changed: true, ms: 10_000 }, { tab: 7, changed: true, ms: 1000 }]);
+  expect(asked).toEqual([...Array(3).fill({ tab: 7, changed: true, ms: 30_000 }), { tab: 7, changed: true, ms: 1000 }]);
 });
 
 // In the two weeks of logs before 10-19, three scripts took a locator's nth

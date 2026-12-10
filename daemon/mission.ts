@@ -26,8 +26,8 @@ const STOPPED = "the user stopped this task from its window; stop and tell the u
 // A paused agent's call waits this long for the user, then fails: well
 // inside the time an agent's client waits for an answer.
 const HOLD_MS = 90_000;
-const KEPT = 200;
-const SHOWN_CALLS = 50;
+// Safety-hold bookkeeping: a tab's retry holds past this many become one whole-view hold, and the oldest site hold goes.
+const HOLDS_KEPT = 200;
 const HOUR = 60 * 60_000;
 
 // One call as the pages show it. ms is set once it answered, with outcome
@@ -305,7 +305,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
     return group?.id === wait && past.tool === tool && past.tab === tab.tab && group.expression === args.expression &&
       !agent.running.has(past) && (!past.error || past.code === "eval_compile_refused");
   });
-  const call: Call = grouped ?? { t: beganAt, tool: cut(tool, 40), args: cut(argsOf(args, withheld), 300), ...tab };
+  const call: Call = grouped ?? { t: beganAt, tool, args: argsOf(args, withheld), ...tab };
   if (wait !== undefined) {
     const group = waitGroups.get(call) ?? { id: wait, expression: args.expression, checks: 0 };
     group.checks++;
@@ -316,10 +316,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
     delete call.error;
     delete call.failureContext;
   }
-  if (!grouped && tool !== "news") {
-    agent.calls.push(call);
-    if (agent.calls.length > KEPT) agent.calls.splice(0, agent.calls.length - KEPT);
-  }
+  if (!grouped && tool !== "news") agent.calls.push(call);
   agent.running.add(call);
   agent.last = beganAt;
   const began = performance.now();
@@ -342,7 +339,7 @@ export async function watched<T>(owner: number | undefined, tool: string, args: 
     });
   } catch (e) {
     call.code = failureOf(e).code;
-    call.error = cut(redact(e instanceof Error ? e.message : String(e), withheld), 300);
+    call.error = redact(e instanceof Error ? e.message : String(e), withheld);
     throw e;
   } finally {
     call.ms = grouped ? Math.max(0, Date.now() - call.t) : Math.round(performance.now() - began);
@@ -472,11 +469,6 @@ async function pictureAfter(agent: Agent, call: Call, tab: number, uncertain = f
     const saved = await screenshot({ tab, out: history.pictureOutput(agent.id, id) });
     receipt = saved.evidence.path;
     const verified = await verifyEvidence(receipt);
-    if (verified.image.byteLength > 16 * 1024 * 1024) {
-      call.picture = { id, missing: "picture exceeded size limit" };
-      await removeCapture(receipt);
-      return;
-    }
     const summary = captureSummaries(saved)[0];
     if (!summary || summary.sha256 !== verified.evidence.sha256) throw new Error("capture could not be verified");
     if (!agent.pictures || !agent.calls.includes(call)) {
@@ -569,7 +561,7 @@ function invalidate(agent: Agent, tab: number, retry?: string | true): void {
   view.revision = ++agent.revision;
   if (retry === undefined) view.stale = true;
   else if (retry === true) view.all = true;
-  else if (view.retries.size < KEPT) view.retries.add(retry);
+  else if (view.retries.size < HOLDS_KEPT) view.retries.add(retry);
   else view.all = true;
   agent.views.set(tab, view);
 }
@@ -666,7 +658,7 @@ function holdUncertain(agent: Agent, tab: number, key: string | true, site: stri
   invalidate(agent, tab, key);
   const by = scope.getStore()?.root;
   if (site === undefined || origin === undefined || by === undefined) return;
-  if (agent.sites.size >= KEPT) agent.sites.delete(agent.sites.keys().next().value!);
+  if (agent.sites.size >= HOLDS_KEPT) agent.sites.delete(agent.sites.keys().next().value!);
   agent.sites.set(site, { origin, by });
 }
 
@@ -737,8 +729,6 @@ function release(agent: Agent) {
 
 // ---------- the record ----------
 
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
 function tabOf(tab: unknown): { tab?: number } {
   const id = typeof tab === "number" ? tab : typeof tab === "string" && /^\d+$/.test(tab) ? Number(tab) : undefined;
   return id !== undefined && Number.isSafeInteger(id) ? { tab: id } : {};
@@ -749,7 +739,7 @@ function tabOf(tab: unknown): { tab?: number } {
 const SHOWN: Record<string, true> = { tab: true, ref: true, do: true, background: true, keep: true, group: true, snapshot: true, x: true, y: true, dx: true, dy: true, ms: true, selector: true, root: true, why: true, what: true, frame: true, site: true, id: true, annotate: true, fullPage: true, diff: true, maxNodes: true, maxBytes: true, method: true, front: true, page: true, append: true, width: true, height: true, away: true };
 
 function argsOf(args: object, withheld: string[]): string {
-  return Object.entries(args).map(([k, v]) => `${cut(k, 20)}=${argOf(k, v, withheld)}`).join(" ");
+  return Object.entries(args).map(([k, v]) => `${k}=${argOf(k, v, withheld)}`).join(" ");
 }
 
 function argOf(key: string, v: unknown, withheld: string[]): string {
@@ -758,14 +748,14 @@ function argOf(key: string, v: unknown, withheld: string[]): string {
   if (key === "steps" && Array.isArray(v)) return `[${v.map((s) => stepOf(s, withheld)).join("; ")}]`;
   if (!Object.hasOwn(SHOWN, key)) return kindOf(v, withheld);
   if (typeof v === "number" || typeof v === "boolean") return String(v);
-  if (typeof v === "string") return /\s/.test(v) ? JSON.stringify(cut(v, 60)) : cut(v, 60);
+  if (typeof v === "string") return /\s/.test(v) ? JSON.stringify(v) : v;
   return kindOf(v, withheld);
 }
 
 function stepOf(step: unknown, withheld: string[]): string {
   if (!step || typeof step !== "object" || !("tool" in step) || typeof step.tool !== "string") return kindOf(step, withheld);
   const args = "args" in step && step.args && typeof step.args === "object" ? argsOf(step.args, withheld) : "";
-  return args ? `${cut(step.tool, 40)} ${args}` : cut(step.tool, 40);
+  return args ? `${step.tool} ${args}` : step.tool;
 }
 
 // A value that may hold what the agent typed or read: only its kind and
@@ -797,7 +787,7 @@ function place(url: string, withheld: string[]): string {
   }
   const rest = u.search + u.hash;
   for (const part of [rest, u.username, u.password]) collect(part, withheld);
-  return `${cut(u.origin + u.pathname, 120)}${rest ? "?…" : ""}`;
+  return `${u.origin}${u.pathname}${rest ? "?…" : ""}`;
 }
 
 // A named key or a shortcut shows; a character alone, or with shift, is
@@ -807,7 +797,7 @@ function keyOf(key: string): string {
   const combo = parts.length > 1 && parts.at(-1) !== "";
   const main = combo ? (parts.at(-1) ?? "") : key;
   const shortcut = combo && parts.slice(0, -1).some((m) => m.trim().toLowerCase() !== "shift");
-  return shortcut || [...main].length > 1 ? cut(key, 30) : `<${[...main].length} char>`;
+  return shortcut || [...main].length > 1 ? key : `<${[...main].length} char>`;
 }
 
 function redact(text: string, withheld: string[]): string {
@@ -825,10 +815,10 @@ function outcomeOf(tool: string, value: unknown, withheld: string[]): Pick<Call,
   const o = value as Record<string, unknown>;
   const went: object = o.navigated && typeof o.navigated === "object" ? o.navigated : o;
   return {
-    outcome: cut(said(o, withheld).join(", ") || "done", 300),
+    outcome: said(o, withheld).join(", ") || "done",
     ...(tool === "open" && typeof o.id === "number" ? { tab: o.id } : {}),
     ...("url" in went && typeof went.url === "string" ? { url: place(went.url, []) } : {}),
-    ...("title" in went && typeof went.title === "string" && went.title ? { title: cut(went.title, 120) } : {}),
+    ...("title" in went && typeof went.title === "string" && went.title ? { title: went.title } : {}),
   };
 }
 
@@ -939,16 +929,16 @@ async function spaceState(url: URL): Promise<Response> {
   const tabs = await tabList();
   return json({
     now,
-    agent: { ...summaryOf(agent), controlSecret: secretOf(`space:${id}:${agent.id}`), calls: agent.calls.slice(-SHOWN_CALLS).reverse().map((c) => publicCall(c, agent.id)) },
+    agent: { ...summaryOf(agent), controlSecret: secretOf(`space:${id}:${agent.id}`), calls: agent.calls.toReversed().map((c) => publicCall(c, agent.id)) },
     history: agent.id,
-    tabs: tabs ? inWindows(tabs, new Set([space.window])).map((t) => ({ id: t.id, title: cut(t.title ?? "", 120), url: t.url ? place(t.url, []) : "", active: t.active === true })) : null,
+    tabs: tabs ? inWindows(tabs, new Set([space.window])).map((t) => ({ id: t.id, title: t.title ?? "", url: t.url ? place(t.url, []) : "", active: t.active === true })) : null,
   });
 }
 
 function publicWindow(window: ManagedWindow): WindowSummary {
   return {
     ...window,
-    tabs: window.tabs.map((tab) => ({ id: tab.id, title: cut(tab.title, 120), url: tab.url ? place(tab.url, []) : "" })),
+    tabs: window.tabs.map((tab) => ({ id: tab.id, title: tab.title, url: tab.url ? place(tab.url, []) : "" })),
     closeSecret: secretOf(`window:${window.id}`),
   };
 }
@@ -956,7 +946,7 @@ function publicWindow(window: ManagedWindow): WindowSummary {
 function publicRecentTab(tab: RecentTab): RecentTabSummary {
   return {
     ...tab,
-    title: cut(tab.title.trim(), 120),
+    title: tab.title.trim(),
     url: place(tab.url, []),
     reopenSecret: `${tab.closedAt}.${tab.expiresAt}.${secretOf(`closed-tab:${tab.tab}:${tab.closedAt}:${tab.expiresAt}`)}`,
   };
@@ -1016,7 +1006,7 @@ async function overview(): Promise<Overview> {
     keptTabs: tabs?.flatMap((tab) => {
       const proof = keptTabProof(tab.id);
       if (!proof) return [];
-      const title = cut(redact(tab.title?.trim() || URL.parse(tab.url ?? "")?.hostname || "Untitled", []), 120);
+      const title = redact(tab.title?.trim() || URL.parse(tab.url ?? "")?.hostname || "Untitled", []);
       return [{ tab: tab.id, title, showSecret: secretOf(`kept-tab:${tab.id}:${proof}`) }];
     }) ?? [],
   };

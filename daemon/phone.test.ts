@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
@@ -50,6 +50,23 @@ test("a confirmed non-send gives back its place in the hour", async () => {
   expect(sent).toHaveLength(6);
 });
 
+test("a failed alert's reason is kept whole for status and doctor, past 200 characters too", async () => {
+  spyOn(tell, "alertsOff").mockReturnValue(undefined);
+  const why = `the phone did not take the message: ${"a long reason from the helper ".repeat(20)}end`;
+  spyOn(tell, "sendAlert").mockRejectedValueOnce(new tell.AlertNotSent(why));
+  await expect(phone.alert("alert")).rejects.toThrow("end");
+  expect(phone.alertHealth()).toMatchObject({ on: true, lastFailed: why });
+});
+
+test("the alert log keeps every line, however old", async () => {
+  const now = Date.UTC(2026, 11, 1, 12);
+  const old = Array.from({ length: 105 }, (_, i) => JSON.stringify({ id: `old-${i}`, at: now - 2 * 3_600_000, pid: 99 })).join("\n") + "\n";
+  appendFileSync(join(dir, "alerts.jsonl"), old);
+  setSystemTime(now);
+  await phone.alert("new");
+  expect(readFileSync(join(dir, "alerts.jsonl"), "utf8")).toStartWith(old);
+});
+
 test("a failed reservation never releases another alert started in the same millisecond", async () => {
   const now = Date.UTC(2026, 8, 28, 12);
   setSystemTime(now);
@@ -89,12 +106,12 @@ test("only a confirmed launchd delivery establishes unattended alert readiness",
     expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 1, launchdAt: now });
     appendFileSync(join(dir, "alerts.jsonl"), JSON.stringify({ id: "interrupted-fixture", at: now + 2, pid: 1234, confirmable: true }) + "\n");
     expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 2, launchdAt: now, lastFailed: "no delivery confirmation was recorded", lastUnconfirmed: true });
-    // Compaction after >100 old lines preserves launchdAt even when launchd confirmation aged past 1h.
+    // Past 100 old lines, launchdAt still comes from a launchd confirmation older than an hour.
     const oldLines = Array.from({ length: 105 }, (_, i) => JSON.stringify({ id: `old-${i}`, at: now - 2 * 3_600_000, pid: 99, failed: true, error: "old" })).join("\n") + "\n";
     appendFileSync(join(dir, "alerts.jsonl"), oldLines);
     setSystemTime(now + 2 * 3_600_000);
     delete process.env.BROWSER_HARNESS_LAUNCHD;
-    await phone.alert("after compaction");
+    await phone.alert("after old lines");
     expect(phone.alertHealth()).toEqual({ on: true, lastAt: now + 2 * 3_600_000, launchdAt: now });
   } finally {
     if (previous === undefined) delete process.env.XPC_SERVICE_NAME;

@@ -450,11 +450,14 @@ function messageFiles(db: Database, messages: number[]) {
   return files;
 }
 
-async function attachmentHelper(args: string[], request?: unknown): Promise<{ pressed?: string[]; launched?: number; error?: string; clipboard?: boolean }> {
-  const running = execFileAsync(ATTACHMENTS, args, { timeout: 20000 });
+// The helper presses a control in Messages; it is told its time, so it answers its own error before execFile ends it.
+const HELPER_MS = 20000;
+async function attachmentHelper(args: string[], request?: Record<string, unknown>): Promise<{ pressed?: string[]; launched?: number; error?: string; clipboard?: boolean }> {
+  const timed = args[0] === "quit" ? [...args, "--timeout-ms", String(HELPER_MS - 1000)] : args;
+  const running = execFileAsync(ATTACHMENTS, timed, { timeout: HELPER_MS });
   const kill = () => running.child.kill();
   process.once("exit", kill);
-  running.child.stdin?.end(request === undefined ? undefined : JSON.stringify(request));
+  running.child.stdin?.end(request === undefined ? undefined : JSON.stringify({ ...request, timeoutMs: HELPER_MS - 1000 }));
   try {
     return JSON.parse((await running).stdout);
   } catch (e) {
@@ -503,7 +506,7 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
       const name = basename(target.name || target.path || target.id);
       const siblings = attachmentRows(db, "m.ROWID = ? AND cj.chat_id = ?", [target.message, target.chat]);
       if (siblings.some(row => row.id !== target.id && basename(row.name || row.path || row.id) === name)) {
-        throw new Error(`Messages has multiple files called ${name} in the same message; download the file in Messages and try again`);
+        throw new Error(`Messages has multiple files called ${name} in the same message, so the harness cannot tell which to fetch; download it in Messages with the native-app tools (open the conversation, press that file's download control), then call imessage_files again`);
       }
       const chat = db.query<ChatRow, [number]>(`SELECT ${CHAT_COLS} FROM chat c WHERE c.ROWID = ?`).get(target.chat);
       if (!chat) throw new Error("the attachment's conversation no longer exists");
@@ -516,15 +519,21 @@ async function receiveFiles(opts: { ids: string[]; out?: string; clipboard?: boo
       launched ??= result.launched;
       if (result.error) throw new Error(result.error);
       if (result.pressed?.length !== 1 || result.pressed[0] !== target.id) throw new Error("Messages did not request the selected attachment download");
-      const deadline = Date.now() + TRANSFER_MS;
+      // A download that keeps moving is waited for however long it takes; it fails on Messages' own failed state,
+      // or once nothing about it (state, file, size) has changed for STALL_MS.
       let seenOtherState = target.state !== TRANSFER_FAILED;
+      let seen = "";
+      let moved = Date.now();
       for (;;) {
         rows = requestedAttachments(db, ids);
         const pending = rows.find((row) => row.id === target.id && !localAttachment(row));
         if (!pending) break;
         if (pending.state !== TRANSFER_FAILED) seenOtherState = true;
         else if (seenOtherState) throw new Error(`Messages failed to download ${pending.name || pending.id}; clipboard unchanged`);
-        if (Date.now() >= deadline) throw new Error(`Messages did not finish downloading ${pending.name || pending.id} within ${TRANSFER_MS / 1000} s; clipboard unchanged`);
+        const file = pending.path ? statSync(pending.path.startsWith("~/") ? join(HOME, pending.path.slice(2)) : pending.path, { throwIfNoEntry: false }) : undefined;
+        const now = `${pending.state} ${pending.path} ${file?.size}`;
+        if (now !== seen) { seen = now; moved = Date.now(); }
+        else if (Date.now() - moved >= STALL_MS) throw new Error(`Messages's download of ${pending.name || pending.id} has not moved for ${STALL_MS / 1000} s (transfer state ${pending.state}); call imessage_files again to ask once more; clipboard unchanged`);
         await Bun.sleep(250);
       }
     }
@@ -644,8 +653,9 @@ export function codeTexts(opts: { after?: number; since?: number; format?: (hand
 // A poll is one read by row id: about a microsecond on a 160,000-message database, so a 90-second wait costs about 2 ms of CPU.
 export const CODE_POLL_MS = 100;
 
+// seconds is the caller's; an MCP client still ends the call at its own deadline (60 or 130 s).
 export async function waitCode(opts: { seconds?: number; since?: number } = {}) {
-  const seconds = Math.min(Math.max(Number(opts.seconds ?? 30), 1), 90);
+  const seconds = Math.max(Number(opts.seconds ?? 30), 1);
   const deadline = Date.now() + seconds * 1000;
   const texts = codeTexts(opts.since === undefined ? {} : { after: Number(opts.since) });
   try {
@@ -706,7 +716,10 @@ const TRANSFER_FAILED = 6;
 // Messages usually writes the attachment row within a second or two.
 // Its absence does not prove that an interrupted send had no effect.
 const ATTACH_APPEAR_MS = 15000;
-const TRANSFER_MS = 120000;
+// How long a sent file may upload before the send reports its outcome as unknown.
+const UPLOAD_MS = 120000;
+// How long a download may sit with nothing about it changing before it counts as stuck.
+const STALL_MS = 120000;
 
 async function runSend<T>(script: string, argv: string[], confirm: () => Promise<T>): Promise<T> {
   let started = false;
@@ -784,7 +797,7 @@ async function sendFile(file: FileToSend, dir: string, index: number, chat: bool
       }
       if (row.error || row.state === TRANSFER_FAILED) throw new Error(`Messages failed to send ${file.name} to ${to} (transfer state ${row.state}, error ${row.error})`);
       if (row.state === TRANSFER_DONE) return row.rowid;
-      if (waited > TRANSFER_MS) throw new Error(`${file.name} was still uploading to ${to} after ${TRANSFER_MS / 1000} s (transfer state ${row.state}).`);
+      if (waited > UPLOAD_MS) throw new Error(`${file.name} was still uploading to ${to} after ${UPLOAD_MS / 1000} s (transfer state ${row.state}).`);
     }
   });
 }
@@ -834,7 +847,7 @@ function oneHandle(to: string): boolean {
   return digits >= 7 && digits <= 15 && /^(?:(?:tel|sms):)?\+?[\d\s().\p{Pd}\u2212]+$/iu.test(to);
 }
 
-export async function send(opts: { to: string; text?: string; files?: string[]; approved?: string | boolean }) {
+export async function send(opts: { to: string; text?: string; files?: string[]; approved?: string | boolean; recent?: number }) {
   const text = String(opts.text ?? "");
   const files = filesToSend(opts.files);
   if (!text.trim() && !files.length) throw new Error("send needs text, files, or both");
@@ -854,9 +867,11 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
     } catch (e) {
       if (!handleLike || !/^no chat matches/.test(String((e as Error).message))) throw e;
     }
+    // SQLite reads LIMIT -1 as every row.
+    const shown = opts.recent === undefined ? -1 : Math.max(Number(opts.recent), 0);
     const recent = c
       ? (db.query(`SELECT ${MSG_COLS} FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
-          WHERE j.chat_id = ? AND ${REAL} ORDER BY m.date DESC LIMIT 4`).all(c.id) as MsgRow[]).reverse().map((r) => {
+          WHERE j.chat_id = ? AND ${REAL} ORDER BY m.date DESC LIMIT ?`).all(c.id, shown) as MsgRow[]).reverse().map((r) => {
           const m = toMessage(r, names);
           return { from: m.from, text: m.text };
         })
@@ -975,7 +990,7 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
   imessage_wait_code: {
     desc: "Wait for the newest sign-in code texted since a minute ago. Returns {status:'received',code,from,since} or {status:'timeout',since}. Type it into the page; never repeat it in chat.",
     params: {
-      seconds: { type: "number", description: "how long to wait, default 30, max 90" },
+      seconds: { type: "number", description: "how long to wait, default 30; an MCP client ends a call at 60 or 130 s" },
       since: { type: "number", description: "since of an earlier answer, for a later code" },
     },
     run: (a) => waitCode(a as { seconds?: number; since?: number }),
@@ -993,8 +1008,9 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
       text: { type: "string", description: "message text" },
       files: { type: "array", items: { type: "string" }, description: "absolute file paths" },
       approved: { type: "string", description: "draftId of the draft the user approved" },
+      recent: { type: "number", description: "earlier messages shown with the draft, default every one" },
     },
     required: ["to"],
-    run: (a) => send(a as { to: string; text?: string; files?: string[]; approved?: string }),
+    run: (a) => send(a as { to: string; text?: string; files?: string[]; approved?: string; recent?: number }),
   },
 };

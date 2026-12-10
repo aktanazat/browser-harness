@@ -219,7 +219,8 @@ test("a read saved to a folder the caller named leaves that folder's old files a
   expect(readdirSync(folder).sort()).toEqual([basename(path), "old.txt", "recent.txt"].sort());
 });
 
-test("saved cleanup removes expired directories and evicts oldest output above its total byte allowance", async () => {
+// Until 12-09 past 100 MiB the oldest saved reads went, minutes-old ones too.
+test("saved cleanup removes expired directories and keeps every read younger than a week, however large", async () => {
   const { saved, path } = await saveWithOldFiles(`await (async () => {
     const fs = require("node:fs");
     const path = require("node:path");
@@ -238,8 +239,8 @@ test("saved cleanup removes expired directories and evicts oldest output above i
     await stop();
     return JSON.stringify(fs.readdirSync(save.SAVED_DIR).sort());
   })()`);
-  expect(JSON.parse(path)).toEqual(["middle.txt", "newest.txt"]);
-  expect(readdirSync(saved).sort()).toEqual(["middle.txt", "newest.txt"]);
+  expect(JSON.parse(path)).toEqual(["middle.txt", "newest.txt", "old-large.txt", "recent.txt"]);
+  expect(readdirSync(saved).sort()).toEqual(["middle.txt", "newest.txt", "old-large.txt", "recent.txt"]);
 });
 
 // A read past the reply's limit saves to the saved folder unasked, so it

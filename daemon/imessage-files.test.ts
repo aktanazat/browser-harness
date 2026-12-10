@@ -175,6 +175,68 @@ console.log(JSON.stringify({ pressed: [first ? "cloud" : "other"] }));
   ]);
 });
 
+// Until 12-09 a download still under way after 120 s failed, and the helper was not told its time.
+test("a download that keeps moving past 120 s is waited for, and the helper is told its time", async () => {
+  const { home, db, folder } = fixture();
+  db.exec("UPDATE attachment SET transfer_state=1 WHERE guid='cloud'");
+  db.close();
+  const runtime = join(home, "fixture-runtime");
+  mkdirSync(join(runtime, "daemon"), { recursive: true });
+  mkdirSync(join(runtime, "scripts"));
+  for (const file of ["imessage.ts", "failures.ts"]) copyFileSync(join(import.meta.dir, file), join(runtime, "daemon", file));
+  const recorded = join(home, "attachment-requests.jsonl");
+  writeFileSync(join(runtime, "scripts", "attachments"), `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+if (process.argv[2] !== "fetch") throw new Error("unexpected native request");
+appendFileSync(${JSON.stringify(recorded)}, await Bun.stdin.text() + "\\n");
+console.log(JSON.stringify({ pressed: ["cloud"] }));
+`, { mode: 0o700 });
+  // Each wait is a minute; the file grows by a byte each, and is whole after six.
+  const result = await invoke(home, "imessage_files", { ids: ["cloud"] }, join(runtime, "daemon", "imessage.ts"), `
+    const { Database } = await import("bun:sqlite");
+    const { writeFileSync } = await import("node:fs");
+    let now = Date.now();
+    Date.now = () => now;
+    let waits = 0;
+    Bun.sleep = async () => {
+      now += 60_000;
+      waits++;
+      writeFileSync(${JSON.stringify(join(folder, "missing.jpg"))}, "photo".slice(0, Math.min(waits, 5)));
+      if (waits >= 6) {
+        const db = new Database(${JSON.stringify(join(folder, "chat.db"))});
+        db.exec("UPDATE attachment SET transfer_state=5 WHERE guid='cloud'");
+        db.close();
+      }
+    };
+  `);
+  expect(result.error).toBe("");
+  expect(result.value.files.map((f: { id: string; downloaded: boolean }) => [f.id, f.downloaded])).toEqual([["cloud", true]]);
+  expect(JSON.parse(readFileSync(recorded, "utf8").trim()).timeoutMs).toBe(19000);
+});
+
+// Until 12-09 a wait for a code was cut to 90 s whatever the caller asked.
+test("a wait for a code lasts as long as the caller asks, past 90 s", async () => {
+  const { home, db, folder } = fixture();
+  db.close();
+  const result = await invoke(home, "imessage_wait_code", { seconds: 200 }, undefined, `
+    const { Database } = await import("bun:sqlite");
+    const start = Date.now();
+    let now = start;
+    Date.now = () => now;
+    Bun.sleep = async () => {
+      now += 10_000;
+      if (now - start === 150_000) {
+        const db = new Database(${JSON.stringify(join(folder, "chat.db"))});
+        db.query("INSERT INTO message VALUES ('CODE',?,0,'Your verification code is 482913',NULL,0,1,0,0,NULL,NULL,NULL)").run((now - Date.UTC(2001, 0, 1)) * 1e6);
+        db.exec("INSERT INTO chat_message_join VALUES (1,2,0)");
+        db.close();
+      }
+    };
+  `);
+  expect(result.error).toBe("");
+  expect(result.value).toMatchObject({ status: "received", code: "482913" });
+});
+
 // On 10-07 and 10-12 agents searched one conversation's texts by naming
 // it, four times, and each call failed: search took no chat.
 test("a search with a chat finds the words in that conversation only", async () => {

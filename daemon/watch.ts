@@ -15,9 +15,10 @@ export type How = "selector" | "text" | "eval";
 // the series' lowest, or an opening after none.
 export type Kind = "price" | "availability";
 export type PageWatch = { url: string; how: How; what: string; kind?: Kind };
-// A search: its query and type (sites/web-search.ts); digest: the alert
-// carries a short summary of the new results, written by Claude Haiku.
-export type SearchWatch = { search: string; type: SearchType; digest?: true };
+// A search: its query and type (sites/web-search.ts), and limit when given
+// (else web_search's own count); digest: the alert carries a short summary
+// of the new results, written by Claude Haiku.
+export type SearchWatch = { search: string; type: SearchType; digest?: true; limit?: number };
 export type Watch = PageWatch | SearchWatch;
 export type Ran = { code: number; note: string };
 
@@ -26,12 +27,7 @@ const KINDS: Kind[] = ["price", "availability"];
 const DAY_MS = 24 * 3_600_000;
 // How long a value may take to show on a page still filling in.
 const SHOW_MS = 15_000;
-// A value is cut to this in an alert; the series keeps up to VALUE_MAX.
-const CLIP = 200;
-// The series' bound: 100 readings of at most 2,000 characters each, about
-// two days of a watch that runs every 30 minutes.
-const SERIES_MAX = 100;
-const VALUE_MAX = 2_000;
+// The series keeps every reading, each whole.
 // Only the user's account may read the series: it records what he watches.
 const OWNER_ONLY = 0o600;
 
@@ -50,7 +46,7 @@ function loadState(file: string): State {
   if (!s || typeof s !== "object") return { readings: [] };
   const checkAlertedAt = "checkAlertedAt" in s && typeof s.checkAlertedAt === "number" ? { checkAlertedAt: s.checkAlertedAt } : {};
   if ("readings" in s && Array.isArray(s.readings)) return { readings: s.readings.filter(isReading), ...checkAlertedAt };
-  if ("value" in s && typeof s.value === "string") return { readings: [{ at: statSync(file).mtimeMs, value: s.value.slice(0, VALUE_MAX) }], ...checkAlertedAt };
+  if ("value" in s && typeof s.value === "string") return { readings: [{ at: statSync(file).mtimeMs, value: s.value }], ...checkAlertedAt };
   return { readings: [], ...checkAlertedAt };
 }
 
@@ -162,7 +158,7 @@ async function valueOf(tab: number, how: How, what: string, kind?: Kind): Promis
   const re = new RegExp(what);
   const until = Date.now() + SHOW_MS;
   for (;;) {
-    const got = (await rpc("extract", { tab, selector: "body", maxBytes: 500_000, save: false })) as { text?: unknown };
+    const got = (await rpc("extract", { tab, selector: "body", save: false })) as { text?: unknown };
     const m = typeof got.text === "string" ? re.exec(got.text) : null;
     if (m) return { value: m[1] ?? m[0] };
     if (Date.now() >= until) return {};
@@ -190,8 +186,6 @@ async function read(w: PageWatch): Promise<Read> {
   }
 }
 
-const clip = (v: string) => (v.length > CLIP ? `${v.slice(0, CLIP - 1)}…` : v);
-
 // What a reading means against the series before it: a note for the run,
 // and the alert to send, if any.
 function judge(name: string, w: PageWatch, before: Reading[], value: string): { note: string; alert?: string; code?: number } {
@@ -210,10 +204,10 @@ function judge(name: string, w: PageWatch, before: Reading[], value: string): { 
   if (w.kind === "availability") {
     if (!isOpen(value)) return { note: `none open: ${value || "nothing shown"}` };
     if (isOpen(last.value)) return { note: `still open: ${value}` };
-    return { note: `opened: ${value}`, alert: `${name}: open now: ${clip(value)} (${w.url})` };
+    return { note: `opened: ${value}`, alert: `${name}: open now: ${value} (${w.url})` };
   }
   if (value === last.value) return { note: `no change: ${value}` };
-  return { note: `changed: ${last.value} -> ${value}`, alert: `${name}: ${clip(last.value)} -> ${clip(value)} (${w.url})` };
+  return { note: `changed: ${last.value} -> ${value}`, alert: `${name}: ${last.value} -> ${value} (${w.url})` };
 }
 
 function watchAlertFailure(error: unknown): string {
@@ -221,26 +215,21 @@ function watchAlertFailure(error: unknown): string {
   return `${sent === false ? "the user was not told" : "delivery unconfirmed"}: ${why}`;
 }
 
-// Titles of new results an alert names; more are counted.
-const NAMED = 3;
-
-// The watch that `routine add --search query` with --type and --digest if
-// given describes.
-export function parseSearchWatch(query: string, type: string | undefined, digest = false): SearchWatch {
+// The watch that `routine add --search query` with --type, --digest and
+// --limit if given describes.
+export function parseSearchWatch(query: string, type: string | undefined, digest = false, limit?: number): SearchWatch {
   if (!query.trim()) throw new Error("--search needs a query");
   const t = SEARCH_TYPES.find((x) => x === (type ?? "web"));
   if (!t) throw new Error(`--type is ${SEARCH_TYPES.join(", ")}`);
   if (t === "imessage") throw new Error("--type imessage cannot be watched: watches run in the browser daemon, which macOS gives no Full Disk Access, so it cannot read Messages");
-  return { search: query.trim(), type: t, ...(digest ? { digest: true as const } : {}) };
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new Error("--limit is a whole number of results, 1 or more");
+  return { search: query.trim(), type: t, ...(digest ? { digest: true as const } : {}), ...(limit === undefined ? {} : { limit }) };
 }
 
-// A digest's pages: the newest results it reads and summarizes.
-const DIGEST_PAGES = 5;
-
-// The digest of new results: the daemon's answer to the watch's query from
-// their pages, or why there is none (the alert then names the results).
+// The digest of every new result: the daemon's answer to the watch's query
+// from their pages, or why there is none (the alert then names the results).
 async function digestOf(w: SearchWatch, fresh: SearchResult[]): Promise<{ text?: string; why?: string }> {
-  const results = fresh.slice(0, DIGEST_PAGES).map(({ title, url, snippet, site, age, by }) => ({
+  const results = fresh.map(({ title, url, snippet, site, age, by }) => ({
     title, url, snippet, site: site ?? new URL(url).hostname.replace(/^www\./, ""), ...(age === undefined ? {} : { age }), ...(by === undefined ? {} : { by }),
   }));
   try {
@@ -277,7 +266,7 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   const kit = new SiteKit((tool, args) => rpc(tool, args));
   let results: SearchResult[];
   try {
-    results = (await webSearch(kit).search(w.search, { limit: 10, type: w.type })).results;
+    results = (await webSearch(kit).search(w.search, { type: w.type, ...(w.limit === undefined ? {} : { limit: w.limit }) })).results;
   } catch (e) {
     return { code: 1, note: `the search failed: ${e instanceof Error ? e.message : String(e)}` };
   } finally {
@@ -289,18 +278,16 @@ async function runSearchWatch(name: string, w: SearchWatch): Promise<Ran> {
   const fresh = results.filter((_, i) => !seen.has(keys[i]));
   let note = state.readings.length === 0 ? `first run: recorded ${results.length} results` : fresh.length === 0 ? `nothing new in ${results.length} results` : `${fresh.length} new: ${fresh.map((r) => r.url).join(" ")}`;
   if (state.readings.length > 0 && fresh.length > 0) {
-    const named = fresh.slice(0, NAMED).map((r) => `${clip(r.title)} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")})`).join("; ");
-    const more = fresh.length > NAMED ? ` and ${fresh.length - NAMED} more` : "";
+    const named = fresh.map((r) => `${r.title} (${r.site ?? new URL(r.url).hostname.replace(/^www\./, "")}) ${r.url}`).join("; ");
     const digest = w.digest ? await digestOf(w, fresh) : undefined;
     const line = digest?.text
-      ? `${name}: ${fresh.length} new for "${w.search}". ${digest.text}\n${fresh.slice(0, DIGEST_PAGES).map((r, i) => `[${i + 1}] ${r.url}`).join("\n")}`
-      : `${name}: ${fresh.length} new for "${w.search}": ${named}${more}. ${fresh[0].url}`;
+      ? `${name}: ${fresh.length} new for "${w.search}". ${digest.text}\n${fresh.map((r, i) => `[${i + 1}] ${r.url}`).join("\n")}`
+      : `${name}: ${fresh.length} new for "${w.search}": ${named}`;
     const failed = await alert(line).then(() => undefined, watchAlertFailure);
     if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
     note += digest?.text ? "; sent the user a digest" : `; alerted the user${digest?.why ? ` (no digest: ${digest.why})` : ""}`;
   }
-  const value = rawKeys.join("\n").slice(0, VALUE_MAX);
-  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value, keys }].slice(-SERIES_MAX) }, OWNER_ONLY);
+  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value: rawKeys.join("\n"), keys }] }, OWNER_ONLY);
   return { code: 0, note };
 }
 
@@ -320,7 +307,7 @@ export async function runWatch(name: string, w: Watch): Promise<Ran> {
     writeJson(file, { ...state, checkAlertedAt: now }, OWNER_ONLY);
     return { code: 1, note: `${site} shows ${got.wall}; alerted the user` };
   }
-  const value = got.value.slice(0, VALUE_MAX);
+  const value = got.value;
   const verdict = judge(name, w, state.readings, value);
   let note = verdict.note;
   if (verdict.alert !== undefined) {
@@ -328,6 +315,6 @@ export async function runWatch(name: string, w: Watch): Promise<Ran> {
     if (failed !== undefined) return { code: 1, note: `${note}; ${failed}` };
     note += "; alerted the user";
   }
-  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);
+  writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }] }, OWNER_ONLY);
   return { code: verdict.code ?? 0, note };
 }
