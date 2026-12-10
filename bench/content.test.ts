@@ -8,7 +8,7 @@ import { benchRows, type Row } from "./bench.ts";
 // its address's first 500 characters, and the page's stopped clock.
 const SMALL_BODY = "small-" + "s".repeat(5000);
 const LARGE_BODY = "large-" + "l".repeat(100_000);
-const loggedAs = (body: string) => ({ url: `data:text/plain,${body}`.slice(0, 500) + "…", t: 1000 });
+const loggedAs = (body: string) => ({ url: `data:text/plain,${body}`, t: 1000 });
 
 // A search result's snippet past the 600 characters collectors once kept.
 const LONG_SNIPPET = Array.from({ length: 40 }, (_, i) => `Sentence ${i} of a long result snippet.`).join(" ");
@@ -352,7 +352,7 @@ benchRows("content.js in WebKit", [
             '[1] textbox "Email" {value="ada@example.com"}',
             '[2] textbox "Password" {filled}',
             '[3] checkbox "Remember me" {checked}',
-            '[4] combobox "Plan" {value="Pro", 2 options}',
+            '[4] combobox "Plan" {value="Pro", options=["Free","Pro"]}',
             '[5] button "Sign in"',
           ].join("\n"),
         },
@@ -968,13 +968,13 @@ benchRows("content.js in WebKit", [
     page: "slate-form.html",
     steps: [
       { op: "snapshot", args: [{ query: "California residency start Month|Previous lease start Month" }], answer: { value: { snapshot: [
-        '[1] combobox "California residency start Month" {value="Month", 3 options, required empty}',
-        '[2] combobox "Previous lease start Month" {value="Month", 3 options}',
+        '[1] combobox "California residency start Month" {value="Month", options=["Month","April","May"], required empty}',
+        '[2] combobox "Previous lease start Month" {value="Month", options=["Month","April","May"]}',
       ].join("\n") } } },
       { op: "select", args: ["California residency start Month", "May"], answer: { value: { ok: true, value: "May" } } },
       { op: "snapshot", args: [{ query: "California residency start Month|Previous lease start Month" }], answer: { value: { snapshot: [
-        '[1] combobox "California residency start Month" {value="May", 3 options, required}',
-        '[2] combobox "Previous lease start Month" {value="Month", 3 options}',
+        '[1] combobox "California residency start Month" {value="May", options=["Month","April","May"], required}',
+        '[2] combobox "Previous lease start Month" {value="Month", options=["Month","April","May"]}',
       ].join("\n") } } },
     ],
   },
@@ -982,9 +982,9 @@ benchRows("content.js in WebKit", [
     name: "a Slate snapshot identifies empty required answers without marking optional or hidden fields",
     page: "slate-form.html",
     steps: [{ op: "snapshot", args: [{ query: "required empty" }], answer: { value: { snapshot: [
-      '[1] combobox "California residency start Month" {value="Month", 3 options, required empty}',
-      '[2] combobox "California residency start Day" {value="Day", 3 options, required empty}',
-      '[3] combobox "California residency start Year" {value="Year", 3 options, required empty}',
+      '[1] combobox "California residency start Month" {value="Month", options=["Month","April","May"], required empty}',
+      '[2] combobox "California residency start Day" {value="Day", options=["Day","17","18"], required empty}',
+      '[3] combobox "California residency start Year" {value="Year", options=["Year","2022","2023"], required empty}',
       '[4] textbox "Locality" {required empty}',
       '[5] textbox "Postal code" {required empty}',
     ].join("\n") } } }],
@@ -1121,7 +1121,7 @@ benchRows("content.js in WebKit", [
     page: "blank.html",
     steps: [
       { pageEval: `(document.body.innerHTML = '<fieldset disabled><input aria-label="Unavailable" required></fieldset><button aria-disabled="true">Unavailable action</button><label>Plan <select required><option>Basic</option><option value="" selected>No plan</option></select></label>', true)` },
-      { op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/textbox "Unavailable" \{disabled\}[\s\S]*button "Unavailable action" \{disabled\}[\s\S]*combobox "Plan" \{value="No plan", 2 options, required\}/) } } },
+      { op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/textbox "Unavailable" \{disabled\}[\s\S]*button "Unavailable action" \{disabled\}[\s\S]*combobox "Plan" \{value="No plan", options=\["Basic","No plan"\], required\}/) } } },
     ],
   },
   {
@@ -1411,7 +1411,7 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "a missed wait caps its summary at three lines and keeps the latest addition",
+    name: "a missed wait's summary names every change, the latest addition first",
     page: "wait-late.html",
     steps: [
       // The later address and lines belong to this wait, not the click.
@@ -1422,7 +1422,7 @@ benchRows("content.js in WebKit", [
         { load: 1, message: { __safariHarnessStart: 1 } },
         { load: 1, message: { __safariHarnessReady: 1 } },
         { load: 2, message: { __safariHarnessReady: 1 } },
-        { load: 1, answer: { value: { found: false, meanwhile: [expect.stringMatching(/^url was: .*\/wait-late.html$/), "title was: Request pending", "new: Last update"] } } },
+        { load: 1, answer: { value: { found: false, meanwhile: [expect.stringMatching(/^url was: .*\/wait-late.html$/), "title was: Request pending", "new: Last update", "new: Third update", "new: Second update", "new: First update", "gone: Checking the request"] } } },
       ] } },
     ],
   },
@@ -1680,7 +1680,7 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "extract", answer: { value: { text: "Legacy anchor\n\nLegacy text." } } }],
   },
   {
-    name: "extract as images lists each picture once at its largest address, icons left out, then the page's own images",
+    name: "extract as images lists each picture once at its largest address, icons marked, then the page's own images",
     page: "images.html",
     steps: [{
       op: "extract",
@@ -1688,8 +1688,11 @@ benchRows("content.js in WebKit", [
       answer: { value: { title: "Wool coat", truncated: false, images: [
         { src: "https://img.invalid/coat-1600.jpg", alt: "Front of the coat", width: 1600, height: 2400 },
         { src: "https://img.invalid/coat-side.jpg?w=1200", alt: "Side" },
+        { src: "https://img.invalid/avatar.jpg?w=32&h=32&dpr=2", alt: "Go to Ann's profile", icon: true },
+        { src: "https://img.invalid/badge.png?width=40&height=40", alt: "Award badge", icon: true },
         { src: "https://img.invalid/coat-lining.jpg", alt: "Lining" },
         { src: "https://img.invalid/coat-back-full.jpg", alt: "Back" },
+        { src: expect.stringMatching(/\/icon\.svg$/), alt: "Cart", icon: true },
         { src: "https://img.invalid/banner.jpg" },
         { src: "https://img.invalid/og/cover.jpg", from: "og:image" },
         { src: "https://img.invalid/ld/coat-front.jpg", from: "json-ld" },
@@ -1739,9 +1742,9 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", args: [{ root: "[role=dialog]" }], answer: { value: { snapshot: expect.stringMatching(/^(?![\s\S]*Pick a plan)[\s\S]*Your card is charged today/) } } }],
   },
   {
-    name: "a snapshot marks a date field's type and says how long a value it cuts is",
+    name: "a snapshot marks a date field's type and gives a long value whole",
     page: "typed-fields.html",
-    steps: [{ op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/type=date, value="2027-01-04"[\s\S]*value="I grew up repairing radios with my grand…" \(127 chars\)/) } } }],
+    steps: [{ op: "snapshot", answer: { value: { snapshot: expect.stringMatching(/type=date, value="2027-01-04"[\s\S]*value="I grew up repairing radios with my grandfather, and that habit of opening things up to see how they work led me to engineering\."/) } } }],
   },
   {
     name: "a root named as a click's answer names a dialog reads that dialog beneath a second one, which a root of dialog reads",
@@ -2205,16 +2208,19 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "two responses with the same displayed address and timestamp retain different request bodies",
+    name: "two responses with the same address prefix retain different request bodies, and one address and timestamp twice is ambiguous",
     page: "net-body.html",
     steps: [
       { op: "wait", args: [null, { text: "done" }] },
       {
-        pageEval: `(() => {
+        pageEval: `(async () => {
+          const twin = "data:text/plain,twin-" + "x".repeat(600);
+          await Promise.all([fetch(twin).then((r) => r.text()), fetch(twin).then((r) => r.text())]);
           const net = window[Symbol.for("browser-harness.page")].net;
           const entries = net.log.filter(row => row.url.startsWith("data:text/plain,same-"));
           document.body.dataset.requestKeys = JSON.stringify(entries.map(({ request }) => ({ request })));
-          document.body.dataset.legacyKey = JSON.stringify({ url: entries[0].url, t: entries[0].t });
+          const twins = net.log.filter(row => row.url === twin);
+          document.body.dataset.legacyKey = JSON.stringify({ url: twins[0].url, t: twins[0].t });
           return true;
         })()`,
         answer: { value: true },
@@ -2241,11 +2247,11 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "a response body past 90,000 characters comes back cut there, and says it was cut",
+    name: "a response body past 90,000 characters comes back whole",
     page: "net-body.html",
     steps: [
       { op: "wait", args: [null, { text: "done" }] },
-      { op: "netBody", args: [loggedAs(LARGE_BODY)], answer: { value: { text: LARGE_BODY.slice(0, 90_000), truncated: true, arriving: false } } },
+      { op: "netBody", args: [loggedAs(LARGE_BODY)], answer: { value: { text: LARGE_BODY, truncated: false, arriving: false } } },
     ],
   },
   {
@@ -2257,11 +2263,11 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "past 2 million characters of bodies the oldest is let go, and the answer says how to ask for it again",
+    name: "past 2 million characters of bodies the oldest still comes back whole",
     page: "net-budget.html",
     steps: [
       { op: "wait", args: [null, { text: "done" }], timeout: 15000 },
-      { op: "netBody", args: [loggedAs(`big-00-${"b".repeat(89_993)}`)], answer: { error: expect.stringContaining("fetch its url to ask again") } },
+      { op: "netBody", args: [loggedAs(`big-00-${"b".repeat(89_993)}`)], answer: { value: { text: `big-00-${"b".repeat(89_993)}`, truncated: false } } },
       { op: "netBody", args: [loggedAs(`big-24-${"b".repeat(89_993)}`)], answer: { value: { text: `big-24-${"b".repeat(89_993)}`, truncated: false } } },
     ],
   },
@@ -2327,8 +2333,8 @@ benchRows("content.js in WebKit", [
     page: "repeat-links.html",
     steps: [
       { op: "snapshot", answer: { value: { snapshot: expect.stringContaining('[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" =[3]\n[5] link "Story two" https://example.org/two\n87 points by\n[6] link "ada" =[2]\n') } } },
-      // the same path under different long queries: the cut prints them alike
-      { op: "snapshot", answer: { value: { snapshot: expect.stringContaining('[9] link "Free Shipping" /s?…\n  [10] link "Get It Tomorrow" /s?…') } } },
+      // the same path under different long queries: each prints its whole address
+      { op: "snapshot", answer: { value: { snapshot: expect.stringContaining('[9] link "Free Shipping" /s?k=usb+c+charger&rh=n%3A2407761011%2Cp_n_feature_four_browse-bin%3A1\n  [10] link "Get It Tomorrow" /s?k=usb+c+charger&rh=n%3A2407761011%2Cp_n_feature_four_browse-bin%3A2') } } },
       { op: "click", args: ["4"] },
       { op: "extract", answer: { value: { text: expect.stringContaining("Opened 30 comments") } } },
       { op: "snapshot", args: [{ query: "item?id=1" }], answer: { value: { snapshot: '[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" /item?id=1' } } },

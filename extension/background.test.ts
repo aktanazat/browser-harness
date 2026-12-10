@@ -1067,8 +1067,8 @@ test("a blank owned tab opens and resizes before navigation without asking for c
   expect(await b.report(tab, page)).toMatchObject({ content: true, dialogs: { accept: false, text: null } });
 });
 
-// The daemon gives a probe 2 s (challenge.ts).
-test("an embedded frame stuck loading as it reports in holds a probe of its tab no longer than one there before", async () => {
+// The daemon gives a probe 2 s (challenge.ts) and says so in its fourth argument.
+test("an embedded frame stuck loading as it reports in holds a probe of its tab no longer than the caller's time", async () => {
   const b = await start();
   const tab = b.bare("https://example.com/");
   await b.report(tab, tab.doc);
@@ -1078,9 +1078,28 @@ test("an embedded frame stuck loading as it reports in holds a probe of its tab 
   ad.stuck = true;
   await b.report(tab, ad, 5);
   let answer: Answer | undefined;
-  b.request("probe", [tab.id, "login"]).then((a) => { answer = a; });
-  await b.clock.advance(500);
+  b.request("probe", [tab.id, "login", null, 2000]).then((a) => { answer = a; });
+  await b.clock.advance(999);
+  expect(answer).toBeUndefined();
+  await b.clock.advance(1);
   expect(answer?.value).toEqual([{ frame: 0, origin: "https://example.com" }]);
+});
+
+// Until 12-09 a probe gave embedded frames 500 ms in all, and a payment frame answering later was left out.
+test("an embedded frame that answers a probe late, within the caller's time, is in the answer", async () => {
+  const b = await start();
+  const tab = b.bare("https://example.com/");
+  await b.report(tab, tab.doc);
+  await b.ask(tab, "tabInfo");
+  tab.doc.world.__safariHarnessProbe = { card: () => ({ origin: "https://example.com", fields: [] }) };
+  const pay = new Doc("https://pay.example.net/card");
+  pay.world.__safariHarnessProbe = { card: () => ({ origin: "https://pay.example.net", fields: ["cc-number"] }) };
+  await b.report(tab, pay, 5);
+  pay.slowMs = 800;
+  let answer: Answer | undefined;
+  b.request("probe", [tab.id, "card", null, 30000]).then((a) => { answer = a; });
+  await b.clock.advance(800);
+  expect(answer?.value).toEqual([{ frame: 0, origin: "https://example.com", fields: [] }, { frame: 5, origin: "https://pay.example.net", fields: ["cc-number"] }]);
 });
 
 // Safari may fail a script whose document went away while it ran, and
@@ -1909,11 +1928,11 @@ test("a complete challenge probe identifies the snapshot document set, but a par
     throw new Error("the fixture snapshot did not identify its document set");
   }
   const { documentId } = snapshot;
-  const probe = () => browser.request("probe", [tab.id, "challenge", { identifyDocument: true }]);
+  const probe = () => browser.request("probe", [tab.id, "challenge", { identifyDocument: true }, 2000]);
   expect((await probe()).value).toMatchObject([{ frame: 0, documentId }, { frame: 5 }]);
   frame.stuck = true;
   const waiting = probe();
-  await browser.clock.advance(500);
+  await browser.clock.advance(1000);
   const partial = (await waiting).value as object[];
   expect(partial[0]).toMatchObject({ frame: 0, url: tab.doc.url });
   expect(partial[0]).not.toHaveProperty("documentId");
@@ -3512,7 +3531,7 @@ test("frame-only text succeeds with a top URL and quiet only while the text stil
   expect(answer).toEqual({ value: { found: true, which: "Ready" } });
 });
 
-test("a stopped composite wait describes a top redirect without repeating its query", async () => {
+test("a stopped composite wait describes a top redirect by its address, without repeating its query", async () => {
   const b = await start();
   const tab = b.open("https://fixture.test/start?ticket=placeholder");
   const initial: WaitSample = { local: null, gone: true, gate: false, children: 0 };
@@ -3550,18 +3569,20 @@ test("extract reads an embedded frame shown in what it read, which the page cann
   });
 });
 
-// A gather clicks and scrolls the page it reads; each frame asked to gather
-// too would click and scroll on the same call's time.
-test("extract that gathers reads an embedded frame plain", async () => {
+// A gather clicks and scrolls each frame it reads too, on the time the call
+// gave the top page's gather (ms), not past it.
+test("extract that gathers gathers in an embedded frame too, within the call's gather time", async () => {
   const { b, tab, form } = await sheerid();
   tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: "Thread", truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
-  const asked: unknown[] = [];
+  const asked: { expand?: boolean; scroll?: boolean; ms?: number }[] = [];
   form.does = (op, m) => {
-    if (op === "extract") asked.push(m.args?.[0]);
+    if (op === "extract") asked.push(m.args?.[0] as { expand?: boolean; scroll?: boolean; ms?: number });
     return { url: form.url, title: "SheerID", text: "Add documents", truncated: false };
   };
-  await b.ask(tab, "extract", [{ expand: true, scroll: true }]);
-  expect(asked).toEqual([expect.objectContaining({ expand: false, scroll: false })]);
+  await b.ask(tab, "extract", [{ expand: true, scroll: true, ms: 5000 }]);
+  expect(asked).toEqual([expect.objectContaining({ expand: true, scroll: true })]);
+  expect(asked[0].ms).toBeGreaterThan(0);
+  expect(asked[0].ms).toBeLessThanOrEqual(5000);
 });
 
 // The page takes a gather's ms from when it gets the request, and the
