@@ -6,7 +6,6 @@ import { HumanCheck, type SearchPage, type SearchResult, SearchBusy } from "./go
 import { simplifyForBing } from "./query-match.ts";
 
 const ORIGIN = "https://www.bing.com";
-const PAGE_SIZE = 10;
 const SITE = /(^|\s)site:(\S+)/gi;
 
 function onSite(url: string, site: string): boolean {
@@ -148,7 +147,7 @@ async function runBingQuery(
   if ("busy" in got) throw new SearchBusy("Bing", got.busy.at, got.busy.stalled);
   if (got.captcha) throw new HumanCheck("Bing", got.url, got.tab);
   const results = sites.length ? got.results.filter((r) => sites.some((site) => onSite(r.url, site))) : got.results;
-  return { query: asked, start, results: results.slice(0, opts.limit ?? PAGE_SIZE) };
+  return { query: asked, start, results: opts.limit === undefined ? results : results.slice(0, opts.limit) };
 }
 
 export function bingSearch(kit: SiteKit) {

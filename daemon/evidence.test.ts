@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { removeCapture, saveCapture, verifyEvidence, type Capture } from "./evidence.ts";
+import { MAX_PIXELS } from "./png.ts";
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -71,12 +72,21 @@ test("a saved capture retains real PNG bytes and verifies its source, dimensions
   expect(verified.evidence.viewport.devicePixelRatio).toBe(2);
   expect(verified.screens).toBe(2);
   expect(verified.cut).toBe(true);
-  expect(result.cut).toContain("rest is not in the image");
+  expect(result.cut).toBe(`page past ${MAX_PIXELS} pixels (width × height), the most one image holds; the rest is not in the image`);
   expect(statSync(result.path).mode & 0o777).toBe(0o600);
   expect(statSync(verified.path).mode & 0o777).toBe(0o600);
   expect(statSync(result.evidence.path).mode & 0o777).toBe(0o600);
   expect(statSync(dirname(result.evidence.path)).mode & 0o777).toBe(0o700);
   expect(statSync(`${result.path}.evidence`).mode & 0o777).toBe(0o700);
+});
+
+// Until 12-09 a capture of more than 256 tiles was refused.
+test("a capture of more than 256 tiles is saved with every tile", async () => {
+  const input: Capture = { ...capture(), data: png(2, 364).toString("base64"),
+    tiles: Array.from({ length: 300 }, (_, y) => ({ data: png(2, 65, y).toString("base64"), region: { x: 0, y, width: 2, height: 65 } })) };
+  input.source = { ...input.source, height: 364, viewport: { width: 2, height: 364, devicePixelRatio: 1 } };
+  const result = await saveCapture(input, join(temporary(), "tiles.png"));
+  expect(result.evidence.tiles).toHaveLength(300);
 });
 
 test("a default capture uses a private scratch directory", async () => {

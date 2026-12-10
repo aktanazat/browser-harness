@@ -33,24 +33,17 @@ function replyErr(id: number | string | undefined, code: number, message: string
 // A routine's run (cli/launchd.ts) names its log in BROWSER_ROUTINE_LOG, and each call goes there on a line of its own, before.
 const ROUTINE_LOG = process.env.BROWSER_ROUTINE_LOG;
 const SHOWN: Record<string, true> = { tab: true, ref: true, do: true, url: true, key: true, selector: true, option: true, root: true, query: true, pick: true, site: true };
-const LOG_MAX_LINES = 400;
-const LOG_MAX_BYTES = 64 * 1024;
-let logRoom = { lines: LOG_MAX_LINES, bytes: LOG_MAX_BYTES };
 
 function shown(key: string, value: unknown): string {
-  if (typeof value === "string") return SHOWN[key] === true ? JSON.stringify(redactUrl(value).slice(0, 80)) : `(${value.length} chars)`;
+  if (typeof value === "string") return SHOWN[key] === true ? JSON.stringify(redactUrl(value)) : `(${value.length} chars)`;
   if (Array.isArray(value)) return `[${value.length}]`;
   return value !== null && typeof value === "object" ? "{…}" : String(value);
 }
 
 function logCall(name: string, args: Record<string, unknown>, status: "ok" | "error", ms: number) {
-  if (!ROUTINE_LOG || logRoom.lines < 0) return;
-  const said = Object.entries(args).map(([k, v]) => `${k.slice(0, 20)}=${shown(k, v)}`).join(" ");
-  const line = `${new Date().toISOString().slice(11, 23)} ${name.slice(0, 40)} ${said.slice(0, 300)} ${status} ${Math.round(ms)} ms\n`;
-  logRoom = { lines: logRoom.lines - 1, bytes: logRoom.bytes - Buffer.byteLength(line) };
-  const fits = logRoom.lines >= 0 && logRoom.bytes >= 0;
-  if (!fits) logRoom.lines = -1;
-  appendFileSync(ROUTINE_LOG, fits ? line : `later calls not logged: the log keeps ${LOG_MAX_LINES} lines or ${LOG_MAX_BYTES / 1024} KB of them\n`);
+  if (!ROUTINE_LOG) return;
+  const said = Object.entries(args).map(([k, v]) => `${k}=${shown(k, v)}`).join(" ");
+  appendFileSync(ROUTINE_LOG, `${new Date().toISOString().slice(11, 23)} ${name} ${said} ${status} ${Math.round(ms)} ms\n`);
 }
 
 async function handle(msg: RpcMsg) {

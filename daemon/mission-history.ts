@@ -5,20 +5,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { removeCapture } from "./evidence.ts";
 
-const MISSIONS = 100;
-const CALLS = 200;
-const BYTES = 2 * 1024 * 1024;
 const HISTORY_HEAD = '{"version":1,"missions":[';
 const HISTORY_TAIL = ']}';
-const PICTURES = 100;
-const PICTURE_BYTES = 128 * 1024 * 1024;
-const AGE_MS = 30 * 24 * 60 * 60_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const PROCESSES: Record<string, true> = { omp: true, claude: true, codex: true, bun: true, node: true, python: true, python3: true, sleep: true };
 const CODES: Record<string, true> = Object.fromEntries("stale_view effect_unknown privacy blocked not_content timeout unavailable aborted invalid_argument command_failed stopped waiting_for_human".split(" ").map((name) => [name, true as const]));
 const STATUSES: Record<string, true> = { working: true, "waiting on the user": true, paused: true, "user is driving": true, stopped: true, ended: true };
 const GAPS: Record<string, true> = { "capture unavailable": true, "privacy guard refused capture": true, "task is paused or ended": true, "picture exceeded size limit": true, "picture expired": true, "action result is unknown": true, "picture saving stopped": true };
-const FAILURE_BYTES = 4096;
 const METHODS = new Set("GET HEAD POST PUT PATCH DELETE OPTIONS CONNECT TRACE".split(" "));
 const ERROR_CLASSES = new Set("Error EvalError RangeError ReferenceError SyntaxError TypeError URIError AggregateError AbortError NetworkError SecurityError TimeoutError".split(" "));
 
@@ -61,7 +54,7 @@ export function failureContextSummary(value: unknown, started: number, duration:
   const recent = (t: unknown): t is number => time(t) && t >= from && t <= at;
   const page = tab === undefined ? undefined : failurePage(o.page);
   const network: FailureContext["network"] = [];
-  if (tab !== undefined && Array.isArray(o.network)) for (const raw of o.network.slice(-100)) {
+  if (tab !== undefined && Array.isArray(o.network)) for (const raw of o.network) {
     const entry = object(raw);
     if (!entry || !recent(entry.t) || typeof entry.method !== "string" || !METHODS.has(entry.method)) continue;
     const location = failurePage(entry.url ?? entry);
@@ -72,7 +65,7 @@ export function failureContextSummary(value: unknown, started: number, duration:
     network.push({ ...location, t: entry.t, method: entry.method, ...(status === undefined ? {} : { status }), ...(failed || status === 0 ? { error: errorClass(entry.error, "NetworkError") } : {}) });
   }
   const errors: FailureContext["console"] = [];
-  if (tab !== undefined && Array.isArray(o.console)) for (const raw of o.console.slice(-100)) {
+  if (tab !== undefined && Array.isArray(o.console)) for (const raw of o.console) {
     const entry = object(raw);
     if (!entry || !recent(entry.t) || entry.uncaught !== true && !(typeof entry.error === "string" && ERROR_CLASSES.has(entry.error))) continue;
     errors.push({ t: entry.t, error: errorClass(entry.error ?? entry.text, "Error") });
@@ -81,38 +74,39 @@ export function failureContextSummary(value: unknown, started: number, duration:
   if (Array.isArray(o.unavailable)) for (const name of ["page", "network", "console"] as const) if (o.unavailable.includes(name)) unavailable.push(name);
   if (!page && !unavailable.includes("page")) unavailable.push("page");
   if (tab === undefined) for (const name of ["network", "console"] as const) if (!unavailable.includes(name)) unavailable.push(name);
-  const summary: FailureContext = { at, ...(tab === undefined ? {} : { tab }), ...(page ? { page } : {}), network: network.sort((a, b) => a.t - b.t).slice(-5), console: errors.sort((a, b) => a.t - b.t).slice(-3), unavailable };
-  return Buffer.byteLength(JSON.stringify(summary)) <= FAILURE_BYTES ? summary : undefined;
+  return { at, ...(tab === undefined ? {} : { tab }), ...(page ? { page } : {}), network: network.sort((a, b) => a.t - b.t), console: errors.sort((a, b) => a.t - b.t), unavailable };
 }
 
 function capture(value: unknown): CaptureSummary | undefined {
   const o = object(value);
   if (!o || typeof o.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(o.sha256)) return undefined;
   if (typeof o.capturedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(o.capturedAt) || !Number.isFinite(Date.parse(o.capturedAt))) return undefined;
-  if (!count(o.width) || o.width === 0 || o.width > 100_000 || !count(o.height) || o.height === 0 || o.height > 100_000) return undefined;
+  if (!count(o.width) || o.width === 0 || !count(o.height) || o.height === 0) return undefined;
   const masked = object(o.privacy)?.masked ?? o.masked;
   if (!count(masked)) return undefined;
   const url = typeof o.url === "string" ? URL.parse(o.url) : null;
   const source = url && (url.protocol === "https:" || url.protocol === "http:") ? url.origin.slice(0, 200) : undefined;
   const tiles = Array.isArray(o.tiles) ? o.tiles.length : count(o.tiles) ? o.tiles : undefined;
-  return { sha256: o.sha256.toLowerCase(), capturedAt: o.capturedAt, width: o.width, height: o.height, masked, ...(source ? { url: source } : {}), ...(tiles === undefined ? {} : { tiles: Math.min(tiles, 1000) }) };
+  return { sha256: o.sha256.toLowerCase(), capturedAt: o.capturedAt, width: o.width, height: o.height, masked, ...(source ? { url: source } : {}), ...(tiles === undefined ? {} : { tiles }) };
 }
 
 export function captureSummaries(value: unknown): CaptureSummary[] {
   const summaries: CaptureSummary[] = [];
-  const visit = (v: unknown, depth: number): void => {
-    if (depth > 6 || summaries.length >= 16) return;
+  const seen = new Set<object>();
+  const visit = (v: unknown): void => {
+    if (v === null || typeof v !== "object" || seen.has(v)) return;
+    seen.add(v);
     if (Array.isArray(v)) {
-      for (const item of v.slice(0, 100)) visit(item, depth + 1);
+      for (const item of v) visit(item);
       return;
     }
     const o = object(v);
     if (!o) return;
     const saved = capture(o.evidence);
     if (saved && !summaries.some((s) => s.sha256 === saved.sha256)) summaries.push(saved);
-    for (const key of ["value", "page", "pages", "results", "files", "shots", "captures", "capture", "frames", "steps"]) if (o[key] !== undefined) visit(o[key], depth + 1);
+    for (const key of ["value", "page", "pages", "results", "files", "shots", "captures", "capture", "frames", "steps"]) if (o[key] !== undefined) visit(o[key]);
   };
-  visit(value, 0);
+  visit(value);
   return summaries;
 }
 
@@ -121,7 +115,7 @@ function picture(value: unknown, mission: string, root: string): HistoryPicture 
   if (!o || typeof o.id !== "string" || !UUID.test(o.id)) return undefined;
   if (typeof o.missing === "string" && Object.hasOwn(GAPS, o.missing)) return { id: o.id, missing: o.missing };
   const summary = capture(o.capture);
-  if (!summary || !count(o.bytes) || o.bytes > 16 * 1024 * 1024 || typeof o.receipt !== "string") return undefined;
+  if (!summary || !count(o.bytes) || typeof o.receipt !== "string") return undefined;
   const directory = join(root, mission, `${o.id}.png.evidence`);
   if (!/^capture-[a-f0-9-]{36}\/capture-[a-f0-9]{64}\.json$/i.test(relative(directory, o.receipt))) return undefined;
   return { id: o.id, capture: summary, receipt: o.receipt, bytes: o.bytes };
@@ -134,10 +128,10 @@ function call(value: unknown, mission: string, root: string, isKnownTool: (name:
   const tab = count(o.tab) && o.tab > 0 ? o.tab : undefined;
   const outcome = o.outcome === "done" || o.outcome === "failed" || o.outcome === "interrupted" ? o.outcome : "running";
   const code = typeof o.code === "string" && Object.hasOwn(CODES, o.code) ? o.code : undefined;
-  const evidence = Array.isArray(o.evidence) ? o.evidence.slice(0, 16).map(capture).filter((e): e is CaptureSummary => e !== undefined) : [];
+  const evidence = Array.isArray(o.evidence) ? o.evidence.map(capture).filter((e): e is CaptureSummary => e !== undefined) : [];
   const saved = picture(o.picture, mission, root);
   const failureContext = outcome === "failed" && count(o.ms) ? failureContextSummary(o.failureContext, o.t, o.ms) : undefined;
-  return { t: o.t, tool, args: tab === undefined ? "" : `tab=${tab}`, ...(tab === undefined ? {} : { tab }), ...(count(o.ms) ? { ms: Math.min(o.ms, 86_400_000) } : {}), outcome, ...(code ? { code } : {}), ...(evidence.length ? { evidence } : {}), ...(saved ? { picture: saved } : {}), ...(failureContext && failureContext.tab === tab ? { failureContext } : {}) };
+  return { t: o.t, tool, args: tab === undefined ? "" : `tab=${tab}`, ...(tab === undefined ? {} : { tab }), ...(count(o.ms) ? { ms: o.ms } : {}), outcome, ...(code ? { code } : {}), ...(evidence.length ? { evidence } : {}), ...(saved ? { picture: saved } : {}), ...(failureContext && failureContext.tab === tab ? { failureContext } : {}) };
 }
 
 function record(value: unknown, root: string, isKnownTool: (name: string) => boolean, restarted = false): MissionRecord | undefined {
@@ -146,8 +140,8 @@ function record(value: unknown, root: string, isKnownTool: (name: string) => boo
   const id = o.id;
   const ended = time(o.ended) ? o.ended : restarted ? o.active : undefined;
   const interrupted = o.interrupted === true || (restarted && o.status !== "ended" && o.status !== "stopped");
-  const calls = o.calls.slice(-CALLS).map((v) => call(v, id, root, isKnownTool)).filter((c): c is HistoryCall => c !== undefined).map((c) => restarted && c.outcome === "running" ? { ...c, outcome: "interrupted" as const } : c);
-  const spaces = Array.isArray(o.spaces) ? o.spaces.filter((v): v is string => typeof v === "string" && UUID.test(v)).slice(-100) : [];
+  const calls = o.calls.map((v) => call(v, id, root, isKnownTool)).filter((c): c is HistoryCall => c !== undefined).map((c) => restarted && c.outcome === "running" ? { ...c, outcome: "interrupted" as const } : c);
+  const spaces = Array.isArray(o.spaces) ? o.spaces.filter((v): v is string => typeof v === "string" && UUID.test(v)) : [];
   return { id, owner: count(o.owner) && o.owner > 1 ? o.owner : null, process: typeof o.process === "string" && Object.hasOwn(PROCESSES, o.process) ? o.process : null,
     since: o.since, active: o.active, raised: count(o.raised) ? o.raised : 0,
     status: restarted ? o.status === "stopped" ? "stopped" : "ended" : typeof o.status === "string" && Object.hasOwn(STATUSES, o.status) ? o.status : "ended",
@@ -174,12 +168,12 @@ export class MissionHistory {
     if (!path) return;
     try {
       const stat = lstatSync(path);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BYTES) throw new Error("Mission history is not a bounded regular file.");
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Mission history is not a regular file.");
       const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
       const rows = object(saved);
       if (rows?.version !== 1 || !Array.isArray(rows.missions)) throw new Error("Mission history format is invalid.");
-      this.records = rows.missions.slice(-MISSIONS).map((v) => record(v, this.root, this.isKnownTool, true)).filter((v): v is MissionRecord => v !== undefined);
-      this.pending = this.trim();
+      this.records = rows.missions.map((v) => record(v, this.root, this.isKnownTool, true)).filter((v): v is MissionRecord => v !== undefined);
+      this.pending = this.encode();
     } catch (e) {
       if (!e || typeof e !== "object" || !("code" in e) || e.code !== "ENOENT") throw e;
     }
@@ -197,7 +191,7 @@ export class MissionHistory {
     const saving = new Set(entries.map((entry) => entry.id));
     this.records = this.records.filter((r) => !saving.has(r.id));
     this.records.push(...entries);
-    const data = this.trim();
+    const data = this.encode();
     const kept = this.receipts();
     for (const receipt of before) if (!kept.has(receipt)) this.expired.add(receipt);
     if (this.path) this.pending = data;
@@ -205,7 +199,6 @@ export class MissionHistory {
   }
 
   list(id?: string): MissionRecord[] {
-    this.pruneAged();
     return structuredClone(this.records.filter((r) => id === undefined || r.id === id).toReversed());
   }
 
@@ -222,16 +215,7 @@ export class MissionHistory {
   }
 
   private pictureCalls(id: string) {
-    this.pruneAged();
     return this.records.find((r) => r.id === id)?.calls ?? [];
-  }
-
-  private pruneAged(): void {
-    if (this.records.length && this.records[0].active < this.now() - AGE_MS) {
-      const data = this.trim();
-      if (this.path) this.pending = data;
-      void this.cleanup().catch(() => console.error("[browser-harness] expired mission history could not be removed"));
-    }
   }
 
   private cleanAgain = false;
@@ -304,32 +288,9 @@ export class MissionHistory {
     }
   }
 
-  private trim(): string {
-    const before = this.receipts();
-    const earliest = this.now() - AGE_MS;
-    this.records = this.records.filter((r) => r.active >= earliest).sort((a, b) => a.active - b.active).slice(-MISSIONS);
-    let pictures = 0, bytes = 0;
-    for (let r = this.records.length - 1; r >= 0; r--) for (let c = this.records[r].calls.length - 1; c >= 0; c--) {
-      const call = this.records[r].calls[c];
-      if (!call.picture || !("receipt" in call.picture)) continue;
-      const storedBytes = call.picture.bytes * 2;
-      if (pictures >= PICTURES || bytes + storedBytes > PICTURE_BYTES) call.picture = { id: call.picture.id, missing: "picture expired" };
-      else { pictures++; bytes += storedBytes; }
-    }
-    const encoded: string[] = [];
-    let stored = HISTORY_HEAD.length + HISTORY_TAIL.length;
-    for (let r = this.records.length - 1; r >= 0; r--) {
-      const row = JSON.stringify(this.records[r]);
-      stored += Buffer.byteLength(row) + Number(r < this.records.length - 1);
-      if (stored > BYTES) {
-        this.records.splice(0, r + 1);
-        break;
-      }
-      if (this.path) encoded.push(row);
-    }
-    const kept = this.receipts();
-    for (const receipt of before) if (!kept.has(receipt)) this.expired.add(receipt);
-    return this.path ? HISTORY_HEAD + encoded.reverse().join(",") + HISTORY_TAIL : "";
+  private encode(): string {
+    this.records.sort((a, b) => a.active - b.active);
+    return this.path ? HISTORY_HEAD + this.records.map((r) => JSON.stringify(r)).join(",") + HISTORY_TAIL : "";
   }
 
   private async persist(path: string, data: string): Promise<void> {

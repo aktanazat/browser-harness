@@ -61,6 +61,20 @@ test("getThread fails when the page shows a different post than the one asked fo
   await expect(site(() => ({ post: post("zzz99"), comments: [], more: [] })).getThread("abc12")).rejects.toThrow("Reddit showed post zzz99 for abc12");
 });
 
+// Until 12-09 a thread without limit stopped at 50 comments with no way to read on, and a search at 25 posts.
+test("getThread and search without limit read every comment and every post", async () => {
+  const comments = (from: number) => Array.from({ length: 30 }, (_, i) => comment(`c${from + i}`));
+  const thread = await site((job) => job.kind === "page"
+    ? { post: post("abc12"), comments: comments(0), more: [{ src: "/top", cursor: "t", top: true }] }
+    : { comments: comments(30), more: [] }).getThread("abc12");
+  expect(thread.comments).toHaveLength(60);
+  expect(thread.more).toBe(false);
+  const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => post(`p${from + i}`));
+  const found = await site((job) => job.url?.includes("cursor=next") ? { results: rows(30, 10) } : { results: rows(0, 30), next: "/svc/shreddit/search/?cursor=next" }).search("machine");
+  expect(found.results).toHaveLength(40);
+  expect(found.nextCursor).toBeUndefined();
+});
+
 // Past its last page Reddit can answer the same results with a cursor
 // again, and a loop that reads until limit would ask forever.
 test("search stops paging when a page brings no new posts and gives no cursor", async () => {

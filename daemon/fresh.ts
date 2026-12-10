@@ -54,7 +54,7 @@ async function listApart(): Promise<unknown[]> {
   const [out, err, exit] = await Promise.all([new Response(lister.stdout).text(), new Response(lister.stderr).text(), lister.exited]);
   if (exit !== 0) throw new Error(`the tools could not be listed: ${err.trim() || `exit ${exit}`}`);
   const tools: unknown = JSON.parse(out);
-  if (!Array.isArray(tools)) throw new Error(`the tools could not be listed: ${out.slice(0, 200)}`);
+  if (!Array.isArray(tools)) throw new Error(`the tools could not be listed: ${out}`);
   return tools;
 }
 

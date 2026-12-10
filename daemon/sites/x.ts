@@ -103,7 +103,7 @@ const send = async (tx, method, path, query, body, actor) => {
   const t = await r.text();
   const limits = {};
   for (const k of ["retry-after", "x-rate-limit-remaining", "x-rate-limit-reset"]) { const v = r.headers.get(k); if (v !== null) limits[k] = v; }
-  try { return { status: r.status, headers: limits, body: JSON.parse(t) }; } catch { return { status: r.status, headers: limits, body: t.slice(0, 500) }; }
+  try { return { status: r.status, headers: limits, body: JSON.parse(t) }; } catch { return { status: r.status, headers: limits, body: t }; }
 };
 const run = async (job) => {
   if (!cookie("twid")) return { signedOut: true, status: 0, body: null };
@@ -165,7 +165,8 @@ type Instruction = { type?: string; entries?: Entry[]; entry?: Entry; moduleItem
 
 export type User = { id: string; handle: string; name: string; bio: string; location: string; website: string; followers: number; following: number; posts: number; createdAt: string; verified: boolean; protected: boolean; avatar: string };
 export type Tweet = { id: string; url: string; author: { id: string; handle: string; name: string }; text: string; createdAt: string; replies: number; reposts: number; quotes: number; likes: number; bookmarks: number; views: number | null; inReplyTo?: string; repostOf?: Tweet; quoted?: Tweet; media?: { type: string; url: string }[] };
-export type Timeline = { tweets: Tweet[]; users: User[]; nextCursor?: string };
+// stopped: why a read without count ended before X's last page (a rate limit); nextCursor reads on from there.
+export type Timeline = { tweets: Tweet[]; users: User[]; nextCursor?: string; stopped?: string };
 
 function user(u: RawUser): User {
   const l = u.legacy ?? {};
@@ -254,7 +255,8 @@ const handleOf = (h: string): string => h.trim().replace(/^@/, "").replace(/^htt
 
 // ---------- DM inbox and notifications (REST) ----------
 
-type RawInbox = { inbox_initial_state?: { cursor?: string; users?: Record<string, { name?: string; screen_name?: string }>; conversations?: Record<string, { conversation_id?: string; type?: string; name?: string; participants?: { user_id?: string }[]; last_read_event_id?: string; max_entry_id?: string; sort_timestamp?: string; muted?: boolean; read_only?: boolean; trusted?: boolean }>; entries?: { message?: { id?: string; time?: string; conversation_id?: string; message_data?: { sender_id?: string; text?: string } } }[] } };
+type RawInboxPage = { status?: string; min_entry_id?: string; users?: Record<string, { name?: string; screen_name?: string }>; conversations?: Record<string, { conversation_id?: string; type?: string; name?: string; participants?: { user_id?: string }[]; last_read_event_id?: string; max_entry_id?: string; sort_timestamp?: string; muted?: boolean; read_only?: boolean; trusted?: boolean }>; entries?: { message?: { id?: string; time?: string; conversation_id?: string; message_data?: { sender_id?: string; text?: string } } }[] };
+type RawInbox = { inbox_initial_state?: RawInboxPage & { inbox_timelines?: Record<string, { status?: string; min_entry_id?: string }> } };
 type RawNotifications = {
   globalObjects?: { users?: Record<string, { screen_name?: string; name?: string }>; tweets?: Record<string, { full_text?: string; created_at?: string; user_id_str?: string; in_reply_to_status_id_str?: string }>; notifications?: Record<string, { id?: string; timestampMs?: string; icon?: { id?: string }; message?: { text?: string }; template?: { aggregateUserActionsV1?: { targetObjects?: { tweet?: { id?: string } }[]; fromUsers?: { user?: { id?: string } }[] } } }> };
   timeline?: { instructions?: { addEntries?: { entries?: { entryId?: string; content?: { item?: { content?: { notification?: { id?: string }; tweet?: { id?: string } } }; operation?: { cursor?: { value?: string; cursorType?: string } } } }[] } }[] };
@@ -264,6 +266,9 @@ export type Conversation = { id: string; type: string; name: string; participant
 export type Notification = { id: string; time: string; kind: string; text: string; from: string[]; postId?: string };
 
 const DM_QUERY = { nsfw_filtering_enabled: "false", filter_low_quality: "false", include_quality: "all", dm_secret_conversations_enabled: "false", krs_registration_enabled: "true", cards_platform: "Web-12", include_cards: "1", include_ext_alt_text: "true", include_ext_limited_action_results: "true", include_quote_count: "true", include_reply_count: "1", tweet_mode: "extended", include_ext_views: "true", dm_users: "false", include_groups: "true", include_inbox_timelines: "true", include_ext_media_color: "true", supports_reactions: "true", supports_edit: "true", include_ext_edit_control: "true", ext: "mediaColor,altText,mediaStats,highlightedLabel,voiceInfo,editControl,article" };
+// Posts or notifications X is asked for in one request when a read takes every page.
+const REQUEST_COUNT = 20;
+const isRateLimited = (e: unknown) => e instanceof HarnessError && e.code === "rate_limited";
 
 export function x(kit: SiteKit) {
   const ops = new Map<string, Op>();
@@ -289,7 +294,7 @@ export function x(kit: SiteKit) {
     if (limit) throw rateLimited(limit.host, limit.resetAt, limit.guessed);
     const body = r.body as { errors?: { message?: string; code?: number }[]; data?: unknown } | string | null;
     const errors = body && typeof body === "object" && Array.isArray(body.errors) ? body.errors.map((e) => e.message ?? String(e.code)).join("; ") : "";
-    if (r.status < 200 || r.status >= 300) throw new Error(`x.com answered HTTP ${r.status}${errors ? `: ${errors}` : typeof body === "string" ? `: ${body.slice(0, 200)}` : ""}`);
+    if (r.status < 200 || r.status >= 300) throw new Error(`x.com answered HTTP ${r.status}${errors ? `: ${errors}` : typeof body === "string" ? `: ${body}` : ""}`);
     if (body && typeof body === "object" && errors && body.data === undefined) throw new Error(`x.com refused the request: ${errors}`);
     return body;
   }
@@ -322,15 +327,31 @@ export function x(kit: SiteKit) {
     return user(raw);
   };
 
-  async function page(name: string, hint: string, variables: Record<string, unknown> & { count: number; cursor?: string }): Promise<Timeline> {
+  // One page of count posts when count is given; otherwise every page until X's cursor ends, or X rate-limits the read.
+  async function page(name: string, hint: string, variables: Record<string, unknown> & { count?: number; cursor?: string }): Promise<Timeline> {
     const { count, cursor, ...filters } = variables;
-    if (!Number.isSafeInteger(count) || count < 1) throw new Error("count must be a positive integer");
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 1)) throw new Error("count must be a positive integer");
     const source = `X:${name}:${JSON.stringify(filters)}`;
-    const start = pagePoint(cursor, source);
-    start.count ??= count;
-    const t = timeline(await graphql(name, hint, { ...filters, count: start.count, ...(start.cursor ? { cursor: start.cursor } : {}) }));
-    const page = takeSitePage(t.tweets, start, count, t.nextCursor, source);
-    return { tweets: page.items, users: t.users, ...(page.continuation ? { nextCursor: page.continuation } : {}) };
+    const out: Timeline = { tweets: [], users: [] };
+    const seen = new Set<string>();
+    const people = new Set<string>();
+    let next = cursor;
+    for (;;) {
+      const start = pagePoint(next, source);
+      start.count ??= count ?? REQUEST_COUNT;
+      let t: Timeline;
+      try {
+        t = timeline(await graphql(name, hint, { ...filters, count: start.count, ...(start.cursor ? { cursor: start.cursor } : {}) }));
+      } catch (e) {
+        if (next === cursor || !isRateLimited(e)) throw e;
+        return { ...out, ...(next ? { nextCursor: next } : {}), stopped: (e as Error).message };
+      }
+      const taken = takeSitePage(t.tweets, start, count ?? Infinity, t.nextCursor, source, seen);
+      out.tweets.push(...taken.items);
+      for (const u of t.users) if (!people.has(u.id)) { people.add(u.id); out.users.push(u); }
+      if (!taken.continuation || count !== undefined || (!taken.items.length && !t.users.length)) return { ...out, ...(taken.continuation ? { nextCursor: taken.continuation } : {}) };
+      next = taken.continuation;
+    }
   }
 
   return {
@@ -349,26 +370,22 @@ export function x(kit: SiteKit) {
 
     // The Following feed, newest first.
     getTimeline(opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
-      const count = opts.count ?? 20;
-      return page("HomeLatestTimeline", "HomeTimeline", { count, cursor: opts.cursor, includePromotedContent: false, latestControlAvailable: true, requestContext: "launch" });
+      return page("HomeLatestTimeline", "HomeTimeline", { count: opts.count, cursor: opts.cursor, includePromotedContent: false, latestControlAvailable: true, requestContext: "launch" });
     },
 
     // product: Top, Latest, People, Photos, or Videos. People answers in users.
     search(query: string, opts: { count?: number; cursor?: string; product?: "Top" | "Latest" | "People" | "Photos" | "Videos" } = {}): Promise<Timeline> {
-      const count = opts.count ?? 20;
-      return page("SearchTimeline", "Search", { rawQuery: query, count, cursor: opts.cursor, querySource: "typed_query", product: opts.product ?? "Latest" });
+      return page("SearchTimeline", "Search", { rawQuery: query, count: opts.count, cursor: opts.cursor, querySource: "typed_query", product: opts.product ?? "Latest" });
     },
 
     async getUserTweets(handle: string, opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
       const h = handleOf(handle);
       const userId = /^\d+$/.test(h) ? h : (await userByHandle(h)).id;
-      const count = opts.count ?? 20;
-      return page("UserTweets", "Profile", { userId, count, cursor: opts.cursor, includePromotedContent: false, withQuickPromoteEligibilityTweetFields: false, withVoice: true });
+      return page("UserTweets", "Profile", { userId, count: opts.count, cursor: opts.cursor, includePromotedContent: false, withQuickPromoteEligibilityTweetFields: false, withVoice: true });
     },
 
     getBookmarks(opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
-      const count = opts.count ?? 20;
-      return page("Bookmarks", "Bookmarks", { count, cursor: opts.cursor, includePromotedContent: false });
+      return page("Bookmarks", "Bookmarks", { count: opts.count, cursor: opts.cursor, includePromotedContent: false });
     },
 
     // The owner's bookmarks matching query, as the bookmarks page's own
@@ -376,23 +393,42 @@ export function x(kit: SiteKit) {
     searchBookmarks(query: string, opts: { count?: number; cursor?: string } = {}): Promise<Timeline> {
       const q = query.trim();
       if (!q) throw new Error("searchBookmarks needs a query");
-      return page("BookmarkSearchTimeline", "Bookmarks", { rawQuery: q, count: opts.count ?? 20, cursor: opts.cursor });
+      return page("BookmarkSearchTimeline", "Bookmarks", { rawQuery: q, count: opts.count, cursor: opts.cursor });
     },
 
-    // The inbox as the messages page first loads it; reading it does not
-    // mark anything seen (the app posts that separately).
-    async getDmInbox(): Promise<{ conversations: Conversation[] }> {
-      const state = ((await rest("GET", "/i/api/1.1/dm/inbox_initial_state.json", DM_QUERY)) as RawInbox).inbox_initial_state ?? {};
-      const users = state.users ?? {};
+    // Every conversation in the inbox, the first load and each older inbox page after it; reading it does not
+    // mark anything seen (the app posts that separately). stopped says why it ended early (a rate limit).
+    async getDmInbox(): Promise<{ conversations: Conversation[]; stopped?: string }> {
+      const first = ((await rest("GET", "/i/api/1.1/dm/inbox_initial_state.json", DM_QUERY)) as RawInbox).inbox_initial_state ?? {};
+      const pages: RawInboxPage[] = [first];
+      let stopped: string | undefined;
+      for (const [name, start] of Object.entries(first.inbox_timelines ?? {})) {
+        if (!/^\w+$/.test(name)) continue;
+        let at = start;
+        while (!stopped && at.status === "HAS_MORE" && at.min_entry_id) {
+          let older: RawInboxPage;
+          try {
+            older = ((await rest("GET", `/i/api/1.1/dm/inbox_timeline/${name}.json`, { ...DM_QUERY, max_id: at.min_entry_id })) as { inbox_timeline?: RawInboxPage }).inbox_timeline ?? {};
+          } catch (e) {
+            if (!isRateLimited(e)) throw e;
+            stopped = (e as Error).message;
+            break;
+          }
+          if (older.min_entry_id === at.min_entry_id) break;
+          pages.push(older);
+          at = older;
+        }
+      }
+      const users = Object.assign({}, ...pages.map((p) => p.users ?? {})) as NonNullable<RawInboxPage["users"]>;
       const who = (id: string) => ({ id, handle: users[id]?.screen_name ?? "", name: users[id]?.name ?? "" });
       const last = new Map<string, { id: string; time: string; from: string; text: string }>();
-      for (const e of state.entries ?? []) {
+      for (const e of pages.flatMap((p) => p.entries ?? [])) {
         const m = e.message;
         if (!m?.conversation_id || !m.id) continue;
         const seen = last.get(m.conversation_id);
         if (!seen || BigInt(m.id) > BigInt(seen.id)) last.set(m.conversation_id, { id: m.id, time: m.time ? new Date(Number(m.time)).toISOString() : "", from: who(m.message_data?.sender_id ?? "").handle, text: m.message_data?.text ?? "" });
       }
-      const conversations = Object.values(state.conversations ?? {})
+      const conversations = Object.values(Object.assign({}, ...pages.map((p) => p.conversations ?? {})) as NonNullable<RawInboxPage["conversations"]>)
         .filter((c) => c.conversation_id)
         .sort((a, b) => Number(b.sort_timestamp ?? 0) - Number(a.sort_timestamp ?? 0))
         .map((c) => ({
@@ -404,31 +440,44 @@ export function x(kit: SiteKit) {
           muted: c.muted === true,
           lastMessage: last.get(c.conversation_id ?? "") ?? null,
         }));
-      return { conversations };
+      return { conversations, ...(stopped ? { stopped } : {}) };
     },
 
-    // Recent notifications; the unseen marker is left alone.
-    async getNotifications(opts: { count?: number; cursor?: string } = {}): Promise<{ notifications: Notification[]; nextCursor?: string }> {
-      const body = (await rest("GET", "/i/api/2/notifications/all.json", { count: String(opts.count ?? 20), ...(opts.cursor ? { cursor: opts.cursor } : {}), include_ext_alt_text: "true", tweet_mode: "extended" })) as RawNotifications;
-      const g = body.globalObjects ?? {};
-      const handle = (id: string | undefined) => (id && g.users?.[id]?.screen_name) || "";
-      const out: { notifications: Notification[]; nextCursor?: string } = { notifications: [] };
-      for (const ins of body.timeline?.instructions ?? []) {
-        for (const e of ins.addEntries?.entries ?? []) {
-          const cur = e.content?.operation?.cursor;
-          if (cur?.cursorType === "Bottom" && cur.value) out.nextCursor = cur.value;
-          const n = e.content?.item?.content?.notification?.id ? g.notifications?.[e.content.item.content.notification.id] : undefined;
-          if (n) {
-            const agg = n.template?.aggregateUserActionsV1;
-            const postId = agg?.targetObjects?.find((t) => t.tweet?.id)?.tweet?.id;
-            out.notifications.push({ id: n.id ?? "", time: n.timestampMs ? new Date(Number(n.timestampMs)).toISOString() : "", kind: (n.icon?.id ?? "").replace(/_icon$/, ""), text: n.message?.text ?? "", from: (agg?.fromUsers ?? []).map((u) => handle(u.user?.id)).filter(Boolean), ...(postId ? { postId } : {}) });
-          }
-          const tid = e.content?.item?.content?.tweet?.id;
-          const t = tid ? g.tweets?.[tid] : undefined;
-          if (tid && t) out.notifications.push({ id: e.entryId ?? tid, time: iso(t.created_at), kind: t.in_reply_to_status_id_str ? "reply" : "mention", text: t.full_text ?? "", from: [handle(t.user_id_str)].filter(Boolean), postId: tid });
+    // Notifications, newest first: count of them from cursor when count is given, else every page until X's
+    // cursor ends; the unseen marker is left alone. stopped says why a whole read ended early (a rate limit).
+    async getNotifications(opts: { count?: number; cursor?: string } = {}): Promise<{ notifications: Notification[]; nextCursor?: string; stopped?: string }> {
+      const out: { notifications: Notification[]; nextCursor?: string; stopped?: string } = { notifications: [] };
+      let cursor = opts.cursor;
+      for (;;) {
+        let body: RawNotifications;
+        try {
+          body = (await rest("GET", "/i/api/2/notifications/all.json", { count: String(opts.count ?? REQUEST_COUNT), ...(cursor ? { cursor } : {}), include_ext_alt_text: "true", tweet_mode: "extended" })) as RawNotifications;
+        } catch (e) {
+          if (cursor === opts.cursor || !isRateLimited(e)) throw e;
+          return { ...out, stopped: (e as Error).message };
         }
+        const g = body.globalObjects ?? {};
+        const handle = (id: string | undefined) => (id && g.users?.[id]?.screen_name) || "";
+        const before = out.notifications.length;
+        delete out.nextCursor;
+        for (const ins of body.timeline?.instructions ?? []) {
+          for (const e of ins.addEntries?.entries ?? []) {
+            const cur = e.content?.operation?.cursor;
+            if (cur?.cursorType === "Bottom" && cur.value) out.nextCursor = cur.value;
+            const n = e.content?.item?.content?.notification?.id ? g.notifications?.[e.content.item.content.notification.id] : undefined;
+            if (n) {
+              const agg = n.template?.aggregateUserActionsV1;
+              const postId = agg?.targetObjects?.find((t) => t.tweet?.id)?.tweet?.id;
+              out.notifications.push({ id: n.id ?? "", time: n.timestampMs ? new Date(Number(n.timestampMs)).toISOString() : "", kind: (n.icon?.id ?? "").replace(/_icon$/, ""), text: n.message?.text ?? "", from: (agg?.fromUsers ?? []).map((u) => handle(u.user?.id)).filter(Boolean), ...(postId ? { postId } : {}) });
+            }
+            const tid = e.content?.item?.content?.tweet?.id;
+            const t = tid ? g.tweets?.[tid] : undefined;
+            if (tid && t) out.notifications.push({ id: e.entryId ?? tid, time: iso(t.created_at), kind: t.in_reply_to_status_id_str ? "reply" : "mention", text: t.full_text ?? "", from: [handle(t.user_id_str)].filter(Boolean), postId: tid });
+          }
+        }
+        if (opts.count !== undefined || !out.nextCursor || out.nextCursor === cursor || out.notifications.length === before) return out;
+        cursor = out.nextCursor;
       }
-      return out;
     },
 
     // ----- writes: drafts until approved -----

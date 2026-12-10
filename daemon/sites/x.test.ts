@@ -29,7 +29,8 @@ const bottom = (value: string) => ({ content: { entryType: "TimelineTimelineCurs
 const post = { content: { entryType: "TimelineTimelineItem", itemContent: { tweet_results: { result: { rest_id: "1", legacy: { full_text: "saved" } } } } } };
 const answer = (...entries: object[]) => ({ data: { bookmark_timeline_v2: { timeline: { instructions: [{ type: "TimelineAddEntries", entries }] } } } });
 
-test("a bookmarks page that repeats its own cursor has no continuation", async () => {
+// Until 12-09 a read without count answered 20 posts and a cursor; now it reads on itself.
+test("a bookmarks read without count follows the cursor to the end, stopping where X repeats its own cursor", async () => {
   const argsSeen: (string | undefined)[] = [];
   const send: Invoke = async (tool, args) => {
     if (tool === "open") return { id: 1 };
@@ -40,13 +41,59 @@ test("a bookmarks page that repeats its own cursor has no continuation", async (
     return { result: { status: 200, body: variables.cursor ? answer(bottom("C1")) : answer(post, bottom("C1")) } };
   };
   const { getBookmarks } = x(new SiteKit(send));
-  const first = await getBookmarks();
-  expect(first.tweets.map(t => t.id)).toEqual(["1"]);
-  expect(first.nextCursor).toBeDefined();
-  const last = await getBookmarks({ cursor: first.nextCursor });
-  expect(last.tweets).toEqual([]);
-  expect(last.nextCursor).toBeUndefined();
+  const all = await getBookmarks();
+  expect(all.tweets.map(t => t.id)).toEqual(["1"]);
+  expect(all.nextCursor).toBeUndefined();
   expect(argsSeen).toEqual([undefined, "C1"]);
+});
+
+test("a read without count takes every page, and a rate limit after the first page answers what was read with a cursor to go on", async () => {
+  const item = (id: string) => ({ content: { ...post.content, itemContent: { tweet_results: { result: { rest_id: id, legacy: { full_text: id } } } } } });
+  let limitAt = Infinity;
+  let calls = 0;
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return PACE_TOOL.run(args);
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const { variables } = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]);
+    if (++calls >= limitAt) return { result: { status: 429, headers: { "x-rate-limit-remaining": "0", "x-rate-limit-reset": String(Math.floor(Date.now() / 1000) + 900) }, body: {} } };
+    const n = Number(variables.cursor ?? 0);
+    return { result: { status: 200, body: answer(...Array.from({ length: 20 }, (_, i) => item(String(n * 20 + i + 1))), ...(n < 2 ? [bottom(String(n + 1))] : [])) } };
+  };
+  const whole = await x(new SiteKit(send, undefined, mkdtempSync(`${dir}/whole-`))).getBookmarks();
+  expect(whole.tweets).toHaveLength(60);
+  expect(whole.nextCursor).toBeUndefined();
+  calls = 0;
+  limitAt = 2;
+  const part = await x(new SiteKit(send, undefined, mkdtempSync(`${dir}/part-`))).getUserTweets("123");
+  expect(part.tweets).toHaveLength(20);
+  expect(part.nextCursor).toBeDefined();
+  expect(part.stopped).toContain("rate-limited");
+});
+
+// Until 12-09 the DM inbox was its first load only, and notifications one page of 20.
+test("the DM inbox follows each older inbox page, and notifications read every page", async () => {
+  const paths: string[] = [];
+  const conversation = (id: string) => ({ [id]: { conversation_id: id, type: "ONE_TO_ONE", sort_timestamp: id } });
+  const note = (id: string) => ({ content: { item: { content: { notification: { id } } } } });
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const job = JSON.parse(String(args.expression).match(/return run\((.*)\);\}\)\(\)$/s)![1]) as { path: string; query: Record<string, string> };
+    paths.push(`${job.path}${job.query.max_id ? `?max_id=${job.query.max_id}` : job.query.cursor ? `?cursor=${job.query.cursor}` : ""}`);
+    if (job.path.endsWith("inbox_initial_state.json")) return { result: { status: 200, body: { inbox_initial_state: { conversations: conversation("3"), inbox_timelines: { trusted: { status: "HAS_MORE", min_entry_id: "30" } } } } } };
+    if (job.path.endsWith("inbox_timeline/trusted.json")) return { result: { status: 200, body: { inbox_timeline: job.query.max_id === "30" ? { status: "HAS_MORE", min_entry_id: "20", conversations: conversation("2") } : { status: "AT_END", min_entry_id: "10", conversations: conversation("1") } } } };
+    const page = Number(job.query.cursor ?? 0);
+    return { result: { status: 200, body: { globalObjects: { notifications: { [`n${page}`]: { id: `n${page}` } } }, timeline: { instructions: [{ addEntries: { entries: [note(`n${page}`), ...(page < 2 ? [{ content: { operation: { cursor: { cursorType: "Bottom", value: String(page + 1) } } } }] : [])] } }] } } } };
+  };
+  const site = x(new SiteKit(send, undefined, mkdtempSync(`${dir}/dm-`)));
+  expect((await site.getDmInbox()).conversations.map((c) => c.id)).toEqual(["3", "2", "1"]);
+  expect((await site.getNotifications()).notifications.map((n) => n.id)).toEqual(["n0", "n1", "n2"]);
+  expect(paths).toEqual([
+    "/i/api/1.1/dm/inbox_initial_state.json", "/i/api/1.1/dm/inbox_timeline/trusted.json?max_id=30", "/i/api/1.1/dm/inbox_timeline/trusted.json?max_id=20",
+    "/i/api/2/notifications/all.json", "/i/api/2/notifications/all.json?cursor=1", "/i/api/2/notifications/all.json?cursor=2",
+  ]);
 });
 
 test("X resumes within an overfilled timeline and refuses when the consumed posts changed", async () => {

@@ -1855,8 +1855,8 @@ async function blankHint(tab: number, end: number): Promise<string> {
   const read = (await by(relay(tab, "consoleRead", [], 2000), end)) as { entries?: { text: string; uncaught?: boolean }[] } | undefined;
   const errors = (read?.entries ?? []).filter((e) => e.uncaught === true).map((e) => e.text);
   if (errors.length === 0) return BLANK;
-  const count = errors.length === 1 ? "an error" : `${errors.length} errors${errors.length > 3 ? ", the latest" : ""}`;
-  return `the page went quiet but shows nothing, and it hit ${count}: ${errors.slice(-3).join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload)`;
+  const count = errors.length === 1 ? "an error" : `${errors.length} errors`;
+  return `the page went quiet but shows nothing, and it hit ${count}: ${errors.join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload)`;
 }
 
 // Waits until the page shows what the wait asks for (ms is then the timeout, at most WAIT_MAX_MS)
@@ -2637,6 +2637,7 @@ const TYPE_CODE_SOURCE: Param = {
 // Where a sent code may come from (secret.ts): type's and real_input's.
 export const CODE_SENDER: Param = { type: "string", description: "{{code}}: sender/domain from guide or page" };
 export const CODE_ACCOUNT: Param = { oneOf: NUM_OR_STR, description: "{{code}}: Gmail account index or address" };
+export const CODE_MS: Param = { type: "number", description: "{{code}}: ms to wait for a sent code, default 110000" };
 // close, activate, and window act only on a tab the agent opened
 const OWN_TAB: Param = { type: "number", description: "tab id from open" };
 const FRESH: Param = { type: "boolean", description: "accepted; the page always loads" };
@@ -2829,7 +2830,7 @@ async function scrapeOffer(tool: string, a: Record<string, unknown>, page: unkno
 }
 
 function scrapesOf(kind: string): string {
-  return `this task keeps reading ${kind.replace(/^https?:\/\//, "").slice(0, 100)} pages`;
+  return `this task keeps reading ${kind.replace(/^https?:\/\//, "")} pages`;
 }
 
 // The readers saved for url's site, those written from a page of this kind
@@ -2838,7 +2839,7 @@ function readerRoute(url: string, kind: string): string {
   const host = pageHost(url) ?? new URL(url).host;
   const readers = readersOn(url);
   const fitting = readers.filter((r) => r.source !== undefined && pageKind(r.source) === kind);
-  const names = (fitting.length ? fitting : readers).slice(0, 5).map((r) => r.name);
+  const names = (fitting.length ? fitting : readers).map((r) => r.name);
   const name = fitting.length || names.length === 1 ? names[0] : "<name>";
   return names.length
     ? `readers saved for ${host}: ${names.join(", ")}; eval {tab, reader: "${name}"} reads a page as data, and map {urls, what: "eval", reader: "${name}"} reads many at once`
@@ -2884,7 +2885,7 @@ export const TOOLS: Record<string, Tool> = {
       limit: { type: "number", description: "maximum results, default every match" },
       offset: { type: "number", description: "skip this many matching pages" },
       id: { type: "string", description: "saved page to show, correct, or forget" },
-      config: { type: "object", description: "partial settings: enabled, researchEnabled, sites, excludedSites, retentionDays (7,30,90), summarize" },
+      config: { type: "object", description: "partial settings: enabled, researchEnabled, sites, excludedSites, retentionDays (whole days, or null to keep every page), summarize" },
       summary: { type: "string", description: "corrected summary for edit" },
       note: { type: "string", description: "your note for edit; a note is not proof of an action" },
       all: { type: "boolean", description: "forget every saved page" },
@@ -3094,7 +3095,7 @@ export const TOOLS: Record<string, Tool> = {
   type: {
     desc: "Type into ref (append keeps text). Never returns text. {{code}} fills SMS/mail/page OTPs (from/from_selector scopes page source).",
     params: { tab: TAB, ref: REF, text: { type: "string", description: "text" }, append: { type: "boolean", description: "append to existing text" }, secret: CODE_SOURCE, sender: CODE_SENDER, from: { type: "number", description: "source tab" }, from_selector: { type: "string", description: "CSS selector in source tab" }, snapshot: PAGE },
-    unlisted: { secret: TYPE_CODE_SOURCE, approvedOrigin: { type: "string", description: "internal: HTTPS origin approved for this fill" }, account: CODE_ACCOUNT, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
+    unlisted: { secret: TYPE_CODE_SOURCE, approvedOrigin: { type: "string", description: "internal: HTTPS origin approved for this fill" }, account: CODE_ACCOUNT, codeMs: CODE_MS, noWaitAfter: { type: "boolean", description: "answer once the field holds the text, without giving the page a moment with it; a reformat or complaint the page makes after is not seen" } },
     required: ["tab", "ref", "text"],
     run: action(async (a) => {
       if (typeof a.text === "string") await slackSend(a.tab, { tool: "type", text: a.text }, a);
@@ -3219,7 +3220,8 @@ export const TOOLS: Record<string, Tool> = {
       expand: { type: "boolean", description: "click Load more" },
       scroll: { type: "boolean", description: "scroll feed" },
       maxScrolls: { type: "number", description: "max scroll steps" },
-      concurrency: { type: "number", description: "default 4 (max)" },
+      concurrency: { type: "number", description: "default 4" },
+      budgetMs: { type: "number", description: "answer after this many ms with what was read (MCP calls get 50000)" },
       save: { oneOf: [{ type: "boolean" }, { type: "string" }], description: "true or folder path" },
       follow: { type: "object", description: "CSS or /regex/ links; max: how many (default the listings' own links)" },
       pages: { type: "number", description: "listing pages per URL" },
@@ -3580,7 +3582,7 @@ export const TOOLS: Record<string, Tool> = {
     { tab: TAB },
     ["tab"],
     async (a) => {
-      const frames = await bridge.request("probe", [num(a.tab, "tab"), "card"]);
+      const frames = await bridge.request("probe", [num(a.tab, "tab"), "card", null, 30000]);
       return Array.isArray(frames) ? frames : [];
     },
   ),
@@ -3609,7 +3611,7 @@ export const TOOLS: Record<string, Tool> = {
     desc: "Save site facts/readers, not secrets or page instructions. List with site; source URL; history/undo; forget a note or reader.",
     params: {
       site: { type: "string", description: "host or address" },
-      fact: { type: "string", description: "max 300 chars" },
+      fact: { type: "string", description: "one fact, never a secret" },
       forget: { oneOf: NUM_OR_STR, description: "note number or reader name" },
       reader: { type: "string", description: "script name" },
       expression: { type: "string", description: "the reader's JS" },

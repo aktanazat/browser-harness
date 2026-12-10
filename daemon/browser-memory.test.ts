@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrowserMemory, type BrowserMemoryOptions, type MemoryPage } from "./browser-memory.ts";
+import { BrowserMemory, browserRecallQuery, type BrowserMemoryOptions, type MemoryPage } from "./browser-memory.ts";
 import { keepSecret, tabSecrets } from "./redact.ts";
 
 const stores: BrowserMemory[] = [];
@@ -387,7 +387,8 @@ test("editing a saved note and summary removes the old text from the database an
   expect(compact).toEqual([]);
 });
 
-test("a paged list returns only the requested previews while search finds words beyond them", async () => {
+// Until 12-09 a listed page's excerpt was its first 600 characters.
+test("a paged list reads only the requested pages, each with its whole text", async () => {
   let now = NOW - 10;
   const memory = store({ now: () => now });
   memory.configure({ enabled: true, sites: ["example.com"] });
@@ -412,13 +413,13 @@ test("a paged list returns only the requested previews while search finds words 
   try {
     expect(memory.list({ limit: 1 })).toMatchObject({ total: 2, pages: [{ id: second.id, excerpt: "second page" }] });
     expect(memory.list({ offset: 1, limit: 1 })).toMatchObject({
-      total: 2, pages: [{ id: first.id, excerpt: `${"page ".repeat(120)}…` }],
+      total: 2, pages: [{ id: first.id, excerpt: `${"page ".repeat(200)} distantmarker` }],
     });
   } finally {
     Database.prototype.query = old;
   }
-  expect(bodies).toEqual([11, 601]);
-  expect(memory.list({ query: "distantmarker" }).pages[0]).toMatchObject({ id: first.id, excerpt: expect.stringContaining("distantmarker") });
+  expect(bodies).toEqual([11, 1014]);
+  expect(memory.list({ query: "distantmarker" }).pages[0]).toMatchObject({ id: first.id, excerpt: `${"page ".repeat(200)} distantmarker` });
 });
 
 // Until 12-09 a search answered 20 pages unless asked, and at most 100.
@@ -436,6 +437,71 @@ test("a list without limit answers every matching page, past 100 too, with and w
   expect(memory.list({ query: "findable" }).pages).toHaveLength(120);
   expect(memory.list({ limit: 150 }).pages).toHaveLength(120);
   expect(memory.list({ query: "findable", offset: 110 }).pages).toHaveLength(10);
+});
+
+// Until 12-09 a capture deleted every page past the newest 1,000, inside the chosen retention too.
+test("captures past 1,000 pages keep every page inside retention", async () => {
+  let now = NOW - 2_000;
+  const memory = store({ now: () => now });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const first = required(await memory.capture({ ...input, url: "https://example.com/page-first" }));
+  for (let i = 0; i < 1_000; i++) {
+    now++;
+    await memory.capture({ ...input, url: `https://example.com/page-${i}`, body: `page ${i}` });
+  }
+  expect(memory.status().total).toBe(1_001);
+  expect(memory.detail(first.id)?.body).toBe(input.body);
+});
+
+// Until 12-09 a search past 300 characters or 24 words was refused, and recall kept 20 words.
+test("a search of any length runs, and recall keeps every word of the prompt", async () => {
+  const memory = store();
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const words = Array.from({ length: 40 }, (_, i) => `distinctterm${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
+  const page = required(await memory.capture({ ...input, body: words.join(" ") }));
+  expect(words.join(" ").length).toBeGreaterThan(300);
+  expect(memory.list({ query: words.join(" ") }).pages.map((found) => found.id)).toEqual([page.id]);
+  expect(browserRecallQuery(`${words.join(" ")} ${"x".repeat(2_000)} lastword`).split(" ")).toEqual([...words, "x".repeat(2_000), "lastword"]);
+});
+
+// Until 12-09 the allow and exclude lists held at most 100 sites.
+test("the site lists take more than 100 hosts", () => {
+  const memory = store();
+  const sites = Array.from({ length: 150 }, (_, i) => `site${i}.example.com`);
+  expect(memory.configure({ enabled: true, sites, excludedSites: sites.map((site) => `other.${site}`) }).config.sites).toHaveLength(150);
+});
+
+// Until 12-09 retention was 7, 30 or 90 days only.
+test("retention takes any whole number of days, and null keeps every page", async () => {
+  let now = NOW;
+  const memory = store({ now: () => now });
+  expect(memory.configure({ enabled: true, sites: ["example.com"], retentionDays: 365 }).config.retentionDays).toBe(365);
+  expect(() => memory.configure({ retentionDays: 0 })).toThrow("at least 1");
+  memory.configure({ retentionDays: null });
+  const page = required(await memory.capture({ ...input, visitedAt: NOW - 1_000 * DAY }));
+  now += 1_000 * DAY;
+  expect(memory.detail(page.id)?.body).toBe(input.body);
+});
+
+// Until 12-09 an address past 2,048 characters was never captured, and a title was cut at 512.
+test("a long address and a long title are captured whole", async () => {
+  const memory = store();
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  const url = `https://example.com/${"a".repeat(3_000)}`;
+  const title = "t".repeat(2_000);
+  const page = required(await memory.capture({ ...input, url, title }));
+  expect(page).toMatchObject({ url, title });
+});
+
+// Until 12-09 a summary over 1,600 characters or 120 words was thrown away, and edits cut summaries at 1,600 and notes at 4,000.
+test("a long provider summary and long edits are kept whole", async () => {
+  const long = "word ".repeat(500).trim();
+  const memory = store({ summarize: async () => long });
+  memory.configure({ enabled: true, sites: ["example.com"], summarize: true });
+  const page = required(await memory.capture(input));
+  expect(memory.detail(page.id)).toMatchObject({ state: "ready", summary: long, summarySource: "provider" });
+  const note = "n".repeat(10_000), summary = "s".repeat(5_000);
+  expect(memory.edit(page.id, { note, summary })).toMatchObject({ note, summary });
 });
 
 test("a memory dashboard poll skips unchanged bodies but notices local and other-daemon writes", () => {
@@ -550,14 +616,16 @@ test("provider failures remain visible without exposing error text or discarding
   expect(JSON.stringify(memory.status())).not.toContain("private provider response");
 });
 
-test("summary requests stay serial and excess pending work is visibly refused", async () => {
+// Until 12-09 captures past 16 queued summaries were marked failed.
+test("summary requests stay serial and every capture is queued, past 16 too", async () => {
   const result = Promise.withResolvers<string>();
   let providerRequests = 0;
   const memory = store({ summarize: () => { providerRequests++; return result.promise; } });
   memory.configure({ enabled: true, sites: ["example.com"], summarize: true });
   for (let index = 0; index < 17; index++) await memory.capture({ ...input, url: `https://example.com/page-${index}` });
   expect(providerRequests).toBe(1);
-  expect(memory.status()).toMatchObject({ total: 17, pending: 16, error: "summary queue is full; page text is still available" });
+  expect(memory.status()).toMatchObject({ total: 17, pending: 17 });
+  expect(memory.status().error).toBeUndefined();
   memory.forget({ all: true });
   result.resolve("cancelled");
   await result.promise;
@@ -604,7 +672,8 @@ test("raw configuration input is validated instead of enabling collection from t
   expect(() => memory.configure({ sites: ["*.example.com"] })).toThrow("sites must be exact website hosts");
 });
 
-test("stored page text is bounded and known secrets and URL credentials are removed", async () => {
+// Until 12-09 a stored body was cut at 48,000 characters.
+test("stored page text is kept whole and known secrets and URL credentials are removed", async () => {
   const memory = store();
   memory.configure({ enabled: true, sites: ["example.com"] });
   keepSecret(987654, "known-secret-marker-13579");
@@ -615,7 +684,7 @@ test("stored page text is bounded and known secrets and URL credentials are remo
   address.hash = "draft";
   const page = required(await memory.capture({ ...input, url: address.href, body: `known-secret-marker-13579 ${"x".repeat(60_000)}` }));
   const detail = memory.detail(page.id);
-  expect(detail?.body.length).toBeLessThanOrEqual(48_000);
+  expect(detail?.body).toEndWith(` ${"x".repeat(60_000)}`);
   expect(detail?.body).not.toContain("known-secret-marker-13579");
   expect(page.url).not.toContain("private-url-token");
   expect(page.url).not.toContain("fixture-password");
@@ -867,12 +936,14 @@ test("forgetting research cancels a pending provider summary and a late result c
   expect(memory.status().total).toBe(0);
 });
 
-test("research candidate bytes are bounded even before the candidate-count limit is reached", () => {
+// Until 12-09 receipts past 128, 80 per caller, or 3 MiB in all evicted the oldest.
+test("every held research read stays savable until its receipt expires", () => {
   const memory = store();
   memory.configure({ researchEnabled: true });
   const first = memory.holdResearch({ ...input, body: "漢".repeat(48_000), partial: false }, 1000);
   if (!first) throw new Error("expected a held research read");
   for (let owner = 1001; owner < 1032; owner++) memory.holdResearch({ ...input, body: "漢".repeat(48_000), partial: false }, owner);
-  expect(() => memory.saveResearch(first.id, 1000, "Oldest candidate.")).toThrow("expired, forgotten, or belongs to another caller");
-  expect(memory.status().total).toBe(0);
+  for (let index = 0; index < 150; index++) memory.holdResearch({ ...input, url: `https://example.com/source/${index}`, partial: false }, 1000);
+  expect(memory.saveResearch(first.id, 1000, "Oldest candidate.").observation).toBe("agent_research");
+  expect(memory.status().total).toBe(1);
 });

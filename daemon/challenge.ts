@@ -134,7 +134,7 @@ function isFacts(f: unknown): f is Facts {
 // What every frame of the tab shows, top page first, or null when the top
 // page did not answer within 2 s (the tab is busy, loading, or gone).
 async function framesOf(tab: number, identifyDocument = false): Promise<Facts[] | null> {
-  const frames = await bridge.request("probe", [tab, "challenge", identifyDocument ? { ...PROBE, identifyDocument } : PROBE], 2000).catch(() => []);
+  const frames = await bridge.request("probe", [tab, "challenge", identifyDocument ? { ...PROBE, identifyDocument } : PROBE, 2000], 2000).catch(() => []);
   const facts = Array.isArray(frames) ? frames.filter(isFacts) : [];
   // the extension lists the top page, frame 0, first
   return facts[0] && "frame" in facts[0] && facts[0].frame === 0 ? facts : null;

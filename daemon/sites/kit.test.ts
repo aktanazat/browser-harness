@@ -116,3 +116,11 @@ test("a site's JSON answer past 20,000,000 characters is read whole", async () =
   const got = await new SiteKit(send).json<{ items: string }>(SITE, `${SITE}/api/items`);
   expect(got.items).toHaveLength(20_100_000);
 });
+
+// Until 12-09 a site's error answer was cut to 300 characters, and a non-JSON answer to 200.
+test("a site's error answer and a non-JSON answer come back whole in the error", async () => {
+  const explanation = `quota exceeded: ${"detail ".repeat(100)}end`;
+  const send = (status: number): Invoke => async (tool, args) => tool === "open" ? { id: 1 } : { status, url: String(args.url), type: "text/plain", text: explanation, truncated: false };
+  await expect(new SiteKit(send(500)).json(SITE, `${SITE}/api`)).rejects.toThrow(`HTTP 500: ${explanation}`);
+  await expect(new SiteKit(send(200)).json(SITE, `${SITE}/api`)).rejects.toThrow(`did not answer with JSON: ${explanation}`);
+});

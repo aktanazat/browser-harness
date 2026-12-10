@@ -62,7 +62,7 @@ type PreparedCapture = {
 type CaptureBaseline = { tab: number; caller: number | string; image?: Png; result: CaptureResult; bytes: number };
 
 const SHA = /^[a-f0-9]{64}$/;
-const CUT = "page longer than 12 screens; the rest is not in the image";
+const CUT = `page past ${MAX_PIXELS} pixels (width × height), the most one image holds; the rest is not in the image`;
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
@@ -169,7 +169,7 @@ function tileMatches(image: Png, tile: Png, region: Region): void {
   if (!pixelsMatch(image, tile, region)) throw new Error("tile pixels do not match the original raster coordinates");
 }
 function tileCoverage(regions: Region[], width: number, height: number): void {
-  if (!regions.length || regions.length > 256) throw new Error("tiles must contain between 1 and 256 image pieces");
+  if (!regions.length) throw new Error("tiles must contain at least one image piece");
   const edges = [...new Set([0, width, ...regions.flatMap((r) => [r.x, r.x + r.width])])].sort((a, b) => a - b);
   for (let i = 0; i < edges.length - 1; i++) {
     const intervals = regions.filter((r) => r.x <= edges[i] && r.x + r.width >= edges[i + 1]).sort((a, b) => a.y - b.y);
@@ -384,8 +384,8 @@ function captureSettings(value: CaptureSettings | undefined): object {
     return flag === true;
   };
   const tiles = boolean("tiles");
-  const tileHeight = tiles ? integer(settings.tileHeight ?? 1400, "capture settings.tileHeight", 256) : undefined;
-  if (tileHeight !== undefined && tileHeight > 8192) throw new Error("capture settings.tileHeight must be at most 8192");
+  // Tiles overlap by 64 raster pixels, so a tile 64 high or less never advances.
+  const tileHeight = tiles ? integer(settings.tileHeight ?? 1400, "capture settings.tileHeight", 65) : undefined;
   return {
     ref: settings.ref === undefined ? null : boundedText(settings.ref, "capture settings.ref", 2048),
     annotate: boolean("annotate"), fullPage: boolean("fullPage"), live: boolean("live"), tiles,

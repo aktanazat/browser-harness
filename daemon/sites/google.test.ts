@@ -414,6 +414,18 @@ test("repeating a Gmail search discloses that Gmail reused the old result page",
   expect(repeated.possiblyCached).toBe(true);
 });
 
+// Until 12-09 a search without limit answered 50 threads.
+test("a Gmail search without limit answers every matching thread, past 50", async () => {
+  const at = Date.now() - 10_000;
+  const ids = Array.from({ length: 60 }, (_, i) => `19a0c3d4e5f6${(0x1000 + i).toString(16)}`);
+  const { mail } = safari([], [0], ids.map((thread) => ({ thread, at, hit: true })));
+  const q = `from:apple.com after:${Math.floor(at / 1000) - 1}`;
+  const found = await mail.search(0, q);
+  expect(found.results).toHaveLength(60);
+  expect(found.hasMore).toBe(false);
+  expect((await mail.search(0, q, { limit: 5 })).results).toHaveLength(5);
+});
+
 test("Docs and Sheets resolve the requested email and refuse an unverified account", async () => {
   const ogs = "https://ogs.google.com/u/0/widget/account?hl=en";
   const reads: string[] = [];
@@ -525,6 +537,14 @@ test("a wait that times out hands back its since, so mail Gmail lists only after
   const first = await waited(mail.waitForMail(0, "from:apple.com", { ms: 5_000 }));
   expect(first.status).toBe("timeout");
   expect(await waited(mail.waitForMail(0, "from:apple.com", { since: first.since }))).toMatchObject({ status: "received", results: [row(THREAD, late.at)] });
+});
+
+// Until 12-09 a wait's ms was cut to 30 s whatever the caller asked.
+test("a wait for mail waits as long as the caller asks, past 30 s", async () => {
+  jest.useFakeTimers();
+  const at = Date.now() + 40_000;
+  const { mail } = safari([], [0], [{ thread: THREAD, at, hit: true }]);
+  expect(await waited(mail.waitForMail(0, "from:apple.com", { ms: 60_000 }))).toMatchObject({ status: "received", results: [row(THREAD, at)] });
 });
 
 test("a code Gmail dates in the minute after it came keeps its exact time, so a code resent within that minute comes back", async () => {

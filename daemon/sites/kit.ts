@@ -217,12 +217,12 @@ export class SiteKit {
     const limit = await this.limited(origin, res.status, (name) => res.headers?.find(([k]) => k.toLowerCase() === name)?.[1]);
     if (limit) throw rateLimited(limit.host, limit.resetAt, limit.guessed);
     if (res.status === 401 || res.status === 403) throw new NotSignedIn(site, `HTTP ${res.status}`);
-    if (res.status < 200 || res.status >= 300) throw new Error(`${site} answered HTTP ${res.status}: ${res.text.slice(0, 300)}`);
+    if (res.status < 200 || res.status >= 300) throw new Error(`${site} answered HTTP ${res.status}: ${res.text}`);
     if (res.truncated) throw new Error(`${site} sent more than the ${init.maxBytes} bytes asked for`);
     try {
       return JSON.parse(res.text) as T;
     } catch {
-      throw new Error(`${site} did not answer with JSON: ${res.text.slice(0, 200)}`);
+      throw new Error(`${site} did not answer with JSON: ${res.text}`);
     }
   }
 

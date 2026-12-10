@@ -40,12 +40,18 @@ test("forget removes the note it names, and the later ones move up", async () =>
 });
 
 
-test("a site keeps 50 notes: the 51st pushes out the oldest", async () => {
+// Until 12-09 a site kept 50 notes, a fact was at most 300 characters, and a reader at most 10,000.
+test("a site keeps every note, a fact of any length, and a reader of any length", async () => {
   for (let i = 1; i <= 51; i++) await learn({ site: "example.com", fact: `fact number ${i} about the site` });
+  const long = `the export page ${"lists every column ".repeat(40)}`.trim();
+  expect(await learn({ site: "example.com", fact: long })).toBe("saved for example.com as note 52");
   const notes = await listed("example.com");
-  expect(notes).toHaveLength(50);
-  expect(notes[0]).toStartWith('1. "fact number 2 about the site"');
-  expect(notes[49]).toStartWith('50. "fact number 51 about the site"');
+  expect(notes).toHaveLength(52);
+  expect(notes[0]).toStartWith('1. "fact number 1 about the site"');
+  expect(notes[51]).toContain(JSON.stringify(long));
+  const expression = `(() => ${JSON.stringify("row ".repeat(5_000))})()`;
+  await learn({ site: "example.com", reader: "rows", expression });
+  expect(readerFor("https://example.com/", "rows").expression).toBe(expression);
 });
 
 // Made-up values in the shapes the check refuses.
@@ -412,7 +418,7 @@ test("undoing fact deletion restores its order and source", async () => {
   expect(await isolatedLearn({ site: "example.com" })).toBe(before);
 });
 
-test("undoing the fact that filled a site's limit restores the displaced oldest fact", async () => {
+test("undoing a new fact on a site with 50 notes restores the 50", async () => {
   for (let i = 1; i <= 50; i++) await isolatedLearn({ site: "example.com", fact: `The chart has section ${i}.` });
   const before = await isolatedLearn({ site: "example.com" });
   await isolatedLearn({ site: "example.com", fact: "Exports are under Reports." });
@@ -530,17 +536,24 @@ test.each([
   expect(await isolatedLearn({ site: "example.com" })).toContain(JSON.stringify(fact));
 });
 
-test("history is private and bounded while a current fact keeps its source", async () => {
+// Until 12-09 the history kept 100 edits and 1 MiB, so the oldest could no longer be listed or undone.
+test("history is private and keeps every edit, past 100 and 1 MiB, while a current fact keeps its source", async () => {
   await isolatedLearn({ site: "example.com", fact: "Charts load after the summary.", source: "https://example.com/chart" });
   const original = await newestEdit();
   for (let i = 0; i < 105; i++) await isolatedLearn({ site: "example.com", reader: "count", expression: `${"é\n".repeat(4_500)}${i}` });
   const history = await isolatedLearn({ site: "example.com", history: true });
-  expect(history.match(/^- [0-9a-f-]{36} /gm)?.length).toBeLessThan(100);
-  expect(history).not.toContain(original);
+  expect(history.match(/^- [0-9a-f-]{36} /gm)?.length).toBe(106);
+  expect(history).toContain(original);
   expect(await isolatedLearn({ site: "example.com" })).toContain("source: https://example.com/chart");
   expect(readdirSync(dir).every((name) => (statSync(join(dir, name)).mode & 0o777) === 0o600)).toBe(true);
-  expect(readdirSync(dir).reduce((bytes, name) => bytes + statSync(join(dir, name)).size, 0)).toBeLessThanOrEqual(1_100_000);
-  await expect(isolatedLearn({ site: "example.com", undo: original })).rejects.toThrow(/no such learning edit/);
+  expect(readdirSync(dir).reduce((bytes, name) => bytes + statSync(join(dir, name)).size, 0)).toBeGreaterThan(1_100_000);
+});
+
+// Until 12-09 a source address past 2,048 characters was refused.
+test("a long source address is kept whole", async () => {
+  const source = `https://example.com/${"chart/".repeat(500)}end`;
+  await isolatedLearn({ site: "example.com", fact: "Charts load after the summary.", source });
+  expect(await isolatedLearn({ site: "example.com" })).toContain(`source: ${source}`);
 });
 
 // On 11-17, 12 answers on Google Forms and Meet pages carried "bot check
