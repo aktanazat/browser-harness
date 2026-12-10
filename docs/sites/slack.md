@@ -48,7 +48,7 @@ Slack must confirm that the active session still belongs to the workspace and us
 const c = await slack.getClient();
 const { channels } = await c.conversations({ types: "public_channel" });
 const general = channels.find((ch) => ch.name === "general");
-const { messages } = await c.history(general.id, { limit: 20 });
+const { messages } = await c.history(general.id);
 const [file] = messages.flatMap((m) => m.files ?? []);
 if (file) console.log(await c.download(file, file.name)); // {path, size, type}
 ```
