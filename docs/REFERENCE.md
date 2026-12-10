@@ -2012,7 +2012,7 @@ fails with a message naming that cause.
 
 `tiles: true` also saves readable, overlapping pieces without resizing
 or dropping the original. `tileHeight` defaults to 1400 and accepts
-256–8192 original raster pixels. Adjacent pieces overlap by 64 raster
+65 original raster pixels or more. Adjacent pieces overlap by 64 raster
 rows. Every tile has its own path, SHA256 and `region: {x,y,width,height}`
 in the retained original's raster coordinates. Capture `crop` coordinates
 are CSS pixels; finding and tile regions are raster pixels.
@@ -2241,8 +2241,8 @@ what an action reports).
   once. A field the page never takes (in a hidden tab the user opened,
   which draws no frames) fails and says to `activate` the tab first.
 - A one-time code the site sent the user: write `{{code}}` where it goes,
-  `type {tab, ref, text: "{{code}}"}`. The harness waits up to `ms` (110 s
-  unless set) for
+  `type {tab, ref, text: "{{code}}"}`. The harness waits up to `codeMs`
+  (110 s unless set) for
   it: in his texts from the start, the minute before the call included,
   and in his Gmail from 10 s on, as Gmail's tab takes about 10 s to open
   (account 0; `account: 1` or an address picks another). It types the
@@ -2269,7 +2269,8 @@ what an action reports).
   code texts use, from
   the brand: type a code only into the site that sent it. A wait that
   finds none by then fails saying where it looked and what it passed
-  over. The answer comes as soon as the code does; a Gmail tab still
+  over: call `type` again to keep waiting, and have the site send a new
+  code only if it says this one expired or never sent it. The answer comes as soon as the code does; a Gmail tab still
   opening then closes after it. `secret: "passwords"` types the code his
   login vault keeps for the site instead, as `passwords {do: "code"}`
   does. A code shown in a tab: pass `secret: "page", from: <that
