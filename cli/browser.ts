@@ -147,8 +147,9 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser net read|start|stop --tab N        fetch/XHR since the page loaded
   browser net read --body ID --tab N        one request's whole body; copy its ID
                                              from net read --urls
-  browser net pages N --tab N [--body ID]   the page's JSON list, its next N pages as
-                                             rows; --continue H reads on
+  browser net pages [N] --tab N [--body ID] the page's JSON list, its next N pages as
+                                             rows (every page to the list's end when
+                                             N is omitted); --continue H reads on
   browser console start|read --tab N         console capture
   browser cookies --tab N                    cookies for the page
   browser cookies clear --tab N|--url U      clear only that origin's storage
@@ -171,7 +172,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              background tab that closes after
                                              (--expression js, --file path, or --reader name
                                              with --what eval; --read for code that only reads,
-                                             --concurrency 4, --max-bytes N characters of
+                                             --concurrency N pages at once (4 when omitted),
+                                             --budget-ms N to answer by then with the pages
+                                             read (no limit when omitted; MCP calls get 50000),
+                                             --max-bytes N characters of
                                              each page shown (--save=<dir> keeps all),
                                              --wait '{"text":"Price"}' before each read,
                                              --follow '{"match":"a.item"}' to read the
@@ -235,10 +239,12 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                              an availability watch when one opens; history
                                              prints its recent readings
   browser routine add <name> --at HH:MM|--every MIN --search "<query>"
-                      [--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion] [--digest]
+                      [--type web|news|images|videos|library|gmail|slack|github|x|drive|calendar|notion] [--digest] [--limit N]
                                              a search watch: no model; texts your phone
                                              the results no earlier run found; --digest
-                                             adds a short summary of them by Claude Haiku
+                                             adds a short summary of them by Claude Haiku;
+                                             --limit N watches the top N (web_search's
+                                             own count when omitted)
   browser routine add <name> --at HH:MM [--on YYYY-MM-DD] --script <file.js>
                                              a script: no model; runs a repl script and
                                              texts your phone what it printed; run --dry
@@ -266,7 +272,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser guide <name> --query "a|b"         only the parts that hold the words
   browser guide repl                         the REPL's API and recipes
   browser learn <site> "<fact>"              save a fact about a site for later agents
-                                             (at most 300 characters; never a secret)
+                                             (never a secret)
   browser learn <site> [--forget <n>]        list a site's notes; remove note n
   browser learn <site> --real true|false     a model's click and type there go as real input
 
@@ -684,9 +690,9 @@ async function daemonJson<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     body = JSON.parse(text);
   } catch {
-    fail(`the daemon at ${base} answered ${path} with HTTP ${res.status}, not JSON: ${text.slice(0, 200) || "nothing"}`);
+    fail(`the daemon at ${base} answered ${path} with HTTP ${res.status}, not JSON: ${text || "nothing"}`);
   }
-  if (!res.ok) fail(`the daemon at ${base} answered ${path} with HTTP ${res.status}: ${text.slice(0, 200)}`);
+  if (!res.ok) fail(`the daemon at ${base} answered ${path} with HTTP ${res.status}: ${text}`);
   return body as T;
 }
 
@@ -767,7 +773,8 @@ async function main() {
       const query = flag("search", r);
       if (query !== undefined) {
         if (url !== undefined || script !== undefined || pos.length > 1) fail("a search watch takes a name, a schedule, --search and --type: no task, no --watch or --script");
-        console.log(await routineAddSearchWatch(pos[0], query, flag("type", r), schedule, hasFlag("digest", r)));
+        const limit = flag("limit", r);
+        console.log(await routineAddSearchWatch(pos[0], query, flag("type", r), schedule, hasFlag("digest", r), limit === undefined ? undefined : Number(limit)));
       } else if (script !== undefined) {
         if (url !== undefined || pos.length > 1) fail("a script routine takes a name, a schedule, and --script: no task, no --watch");
         console.log(await routineAddScript(pos[0], resolve(script), schedule));
@@ -890,8 +897,7 @@ async function main() {
       if (wk) console.log(`webkit host: ${wk.tabs ?? 0} tab(s), ${wk.frames ?? 0} subframe(s), ${wk.hibernated ?? 0} hibernated, ${wk.muted ?? 0} muted, fastRead rules ${wk.contentBlockingReady ? "ready" : "loading"}`);
       if (h.latency && typeof h.latency === "object" && Object.keys(h.latency).length > 0) console.log(`latency: ${JSON.stringify(h.latency)}`);
     }
-    const since = Date.now() - 10 * 60_000;
-    const events = (h.journal ?? []).filter((ev) => Object.hasOwn(EXTENSION_EVENTS, ev.kind) && Date.parse(ev.t) >= since).slice(-5);
+    const events = (h.journal ?? []).filter((ev) => Object.hasOwn(EXTENSION_EVENTS, ev.kind));
     for (const { t, kind, ...more } of events) console.log(`${at(t)}  ${kind}${Object.keys(more).length ? `  ${JSON.stringify(more)}` : ""}`);
     return;
   }
@@ -1166,7 +1172,7 @@ async function toolArgs(cmd: string, rest: string[], chained = false): Promise<T
       break;
     }
     case "net": case "console": {
-      if (cmd === "net" && positional[0] === "pages") args.pages = Number(positional[1] ?? 5);
+      if (cmd === "net" && positional[0] === "pages") args.pages = positional[1] === undefined ? Number.MAX_SAFE_INTEGER : Number(positional[1]);
       else if (positional[0]) args.do = positional[0];
       const body = flag("body", rest, named);
       if (cmd === "net" && body !== undefined) args.body = body;

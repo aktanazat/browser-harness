@@ -178,6 +178,8 @@ async function post(tab: number, args: string[], keys: boolean, timeout?: number
 // How long a disabled control may take to enable with its tab in front,
 // Safari holding the user's front all that while.
 const ENABLE_MS = 5000;
+// What clears a prompt in front of the page before handing it to the user.
+const PROMPT_PATHS = "dismiss it (Escape, or its Cancel), take the password path where it offers a passkey or Touch ID (passwords fill), answer a permission prompt, then try again; a handoff only for a prompt that needs his finger or one of his devices";
 
 // Where ref's middle, or the point x, y, is in the points native input takes, and in the page's viewport.
 async function pointAt(tab: number, a: Record<string, unknown>): Promise<{ at: Point; page: Point }> {
@@ -186,7 +188,7 @@ async function pointAt(tab: number, a: Record<string, unknown>): Promise<{ at: P
   const locate = async () => ((await rpc("locate", point ? { tab, x: a.x, y: a.y } : { tab, ref: a.ref })) ?? {}) as Partial<Rect & { innerWidth: number; innerHeight: number; disabled: true }>;
   const fetchArea = () => (native(tab, ["webarea"]).catch((e: unknown) => {
     if (e instanceof Error && e.message.includes("no web page is showing")) {
-      throw new HarnessError("unavailable", `Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; the user must answer it (handoff)`, { effect: "none" });
+      throw new HarnessError("unavailable", `Safari shows no page for tab ${tab}: a prompt or panel is in front of its window (Touch ID, a passkey, a permission), so no input was sent; ${PROMPT_PATHS}`, { effect: "none" });
     }
     throw e;
   })) as Promise<Rect>;
@@ -207,7 +209,7 @@ async function pointAt(tab: number, a: Record<string, unknown>): Promise<{ at: P
   }
   const scale = area.width / innerWidth;
   if (Math.abs(area.height / scale - innerHeight) > 2) {
-    throw new HarnessError("unavailable", `Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, the user must answer it (handoff)`, { effect: "none" });
+    throw new HarnessError("unavailable", `Safari's front window shows a page of another size than tab ${tab}'s (another window or a panel came in front), so no input was sent; try again, and if a prompt is showing, ${PROMPT_PATHS}`, { effect: "none" });
   }
   return { at: { x: Math.round(area.x + cx * scale), y: Math.round(area.y + cy * scale) }, page: { x: cx, y: cy } };
 }
@@ -282,11 +284,15 @@ async function wasSent(tab: number, ref: unknown, field: Field, text: string): P
 }
 
 // The read starts at typing, so an early reply counts but the agent's
-// message does not (input.safari.ts).
+// message does not (input.safari.ts). The wait tool waits WAIT_MAX_MS a
+// call at most, so a longer reply is waited for in turns.
 async function replyTo(tab: number, ms: number, start: number): Promise<object> {
-  const left = Math.max(0, Math.min(ms, WAIT_MAX_MS) - (Date.now() - start));
-  const r = (await rpc("wait", { tab, changed: true, ms: left })) as { found?: boolean; added?: string[]; hint?: string };
-  return r.found ? { reply: r.added ?? [] } : { reply: null, ...(r.hint === undefined ? {} : { hint: r.hint }) };
+  for (;;) {
+    const left = Math.max(0, ms - (Date.now() - start));
+    const r = (await rpc("wait", { tab, changed: true, ms: Math.min(left, WAIT_MAX_MS) })) as { found?: boolean; added?: string[]; hint?: string };
+    if (r.found) return { reply: r.added ?? [] };
+    if (left <= WAIT_MAX_MS) return { reply: null, ...(r.hint === undefined ? {} : { hint: r.hint }) };
+  }
 }
 
 // A line break at the end of type's text sends what comes before it, as
@@ -302,9 +308,7 @@ const REAL: Record<string, (tab: number, a: Record<string, unknown>) => Promise<
     const button = a.button ?? "left";
     if (button !== "left" && button !== "right") throw invalidInput("button must be left or right");
     const holdMs = a.holdMs === undefined ? undefined : Number(a.holdMs);
-    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0 || holdMs * count > WAIT_MAX_MS)) {
-      throw invalidInput(`holdMs must be 0 or more, and its holds together within ${WAIT_MAX_MS} ms, the longest one call waits`);
-    }
+    if (holdMs !== undefined && (!Number.isFinite(holdMs) || holdMs < 0)) throw invalidInput("holdMs must be 0 or more");
     const at = await clickAt(tab, a, count, button, holdMs);
     return { ok: true, at, background: true };
   },

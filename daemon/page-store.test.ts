@@ -43,6 +43,17 @@ test("site filters match complete host labels and optional path segments", () =>
   }
 });
 
+test("a find without a limit answers every matching page with its whole stored text and title, past 200,000 characters too", () => {
+  const title = `Quillwort survey ${"of the northern ponds ".repeat(30)}`;
+  const text = `quillwort ${"spore count by pond ".repeat(15_000)}`;
+  const urls = Array.from({ length: 5 }, (_, i) => `https://quillwort.example.test/survey/${i}`);
+  for (const url of urls) expect(store.put({ url, title, text, source: "read" })).toBe(true);
+  const found = store.find("quillwort spore");
+  expect(found.map((p) => p.url).sort()).toEqual(urls);
+  for (const page of found) expect(page).toMatchObject({ title, excerpt: text });
+  expect(store.get(urls[0])?.text.length).toBe(text.length);
+});
+
 // Every omp session on the Mac sees what the store holds, so a page from
 // this Mac's network or a link carrying a credential never goes in.
 test("pages on private addresses or with a credential in the link are refused", () => {

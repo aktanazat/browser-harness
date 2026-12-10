@@ -106,12 +106,13 @@ test("status tells a daemon that is not running from one that answered an error,
   const unreachable = await safari(["status"], gone);
   expect(unreachable).toMatchObject({ out: "", code: 1 });
   expect(unreachable.err).toContain(gone);
-  health = () => new Response("bridge failed", { status: 500 });
+  const body = `bridge failed: ${"the extension's socket closed before it answered; ".repeat(8)}end of body`;
+  health = () => new Response(body, { status: 500 });
   const failed = await safari(["status"]);
   expect(failed).toMatchObject({ out: "", code: 1 });
   expect(failed.err).toContain(daemon);
   expect(failed.err).toContain("500");
-  expect(failed.err).toContain("bridge failed");
+  expect(failed.err).toContain(body);
   const now = Date.now();
   health = () => Response.json({
     pid: 4242,
@@ -120,6 +121,7 @@ test("status tells a daemon that is not running from one that answered an error,
     journal: [
       { t: new Date(now - 20 * 60_000).toISOString(), kind: "connect" },
       { t: new Date(now - 60_000).toISOString(), kind: "replaced", tab: 7 },
+      ...Array.from({ length: 6 }, (_, i) => ({ t: new Date(now - 50_000 + i * 1000).toISOString(), kind: "timeout", op: "snapshot", n: i })),
       { t: new Date(now - 30_000).toISOString(), kind: "stuck", op: "snapshot" },
     ],
   });
@@ -128,8 +130,19 @@ test("status tells a daemon that is not running from one that answered an error,
   const [daemonLine, extensionLine, , ...events] = stuck.out.split("\n");
   expect(daemonLine).toBe("daemon 4242, 1 call(s) in flight");
   expect(extensionLine).toBe("extension stuck: connected, but its calls time out (snapshot 3 in a row), last answered 95 s ago; the next call that needs it reloads it by itself; if that call fails too, quit Safari and open it again");
-  expect(events).toHaveLength(1);
-  expect(events[0]).toMatch(/ {2}stuck {2}\{"op":"snapshot"\}$/);
+  // Every extension event the daemon holds, past 5 and past 10 minutes old; tab events are not the extension's.
+  expect(events).toHaveLength(8);
+  expect(events[0]).toMatch(/ {2}connect$/);
+  expect(events[7]).toMatch(/ {2}stuck {2}\{"op":"snapshot"\}$/);
+});
+
+test("net pages without a count reads every page to the list's end", async () => {
+  answers = {};
+  calls.length = 0;
+  await safari(["net", "pages", "--tab", "7"]);
+  expect(calls.at(-1)).toMatchObject({ tool: "net", args: { pages: Number.MAX_SAFE_INTEGER } });
+  await safari(["net", "pages", "3", "--tab", "7"]);
+  expect(calls.at(-1)).toMatchObject({ tool: "net", args: { pages: 3 } });
 });
 
 // On 10-16 doctor -q exited 1 and printed nothing: which check failed, and

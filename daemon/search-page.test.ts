@@ -159,3 +159,13 @@ test("the library tab streams its results as a line of JSON, with no answer line
   expect(lines[0]).toMatchObject({ type: "library", engine: "library", query: "write-ahead" });
   expect(Array.isArray(lines[0]!.results)).toBe(true);
 });
+
+// Until 12-09 the page showed 10 web results (30 of other kinds) and no way to see more.
+test("a search asks for one page's worth of results, and More results asks for as many as it names", async () => {
+  const auth = { ...await signIn(), "sec-fetch-site": "same-origin" };
+  const limitOf = async (path: string) => (JSON.parse((await send(path, auth)).body.trim().split("\n")[0]!) as { limit: number }).limit;
+  expect(await limitOf("/search/results?q=write-ahead&type=library&answer=0")).toBe(30);
+  expect(await limitOf("/search/results?q=write-ahead&type=library&answer=0&n=90")).toBe(90);
+  const html = await (await fetch(`${base}/search`)).text();
+  expect(html).toContain('"More results"');
+});

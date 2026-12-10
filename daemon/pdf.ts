@@ -26,7 +26,8 @@ export async function renderPdf(html: string, baseUrl: string, out: string): Pro
   try {
     const src = join(staging, "page.html");
     await writeFile(src, html, { flag: "wx", mode: 0o600 });
-    const r = await pdfkit(["render", src, baseUrl, out], 70000);
+    // The helper fails 2 s before execFile kills it, and prints once images settle or 20 s pass.
+    const r = await pdfkit(["render", src, baseUrl, out, "--timeout-ms", "68000", "--settle-ms", "20000"], 70000);
     return r as { path: string; pages: number; bytes: number };
   } finally {
     await rm(staging, { recursive: true, force: true });

@@ -129,3 +129,20 @@ test.each(["people", "companies"] as const)("LinkedIn %s search offers the next 
   expect(empty).not.toHaveProperty("nextStart");
   expect(offsets).toEqual([0, 10, 100]);
 });
+
+test("an answer LinkedIn gives that is not JSON is told whole in the error, past 500 characters", async () => {
+  const page = `<!DOCTYPE html><title>Something went wrong</title>${"<p>We're working on it.</p>".repeat(40)}<footer>linkedin.com/help</footer>`;
+  const invoke: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    if (tool === "pace") return { at: Date.now() };
+    if (tool !== "eval") throw new Error(`unexpected fixture tool ${tool}`);
+    const run = new Function("document", "fetch", `return ${String(args.expression)}`);
+    const fetchFixture = (url: string) => {
+      const response = new Response(page, { status: 500 });
+      Object.defineProperty(response, "url", { value: url });
+      return response;
+    };
+    return { result: await run({ cookie: "JSESSIONID=synthetic" }, fetchFixture) };
+  };
+  await expect(linkedin(new SiteKit(invoke)).searchPeople("Example")).rejects.toThrow(`LinkedIn answered HTTP 500: ${page}`);
+});

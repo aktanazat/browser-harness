@@ -81,7 +81,7 @@ export function cardOf(input: { number?: unknown; exp?: unknown; csc?: unknown; 
   const [label, name, zip] = [text(input.label), text(input.name), text(input.zip)];
   if (/[\p{Cc}\\]/u.test(label + name + zip)) throw new Error("the vault keeps no label, name, or zip with a line break or other control character, or a backslash");
   const brand = brandOf(number);
-  return { number, month, year, csc, name, zip, brand, label: label ? [...label].slice(0, 40).join("") : `${brand} ${number.slice(-4)}` };
+  return { number, month, year, csc, name, zip, brand, label: label || `${brand} ${number.slice(-4)}` };
 }
 
 export function memSecretCards(dir = CARDS_DIR): CardVault {
