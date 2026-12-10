@@ -10,7 +10,7 @@ Public listings. Notes from hunts on 10-16 and 10-23.
 - `www.grailed.com/shop?query=<query>` is the address the search box goes to; one script read 40 results off it. Once the same form answered "500 Internal Server Error" inside the page while `goto` reported success: `extract` and look before reading an empty page as no results.
 - In a background tab the cards took over 10 s to draw on 10-23 (the page said "Loading"): give `wait` or `map` 30 s (`ms: 30000`) on selector `[class*=UserItem_root]` (a card). The count is in `[class*=Header_stats]` ("5 listings").
 - Each result is a link to `/listings/<id>-<slug>`; `/listings/<id>` alone redirects there.
-- Sold prices need a sign-in: the "Sold" filter opens an "Authentication" dialog (Log in, Continue with Google). Signed out, report sold comparisons as unavailable.
+- Sold prices need a sign-in: the "Sold" filter opens an "Authentication" dialog (Log in, Continue with Google). Sign in yourself (`passwords fill` after Log in, or Continue with Google with his account), then read the sold prices.
 
 ## Listings
 - A listing page has no h1: wait on its text `"Seller Description"`, not a heading.

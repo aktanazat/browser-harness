@@ -15,7 +15,7 @@ browser repl "const p = await openTab('https://example.com')"
 browser repl "console.log(await p.title())"   # your next call still has p
 browser repl --session work "const p = await openTab('https://example.com')"
 browser repl --session work "console.log((await snapshot(p)).tree)"
-echo "console.log((await gmail.search(0, 'from:bank', {limit: 5})).results)" | browser repl --session work
+echo "console.log((await gmail.search(0, 'from:bank')).results)" | browser repl --session work
 browser repl --session work --file /tmp/work.js   # in the message that writes it; the repl tool: {file}
 browser repl --list                  # sessions still running
 browser repl --close work            # end one; its tabs close, kept ones stay
@@ -175,7 +175,7 @@ action result is not safe to repeat until a fresh read shows what happened.
   `page.type(target, text, opts)`. `waitForChange({timeout})` ends once the page
   shows lines it did not have at the last look (results after a click,
   more of a feed after a scroll) and returns them; it throws when none
-  come within the timeout (10 s). `waitForTimeout(ms)` ends as soon as the
+  come within `timeout`, which defaults to as long as the call may run. `waitForTimeout(ms)` ends as soon as the
   page is quiet, ms at most; past a minute of such waits in 10 minutes,
   the output says once to wait on the page (`waitForSelector`,
   `waitForChange`) instead. `waitForURL` takes a function, a
@@ -183,7 +183,7 @@ action result is not safe to repeat until a fresh read shows what happened.
   `{a,b}` either, `?` itself; it covers the whole url); text with no `*` or
   `{` matches any url containing it. `waitForFunction(fn, arg, {timeout})`
   runs fn in the page every quarter second until it returns something
-  truthy (30 s at most), and returns that.
+  truthy (within `timeout`, 30 s unless set), and returns that.
 - Downloads: `const [d] = await Promise.all([page.waitForEvent('download'),
   page.locator('Export').click()]); await d.saveAs('report.csv')`.
   The click must produce a download the browser can verify. Unrelated

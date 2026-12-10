@@ -17,7 +17,7 @@ The `googleDocs` global reads a document through its export endpoints with the s
 ```js
 const { id } = googleDocs.parseUrl("https://docs.google.com/document/d/<docId>/edit");
 const text = await googleDocs.getDocumentText(id);
-console.log(text.split("\n").slice(0, 5));
+console.log(text);
 ```
 
 A link with `/u/<n>/` or an explicit `account` selects the signed-in

@@ -27,6 +27,6 @@ The `linkedin` global reads LinkedIn through the browser's session, from one bac
 
 ```js
 const me = await linkedin.getMe();
-const { conversations } = await linkedin.getInbox({ limit: 10 });
-const thread = await linkedin.getConversation(conversations[0].id, { limit: 20 });
+const { conversations } = await linkedin.getInbox();
+const thread = await linkedin.getConversation(conversations[0].id);
 ```

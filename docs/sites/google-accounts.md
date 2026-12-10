@@ -15,7 +15,7 @@ The `googleAccounts` global names the accounts the browser is signed in to, from
 ```js
 const accounts = await googleAccounts.list();
 const work = accounts.find((a) => a.email.endsWith("@example.com"));
-await gmail.getInbox(work.index, { limit: 10 });
+await gmail.getInbox(work.index);
 ```
 
 An account that is signed in to Google but has no Gmail (or whose session Gmail wants refreshed) still shows up here; Gmail then reports it as not signed in.
