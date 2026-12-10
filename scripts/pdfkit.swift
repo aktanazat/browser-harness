@@ -1,4 +1,4 @@
-// PDF and image helper for the daemon, which runs headless under launchd. pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280].
+// PDF and image helper for the daemon, which runs headless under launchd. pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] [--timeout-ms N] [--settle-ms N].
 import AppKit
 import CoreImage
 import PDFKit
@@ -84,10 +84,12 @@ final class Renderer: NSObject {
     let window: NSWindow
     let loader = Loader()
     let out: URL
-    let deadline = Date().addingTimeInterval(20)
+    // When printing stops waiting for images and fonts (--settle-ms); with none, once they settle.
+    let settleBy: Date?
 
-    init(width: CGFloat, out: URL) {
+    init(width: CGFloat, out: URL, settleBy: Date?) {
         self.out = out
+        self.settleBy = settleBy
         let frame = NSRect(x: 0, y: 0, width: width, height: 1000)
         // The HTML is the page as its tab showed it, and its own scripts, run again here, may redraw it.
         let config = WKWebViewConfiguration()
@@ -108,12 +110,12 @@ final class Renderer: NSObject {
         web.loadHTMLString(html, baseURL: base)
     }
 
-    // Poll every 100 ms until images settle or the deadline passes, then give
+    // Poll every 100 ms until images settle or settleBy passes, then give
     // layout a short moment before printing.
     func waitForImages() {
         web.evaluateJavaScript(settledJS) { [weak self] value, _ in
             guard let self else { return }
-            if (value as? Bool) == true || Date() > self.deadline {
+            if (value as? Bool) == true || self.settleBy.map({ Date() > $0 }) == true {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.printPDF() }
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.waitForImages() }
@@ -154,16 +156,20 @@ final class Renderer: NSObject {
 }
 
 func render(_ args: [String]) {
-    guard args.count >= 3 else { fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280]", 2) }
+    guard args.count >= 3 else { fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] [--timeout-ms N] [--settle-ms N]", 2) }
     guard let html = try? String(contentsOfFile: args[0], encoding: .utf8) else { fail("cannot read HTML file: \(args[0])") }
     let base = URL(string: args[1])
     let out = URL(fileURLWithPath: args[2])
     let width = CGFloat(Double(option(args, "--width") ?? "") ?? 1280)
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    let renderer = Renderer(width: width, out: out)
+    let ms = { (name: String) in Double(option(args, name) ?? "").map { $0 / 1000 } }
+    let renderer = Renderer(width: width, out: out, settleBy: ms("--settle-ms").map { Date().addingTimeInterval($0) })
     renderer.start(html: html, base: base)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { fail("timed out rendering PDF") }
+    // The caller's time for the whole render (--timeout-ms); with none, the caller stops it.
+    if let timeout = ms("--timeout-ms") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { fail("timed out rendering PDF after \(Int(timeout)) s") }
+    }
     withExtendedLifetime(renderer) { app.run() }
 }
 
@@ -180,5 +186,5 @@ switch argv.first {
 case "render": render(Array(argv.dropFirst()))
 case "text": text(Array(argv.dropFirst()))
 case "qr": qr()
-default: fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] | pdfkit text PDF [--max-bytes N] | pdfkit qr < PNG", 2)
+default: fail("usage: pdfkit render HTMLFILE BASEURL OUT.pdf [--width 1280] [--timeout-ms N] [--settle-ms N] | pdfkit text PDF [--max-bytes N] | pdfkit qr < PNG", 2)
 }

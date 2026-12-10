@@ -311,7 +311,7 @@
     "menuitemradio", "option", "checkbox", "radio", "switch", "treeitem", "cell", "gridcell",
     "columnheader", "rowheader", "tooltip"]);
 
-  function textOf(el, max = 120, declared = false) {
+  function textOf(el, max = Infinity, declared = false) {
     // Explicit ARIA/label references can intentionally name hidden metadata.
     const text = !inView(el) && (declared || el.childElementCount === 0) ? el.textContent : visibleText(el, !!el.querySelector("select"));
     let t = text.replace(/\s+/g, " ").trim();
@@ -325,9 +325,9 @@
   const FORM_FIELD = "input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), select, textarea";
   const FORM_ROLES = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "radiogroup", "switch", "spinbutton"]);
 
-  function shownFieldText(el, max) {
+  function shownFieldText(el) {
     if (!el || !inView(el) || faintText(el, getComputedStyle(el))) return "";
-    return clip(norm(visibleText(el)), max);
+    return norm(visibleText(el));
   }
 
   function selectPart(el) {
@@ -363,8 +363,8 @@
         if (field !== el && partOf(field).toLowerCase() === part.toLowerCase()) return "";
       }
     }
-    const suffix = clip(part, NAME_MAX - 3);
-    const name = shownFieldText(label, suffix ? NAME_MAX - suffix.length - 2 : NAME_MAX).replace(/\s*\*+$/, "");
+    const suffix = norm(part);
+    const name = shownFieldText(label).replace(/\s*\*+$/, "");
     return name && suffix ? `${name} ${suffix}` : name;
   }
 
@@ -373,7 +373,7 @@
     return labelledby.split(/\s+/)
       .map((id) => el.getRootNode().getElementById(id))
       .filter(Boolean)
-      .map((n) => textOf(n, 80, true))
+      .map((n) => textOf(n, Infinity, true))
       .filter(Boolean)
       .join(" ");
   }
@@ -393,24 +393,22 @@
       if (box && box.width && box.height) return controlName;
     }
     if (withQuestion && el.getAttribute("role") === "radiogroup")
-      return shownFieldText(muiLabel(el.closest(MUI_QUESTION)), NAME_MAX).replace(/\s*\*+$/, "") || null;
+      return shownFieldText(muiLabel(el.closest(MUI_QUESTION))).replace(/\s*\*+$/, "") || null;
     if (el.tagName === "IMG") return (el.getAttribute("alt") || "").trim();
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") {
       // A button made of an input shows its value (or, with none, the
       // browser's word for it), and an image button its alt.
       if (el.type === "submit" || el.type === "reset" || el.type === "button") return el.value.trim() || { submit: "Submit", reset: "Reset" }[el.type] || null;
       if (el.type === "image") return (el.getAttribute("alt") || "").trim() || null;
-      if (el.labels?.length) return textOf(el.labels[0], NAME_MAX, true);
+      if (el.labels?.length) return textOf(el.labels[0], Infinity, true);
       return (withQuestion && questionName(el)) ||
         (el.getAttribute("placeholder") || el.getAttribute("name") || el.getAttribute("title") || "").trim();
     }
     return null;
   }
 
-  // Names from content: a heading is page text, and pages put instructions
-  // in them, so it gets a paragraph's length, not a control label's.
-  const NAME_MAX = 80;
-  const TEXT_MAX = 160;
+  // Short text runs share a line ("£51.77 · In stock") while the line stays this short; a longer one keeps its own.
+  const LINE_JOIN = 160;
   const TEXT_NAMED_TAGS = /^(A|BUTTON|H[1-6]|LABEL|SUMMARY)$/;
 
   function namedByContent(el) {
@@ -427,12 +425,12 @@
     const own = ownName(el, withQuestion);
     if (own !== null) return own;
     if (namedByContent(el)) {
-      const t = textOf(el, /^H[1-6]$/.test(el.tagName) ? TEXT_MAX : NAME_MAX);
+      const t = textOf(el, Infinity);
       if (t) return t;
       // image-only links and icon buttons: name them by their picture's
       // label, past an icon whose label is empty (Amazon's, 09-30)
       const inner = el.querySelector("img[alt]:not([alt='']), [aria-label]:not([aria-label=''])");
-      if (inner) return (inner.getAttribute("aria-label") || inner.getAttribute("alt")).trim().slice(0, NAME_MAX);
+      if (inner) return (inner.getAttribute("aria-label") || inner.getAttribute("alt")).trim();
     }
     return (el.getAttribute("title") || "").trim();
   }
@@ -494,15 +492,15 @@
     }
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
       if (el.getRootNode().activeElement === el) s.push("focused");
-      // A typed field's kind tells the format it takes, and a value cut at 40 says how long it is.
+      // A typed field's kind tells the format it takes.
       if (/^(date|time|datetime-local|month|week|number)$/.test(el.type)) s.push(`type=${el.type}`);
       const v = /^(submit|reset|button|image)$/.test(el.type) ? "" : el.value; // a button's value is its name
-      if (v) s.push(secretField(el) || holdsCode(el, v) ? "filled" : `value="${v.length > 40 ? `${v.slice(0, 40)}…" (${v.length} chars)` : `${v}"`}`);
+      if (v) s.push(secretField(el) || holdsCode(el, v) ? "filled" : `value="${v}"`);
     }
     if (el.tagName === "SELECT" && el.options.length) {
       const sel = el.selectedOptions[0];
-      if (sel) s.push(`value="${textOf(sel, 40)}"`);
-      s.push(`${el.options.length} options`);
+      if (sel) s.push(`value="${textOf(sel, Infinity)}"`);
+      s.push(`options=${JSON.stringify([...el.options].map((o) => o.label.trim()))}`);
     }
     if (el.href) {
       const u = shortUrl(el.href);
@@ -529,7 +527,7 @@
     const marked = el.getAttribute("aria-invalid");
     const invalid = marked && marked !== "false";
     const helper = formError(el, invalid, alone ? question : null, label && (radioGroup || empty) ? candidate : null);
-    const message = helper?.text ?? (el.matches(":user-invalid") ? clip(norm(el.validationMessage ?? ""), TEXT_MAX) : null);
+    const message = helper?.text ?? (el.matches(":user-invalid") ? norm(el.validationMessage ?? "") : null);
     if (message !== null || invalid) {
       if (message && !states.includes("filled") && !secretField(el)) {
         states.push(`invalid ${JSON.stringify(message)}`);
@@ -546,7 +544,7 @@
         if (!ids) continue;
         for (const id of ids.split(/\s+/)) {
           const element = el.getRootNode().getElementById(id);
-          const text = shownFieldText(element, TEXT_MAX);
+          const text = shownFieldText(element);
           if (text) return { text, element: element.matches(MUI_ERROR) ? element : undefined };
         }
       }
@@ -554,12 +552,12 @@
     if (question) {
       for (const error of question.querySelectorAll(".form_error")) {
         if (error.closest(".form_question") !== question) continue;
-        const text = shownFieldText(error, TEXT_MAX);
+        const text = shownFieldText(error);
         if (text) return { text };
       }
     }
     const element = mui?.querySelector(`:scope > ${MUI_ERROR}`);
-    const text = shownFieldText(element, TEXT_MAX);
+    const text = shownFieldText(element);
     if (text) return { text, element };
   }
 
@@ -569,7 +567,7 @@
     return states.includes("filled") && el.value.length >= 3 ? name.replaceAll(el.value, "...") : name;
   }
 
-  // Link targets cost most of a snapshot's bytes, mostly tracking queries.
+  // A link's target as the page has it: a same-origin one from its path, an outside one with its origin, query and fragment whole.
   function shortUrl(href) {
     let u;
     try { u = new URL(href, location.href); } catch { return null; }
@@ -578,7 +576,7 @@
     if (u.protocol === "data:" || u.protocol === "blob:") return `${u.protocol}…`;
     if (u.origin === location.origin && u.pathname === location.pathname && u.search === location.search) return null;
     const base = u.origin === location.origin ? u.pathname : u.origin + u.pathname;
-    return base + (u.search.length > 41 ? "?…" : u.search);
+    return base + u.search + u.hash;
   }
 
   // ---------- shadow roots ----------
@@ -665,7 +663,6 @@
   // ---------- fingerprints ----------
   // A framework that draws the page anew replaces the elements a snapshot gave refs, and the agent's next action would miss.
   const fingerprints = new Map(handed?.fingerprints); // ref -> fingerprint, kept after its element leaves
-  const FINGERPRINTS_MAX = 5000;
   let healedNow = null; // the heal the running request made
   let carried = null; // the fingerprints the running request brought (adopt)
   let acting = false; // whether the running request acts on its target (ACTS)
@@ -785,7 +782,6 @@
   function remember(ref, fp) {
     fingerprints.delete(ref);
     fingerprints.set(ref, fp);
-    if (fingerprints.size > FINGERPRINTS_MAX) fingerprints.delete(fingerprints.keys().next().value);
   }
 
   // ---- shared with daemon/fingerprint.ts: begin ----
@@ -1091,7 +1087,6 @@
   const CELL = 1; // a table cell's edge: joined with " | "
 
   const norm = (t) => t.replace(/\s+/g, " ").trim();
-  const clip = (t, max) => { t = norm(t); return t.length > max ? t.slice(0, max) + "…" : t; };
 
   // A root or selector that matches nothing is named, with how to read the
   // page without it: "root not found" left agents guessing (09-29).
@@ -1208,18 +1203,16 @@
       if (node.el !== el) return;
       if (node.choice) {
         const full = norm(node.text.join(""));
-        if (full) node.choice = full.length > 40 ? full.slice(0, 40) + "…" : full;
+        if (full) node.choice = full;
         delete node.text;
       } else if (node.text) {
         const full = norm(node.text.join(""));
-        const cap = /^H[1-6]$/.test(el.tagName) ? TEXT_MAX : NAME_MAX;
         if (full) {
           node.fromText = true;
-          node.long = full.length > cap;
-          node.name = node.long ? null : full;
+          node.name = full;
         } else if (node.pic) {
           node.fromPic = true;
-          node.name = node.pic.slice(0, NAME_MAX);
+          node.name = node.pic;
         } else node.name = boxed && el.matches("a[href^='#']") && !el.childElementCount ? accessibleName(el) : (el.getAttribute("title") || "").trim();
         delete node.text;
         // a title cut short on screen ("A Light in the ...") with the whole
@@ -1275,7 +1268,7 @@
       // A checkbox's or radio's submitted value says nothing its name does not: the browser's default "on", or its label again.
       const v = st.findIndex((s) => s.startsWith("value="));
       if (v >= 0 && /^(checkbox|radio)$/.test(n.el.type) && (n.el.value === "on" || (n.name !== n.el.getAttribute("name") && n.name?.toLowerCase().includes(n.el.value.toLowerCase())))) st.splice(v, 1);
-      const name = n.name ? clip(protectedFieldName(n.el, n.name, st), TEXT_MAX) : "";
+      const name = n.name ? norm(protectedFieldName(n.el, n.name, st)) : "";
       const frame = n.el.tagName === "IFRAME" || n.el.tagName === "FRAME" ? childToken.get(n.el) : undefined;
       return `${tag(n)}${name ? ` "${name}"` : ""}${url ? ` ${first ? `=[${first}]` : url}` : ""}${st.length ? ` {${st.join(", ")}}` : ""}${frame ? ` ${FRAME_MARK}${frame}@@` : ""}`;
     };
@@ -1286,7 +1279,7 @@
       // Text between inline links arrives in pieces: drop the separators and
       // the unmatched bracket each piece starts or ends with ("(", ") · 291 points by").
       const flush = () => {
-        const t = clip(run, TEXT_MAX).replace(/^[\s)\]|·•,;]+|[\s([|·•,;]+$/g, "").replace(/(\| ){2,}/g, "| ");
+        const t = norm(run).replace(/^[\s)\]|·•,;]+|[\s([|·•,;]+$/g, "").replace(/(\| ){2,}/g, "| ");
         if (t) items.push(t);
         run = "";
       };
@@ -1347,7 +1340,7 @@
           }
           let { items, next } = textItems(kids, i);
           i = next;
-          if ((node.fromText && !node.long) || node.choice) continue; // already the name, or the choice it shows
+          if (node.fromText || node.choice) continue; // already the name, or the choice it shows
           // text a stated name already carries (aria-label ".cargo, (Directory)" over ".cargo")
           if (node.name && !node.fromText) {
             const name = node.name.toLowerCase();
@@ -1357,14 +1350,14 @@
           // short neighbours share a line ("£51.77 · In stock"); table rows and long text keep their own
           let line = "";
           for (const it of items) {
-            if (line && !(short(it) && short(line.split(" · ").pop()) && line.length + it.length < TEXT_MAX)) { push(depth, line); line = ""; }
+            if (line && !(short(it) && short(line.split(" · ").pop()) && line.length + it.length < LINE_JOIN)) { push(depth, line); line = ""; }
             line = line ? `${line} · ${it}` : it;
           }
           if (line) push(depth, line);
           continue;
         }
         i++;
-        if (attachedAlerts?.has(c.el) && !c.actionable && !c.el.childElementCount && norm(c.el.textContent).length <= TEXT_MAX) continue;
+        if (attachedAlerts?.has(c.el) && !c.actionable && !c.el.childElementCount) continue;
         if (c.group) { render(c, depth + 1); continue; }
         if (!c.actionable && !c.name && (c.role === "form" || c.role === "region")) { render(c, depth); continue; }
         if (sameAsField(c) || (c.role === "label" && !c.name && !hittable(c.el))) { render(c, depth); continue; }
@@ -1401,8 +1394,8 @@
   function undrawnHint() {
     const errors = hear(0)?.errors ?? [];
     if (errors.length === 0) return UNDRAWN_PAGE;
-    const count = errors.length === 1 ? "an error" : `${errors.length} errors${errors.length > 3 ? ", the latest" : ""}`;
-    return `the page has drawn nothing, and it hit ${count}: ${errors.slice(-3).join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload), then snapshot again`;
+    const count = errors.length === 1 ? "an error" : `${errors.length} errors`;
+    return `the page has drawn nothing, and it hit ${count}: ${errors.join("; ")}. Waiting for its text may not help: read them with console (do: read), or reload it (history, do: reload), then snapshot again`;
   }
   function snapshot(opts = {}) {
     if (document.body && document.readyState !== "loading") return snapshotDrawn(opts);
@@ -1944,7 +1937,7 @@
     return true;
   }
 
-  // A cover's way out: up to three shown controls in the dialog, or the
+  // A cover's way out: every shown control in the dialog, or the
   // fixed or sticky box, that holds the cover, or in the cover itself,
   // whose whole name says to close it ("Close", "Not now", "×"); "Cancel
   // subscription" or "Decline" is a choice, not a way out. A box that holds
@@ -1972,8 +1965,7 @@
     box ??= hit;
     const names = auto ? CLOSE_ONLY : DISMISS;
     return insideTarget(box, target) ? [] : [box, ...deepElements(box)]
-      .filter((el) => isInteractive(el) && shown(el) && names.test(accessibleName(el)))
-      .slice(0, 3);
+      .filter((el) => isInteractive(el) && shown(el) && names.test(accessibleName(el)));
   }
 
   // A cover named with its way out (closeControls).
@@ -1989,7 +1981,7 @@
     const words = (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
     const kind = el.id ? `${el.localName}#${el.id}` : el.localName;
     const at = !box ? "" : box.matches(DIALOG_BOXES) ? ", a dialog" : `, a ${(box.ownerDocument.defaultView || window).getComputedStyle(box).position} box`;
-    return `${kind}${at}${words ? ` reading "${words.length > 80 ? `${words.slice(0, 80)}…` : words}"` : ""}`;
+    return `${kind}${at}${words ? ` reading "${words}"` : ""}`;
   }
 
   function framePoint(frame, point) {
@@ -2263,7 +2255,7 @@
   }
 
   const optionFailure = (error, acted = false) => ({ error, failure: { code: "invalid_argument", effect: acted ? "possibly_effected" : "none" } });
-  const noOption = (choice, options, acted) => optionFailure(`no option "${choice}"; options: ${options.slice(0, 40).map((o) => o.label).join(" | ")}`, acted);
+  const noOption = (choice, options, acted) => optionFailure(`no option "${choice}"; options: ${options.map((o) => o.label).join(" | ")}`, acted);
   // With no choice, select only lists the options, all of them: on 10-07 an
   // agent asked for "__list__" and "zz-list-options" to read them.
   const optionList = (options) => ({ options: options.map((o) => o.label) });
@@ -2442,7 +2434,7 @@
       const valid = type === "confirm" ? typeof answer === "boolean"
         : type === "prompt" ? answer === null || typeof answer === "string"
         : (type === "alert" || type === "print") && answer === null;
-      return valid ? { type, message: message.slice(0, 500), answer, url } : null;
+      return valid ? { type, message, answer, url } : null;
     } catch {
       return null;
     }
@@ -2452,7 +2444,6 @@
     if (!report) return;
     dialogSeen++;
     dialogLog.push(report);
-    if (dialogLog.length > 50) dialogLog.shift();
   }, { signal: life.signal });
   function armDialogs(armed, policy) {
     if (HARNESS_CFG?.nativeDialogs) return;
@@ -2465,7 +2456,7 @@
       armDialogs(true, policy);
       takeTicks();
     }
-    return { dialogs: dialogLog.slice(-20), answer: dialogPolicy && dialogPolicy.accept ? "accept" : "dismiss" };
+    return { dialogs: [...dialogLog], answer: dialogPolicy && dialogPolicy.accept ? "accept" : "dismiss" };
   }
 
   // An owned tab takes the extension's ticks (see dialogs.js) over a port of its own.
@@ -2570,7 +2561,6 @@
     });
   }
 
-  const DOWNLOAD_MAX = 100 * 1024 * 1024;
   function nameFrom(disposition, url) {
     const m = disposition && /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
     if (m) {
@@ -2588,7 +2578,6 @@
     const res = await fetch(url, originOnly ? { credentials: "same-origin", redirect: "error" } : { credentials: "include" });
     if (!res.ok) return { error: `download failed: HTTP ${res.status}` };
     const blob = await res.blob();
-    if (blob.size > DOWNLOAD_MAX) return { error: `file is ${blob.size} bytes; the limit is ${DOWNLOAD_MAX}` };
     return { name: name || nameFrom(res.headers.get("content-disposition"), res.url), type: blob.type, size: blob.size, data: await base64Of(blob) };
   }
 
@@ -3094,9 +3083,9 @@
     let words = null;
     if (el.getAttribute("aria-invalid") === "true") {
       const ids = `${el.getAttribute("aria-errormessage") ?? ""} ${el.getAttribute("aria-describedby") ?? ""}`.split(/\s+/).filter(Boolean);
-      words = ids.map((id) => el.getRootNode().getElementById(id)).filter(Boolean).map((n) => textOf(n, 160)).filter(Boolean).join(" ") || "the page marks the field invalid";
+      words = ids.map((id) => el.getRootNode().getElementById(id)).filter(Boolean).map((n) => textOf(n, Infinity)).filter(Boolean).join(" ") || "the page marks the field invalid";
     } else {
-      const raised = deepQueryAll("[role=alert]").map((a) => [a, textOf(a, 160)]).find(([a, t]) => t && t !== alerts.get(a) && shown(a));
+      const raised = deepQueryAll("[role=alert]").map((a) => [a, textOf(a, Infinity)]).find(([a, t]) => t && t !== alerts.get(a) && shown(a));
       words = raised?.[1] ?? null;
     }
     return words !== null && words.toLowerCase().includes(text.toLowerCase()) ? "the page says the text is invalid" : words;
@@ -3147,7 +3136,7 @@
     lastTyped = el;
     lookBeforeTyping(opts.secret ? null : text);
     const before = opts.append ? textIn(el) : "";
-    const alerts = new Map(deepQueryAll("[role=alert]").map((a) => [a, textOf(a, 160)]));
+    const alerts = new Map(deepQueryAll("[role=alert]").map((a) => [a, textOf(a, Infinity)]));
     // A code typed into a box of a row of code boxes (PayPal's, Delta's) goes one character to a box, as a person types it, and the.
     const row = origin === undefined && opts.secret && text.length > 1 ? codeBoxes() : [];
     const boxes = row.includes(el) ? row.slice(row.indexOf(el), row.indexOf(el) + text.length) : [];
@@ -3331,8 +3320,8 @@
   const CODE_METHOD = /authenticat|text message|\bsms\b|whatsapp|security key|backup code|recovery code|\be-?mail\b|\bcall\b|another way|other (?:options|ways)|verification method/i;
   function codeMethods() {
     const named = deepQueryAll("button, a[href], label, input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=menuitemradio]")
-      .filter(shown).map((el) => (accessibleName(el) || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80)).filter((n) => CODE_METHOD.test(n));
-    return [...new Set(named)].slice(0, 6);
+      .filter(shown).map((el) => (accessibleName(el) || el.textContent || "").replace(/\s+/g, " ").trim()).filter((n) => CODE_METHOD.test(n));
+    return [...new Set(named)];
   }
 
   function codeField() {
@@ -3475,8 +3464,6 @@
   // Words that say what a control does are few: a longer name is a card or
   // a row holding a button.
   const STEP_WORDS_MAX = 40;
-  const DRAFT_FIELDS_MAX = 200;
-  const DRAFT_VALUE_MAX = 5000;
 
   // What a draft keeps of a field: its text, its choice, or whether it is checked.
   function draftKind(el) {
@@ -3600,7 +3587,7 @@
       return values.length === 0 ? null : { value: el.multiple ? values : values[0] };
     }
     const value = String(el.value ?? "");
-    return value && value.length <= DRAFT_VALUE_MAX && !holdsCode(el, value) && unsecret(value) === value ? { value } : null;
+    return value && !holdsCode(el, value) && unsecret(value) === value ? { value } : null;
   }
 
   // The fields a click on ref, or an Enter in it (how "Enter"; no ref: the focused field), sends on with their form.
@@ -3618,10 +3605,9 @@
     if (!form || draftScopes().get(form)?.scope !== step.scope) return null;
     const fields = [];
     for (const { el, kind, key } of draftFields(step)) {
-      if (fields.length === DRAFT_FIELDS_MAX) break;
       if (!draftEditable(el)) continue;
       const kept = draftValue(el, kind);
-      if (kept) fields.push({ key, ...fieldFacts(el), label: accessibleName(el).slice(0, 80), ...kept });
+      if (kept) fields.push({ key, ...fieldFacts(el), label: accessibleName(el), ...kept });
     }
     return { final: step.final, form, page: draftPage(), origin: location.origin, fields };
   }
@@ -4752,7 +4738,7 @@
   // control (271 remaining items)', '3 controls such as "Show more"'.
   function controlsLeft(els, kind) {
     const held = heldBack(els[0]);
-    const name = `"${clip(accessibleName(els[0]), 40)}"`;
+    const name = `"${norm(accessibleName(els[0]))}"`;
     return `${els.length === 1 ? `a ${name} ${kind}` : `${els.length} ${kind}s such as ${name}`}${held ? ` (${held})` : ""}`;
   }
 
@@ -4792,6 +4778,7 @@
 
   // ---------- images ----------
   // extract with as: "images" lists the pictures under the root (the selector's, else what extract reads), each once at its.
+  // A picture whose sides all measure under ICON_PX is marked icon: true.
   const ICON_PX = 100;
   const FULL_SRC = ["data-zoom-image", "data-zoom-src", "data-large-image", "data-large", "data-full-src", "data-full"];
   const LAZY_SRC = ["data-src", "data-lazy-src", "data-original", "data-lazy"];
@@ -4835,23 +4822,21 @@
     const ratio = img.naturalWidth && img.naturalHeight ? img.naturalHeight / img.naturalWidth : aw && ah ? ah / aw : 0;
     const size = src === shown && img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight }
       : !full && widest?.url === src && widest.w ? { width: widest.w, ...(ratio ? { height: Math.round(widest.w * ratio) } : {}) } : {};
-    if (!full) {
-      const r = img.getBoundingClientRect();
-      const measured = (src === shown ? [img.naturalWidth, img.naturalHeight, r.width, r.height] : [size.width, aw, ah]).filter((n) => n > 0);
-      const sides = measured.length ? measured : askedSides(src);
-      if (sides.length && Math.max(...sides) < ICON_PX) return null;
-    }
-    const alt = clip(img.alt || img.getAttribute("aria-label") || img.title || "", 200);
-    return { src, ...(alt ? { alt } : {}), ...size };
+    const r = img.getBoundingClientRect();
+    const measured = full ? [] : (src === shown ? [img.naturalWidth, img.naturalHeight, r.width, r.height] : [size.width, aw, ah]).filter((n) => n > 0);
+    const sides = full || measured.length ? measured : askedSides(src);
+    const icon = sides.length > 0 && Math.max(...sides) < ICON_PX;
+    const alt = norm(img.alt || img.getAttribute("aria-label") || img.title || "");
+    return { src, ...(alt ? { alt } : {}), ...size, ...(icon ? { icon: true } : {}) };
   }
 
   // The image addresses a JSON-LD block names: image, as a string, a list,
   // or an ImageObject, at any depth.
-  function linkedImages(data, out = [], depth = 0) {
-    if (!data || typeof data !== "object" || depth > 6) return out;
+  function linkedImages(data, out = []) {
+    if (!data || typeof data !== "object") return out;
     for (const [key, value] of Object.entries(data)) {
       if (key === "image") for (const v of [value].flat()) out.push(typeof v === "string" ? v : v?.url ?? v?.contentUrl);
-      else linkedImages(value, out, depth + 1);
+      else linkedImages(value, out);
     }
     return out;
   }
@@ -4870,11 +4855,11 @@
     for (const el of [root, ...deepElements(root)]) {
       if (el.tagName === "IMG") { add(pictureOf(el)); continue; }
       const r = el.getBoundingClientRect();
-      if (Math.max(r.width, r.height) < ICON_PX) continue;
       const background = getComputedStyle(el).backgroundImage;
       if (background === "none") continue;
-      const alt = clip(el.getAttribute("aria-label") || el.title || "", 200);
-      for (const m of background.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) add({ src: imageAddress(m[2]), ...(alt ? { alt } : {}) });
+      const icon = Math.max(r.width, r.height) < ICON_PX;
+      const alt = norm(el.getAttribute("aria-label") || el.title || "");
+      for (const m of background.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) add({ src: imageAddress(m[2]), ...(alt ? { alt } : {}), ...(icon ? { icon: true } : {}) });
     }
     if (!opts.selector) {
       for (const m of document.querySelectorAll('meta[property="og:image"], meta[name="og:image"]')) add({ src: imageAddress(m.content), from: "og:image" });
@@ -4998,26 +4983,28 @@
     return asTable(labelledByText(el) || el.getAttribute("aria-label") || "", ariaSpanGrid(rows), head);
   }
 
+  // Cells sit at their aria-colindex, past spans from rows above; the columns printed are those a cell starts in, so a
+  // grid that numbers its columns into the thousands (a virtual sheet) costs only the columns it draws.
   function ariaSpanGrid(rows) {
-    const MAX_COLS = 256;
-    const grid = rows.map(() => []);
+    const spans = rows.map(() => []); // per row: [start, end, text]
+    const covering = (r, c) => spans[r].find(([start, end]) => start <= c && c < end);
     rows.forEach((cells, r) => {
       let c = 0;
       for (const cell of cells) {
         const colIdx = parseInt(cell.getAttribute("aria-colindex") ?? "", 10);
-        if (Number.isInteger(colIdx) && colIdx >= 1 && colIdx <= MAX_COLS) c = Math.max(c, colIdx - 1);
-        while (grid[r][c] !== undefined) c++;
-        if (c >= MAX_COLS) continue;
+        if (Number.isSafeInteger(colIdx) && colIdx >= 1) c = Math.max(c, colIdx - 1);
+        for (let over = covering(r, c); over; over = covering(r, c)) c = over[1];
         const text = cellText(cell);
         const rawDown = parseInt(cell.getAttribute("aria-rowspan") ?? "", 10);
         const rawAcross = parseInt(cell.getAttribute("aria-colspan") ?? "", 10);
-        const down = Math.min(Number.isInteger(rawDown) && rawDown >= 1 ? rawDown : 1, rows.length - r);
-        const across = Math.min(Number.isInteger(rawAcross) && rawAcross >= 1 ? rawAcross : 1, MAX_COLS - c);
-        for (let dr = 0; dr < down; dr++) for (let dc = 0; dc < across; dc++) grid[r + dr][c + dc] = text;
+        const down = Math.min(Number.isSafeInteger(rawDown) && rawDown >= 1 ? rawDown : 1, rows.length - r);
+        const across = Number.isSafeInteger(rawAcross) && rawAcross >= 1 ? rawAcross : 1;
+        for (let dr = 0; dr < down; dr++) spans[r + dr].push([c, c + across, text]);
         c += across;
       }
     });
-    return grid;
+    const columns = [...new Set(spans.flat().map(([start]) => start))].sort((a, b) => a - b);
+    return spans.map((_, r) => columns.map((k) => covering(r, k)?.[2]));
   }
 
   // A cell that spans rows or columns fills each slot it covers, so every
@@ -5138,8 +5125,6 @@
   // ---- tested with daemon/receipt.test.ts: begin ----
   // A page that reacts gets the usual 300 ms minimum, 150 ms quiet, and 800 ms bound.
   const RECEIPT_SPAN = { min: 300, quiet: 150, max: 800, patience: 2000, idle: 450, busy: 3000, poll: 100 };
-  // the most lines new since an action a receipt carries
-  const SAID_MAX = 20;
   // wait's quiet: no change for 500 ms, for as long as the wait lasts
   const QUIET_SPAN = { min: 0, quiet: 500, max: Infinity };
   // Parts of a page that change by themselves (a clock, a progress bar, a playing video) and tags that draw nothing.
@@ -5464,7 +5449,7 @@
               .map((t) => ({ who: named(t.el), before: t.before, after: stateOf(t.el) }))
               .filter((s) => s.before.join("\n") !== s.after.join("\n")),
             dialog: box ? named(box) : null,
-            said: newLines(shown, linesOf(pageText())).slice(0, SAID_MAX).map((l) => clip(l, 200)),
+            said: newLines(shown, linesOf(pageText())),
             page: location.href,
             requests: heard?.requests ?? null,
             pending: heard?.pending ?? null,
@@ -5537,17 +5522,6 @@
       return n <= 0;
     });
   }
-  // The new lines, a chat's worth: the latest 40, 4000 characters at most.
-  function addedOf(lines) {
-    const out = [];
-    let size = 0;
-    for (const l of lines.slice(-40).reverse()) {
-      if (size + l.length > 4000) break;
-      out.unshift(l);
-      size += l.length;
-    }
-    return out;
-  }
 
   // extract with as: "chat" reads a chat's thread as messages in order, each with who wrote it, for an agent that lost track of a.
   function chatView(opts) {
@@ -5613,16 +5587,16 @@
   }
 
   // A miss used to say nothing about the page's unexpected next state
-  // (USCIS's passkey offer, 09-30). Keep the latest news, three lines at most.
+  // (USCIS's passkey offer, 09-30). Every change, the latest new lines first.
   function meanwhileOf(before) {
     const now = linesOf(pageText());
     const lines = [
-      ...(before.url === location.href ? [] : [`url was: ${clip(before.url, 120)}`]),
-      ...(before.title === document.title ? [] : [`title was: ${clip(before.title, 120)}`]),
-      ...addedOf(newLines(before.lines, now)).reverse().map((l) => `new: ${clip(l, 120)}`),
-      ...addedOf(newLines(now, before.lines)).reverse().map((l) => `gone: ${clip(l, 120)}`),
+      ...(before.url === location.href ? [] : [`url was: ${before.url}`]),
+      ...(before.title === document.title ? [] : [`title was: ${before.title}`]),
+      ...newLines(before.lines, now).reverse().map((l) => `new: ${l}`),
+      ...newLines(now, before.lines).reverse().map((l) => `gone: ${l}`),
     ];
-    return lines.length ? lines.slice(0, 3) : ["the page did not change"];
+    return lines.length ? lines : ["the page did not change"];
   }
 
   // A request out longer than this is a long poll (Gmail keeps its /sync/ and /cloudsearch/request ones open), not a page still.
@@ -5681,7 +5655,7 @@
       if (m === null) return null;
       if (monitor) change = lines;
       else lastLook.set(region, lines);
-      return { ...m, added: addedOf(added) };
+      return { ...m, added };
     };
     const read = (bodies) => texts !== null || want.gone != null || want.any != null ? pageText(bodies) : "";
     const target = () => want.visible == null ? null : resolve(want.visible);
@@ -5841,7 +5815,7 @@
   });
 
   // sh.scripts(pattern, {around, max}): the page's script files and inline scripts searched for a string or regex, for the API.
-  async function searchScripts(pattern, { around = 200, max = 20 } = {}) {
+  async function searchScripts(pattern, { around = 200, max = Infinity } = {}) {
     const re = pattern instanceof RegExp ? new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`) : new RegExp(String(pattern).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
     const files = [...new Set([...document.scripts].map((s) => s.src).concat(performance.getEntriesByType("resource").filter((e) => e.initiatorType === "script" || /\.m?js(?:[?#]|$)/.test(e.name)).map((e) => e.name)).filter(Boolean))];
     const sources = [...document.scripts].filter((s) => !s.src && s.textContent).map((s, n) => ({ file: `inline ${n}`, text: s.textContent }));
@@ -5869,7 +5843,7 @@
 
   // The isolated deadline clock also covers hidden documents whose timers stop.
   function sleep(ms) {
-    const until = Date.now() + Math.min(Math.max(Number(ms) || 0, 0), 25000);
+    const until = Date.now() + Math.max(Number(ms) || 0, 0);
     return new Promise((resolve) => {
       const check = () => { if (Date.now() >= until) done(); };
       const done = () => {
@@ -5926,8 +5900,6 @@
       return (field.isContentEditable || field.matches('[role="textbox"],[role="searchbox"],[role="combobox"]')) && !!field.textContent?.trim();
     })) return { skipped: true };
     const parts = [];
-    let length = 0;
-    let visited = 0;
     const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|INPUT|TEXTAREA|SELECT|OPTION|DATALIST|FORM|IFRAME|FRAME|OBJECT|EMBED|CANVAS|VIDEO|AUDIO)$/;
     const eligibleStyle = (element) => {
       if (skip.test(element.tagName) || element.isContentEditable || element.matches('[role="textbox"],[role="searchbox"],[role="combobox"],[role="form"],[data-private],[data-sensitive]')) return null;
@@ -5935,19 +5907,13 @@
       return style.display === "none" || style.visibility !== "visible" || transparent(element, style) || unseenBox(element, style) ? null : style;
     };
     const walk = (element) => {
-      if (++visited > 5000 || length >= 24000) return;
       const style = eligibleStyle(element);
       if (!style) return;
       const block = !style.display.startsWith("inline") && style.display !== "contents";
       if (block) parts.push("\n");
       for (const child of drawnChildren(element)) {
-        if (length >= 24000 || visited > 5000) break;
         if (child.nodeType === Node.ELEMENT_NODE) walk(child);
-        else if (child.nodeType === Node.TEXT_NODE && !unseenWords(child)) {
-          const value = String(child.nodeValue || "").slice(0, 24000 - length);
-          parts.push(value);
-          length += value.length;
-        }
+        else if (child.nodeType === Node.TEXT_NODE && !unseenWords(child)) parts.push(String(child.nodeValue || ""));
       }
       if (block) parts.push("\n");
     };
@@ -5959,7 +5925,7 @@
     walk(root);
     const body = parts.join("").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     if (!body) return { skipped: true };
-    return { url: location.href, title: document.title.slice(0, 500), body, partial: length >= 24000 || visited > 5000, visible: document.visibilityState === "visible" };
+    return { url: location.href, title: document.title, body, visible: document.visibilityState === "visible" };
   }
 
   async function memoryRead(read, opts = {}) {
@@ -5975,7 +5941,7 @@
     const body = kept.join("\n");
     if (body.length < 40) return value;
     return { ...value, memorySource: { url: safe.url, title: safe.title, body,
-      partial: safe.partial || value.truncated === true || kept.length !== lines.length || !!(opts.selector || opts.root || opts.query || opts.diff || opts.interactive) } };
+      partial: value.truncated === true || kept.length !== lines.length || !!(opts.selector || opts.root || opts.query || opts.diff || opts.interactive) } };
   }
 
   // ---------- message dispatch ----------
