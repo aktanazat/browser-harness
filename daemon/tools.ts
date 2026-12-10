@@ -1388,6 +1388,13 @@ function checkSnapshotUpdates(value: unknown): void {
   if (typeof value !== "boolean") throw new HarnessError("invalid_argument", "updates must be true or false");
 }
 
+// The limit a read asks the page for when its caller set none: no page holds
+// this much, so the read is whole. A missing limit means the same to the
+// content.js of this release, but a Harness Browser whose bridge restart
+// dev-install deferred (open tabs) runs an older one, which read a missing
+// limit as 20,000 characters or 600 lines.
+const WHOLE = Number.MAX_SAFE_INTEGER;
+
 export async function snapshot(opts: SnapshotOptions = {}) {
   if (opts.since !== undefined) checkSnapshotSince(opts.since);
   if (opts.updates !== undefined) checkSnapshotUpdates(opts.updates);
@@ -1396,7 +1403,7 @@ export async function snapshot(opts: SnapshotOptions = {}) {
   const tab = await resolveTab(opts.tab);
   // The bot-check probe goes out with the snapshot request: sent after its answer, it added 5 of the 14 ms a snapshot of cnn.com took.
   const identifyDocument = updates || (opts.root === undefined && opts.query === undefined && opts.interactive !== true);
-  const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes, interactive: opts.interactive, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
+  const read = (root: string | undefined, whole = false) => researchRead(tab, (research) => withChallenge(relay(tab, "snapshot", [{ root, query: whole ? undefined : opts.query, maxNodes: opts.maxNodes ?? WHOLE, interactive: opts.interactive, showHidden: !!opts.showHidden, everyAddress: opts.everyAddress === true, identifyDocument }]) as Promise<Snapshot>, tab, identifyDocument && research), !!(opts.diff || opts.interactive));
   const { page, missed } = await narrowed("root", opts.root, (root) => read(root));
   // A query that matches no line answers with the whole page (under its root)
   const unmatched = !updates && opts.query !== undefined && !missed && page.nodes === 0;
@@ -1662,8 +1669,8 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
   const ask = (selector: string | undefined) => {
     // fields cuts its own rows at maxBytes (withFields): the columns are
     // judged on the table's every row, not on what fits the reply.
-    const maxBytes = fields === undefined ? limit : undefined;
-    const args = { selector, query: opts.query, maxBytes, whole, as, strict_selector: strict, expand: opts.expand === true, scroll: opts.scroll === true, ...(opts.maxScrolls === undefined ? {} : { maxScrolls: opts.maxScrolls }), hints: fields !== undefined };
+    const maxBytes = fields === undefined ? limit ?? WHOLE : WHOLE;
+    const args = { selector, query: opts.query, maxBytes, whole: whole ? WHOLE : undefined, as, strict_selector: strict, expand: opts.expand === true, scroll: opts.scroll === true, ...(opts.maxScrolls === undefined ? {} : { maxScrolls: opts.maxScrolls }), hints: fields !== undefined };
     return (gathers ? gathering(tab, "extract", args, gatherMs) : relay(tab, "extract", [args])) as Promise<Extract | Chat | { tables: unknown[] }>;
   };
   const read = (selector: string | undefined) => researchRead(tab, () => ask(selector));
@@ -2311,7 +2318,7 @@ export async function clearSite(opts: { tab?: unknown; url?: string }) {
 export async function pageFetch(opts: { tab?: number; url: string; method?: string; headers?: Record<string, string>; body?: string; maxBytes?: number; base64?: boolean; pageOnly?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const url = str(opts.url, "url");
-  return relay(tab, "fetch", [url, { method: opts.method, headers: opts.headers, body: opts.body, maxBytes: opts.maxBytes, base64: !!opts.base64 }], 60000)
+  return relay(tab, "fetch", [url, { method: opts.method, headers: opts.headers, body: opts.body, maxBytes: opts.maxBytes ?? WHOLE, base64: !!opts.base64 }], 60000)
     .catch(async (e: unknown) => {
       const why = await unanswered(e, url);
       if (opts.pageOnly) throw why;
@@ -2325,7 +2332,7 @@ export async function pageFetch(opts: { tab?: number; url: string; method?: stri
 async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: boolean }, why: unknown) {
   const note = "the page's rules refused its own request, so this is the extension's, which carries none of the site's sign-in";
   try {
-    const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || null, !!opts.base64], 60000) as Record<string, unknown>;
+    const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || WHOLE, !!opts.base64], 60000) as Record<string, unknown>;
     return { ...fetched, note };
   } catch (error) {
     if (error instanceof Error && error.message === "unknown bg op fetchLimited") {

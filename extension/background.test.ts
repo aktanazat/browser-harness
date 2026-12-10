@@ -1433,14 +1433,6 @@ test("plain GET fallback preserves split UTF-8, exact totals at EOF and unknown 
   expect((await b.request("fetchLimited", [url, 2, true])).value).toEqual({ status: 429, url, type: null, data: "", truncated: false });
 });
 
-test("plain GET fallback without a maxBytes answers the whole body, past 50,000 characters too", async () => {
-  const b = await start();
-  const url = "https://fixture.invalid/long";
-  const body = "x".repeat(120_000);
-  b.respond(url, () => new Response(body, { headers: { "Content-Type": "text/plain" } }));
-  expect((await b.request("fetchLimited", [url, null, false])).value).toEqual({ status: 200, url, type: "text/plain", text: body, truncated: false, total: body.length });
-});
-
 test("goto does not return the previous page's title before its new title arrives", async () => {
   const b = await start();
   const tab = b.open("https://example.com/old");

@@ -1820,9 +1820,8 @@ function base64Blob(blob) {
   });
 }
 
-async function fetchLimited(url, maxBytes, base64) {
-  if (maxBytes != null && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) throw new Error("maxBytes must be a positive integer");
-  const limit = maxBytes ?? Infinity;
+async function fetchLimited(url, limit, base64) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("maxBytes must be a positive integer");
   const res = await fetch(url, { credentials: "omit" });
   const address = res.url || url;
   if (!res.ok) {

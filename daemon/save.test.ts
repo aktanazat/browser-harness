@@ -19,20 +19,22 @@ const ARTIFACT = "https://shop.example/api/artifact";
 const LIMITED = "https://shop.example/api/limited";
 const LIMITED_BODY = '{"error":"rate limited"}';
 
-// The page's text as content.js answers extract: whole, or up to a maxBytes
-// the caller set, unless whole asks for all of it for the saved folder, with
-// the whole's length when it is past the limit.
+// The page's text as the content.js a deferred bridge restart can leave
+// running answers extract: up to maxBytes, 20,000 when none is given, or on
+// to whole for the saved folder, with the whole's length when it is past the
+// limit. The daemon gets whole reads from it too.
 function extractOf(opts: Record<string, unknown>) {
-  const limit = Number(opts.maxBytes) || Infinity;
-  return { url: "https://shop.example/items", title: "Items", text: opts.whole === true ? TEXT : TEXT.slice(0, limit), truncated: TEXT.length > limit, ...(TEXT.length > limit ? { total: TEXT.length } : {}) };
+  const limit = Number(opts.maxBytes) || 20000;
+  return { url: "https://shop.example/items", title: "Items", text: TEXT.slice(0, Math.max(limit, Number(opts.whole) || 0)), truncated: TEXT.length > limit, ...(TEXT.length > limit ? { total: TEXT.length } : {}) };
 }
 
 // A story line as content.js prints it: the comment count's address reads
 // "=[3]", the age's ref, unless the read asks for every address. root
-// "#long" is a list of 12,000 lines, cut at a maxNodes given.
+// "#long" is a list of 12,000 lines, cut at maxNodes, 600 when none is given
+// (as an older content.js does).
 function snapshotOf(opts: Record<string, unknown>) {
   if (opts.root === "#long") {
-    const lines = Array.from({ length: 12_000 }, (_, i) => `[${i + 1}] button "Item ${i + 1}"`).slice(0, Number(opts.maxNodes) || Infinity);
+    const lines = Array.from({ length: 12_000 }, (_, i) => `[${i + 1}] button "Item ${i + 1}"`).slice(0, Number(opts.maxNodes) || 600);
     return { url: "https://news.example/", title: "News", nodes: lines.length, truncated: lines.length < 12_000, snapshot: lines.join("\n") };
   }
   const comments = opts.everyAddress === true ? "/item?id=1" : "=[3]";
@@ -49,9 +51,9 @@ function answer(op: string, args: unknown[]): unknown {
   if (dom === "extract") {
     const extract = opts as Record<string, unknown>;
     if (extract.as === "table") {
-      // a table of 1,000 rows, as content.js keeps them: the rows whose JSON fits a maxBytes given
+      // a table of 1,000 rows, as an older content.js keeps them: the rows whose JSON fits maxBytes, 20,000 when none is given
       let used = 0;
-      const rows = Array.from({ length: 1000 }, (_, i) => [`Item ${i}`, `$${i}.00`]).filter((row) => (used += JSON.stringify(row).length + 1) <= (Number(extract.maxBytes) || Infinity));
+      const rows = Array.from({ length: 1000 }, (_, i) => [`Item ${i}`, `$${i}.00`]).filter((row) => (used += JSON.stringify(row).length + 1) <= (Number(extract.maxBytes) || 20000));
       return { url: "https://shop.example/items", title: "Items", tables: [{ kind: "table", headers: ["Item", "Price"], rows }], truncated: rows.length < 1000 };
     }
     return extract.selector === "#none" ? { error: "no content root" } : extractOf(extract);
