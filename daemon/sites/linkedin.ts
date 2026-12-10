@@ -73,7 +73,7 @@ const run = async (job) => {
   if (job.body !== null) headers["content-type"] = "application/json; charset=UTF-8";
   const r = await fetch(${JSON.stringify(ORIGIN + API)} + path, { method: job.method, credentials: "include", headers, body: job.body === null ? undefined : job.body, ...(path === "/me" ? { cache: "no-store" } : {}) });
   const t = await r.text();
-  let body = t.slice(0, 500);
+  let body = t;
   try { body = JSON.parse(t); } catch {}
   const reply = Object.assign({ status: r.status, url: r.url, retryAfter: r.headers.get("retry-after"), body }, out);
   if (r.status === 401 || r.status === 403 || !r.url.startsWith(${JSON.stringify(ORIGIN + API + "/")})) {
@@ -378,13 +378,13 @@ export function linkedin(kit: SiteKit) {
     if (r.actorChanged) throw new HarnessError("invalid_argument", "could not verify the approved LinkedIn sender; make a new draft", { effect: "none" });
     if (r.ids) for (const [name, id] of Object.entries(r.ids)) ids.set(name, id);
     if (r.signedOut || r.status === 401 || r.status === 403 || /\/(login|uas\/login|authwall)/.test(r.url)) throw new NotSignedIn(SITE, r.signedOut ? "no session cookie" : r.status ? `HTTP ${r.status}` : "redirected to sign in");
-    if (r.url.includes("/checkpoint/")) throw new Error("LinkedIn is challenging this account (redirected to a checkpoint); stop and sign in by hand before trying again");
+    if (r.url.includes("/checkpoint/")) throw new Error(`LinkedIn is challenging this account (redirected to the checkpoint ${r.url}); open it in a tab and clear it: fill the password with passwords fill, read a code it texts from Messages or emails from Gmail, then try again`);
     const limit = await kit.limited(ORIGIN, r.status, (name) => (name === "retry-after" ? r.retryAfter : null));
     if (limit) throw rateLimited(limit.host, limit.resetAt, limit.guessed);
     if (r.status === 999) throw new Error("LinkedIn blocked this request (HTTP 999); stop for at least a minute before trying again");
     const body = r.body as Envelope | string;
-    if (r.status < 200 || r.status >= 300) throw new Error(`LinkedIn answered HTTP ${r.status}${typeof body === "string" ? `: ${body.slice(0, 200)}` : ""}`);
-    if (typeof body === "string") throw new Error(`LinkedIn did not answer with JSON: ${body.slice(0, 200)}`);
+    if (r.status < 200 || r.status >= 300) throw new Error(`LinkedIn answered HTTP ${r.status}${typeof body === "string" ? `: ${body}` : ""}`);
+    if (typeof body === "string") throw new Error(`LinkedIn did not answer with JSON: ${body}`);
     const errors = ((body.data?.errors ?? []) as { message?: string }[]).map((e) => e.message ?? "").filter((m) => !/jobBudget|Budget fetch/.test(m));
     if (errors.length && !Object.keys(body.data ?? {}).some((k) => k !== "errors" && k !== "$type" && k !== "$recipeTypes")) throw new Error(`LinkedIn refused the request: ${errors.join("; ")}`);
     return body;

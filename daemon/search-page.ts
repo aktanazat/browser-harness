@@ -132,14 +132,18 @@ export async function searchPageRoute(req: Request, url: URL, keyFile = PAGE_KEY
 }
 
 // The results as one line of JSON, then, when asked, the answer as a
-// second: results never wait for the answer.
+// second: results never wait for the answer. n: how many results, from
+// the page's More results; a first search asks for one engine page's worth.
 async function results(q: URLSearchParams, request: AbortSignal, finished: () => void): Promise<Response> {
   let found: Searched;
   let type: SearchType;
+  let limit: number;
   try {
     request.throwIfAborted();
     type = searchType(q.get("type"), true);
-    found = await search(q.get("q") ?? "", type === "web" ? 10 : 30, type);
+    const n = Number(q.get("n"));
+    limit = Number.isSafeInteger(n) && n > 0 ? n : type === "web" ? 10 : 30;
+    found = await search(q.get("q") ?? "", limit, type);
     request.throwIfAborted();
   } catch (e) {
     finished();
@@ -154,7 +158,7 @@ async function results(q: URLSearchParams, request: AbortSignal, finished: () =>
     async start(out) {
       try {
         signal.throwIfAborted();
-        out.enqueue(line({ type, ...found }));
+        out.enqueue(line({ type, limit, ...found }));
         if (ask) {
           const { said, unanswered } = await answered(found, 0, true, undefined, signal);
           signal.throwIfAborted();
@@ -396,6 +400,15 @@ function showResults(found) {
   const secs = (found.ms / 1000).toFixed(1);
   const count = found.results.length;
   say([count + (count === 1 ? " result" : " results"), secs + " s", ...found.notes].join(" · "));
+  // As many results as asked came back: there may be more, a click away.
+  const more = count && count >= found.limit ? el("button", "more-history", "More results") : null;
+  if (more) {
+    more.type = "button";
+    more.addEventListener("click", () => {
+      more.disabled = true;
+      go(false, found.limit + (found.type === "web" ? 10 : 30));
+    });
+  }
   if (!count) {
     out.replaceChildren(el("p", "note", "Nothing found. Try other words or another tab."));
     return;
@@ -420,7 +433,7 @@ function showResults(found) {
       li.append(a);
       grid.append(li);
     }
-    out.replaceChildren(grid);
+    out.replaceChildren(grid, ...(more ? [more] : []));
     return;
   }
   const list = el("ol", "hits");
@@ -445,7 +458,7 @@ function showResults(found) {
     li.append(text);
     list.append(li);
   });
-  out.replaceChildren(list);
+  out.replaceChildren(list, ...(more ? [more] : []));
 }
 
 function withCitations(line, into) {
@@ -572,7 +585,8 @@ async function showHistory(q, ctl, page) {
   }
 }
 
-async function go(push) {
+// more: how many results to ask for, from More results, which keeps the answer shown.
+async function go(push, more) {
   const q = input.value.trim();
   if (!q && type !== "history") return;
   const params = new URLSearchParams({ q, type });
@@ -589,11 +603,12 @@ async function go(push) {
       return;
     }
   }
-  const ask = toggle.checked && !noAnswer.includes(type);
+  const ask = !more && toggle.checked && !noAnswer.includes(type);
   params.set("answer", ask ? "1" : "0");
+  if (more) params.set("n", String(more));
   say("Searching…");
-  waiting(ask);
-  let answeredYet = false;
+  if (!more) waiting(ask);
+  let answeredYet = Boolean(more);
   try {
     const res = await fetch("/search/results?" + params, { headers: { "${CSRF_HEADER}": csrf }, signal: ctl.signal, cache: "no-store" });
     if (res.status === 401) {

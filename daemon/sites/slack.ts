@@ -17,8 +17,6 @@ const PACE_MS = 200;
 // Slack answers a burst with HTTP 429 and, in Retry-After, the seconds to wait.
 const TRIES = 3;
 const RETRY_MS = 5_000;
-// The most an upload sends: its bytes cross the bridge as base64.
-const FILE_MAX = 50_000_000;
 
 export type Workspace = { teamId: string; name: string; domain: string; url: string; userId: string | null; signedIn: boolean; lastActive: boolean };
 type Store = { lastActiveTeamId: string | null; teams: Workspace[] };
@@ -164,7 +162,7 @@ async function call<T>(kit: SiteKit, workspace: Workspace, method: string, param
   try {
     data = JSON.parse(answer.text) as T & ApiResponse;
   } catch {
-    throw new Error(`Slack ${method} did not answer with JSON (HTTP ${answer.status}): ${answer.text.slice(0, 200)}`);
+    throw new Error(`Slack ${method} did not answer with JSON (HTTP ${answer.status}): ${answer.text}`);
   }
   if (data.ok !== true) {
     const error = data.error ?? "unknown_error";
@@ -220,7 +218,6 @@ async function localFile(kit: SiteKit, path: string): Promise<LocalFile> {
   if (typeof path !== "string" || !path) throw new Error("a file to send is given by its path, as a string");
   const file = resolve(kit.cwd, path);
   const bytes = await readFile(file);
-  if (bytes.length > FILE_MAX) throw new Error(`${file} has ${bytes.length} bytes; upload takes at most ${FILE_MAX}`);
   return { file, name: basename(file), bytes };
 }
 
@@ -236,7 +233,7 @@ function message(m: RawMessage) {
     ...(m.reply_count ? { replyCount: m.reply_count } : {}),
     ...(m.reactions?.length ? { reactions: m.reactions.map((r) => ({ name: r.name, count: r.count })) } : {}),
     ...(m.files?.length ? { files: m.files.map(fileOf) } : {}),
-    ...(m.attachments?.length ? { attachments: m.attachments.length } : {}),
+    ...(m.attachments?.length ? { attachments: m.attachments } : {}),
   };
 }
 

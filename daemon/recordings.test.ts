@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as phone from "./phone.ts";
 import { playbooksTool } from "./playbooks.ts";
-import { listPlaybooks, loadRecording, saveRecording } from "./recordings.ts";
+import { listPlaybooks, loadRecording, outputOf, saveRecording } from "./recordings.ts";
 
 // Each test saves into a folder of its own.
 function scratch(): string {
@@ -88,4 +88,9 @@ test("a corrupt recording is reported without hiding healthy playbooks or blocki
   expect(matched).toMatchObject({ ok: false, reason: expect.stringContaining("damaged recording") });
   expect(() => saveRecording(healthy, three)).toThrow("repair the unreadable recording");
   expect(readFileSync(damagedRevision, "utf8")).toBe("{");
+});
+
+test("a playbook's output takes every public field it names, past 20", () => {
+  const fields = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`column${i}`, `td:nth-child(${i + 1})`]));
+  expect(outputOf({ rows: "table.results tr", fields })).toEqual({ rows: "table.results tr", fields });
 });

@@ -83,3 +83,8 @@ test.skipIf(!ready)("the first save seals the store to this Mac's key alone, and
   expect(statSync(join(store, "recipients.txt")).mode & 0o777).toBe(0o600);
   expect(readFileSync(join(store, "secrets.env"), "utf8")).not.toContain("378282246310005");
 }, 30_000);
+
+test("a card keeps the whole label the user gave, past 40 characters", () => {
+  const label = "Joint checking card for travel and the house, the one in the blue wallet";
+  expect(cardOf({ ...AMEX, label }).label).toBe(label);
+});

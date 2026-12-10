@@ -23,6 +23,7 @@ const traffic: { op: string; ref: unknown; frame: unknown; options: unknown }[] 
 const effects: { op: string; before?: string[][] }[] = [];
 let oldContent: "initial" | "resume" | "uncertain" | undefined;
 let lostDraftReply: "initial" | "resume" | undefined;
+let refillAnswer: unknown;
 const feature = (draftCheckpoint = true) => bridge.handleMessage(JSON.stringify({ op: "hello", draftCheckpoint }));
 connect({
   send(data: string) {
@@ -55,7 +56,7 @@ connect({
     } else if (args[1] === "refill") {
       const [drafts] = args[2] as [Draft[]];
       refills.push({ frame: args[4], drafts });
-      value = { filled: drafts[0].fields.length };
+      value = refillAnswer ?? { filled: drafts[0].fields.length };
     }
     queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, value })));
   },
@@ -72,6 +73,7 @@ afterEach(() => {
   feature(false);
   oldContent = undefined;
   lostDraftReply = undefined;
+  refillAnswer = undefined;
   traffic.length = 0;
   effects.length = 0;
   form = null;
@@ -304,24 +306,41 @@ test("a click on a form that keeps no draft looks at nothing and deletes nothing
   expect(names()).toEqual([["order", "reason"]]);
 });
 
-test("however many clicks go into a form's draft, it keeps whole fields of 30,000 characters at most, the last click's first", async () => {
-  const at = Date.now();
-  for (let c = 0; c < 40; c++) await saveDraft(TAB, step(Array.from({ length: 200 }, (_, i) => text(`c${c}f${i}`, "a.".repeat(2000)))), at + c);
-  const kept = sites().flatMap((s) => s.drafts.flatMap((d) => d.fields.map((f) => ("value" in f ? [f.value].flat().join("").length : 0))));
-  expect(kept.reduce((n, c) => n + c, 0)).toBe(28_000);
-  expect(names()).toEqual([["c39f0", "c39f1", "c39f2", "c39f3", "c39f4", "c39f5", "c39f6"]]);
-});
-
-test("past 30,000 characters or 200 fields, a draft drops the fields it has held longest, never the last click's, and keeps each one's place", async () => {
+test("however many clicks go into a form's draft, it keeps every field whole, past 30,000 characters, each in its place with its last value", async () => {
   const at = Date.now();
   const long = (c: string) => `${c}.`.repeat(2500);
   await saveDraft(TAB, step([text("a", long("a")), text("b", long("b"))]), at);
   await saveDraft(TAB, step([text("c", long("c")), text("d", long("d"))]), at + 1);
   await saveDraft(TAB, step([text("e", long("e")), text("a", long("n")), text("f", long("f")), text("g", long("g"))]), at + 2);
-  expect(sites()[0].drafts[0].fields.map((f) => ("value" in f ? `${f.name}=${String(f.value)[0]}` : f.name))).toEqual(["a=n", "c=c", "d=d", "e=e", "f=f", "g=g"]);
-  await saveDraft(TAB, step(Array.from({ length: 150 }, (_, i) => text(`x${i}`, "v")), false, SITE, "/many"), at + 3);
-  await saveDraft(TAB, step(Array.from({ length: 100 }, (_, i) => text(`y${i}`, "v")), false, SITE, "/many"), at + 4);
-  expect(names()[0]).toEqual([...Array.from({ length: 100 }, (_, i) => `x${i + 50}`), ...Array.from({ length: 100 }, (_, i) => `y${i}`)]);
+  for (let c = 0; c < 3; c++) await saveDraft(TAB, step(Array.from({ length: 20 }, (_, i) => text(`c${c}f${i}`, "a.".repeat(2000)))), at + 3 + c);
+  const fields = sites()[0].drafts[0].fields;
+  expect(fields.slice(0, 7).map((f) => ("value" in f ? `${f.name}=${String(f.value)[0]}` : f.name))).toEqual(["a=n", "b=b", "c=c", "d=d", "e=e", "f=f", "g=g"]);
+  expect(fields).toHaveLength(67);
+  expect(fields.reduce((n, f) => n + ("value" in f ? [f.value].flat().join("").length : 0), 0)).toBe(7 * 5000 + 60 * 4000);
+});
+
+test("a draft keeps every field, a value past 5,000 characters, a label past 80, and every form of a site saved that day", async () => {
+  const at = Date.now();
+  const letter = "Dear hiring team, ".repeat(400);
+  const label = "Tell us why you want this job, in as much detail as you need to make the case. ".repeat(2);
+  await saveDraft(TAB, step([text("name", "Ada"), text("cover_letter", letter, { label })], false, SITE, "/letter"), at);
+  await saveDraft(TAB, step(Array.from({ length: 150 }, (_, i) => text(`x${i}`, "v")), false, SITE, "/many"), at + 1);
+  await saveDraft(TAB, step(Array.from({ length: 100 }, (_, i) => text(`y${i}`, "v")), false, SITE, "/many"), at + 2);
+  for (let p = 0; p < 10; p++) await saveDraft(TAB, step([text("a", "1"), text("b", "2")], false, SITE, `/step${p}`), at + 3 + p);
+  const drafts = sites()[0].drafts;
+  expect(drafts).toHaveLength(12);
+  const letterDraft = drafts.find((d) => d.fields.some((f) => f.name === "cover_letter"));
+  expect(letterDraft?.fields[1]).toMatchObject({ value: letter, label });
+  expect(drafts.find((d) => d.fields.length > 2)?.fields.map((f) => f.name)).toEqual([...Array.from({ length: 150 }, (_, i) => `x${i}`), ...Array.from({ length: 100 }, (_, i) => `y${i}`)]);
+});
+
+test("a refill that finds none of the saved fields names every one of them", async () => {
+  form = step(Array.from({ length: 8 }, (_, i) => text(`f${i}`, "v")));
+  await callTool("click", { tab: TAB, ref: "Submit", noWaitAfter: true });
+  looks = [look({})];
+  const fields = Array.from({ length: 8 }, (_, i) => `f${i}`);
+  refillAnswer = { filled: 0, missing: fields };
+  await expect(refill(TAB)).rejects.toThrow(`none of the saved fields (${fields.join(", ")}) is on the page`);
 });
 
 // What the look after a click makes of the page: only "sent" on a last

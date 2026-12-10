@@ -149,3 +149,9 @@ test("narrow keeps matching parts under their headings and their section's openi
   ].join("\n"));
   expect(narrow(text, "zzqq|")).toBeNull();
 });
+
+test("a lookup with no guide names every noted site near the one asked for, past 5", async () => {
+  const near = ["geica.com", "geicb.com", "geicc.com", "geicd.com", "geice.com", "geicf.com", "geicg.com"];
+  for (const site of near) await learn(site, "The quote asks for the garaging address twice");
+  expect(noGuide("geico.com")).toContain(`nearest with notes: ${near.join(", ")};`);
+});

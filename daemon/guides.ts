@@ -202,7 +202,6 @@ export function noGuide(which: string, list = "browser guide sites"): string {
     }))) }))
     .filter(({ d }) => d <= 2)
     .sort((a, b) => a.d - b.d)
-    .slice(0, 5)
     .map(({ host }) => host);
   return `no guide or notes for ${which}; ${near.length ? `nearest with notes: ${near.join(", ")}; ` : ""}every site with a guide or notes: ${list}`;
 }

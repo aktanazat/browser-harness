@@ -12,6 +12,9 @@ import type { ReplResult, ReplSession } from "./repl.ts";
 import { verbatim, withTask } from "./rpc.ts";
 import { BROWSER_NAME } from "./front.ts";
 
+// Ten seconds before the MCP client's 60 s: five for map's cleanup, five for the answer's way back.
+const MAP_BUDGET_MS = 50_000;
+
 // This connection's own REPL session: its bindings last as long as the
 // connection runs this release, and its tabs close with it.
 let repl: ReplSession | undefined;
@@ -92,7 +95,9 @@ export type CallOptions = { signal?: AbortSignal; onProgress?: (progress: number
 export async function callTool(name: string, args: Record<string, unknown>, opts?: CallOptions): Promise<string> {
   opts?.signal?.throwIfAborted();
   const { __safariTask, __safariVerbatim } = args;
-  const input = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
+  const given = Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("__safari")));
+  // omp's MCP client ends a call at 60 s: a map answers with what it read by then, unless the caller set its own budget.
+  const input = name === "map" && given.budgetMs === undefined ? { ...given, budgetMs: MAP_BUDGET_MS } : given;
   const task = typeof __safariTask === "string" && __safariTask.trim() ? __safariTask : undefined;
   return withTask(task, async () => {
     const run = () => invoke(name, input, true, false, undefined, opts);

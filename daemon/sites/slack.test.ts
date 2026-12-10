@@ -64,7 +64,8 @@ function safari(methods: Record<string, object | object[]>, files: Served[], opt
         goneAfter = undefined;
         throw new Error("that tab is gone: the user or its own page closed it 0 s ago; find it with tabs, or open it again");
       }
-      return { result: { status: 200, retryAfter: null, text: JSON.stringify({ ok: true, ...answer }), truncated: false } };
+      const raw = answer && "raw" in answer && typeof answer.raw === "string" ? answer.raw : undefined;
+      return { result: { status: 200, retryAfter: null, text: raw ?? JSON.stringify({ ok: true, ...answer }), truncated: false } };
     }
     if (tool === "fetch") {
       fetched.push({ url: String(args.url), at: Date.now() });
@@ -128,6 +129,29 @@ test("a file Slack lists past 50 MB is downloaded whole", async () => {
   const out = join(dir, "large.png");
   expect(await waited(c.download("F1", out))).toEqual({ path: out, size: PNG.length, type: "image/png" });
   expect(readFileSync(out)).toEqual(PNG);
+});
+
+// Until 12-09 a message's attachments (unfurls, bot cards) came back as a count.
+test("history carries each message's attachments whole: title, text, fields, link", async () => {
+  const card = { title: "Deploy 412", title_link: "https://ci.example/412", text: "web: passed\napi: failed", fields: [{ title: "Branch", value: "main" }], fallback: "Deploy 412 failed" };
+  const s = safari({ "conversations.history": { messages: [{ ts: "1.0", bot_id: "B1", text: "", attachments: [card] }] } }, []);
+  const c = await s.client();
+  expect((await waited(c.history("C1"))).messages[0]).toMatchObject({ attachments: [card] });
+});
+
+test("an answer that is not JSON is told whole in the error, past 200 characters", async () => {
+  const page = `<!DOCTYPE html><title>Slack is down</title>${"<p>maintenance</p>".repeat(30)}<footer>status.slack.com</footer>`;
+  const s = safari({ "conversations.history": { raw: page } }, []);
+  const c = await s.client();
+  await expect(waited(c.history("C1"))).rejects.toThrow(`did not answer with JSON (HTTP 200): ${page}`);
+});
+
+// Until 12-09 a file past 50,000,000 bytes was refused; its bytes go from this process, not the bridge.
+test("a file past 50 MB is drafted for upload whole", async () => {
+  writeFileSync(join(dir, "large.bin"), Buffer.alloc(50_000_001, 1));
+  const s = safari({}, []);
+  const c = await s.client();
+  expect(await waited(c.upload("C1", "large.bin"))).toMatchObject({ status: "draft", action: `upload ${join(dir, "large.bin")} (50000001 bytes) to C1` });
 });
 
 // On 10-07 a burst of Akyl's image downloads drew a 429. A page reads only
