@@ -9,7 +9,6 @@ import { addressedNote, defused, fence, type Shielded } from "./injection.ts";
 import { mapText, type Listing, type MapAnswer, type Page } from "./map.ts";
 import { plainState, stateLine } from "./page-state.ts";
 import { redactedLine, type Redacted } from "./redact.ts";
-import { SAVED_CHARS } from "./save.ts";
 import { type SnapshotUpdate } from "./snapshot-updates.ts";
 import type { Steps, Tool } from "./tools.ts";
 
@@ -30,8 +29,8 @@ type Chat = Shielded & { url: string; title: string; messages: { from: string; t
 function cutLine(text: string, v: { truncated?: boolean; total?: number; saved?: string }): string {
   if (v.truncated !== true) return "";
   const shown = `${text.length}${v.total === undefined ? "" : ` of ${v.total}`} characters`;
-  if (v.saved === undefined) return `\n…showing the first ${shown}; maxBytes (up to ${SAVED_CHARS}) or save reads more`;
-  return `\n…showing ${shown}; ${v.total === undefined || v.total > SAVED_CHARS ? `the first ${SAVED_CHARS}` : "full text"} in ${v.saved}`;
+  if (v.saved === undefined) return `\n…showing the first ${shown}; without maxBytes, or with save, the read is whole`;
+  return `\n…showing ${shown}; full text in ${v.saved}`;
 }
 
 // A dialog a gather's clicks or scrolls raised, as the read reports it: a

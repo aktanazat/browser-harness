@@ -2,7 +2,7 @@
 
 import type { Challenge } from "./challenge.ts";
 import { site, WAIT_NEEDS, waitsOnPage } from "./receipt.ts";
-import { MAP_INDEX, saveOutput, SAVED_DIR, targetOf, withLimit, writeIndex, type SaveKind, type Target } from "./save.ts";
+import { MAP_INDEX, saveOutput, SAVED_DIR, savedArgs, targetOf, writeIndex, type SaveKind, type Target } from "./save.ts";
 import { failureOf, HarnessError, readFailure, type Failure } from "./failures.ts";
 import { affectsPage } from "./lanes.ts";
 import { SEARCH_GAP_MS, turnAt } from "./pace.ts";
@@ -162,7 +162,7 @@ function jobOf(a: Record<string, unknown>, call: Call): { urls: string[]; job: J
   const target = save === undefined || save === false ? undefined : targetOf(save, "folder");
   // With save each page's file holds its whole read, and maxBytes limits only the answer, which gives a saved page's head.
   const { maxBytes: _, ...whole } = asked;
-  const args = target ? withLimit(read, whole) : asked;
+  const args = target ? savedArgs(read, whole) : asked;
   const waits = wait === undefined ? undefined : waitOf(wait);
   // This task's reads are kept (reads.ts) by the read, its arguments as the page is asked them, and the wait. eval is not kept.
   const key = read === "eval" || affectsPage(read, args) ? undefined : JSON.stringify([read, Object.entries(args).sort(), waits ? Object.entries(waits).sort() : null]);

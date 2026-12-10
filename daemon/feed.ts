@@ -592,7 +592,6 @@ async function readOn(state: State, want: number, deps: FeedDeps, started: numbe
     if (!answered || answered.origin !== expected.origin || answered.pathname !== expected.pathname || answered.search !== expected.search) {
       return { ...out, stopped: `the next page was sent elsewhere (a different list or sign-in); ${SCROLL}` };
     }
-    if (got.truncated) return { ...out, stopped: "the next page's reply ran past 1 MB" };
     let body: unknown;
     try { body = JSON.parse(got.text ?? ""); } catch { return { ...out, stopped: `the next page did not answer JSON (a sign-in or bot check?); ${SCROLL}` }; }
     if (jsonWall(body) !== undefined) return { ...out, stopped: "the next page's reply reports an error, a sign-in, or loading" };
@@ -683,7 +682,7 @@ export async function feedPages(tab: number, args: Record<string, unknown>, deps
   sweep();
   const started = Date.now();
   const want = pagesOf(args.pages ?? 1);
-  const maxBytes = typeof args.maxBytes === "number" && args.maxBytes > 0 ? args.maxBytes : 20_000;
+  const maxBytes = typeof args.maxBytes === "number" && args.maxBytes > 0 ? args.maxBytes : Infinity;
   const pageUrl = await deps.pageUrl(tab);
   if (args.continue !== undefined) {
     const handle = args.continue;

@@ -17,7 +17,7 @@ import { markLines, shieldChat, shieldExtract, shieldItems, shieldSnapshot } fro
 import { pickFields, type RowsSource } from "./fields.ts";
 import { firstNotes, learn, pageHost, readerFor, readerOfPage, readersOn, realInputSite, realInputSites } from "./notes.ts";
 import { errorPage, guideFor } from "./site-guides.ts";
-import { saveAnswer, saveOutput, SAVED_CHARS, targetOf, withLimit, type SaveKind } from "./save.ts";
+import { saveAnswer, saveOutput, savedArgs, targetOf, type SaveKind } from "./save.ts";
 import { followPages, mapPages, MAP_EVAL_SOURCE, MAP_SIGNAL, MAP_WAIT_CHECK, pagedPages, type MapAnswer, type MapWaitCheck, type WaitWall } from "./map.ts";
 import { met, remembered } from "./reads.ts";
 import { beside, checkCall, checkStep, fromModel, guard, nameIn, type Checked } from "./guard.ts";
@@ -1650,8 +1650,9 @@ function withReader<T extends { url: string; incomplete?: Incomplete }>(page: T)
 export async function extract(opts: { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; save?: unknown; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown; site_reader?: boolean }) {
   const tab = await resolveTab(opts.tab);
   const strict = "strict_selector" in opts && opts.strict_selector === true;
-  const whole = strict || opts.save === false ? undefined : SAVED_CHARS;
-  const limit = opts.maxBytes || 20000;
+  // Text past a maxBytes the caller set comes whole from the page, so the reply's cut can save the rest (fit).
+  const whole = !strict && opts.save !== false;
+  const limit = opts.maxBytes || undefined;
   const gathers = opts.expand === true || opts.scroll === true;
   const gatherMs = opts.gatherMs === undefined ? GATHER_MS : Math.min(Math.max(1000, opts.gatherMs), 90_000);
   const plain = !strict && !gathers && opts.selector === undefined && opts.query === undefined && opts.as === undefined && opts.fields === undefined && opts.save === undefined;
@@ -1660,8 +1661,8 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
   if (fields !== undefined && as !== "table") throw new Error(`fields reads the rows of tables and card lists: drop as: "${as}", or pass as: "table"`);
   const ask = (selector: string | undefined) => {
     // fields cuts its own rows at maxBytes (withFields): the columns are
-    // judged on the table's rows, not on what fits the reply.
-    const maxBytes = fields === undefined ? opts.maxBytes : Math.max(opts.maxBytes ?? 0, 20000);
+    // judged on the table's every row, not on what fits the reply.
+    const maxBytes = fields === undefined ? limit : undefined;
     const args = { selector, query: opts.query, maxBytes, whole, as, strict_selector: strict, expand: opts.expand === true, scroll: opts.scroll === true, ...(opts.maxScrolls === undefined ? {} : { maxScrolls: opts.maxScrolls }), hints: fields !== undefined };
     return (gathers ? gathering(tab, "extract", args, gatherMs) : relay(tab, "extract", [args])) as Promise<Extract | Chat | { tables: unknown[] }>;
   };
@@ -1672,7 +1673,7 @@ export async function extract(opts: { tab?: number; selector?: string; query?: s
   if ("text" in page && opts.selector === undefined && opts.query === undefined && (as ?? "text") === "text") {
     const file = GITHUB_FILE.exec(page.url);
     if (file) {
-      const raw = await rawFile(tab, `https://github.com/${file[1]}/raw/${file[2]}`, whole ?? limit);
+      const raw = await rawFile(tab, `https://github.com/${file[1]}/raw/${file[2]}`, whole ? undefined : limit);
       return fit(shieldExtract({ ...page, ...raw, ...(raw.text === undefined ? {} : { total: undefined }) }), limit, whole);
     }
   }
@@ -1722,11 +1723,11 @@ function rowsJson(data: unknown): string {
 
 // extract's fields (fields.ts): the rows of the table or card list that
 // fits them best, as objects with those keys, and where each key came from.
-function withFields(page: { url: string; title: string; tables: RowsSource[]; truncated?: boolean; judgedText?: string }, fields: unknown, limit: number) {
+function withFields(page: { url: string; title: string; tables: RowsSource[]; truncated?: boolean; judgedText?: string }, fields: unknown, limit: number | undefined) {
   const title = markLines(page.title, false);
   const { addressedToAI = 0, rows, ...picked } = pickFields(page.tables, fields);
   let used = 0;
-  const kept = rows.filter((row) => (used += JSON.stringify(row).length + 1) <= limit);
+  const kept = limit === undefined ? rows : rows.filter((row) => (used += JSON.stringify(row).length + 1) <= limit);
   const places = title.places + addressedToAI;
   const next = !page.tables.length ? "no table or card list here; extract {tab} reads the page's text"
     : picked.missing ? 'a missing field takes one of unused\'s columns by name, as fields: {"seller": "<column>"}' : undefined;
@@ -1741,7 +1742,7 @@ const FEED_DEPS: FeedDeps = {
   pageUrl: async (tab) => ((await relay(tab, "tabInfo")) as { url?: string }).url ?? "",
   pageText: async (tab) => ((await relay(tab, "extract", [{ maxBytes: 60_000 }])) as { text?: string }).text ?? "",
   scroll: (tab) => gathering(tab, "extract", { scroll: true, maxBytes: 1000 }, 8000),
-  fetch: (tab, url) => pageFetch({ tab, url, maxBytes: 1_000_000, pageOnly: true }) as Promise<Fetched>,
+  fetch: (tab, url) => pageFetch({ tab, url, pageOnly: true }) as Promise<Fetched>,
   save: saveAnswer,
 };
 
@@ -1762,9 +1763,9 @@ async function withFeedHint<T extends object>(tab: number, read: T, rows: unknow
   return { ...read, next: `${own}${next}` };
 }
 
-// Text read past the reply's limit: the reply keeps its first limit characters and the whole text's length, and the saved folder.
-async function fit(page: Extract, limit: number, whole: number | undefined): Promise<Extract> {
-  if (whole === undefined || page.text.length <= limit) return page;
+// Text read past a maxBytes the caller set: the reply keeps its first limit characters and the whole text's length, and the saved folder.
+async function fit(page: Extract, limit: number | undefined, whole: boolean): Promise<Extract> {
+  if (limit === undefined || !whole || page.text.length <= limit) return page;
   return { ...page, text: page.text.slice(0, limit), truncated: true, total: page.total ?? (page.truncated ? undefined : page.text.length), saved: await saveAnswer(page.text, page.url) };
 }
 
@@ -1772,7 +1773,7 @@ const GITHUB_FILE = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/([^?#]+)/;
 
 // A GitHub file page's raw file, as its text and a note saying so; a note
 // alone says why it could not be read.
-async function rawFile(tab: number, raw: string, maxBytes: number): Promise<{ text?: string; truncated?: boolean; note: string }> {
+async function rawFile(tab: number, raw: string, maxBytes: number | undefined): Promise<{ text?: string; truncated?: boolean; note: string }> {
   const shown = "GitHub's file page reads as its line numbers";
   try {
     const file = (await pageFetch({ tab, url: raw, maxBytes })) as { status?: number; text?: string; truncated?: boolean; note?: string };
@@ -2324,7 +2325,7 @@ export async function pageFetch(opts: { tab?: number; url: string; method?: stri
 async function extensionFetch(url: string, opts: { maxBytes?: number; base64?: boolean }, why: unknown) {
   const note = "the page's rules refused its own request, so this is the extension's, which carries none of the site's sign-in";
   try {
-    const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || 50000, !!opts.base64], 60000) as Record<string, unknown>;
+    const fetched = await bridge.request("fetchLimited", [url, opts.maxBytes || null, !!opts.base64], 60000) as Record<string, unknown>;
     return { ...fetched, note };
   } catch (error) {
     if (error instanceof Error && error.message === "unknown bg op fetchLimited") {
@@ -2741,7 +2742,7 @@ function saving(kind: SaveKind, run: (a: Record<string, unknown>) => Promise<unk
     if (a.save === undefined || a.save === false) return run(a);
     const target = targetOf(a.save, "file");
     const tab = await resolveTab(a.tab);
-    return saveOutput(kind, await run({ ...withLimit(kind, a), tab }), target, async () => (await tabDetails(tab))?.url ?? "", partialRead(a));
+    return saveOutput(kind, await run({ ...savedArgs(kind, a), tab }), target, async () => (await tabDetails(tab))?.url ?? "", partialRead(a));
   };
 }
 
@@ -2873,7 +2874,7 @@ export const TOOLS: Record<string, Tool> = {
       query: { type: "string", description: "words to find in saved page text, summaries, or notes" },
       site: { type: "string", description: "exact host to search or forget" },
       session: { type: "string", description: "omp session id: only research saved in that session or by its helpers" },
-      limit: { type: "number", description: "maximum results, up to 100" },
+      limit: { type: "number", description: "maximum results, default every match" },
       offset: { type: "number", description: "skip this many matching pages" },
       id: { type: "string", description: "saved page to show, correct, or forget" },
       config: { type: "object", description: "partial settings: enabled, researchEnabled, sites, excludedSites, retentionDays (7,30,90), summarize" },
@@ -3061,7 +3062,7 @@ export const TOOLS: Record<string, Tool> = {
       tab: TAB,
       query: { type: "string", description: "only lines matching text" },
       root: { oneOf: NUM_OR_STR, description: "CSS selector or ref of region", validate: snapshotRoot },
-      maxNodes: { type: "number", description: "line limit, default 600" },
+      maxNodes: { type: "number", description: "line limit, default every line" },
       diff: { type: "boolean", description: "only changed lines since last snapshot" },
       updates: { type: "boolean", description: "Full/delta/unchanged; keep revision", validate: checkSnapshotUpdates },
       since: { type: "string", description: "Prior update.revision", validate: checkSnapshotSince },
@@ -3156,7 +3157,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   fetch: {
     desc: "HTTP request with tab cookies; returns status, type, text.",
-    params: { tab: TAB, url: { type: "string", description: "address" }, method: { type: "string", description: "default GET" }, body: { type: "string", description: "body" }, maxBytes: { type: "number", description: "default 50000" }, save: SAVE },
+    params: { tab: TAB, url: { type: "string", description: "address" }, method: { type: "string", description: "default GET" }, body: { type: "string", description: "body" }, maxBytes: { type: "number", description: "default the whole body" }, save: SAVE },
     unlisted: { headers: { type: "object", description: "request headers" }, base64: { type: "boolean", description: "body as base64" }, read: READ },
     required: ["tab", "url"],
     run: saving("fetch", (a) => pageFetch(a as { tab?: number; url: string; method?: string; headers?: Record<string, string>; body?: string; maxBytes?: number; base64?: boolean })),
@@ -3174,7 +3175,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   extract: {
     desc: "Main text or selector. expand clicks Load more; scroll gathers feed.",
-    params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "filter matching lines" }, maxBytes: { type: "number", description: "default 20000" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table/chat/images format" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
+    params: { tab: TAB, selector: { type: "string" }, query: { type: "string", description: "filter matching lines" }, maxBytes: { type: "number", description: "default the whole text" }, as: { type: "string", enum: ["text", "table", "chat", "images"], description: "table/chat/images format" }, fields: FIELDS, expand: { type: "boolean" }, scroll: { type: "boolean" }, save: SAVE },
     unlisted: { strict_selector: { type: "boolean", description: "internal secret source: selector must match exactly one element" }, site_reader: { type: "boolean", description: "internal: a model's map reads with the page's site reader" }, maxScrolls: { type: "number", description: "cap scroll steps" }, gatherMs: { type: "number", description: "internal: gather timeout in ms" } },
     required: ["tab"],
     run: saving("extract", async (a) => extract(a as { tab?: number; selector?: string; query?: string; maxBytes?: number; as?: string; expand?: boolean; scroll?: boolean; maxScrolls?: number; gatherMs?: number; fields?: unknown })),
@@ -3290,8 +3291,8 @@ export const TOOLS: Record<string, Tool> = {
   },
   net: {
     desc: "Fetch/XHR requests since load across frames. start clears; stop ends; pages reads paginated JSON feeds.",
-    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "URL part (a|b) or /regex/" }, urls: { type: "boolean", description: "one line each, no bodies" }, body: { oneOf: NUM_OR_STR, description: "request ID, index, or URL part: body" }, pages: { type: "number", description: "max 20" }, continue: { type: "string", description: "pagination handle" } },
-    unlisted: { maxBytes: { type: "number", description: "rows kept in the reply, default 20000; past it the whole is saved" } },
+    params: { tab: TAB, do: { type: "string", enum: ["start", "read", "stop"], description: "default read" }, url: { type: "string", description: "URL part (a|b) or /regex/" }, urls: { type: "boolean", description: "one line each, no bodies" }, body: { oneOf: NUM_OR_STR, description: "request ID, index, or URL part: body" }, pages: { type: "number", description: "next pages to read" }, continue: { type: "string", description: "pagination handle" } },
+    unlisted: { maxBytes: { type: "number", description: "rows kept in the reply, default every row; past a set limit the whole is saved" } },
     required: ["tab"],
     run: async (a) => {
       if (a.pages !== undefined || a.continue !== undefined) {
@@ -3411,7 +3412,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   web_fetch: {
     desc: "Page readable text by URL (plain fetch when allowed, else Harness Browser with logins).",
-    params: { url: { type: "string", description: "http or https address" }, maxBytes: { type: "number", description: "text limit, default 20000" } },
+    params: { url: { type: "string", description: "http or https address" }, maxBytes: { type: "number", description: "text limit, default the whole text" } },
     required: ["url"],
     run: async (a) => {
       const r = await webRead(str(a.url, "url"), a.maxBytes === undefined ? undefined : num(a.maxBytes, "maxBytes"), "agent", currentCallSignal());

@@ -129,6 +129,21 @@ test("Markdown fetches visible descendants and table cells, not the contents of 
   expect(asked).toEqual(Array.from({ length: 8 }, (_, index) => id(index + 1)));
 });
 
+// Until 12-09 a page's Markdown stopped at 500 blocks unless maxBlocks was set.
+test("Markdown without maxBlocks reads every block of a page, past 500", async () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const children = Array.from({ length: 600 }, (_, i) => i + 2);
+  const blocks = [{ id: id(1), type: "page", properties: { title: [["Root"]] }, content: children.map(id) },
+    ...children.map((n) => ({ id: id(n), type: "text", properties: { title: [[`Paragraph ${n}`]] }, content: [] }))];
+  const n = await safari({ syncRecordValues: (body) => {
+    const batch = (body.requests as { pointer: { id: string } }[]).map(({ pointer }) => pointer.id);
+    return { recordMap: { block: Object.fromEntries(blocks.filter((b) => batch.includes(b.id)).map((b) => [b.id, rec(b)])) } };
+  } });
+  const markdown = await n.blockToMarkdown(id(1));
+  expect(markdown).toContain("Paragraph 601");
+  expect(markdown).not.toContain("stopped");
+});
+
 // A database page read through getPage has no rows and no properties; its
 // rows key their columns by schema ids, and people by user id.
 test("queryDatabase gives each row's properties by column name, people by name", async () => {

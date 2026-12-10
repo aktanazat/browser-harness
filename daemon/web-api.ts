@@ -21,10 +21,7 @@ let zlibPromise: Promise<typeof import("node:zlib")> | undefined;
 const loadZlib = () => (zlibPromise ??= import("node:zlib"));
 
 const KEY_FILE = join(homedir(), ".local/share/browser-harness/search-api-key");
-const READ_MAX = 20_000;
 const FETCH_MS = 8_000;
-// Bytes of a page a plain read takes in; past it the page is cut.
-const BODY_MAX = 4 * 1024 * 1024;
 const HOPS = 8;
 // The longest search-and-read waits for its pages' text: many API clients
 // give up at 60 s, and the search itself may wait up to 45 s.
@@ -250,8 +247,8 @@ export async function htmlText(html: string): Promise<{ title: string; text: str
   return { title: decode(title.trim()).replace(/\s+/g, " "), text: clean.length >= THIN && clean.length >= full.length * 0.3 ? clean : full };
 }
 
-function cut(text: string, max: number): { text: string; truncated?: true } {
-  return text.length <= max ? { text } : { text: text.slice(0, max), truncated: true };
+function cut(text: string, max: number | undefined): { text: string; truncated?: true } {
+  return max === undefined || text.length <= max ? { text } : { text: text.slice(0, max), truncated: true };
 }
 
 function readAddress(url: URL): void {
@@ -300,21 +297,8 @@ export async function plainFetch(start: URL, signal?: AbortSignal, respond = pub
     if (decompressor) res.on("error", (err) => { if (!decompressor.destroyed) decompressor.destroy(err); });
     const source: AsyncIterable<Buffer> = decompressor ? res.pipe(decompressor) : res;
     const chunks: Buffer[] = [];
-    let size = 0;
-    let truncated = false;
     try {
-      for await (const chunk of source) {
-        const bytes = chunk as Buffer;
-        const room = BODY_MAX - size;
-        if (bytes.length > room) {
-          if (room) chunks.push(bytes.subarray(0, room));
-          size += room;
-          truncated = true;
-          break;
-        }
-        chunks.push(bytes);
-        size += bytes.length;
-      }
+      for await (const chunk of source) chunks.push(chunk as Buffer);
     } catch (e) {
       if (fetchSignal.aborted) throw e;
       return { url, type };
@@ -324,30 +308,18 @@ export async function plainFetch(start: URL, signal?: AbortSignal, respond = pub
       res.destroy();
       decompressor?.destroy();
     }
-    return { url, type, plain: decodeBytes(Buffer.concat(chunks, size), type, truncated), truncated };
+    return { url, type, plain: decodeBytes(Buffer.concat(chunks), type) };
   }
-}
-
-function trimTrailingPartialUtf8(bytes: Uint8Array): Uint8Array {
-  let i = bytes.length - 1;
-  const min = Math.max(0, bytes.length - 3);
-  while (i >= min && (bytes[i]! & 0xc0) === 0x80) i--;
-  if (i < 0) return bytes;
-  const lead = bytes[i]!;
-  if ((lead & 0x80) === 0 || (lead & 0xc0) === 0x80) return bytes;
-  const expected = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 0;
-  return expected > bytes.length - i ? bytes.subarray(0, i) : bytes;
 }
 
 // The text in the page's own charset; undefined when this process cannot
 // decode it, so the browser reads it instead.
-export function decodeBytes(bytes: Uint8Array, type: string, truncated = false): string | undefined {
+function decodeBytes(bytes: Uint8Array, type: string): string | undefined {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
   const charset = (/charset=["']?([\w-]+)/i.exec(type)?.[1] ?? /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ?? "utf-8").toLowerCase();
   const utf8 = charset === "utf-8" || charset === "utf8";
-  const input = utf8 && truncated ? trimTrailingPartialUtf8(bytes) : bytes;
   try {
-    return new TextDecoder(charset, { fatal: utf8 }).decode(input);
+    return new TextDecoder(charset, { fatal: utf8 }).decode(bytes);
   } catch {
     return undefined;
   }
@@ -376,9 +348,9 @@ export function formatPypiJson(data: unknown): { title: string; text: string } |
   const license = strField("license_expression") || strField("license");
   const homePage = strField("home_page");
   const projectUrls = info.project_urls && typeof info.project_urls === "object"
-    ? Object.entries(info.project_urls as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v).slice(0, 6).map(([k, v]) => `${k}: ${String(v)}`)
+    ? Object.entries(info.project_urls as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v).map(([k, v]) => `${k}: ${String(v)}`)
     : [];
-  const deps = Array.isArray(info.requires_dist) ? info.requires_dist.filter((d): d is string => typeof d === "string").slice(0, 20) : [];
+  const deps = Array.isArray(info.requires_dist) ? info.requires_dist.filter((d): d is string => typeof d === "string") : [];
   const description = strField("description");
   const header = [
     `# ${name}${version ? ` ${version}` : ""}`,
@@ -387,7 +359,7 @@ export function formatPypiJson(data: unknown): { title: string; text: string } |
     license && !license.includes("\n") ? `License: ${license}` : "",
     homePage ? `Homepage: ${homePage}` : "",
     ...projectUrls,
-    deps.length ? `Dependencies (${Array.isArray(info.requires_dist) ? info.requires_dist.length : deps.length}): ${deps.join("; ")}` : "",
+    deps.length ? `Dependencies (${deps.length}): ${deps.join("; ")}` : "",
   ].filter(Boolean).join("\n");
   const text = [header, description].filter(Boolean).join("\n\n");
   return { title: `${name}${version ? ` ${version}` : ""} · PyPI`, text };
@@ -399,7 +371,7 @@ type PlainFetch = typeof plainFetch;
 // Only trusted callers can opt into a browser read.
 export async function read(
   url: string,
-  max = READ_MAX,
+  max?: number,
   mode: "public" | "agent" | "signed-in" = "public",
   signal?: AbortSignal,
   deps?: { pypi?: (u: URL) => URL | undefined; fetch?: PlainFetch },
@@ -409,7 +381,7 @@ export async function read(
   if (!u || !/^https?:$/.test(u.protocol)) throw new HarnessError("invalid_argument", "read needs an http or https address");
   readAddress(u);
   const startedPrivate = await explicitPrivateHost(u.hostname);
-  max = Math.max(1, Math.min(200_000, Math.trunc(max)));
+  if (max !== undefined) max = Math.max(1, Math.trunc(max));
   const pypiResolve = deps?.pypi ?? pypiJsonUrl;
   const fetchPlain = deps?.fetch ?? plainFetch;
   if (mode !== "signed-in" && !(mode === "agent" && startedPrivate)) {
@@ -420,7 +392,7 @@ export async function read(
       if (formatted) {
         const shown = shieldExtract({ title: formatted.title, ...cut(formatted.text, max) });
         void callTool("pages", { do: "put", url: u.href, title: formatted.title, text: formatted.text, source: "web_fetch" }, false, false).catch(() => {});
-        return { url: u.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
+        return { url: u.href, via: "plain", ms: Date.now() - t, ...shown };
       }
     } catch (e) {
       if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
@@ -436,11 +408,11 @@ export async function read(
         const shown = shieldExtract({ title: page.title, ...cut(page.text, max) });
         // A plain read sends no cookies, so its text is public: the library (page-store.ts) keeps it for later searches.
         void callTool("pages", { do: "put", url: got.url.href, title: page.title, text: page.text, source: "web_fetch" }, false, false).catch(() => {});
-        return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
+        return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown };
       }
     } else if (plain !== undefined && /^text\/(plain|markdown)|application\/json/.test(type)) {
       const shown = shieldExtract({ title: "", ...cut(plain, max) });
-      return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown, ...(got.truncated ? { truncated: true } : {}) };
+      return { url: got.url.href, via: "plain", ms: Date.now() - t, ...shown };
     }
     } catch (e) {
       if (e instanceof HarnessError && (e.code === "blocked" || e.code === "rate_limited")) throw e;
@@ -462,13 +434,13 @@ export async function read(
 }
 
 const BACKFILL_EXTRA = 5;
-type TextReader = (url: string, max: number, browserOnly: boolean, signal?: AbortSignal) => Promise<Read>;
+type TextReader = (url: string, max: number | undefined, browserOnly: boolean, signal?: AbortSignal) => Promise<Read>;
 
 // The top count readable results with their text, backfilling past failed or bot-checked candidates up to count + BACKFILL_EXTRA.
 export async function withText(
   found: Searched,
   count: number,
-  max: number,
+  max: number | undefined,
   browserOnly = false,
   signalOrReader?: AbortSignal | TextReader,
   maybeReader?: TextReader,
@@ -844,7 +816,7 @@ export async function answered(
   found: Searched,
   readCount: number,
   ask: boolean,
-  max = 8000,
+  max?: number,
   signalOrReader?: AbortSignal | TextReader,
   maybeReader?: TextReader,
 ): Promise<{ results: ReadHit[]; said?: Answer; unanswered?: string; skipped?: string }> {
@@ -1468,7 +1440,7 @@ function problem(e: unknown): Response {
 const PREFIXES = ["/v1/", "/brave/", "/tavily/", "/exa/", "/serpapi/", "/jina/", "/firecrawl/"];
 export const isApiPath = (path: string) => PREFIXES.some((p) => path.startsWith(p));
 
-const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
+const num = <D extends number | undefined>(v: unknown, d: D): number | D => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
 
 async function requestBytes(req: Request, limit: number): Promise<Uint8Array> {
   if (Number(req.headers.get("content-length")) > limit) throw new RangeError("the request body is too large");
@@ -1531,7 +1503,7 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     if (p === "/v1/search") {
       const found = await search(String(q.get("q") ?? body?.q ?? ""), num(q.get("count") ?? body?.count, 10), searchType(q.get("type") ?? body?.type), signal);
       const n = num(q.get("read") ?? body?.read, 0);
-      const max = num(q.get("max") ?? body?.max, READ_MAX);
+      const max = num(q.get("max") ?? body?.max, undefined);
       const ask = String(q.get("answer") ?? body?.answer ?? "");
       if (ask === "1" || ask === "true") {
         const { results, said, unanswered } = await answered(found, n, true, max, signal);
@@ -1551,7 +1523,7 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const r = await research(String(q.get("q") ?? body?.q ?? ""), signal);
       return json({ ...r, sources: r.sources.map(({ text: _text, ...hit }) => hit) });
     }
-    if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, READ_MAX), "public", signal));
+    if (p === "/v1/read") return json(await read(String(q.get("url") ?? body?.url ?? ""), num(q.get("max") ?? body?.max, undefined), "public", signal));
     // Brave Search API: GET /res/v1/{web,news,images,videos}/search?q=&count=
     if (p === "/brave/res/v1/web/search") {
       const found = await search(q.get("q") ?? "", num(q.get("count"), 10), "web", signal);
@@ -1573,14 +1545,14 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
     if (p === "/tavily/search") {
       const found = await search(String(body?.query ?? ""), num(body?.max_results, 5), body?.topic === "news" ? "news" : "web", signal);
       const raw = body?.include_raw_content ? found.results.length : 0;
-      const { results: rows, said } = body?.include_answer ? await answered(found, raw, true, READ_MAX, signal) : { results: raw ? await withText(found, raw, READ_MAX, false, signal) : found.results, said: undefined };
+      const { results: rows, said } = body?.include_answer ? await answered(found, raw, true, undefined, signal) : { results: raw ? await withText(found, raw, undefined, false, signal) : found.results, said: undefined };
       const images = body?.include_images ? (await search(found.query, 5, "images", signal)).results.flatMap((r) => (r.image ? [r.image] : [])) : [];
       return json({ query: found.query, answer: said?.answer ?? null, images, results: rows.map((r, i) => ({ title: r.title, url: r.url, content: r.snippet, score: 1 - i / Math.max(rows.length, 1), raw_content: r.text ?? null, ...(r.age ? { published_date: r.age } : {}) })), response_time: found.ms / 1000 });
     }
     if (p === "/tavily/extract") {
       const urls = Array.isArray(body?.urls) ? body.urls.map(String) : typeof body?.urls === "string" ? [body.urls] : [];
       type Outcome = { url: string; read?: Read; error?: string };
-      const done = await Promise.all(urls.map((u): Promise<Outcome> => read(u, READ_MAX, "public", signal).then((r) => ({ url: u, read: r }), (e: unknown) => ({ url: u, error: e instanceof Error ? e.message : String(e) }))));
+      const done = await Promise.all(urls.map((u): Promise<Outcome> => read(u, undefined, "public", signal).then((r) => ({ url: u, read: r }), (e: unknown) => ({ url: u, error: e instanceof Error ? e.message : String(e) }))));
       return json({ results: done.flatMap((d) => (d.read ? [{ url: d.read.url, raw_content: d.read.text }] : [])), failed_results: done.flatMap((d) => (d.read ? [] : [{ url: d.url, error: d.error }])) });
     }
     // Exa: POST /search {query, numResults, contents: {text}}, POST /contents {urls|ids}
@@ -1588,12 +1560,12 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const found = await search(String(body?.query ?? ""), num(body?.numResults, 10), "web", signal);
       const contents = body?.contents && typeof body.contents === "object" ? (body.contents as Record<string, unknown>) : {};
       const wantText = (contents.text !== undefined && contents.text !== false) || body?.text === true;
-      const rows: ReadHit[] = wantText ? await withText(found, found.results.length, READ_MAX, false, signal) : found.results;
+      const rows: ReadHit[] = wantText ? await withText(found, found.results.length, undefined, false, signal) : found.results;
       return json({ requestId: crypto.randomUUID(), resolvedSearchType: "keyword", results: rows.map((r) => ({ id: r.url, url: r.url, title: r.title, ...(r.text !== undefined ? { text: r.text } : {}), summary: r.snippet })) });
     }
     if (p === "/exa/contents") {
       const urls = [...(Array.isArray(body?.urls) ? body.urls : []), ...(Array.isArray(body?.ids) ? body.ids : [])].map(String);
-      const done = await Promise.all(urls.map((u) => read(u, READ_MAX, "public", signal).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
+      const done = await Promise.all(urls.map((u) => read(u, undefined, "public", signal).then((r) => ({ id: u, url: r.url, title: r.title, text: r.text, status: { id: u, status: "success" } }), (e: unknown) => ({ id: u, status: { id: u, status: "error", error: { tag: "CRAWL_UNKNOWN_ERROR", message: e instanceof Error ? e.message : String(e) } } }))));
       return json({ requestId: crypto.randomUUID(), results: done.flatMap(({ status: _, ...r }) => ("text" in r ? [r] : [])), statuses: done.map((d) => d.status) });
     }
     // SerpAPI: GET /search.json?q=&num=, tbm=nws|isch|vid for news, images, videos
@@ -1612,12 +1584,12 @@ export async function apiRoute(req: Request, url: URL, keyFile = KEY_FILE): Prom
       const rest = new URLSearchParams(q);
       rest.delete("api_key");
       const query = rest.size ? `?${rest}` : "";
-      const r = await read(decodeURIComponent(p.slice(p.startsWith("/jina/r/") ? "/jina/r/".length : "/jina/".length)) + query, READ_MAX, "public", signal);
+      const r = await read(decodeURIComponent(p.slice(p.startsWith("/jina/r/") ? "/jina/r/".length : "/jina/".length)) + query, undefined, "public", signal);
       return new Response(`Title: ${r.title}\n\nURL Source: ${r.url}\n\nMarkdown Content:\n${r.text}\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     // Firecrawl: POST /v1/scrape {url}
     if (p === "/firecrawl/v1/scrape" || p === "/firecrawl/v2/scrape") {
-      const r = await read(String(body?.url ?? ""), READ_MAX, "public", signal);
+      const r = await read(String(body?.url ?? ""), undefined, "public", signal);
       return json({ success: true, data: { markdown: r.text, metadata: { title: r.title, sourceURL: r.url, url: r.url } } });
     }
     return json({ error: `no route ${p}` }, 404);

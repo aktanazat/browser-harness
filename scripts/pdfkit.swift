@@ -25,7 +25,7 @@ func option(_ args: [String], _ name: String) -> String? {
 
 func text(_ args: [String]) {
     guard args.count >= 1 else { fail("usage: pdfkit text PDF [--max-bytes N]", 2) }
-    let maxBytes = Int(option(args, "--max-bytes") ?? "") ?? 200_000
+    let maxBytes = Int(option(args, "--max-bytes") ?? "") ?? Int.max
     guard let doc = PDFDocument(url: URL(fileURLWithPath: args[0])) else { fail("cannot open PDF: \(args[0])") }
     if doc.isLocked { fail("PDF is password-protected: \(args[0])") }
     let count = doc.pageCount

@@ -8,7 +8,7 @@ import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import * as dispatch from "./tools.ts";
 import { HarnessError } from "./failures.ts";
 import { currentOwner, runAs } from "./owner.ts";
-import { answer, answered, apiKey, apiRoute, ask, askHistory, decodeBytes, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, research, savedFacts, search, stopHaikuWorker, withText } from "./web-api.ts";
+import { answer, answered, apiKey, apiRoute, ask, askHistory, formatPypiJson, formatResults, htmlText, plainFetch, plan, pypiJsonUrl, read, research, savedFacts, search, stopHaikuWorker, withText } from "./web-api.ts";
 
 let server: Bun.Server<undefined>;
 let base: string;
@@ -444,6 +444,23 @@ test("withText and answered backfill past failed or bot-checked candidates while
   });
 });
 
+// Until 12-09 a search's read pages kept 8,000 characters each unless max was set.
+test("a search read without max carries each read page's whole text", async () => {
+  const long = "x".repeat(30_000);
+  const reader = async (url: string, max: number | undefined) => ({ url, title: "", via: "plain" as const, ms: 0, text: max === undefined ? long : long.slice(0, max) });
+  const out = await answered({ query: "q", engine: "custom", results: [{ title: "A", url: "https://a.example/", snippet: "s" }], notes: [], ms: 1 }, 1, false, undefined, reader);
+  expect(out.results[0]?.text).toBe(long);
+});
+
+// Until 12-09 a package's page kept 20 dependencies and 6 project links.
+test("a PyPI page lists every dependency and project link", () => {
+  const deps = Array.from({ length: 25 }, (_, i) => `dep${i}>=1`);
+  const urls = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`Link ${i}`, `https://example.com/${i}`]));
+  const text = formatPypiJson({ info: { name: "demo", requires_dist: deps, project_urls: urls } })?.text ?? "";
+  expect(text).toContain(`Dependencies (25): ${deps.join("; ")}`);
+  for (const [name, url] of Object.entries(urls)) expect(text).toContain(`${name}: ${url}`);
+});
+
 test("PyPI project URLs resolve to JSON API and read fast-paths via /pypi/<pkg>/json", async () => {
   expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/"))?.href).toBe("https://pypi.org/pypi/demo/json");
   expect(pypiJsonUrl(new URL("https://pypi.org/project/demo/1.2.3/"))?.href).toBe("https://pypi.org/pypi/demo/1.2.3/json");
@@ -465,7 +482,7 @@ test("PyPI project URLs resolve to JSON API and read fast-paths via /pypi/<pkg>/
     pypi: () => new URL(`${base}/pypi/demo/json`),
     fetch: async (target) => {
       const r = await fetch(target);
-      return { url: target, type: r.headers.get("content-type") ?? "", plain: await r.text(), truncated: false };
+      return { url: target, type: r.headers.get("content-type") ?? "", plain: await r.text() };
     },
   });
   expect(got).toMatchObject({
@@ -537,6 +554,15 @@ test("read in agent mode blocks browser redirects from public URLs onto private 
   }
 });
 
+test("a read without max answers the page's whole text, past 20,000 and 200,000 characters, and one with max cuts it there", async () => {
+  const text = "word ".repeat(50_000).trim();
+  const deps = { pypi: () => undefined, fetch: async (target: URL) => ({ url: target, type: "text/plain", plain: text }) };
+  const whole = await read("https://public.example/long.txt", undefined, "public", undefined, deps);
+  expect(whole.text).toBe(text);
+  expect(whole.truncated).toBeUndefined();
+  expect(await read("https://public.example/long.txt", 1000, "public", undefined, deps)).toMatchObject({ text: text.slice(0, 1000), truncated: true });
+});
+
 test("answered skips page reads for imessage and snippetOnly sources", async () => {
   let reads = 0;
   const says = `#!/bin/sh\nprintf '%s' '${JSON.stringify({ status: 200, body: JSON.stringify({ content: [{ type: "text", text: "Answered from snippets [1]." }], usage: { input_tokens: 1, output_tokens: 1 } }) })}'\n`;
@@ -551,14 +577,7 @@ test("answered skips page reads for imessage and snippetOnly sources", async () 
   expect(reads).toBe(0);
 });
 
-test("decodeBytes strips incomplete trailing UTF-8 sequence when truncated", () => {
-  const raw = new TextEncoder().encode("hello €");
-  const cut = raw.subarray(0, raw.length - 1);
-  expect(decodeBytes(cut, "text/plain; charset=utf-8", false)).toBeUndefined();
-  expect(decodeBytes(cut, "text/plain; charset=utf-8", true)).toBe("hello ");
-});
-
-test("plainFetch decompresses gzip, deflate, and br responses and caps decompressed bytes", async () => {
+test("plainFetch decompresses gzip, deflate, and br responses and keeps every decompressed byte, past 4 MB too", async () => {
   const mkResponse = (payload: Buffer, encoding: string) => {
     const stream = new PassThrough() as unknown as IncomingMessage & PassThrough;
     stream.statusCode = 200;
@@ -573,12 +592,10 @@ test("plainFetch decompresses gzip, deflate, and br responses and caps decompres
   ] as const) {
     const res = await plainFetch(new URL("https://example.com/doc"), undefined, async () => mkResponse(payload, encoding));
     expect(res.plain).toBe(`${encoding === "gzip" ? "gzipped" : encoding === "deflate" ? "deflated" : "brotli"} ok`);
-    expect(res.truncated).toBe(false);
   }
   const big = gzipSync(Buffer.alloc(4 * 1024 * 1024 + 512, 65));
-  const capped = await plainFetch(new URL("https://example.com/big"), undefined, async () => mkResponse(big, "gzip"));
-  expect(capped.truncated).toBe(true);
-  expect(capped.plain?.length).toBe(4 * 1024 * 1024);
+  const whole = await plainFetch(new URL("https://example.com/big"), undefined, async () => mkResponse(big, "gzip"));
+  expect(whole.plain?.length).toBe(4 * 1024 * 1024 + 512);
 });
 
 test("persistent Haiku worker reuses one child process across consecutive calls", async () => {

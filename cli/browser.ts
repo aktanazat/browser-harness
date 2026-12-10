@@ -114,10 +114,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   (or --save <file>, for a path starting with / ./ or ../, or --out <file>, as
   shot takes it), and print only its path, size, and first 500 characters. A
   folder that exists gets a new file in it. repl takes --out <file> too. map
-  keeps each page whole only in a folder; given a .txt, .md, .json, .html,
-  .csv or .tsv file, it writes there what it prints, each page cut as shown.
-  extract and each map page print 20,000 characters (--max-bytes N for
-  more); a longer text is saved whole there too, and the read says where.
+  keeps each page in a file of its own only in a folder; given a .txt, .md,
+  .json, .html, .csv or .tsv file, it writes there what it prints.
+  extract and each map page print the whole text; past a --max-bytes N you
+  set, the whole text is saved there too, and the read says where.
 
   browser eval <js> --tab N [--page] [--raw] run JS, print the last value as JSON
                                              (--raw: the value alone, a string unquoted;
@@ -148,7 +148,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser net read --body ID --tab N        one request's whole body; copy its ID
                                              from net read --urls
   browser net pages N --tab N [--body ID]   the page's JSON list, its next N pages as
-                                             rows (max 20); --continue H reads on
+                                             rows; --continue H reads on
   browser console start|read --tab N         console capture
   browser cookies --tab N                    cookies for the page
   browser cookies clear --tab N|--url U      clear only that origin's storage
@@ -186,7 +186,7 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
                                                search: words          read: address
                                                term: regex            term in pages/ti*: regex
                                                print: file:from-to    outline: file
-                                               budget: characters of hits to print (60000)
+                                               budget: characters of hits to print (every hit)
                                              Run it async: a round takes minutes. The ledger in
                                              the folder keeps a search or page from being sent
                                              twice; text you put in <folder>/docs is looked up too
@@ -270,10 +270,10 @@ const USAGE = `browser — drive the browser from the terminal: Harness Browser,
   browser learn <site> [--forget <n>]        list a site's notes; remove note n
   browser learn <site> --real true|false     a model's click and type there go as real input
 
-  browser imessage chats [--limit N]         recent conversations
+  browser imessage chats [--limit N]         conversations, newest first
   browser imessage history <chat> [--limit N] [--since rowid]
                                              one conversation (id, phone, email, or name)
-  browser imessage search [text] [--from who] [--chat who] [--days 90]
+  browser imessage search [text] [--from who] [--chat who] [--days N]
                                              search messages, or one conversation's
   browser imessage files <id>... [--out /absolute/folder] [--clipboard]
                                              ids from history/search files; fetch originals,

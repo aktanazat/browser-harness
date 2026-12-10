@@ -18,7 +18,6 @@ import { closeManagedWindow, inspectUntrackedWindows, managedWindows, spaceById,
 import { closeTabsOf, codeFrom, consoleRead, keptTabProof, netRead, presentKeptTab, recentlyClosedTabs, recentTabs, resolveTab, restoreClosedTab, screenshot, tabsOpenedBy, tabsOwnedBy, tabUrl, TOOLS, type RecentTab, type TabInfo } from "./tools.ts";
 import { localRequest } from "./requests.ts";
 import { unsecret } from "./redact.ts";
-import { SAVED_CHARS } from "./save.ts";
 
 // What a held call answers: each tells the agent what to do next.
 const PAUSED = "the user paused this task from its window; wait a minute, then call again";
@@ -585,7 +584,7 @@ function observed(tool: string, args: Record<string, unknown>, value: unknown): 
   if ("ok" in value && value.ok === false || "isError" in value && value.isError === true || "error" in value) return false;
   if ("cut" in value && !!value.cut) return false;
   // An extract cut at its limit whose whole text went to the saved folder (tools.ts fit) saw the whole page.
-  const savedWhole = tool === "extract" && "saved" in value && typeof value.saved === "string" && "total" in value && typeof value.total === "number" && value.total <= SAVED_CHARS;
+  const savedWhole = tool === "extract" && "saved" in value && typeof value.saved === "string" && "total" in value && typeof value.total === "number";
   if ("truncated" in value && value.truncated === true && !savedWhole) return false;
   if ("unchanged" in value && value.unchanged === true) return false;
   if (tool === "snapshot" && "update" in value && value.update && typeof value.update === "object" && "kind" in value.update && value.update.kind !== "full") return false;

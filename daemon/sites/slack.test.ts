@@ -121,6 +121,15 @@ test("a file history lists downloads from the address it carries, with no files.
   expect(s.asked).toEqual(["conversations.history"]);
 });
 
+// Until 12-09 a download refused a file Slack listed past 50 MB.
+test("a file Slack lists past 50 MB is downloaded whole", async () => {
+  const s = safari({ "files.info": { file: { ...FILE, size: 60_000_000 } } }, [{ status: 200, type: "image/png", body: PNG }]);
+  const c = await s.client();
+  const out = join(dir, "large.png");
+  expect(await waited(c.download("F1", out))).toEqual({ path: out, size: PNG.length, type: "image/png" });
+  expect(readFileSync(out)).toEqual(PNG);
+});
+
 // On 10-07 a burst of Akyl's image downloads drew a 429. A page reads only
 // a few of files.slack.com's headers, so its Retry-After may not come.
 test.each([

@@ -979,7 +979,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
   let truncated = false;
   let unread = false;
   const visited = new Set([frameId]);
-  const limit = opts.maxNodes || 600;
+  const limit = opts.maxNodes || Infinity;
   const alts = String(opts.query ?? "").replace(/^\(\?i\)/, "").toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
   const prints = (head) => !opts.query || alts.some((a) => head.toLowerCase().includes(a));
   const collect = async (piece, owner, available) => {
@@ -1146,12 +1146,13 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
   const pieces = [...(own.text ? [{ text: own.text, total: own.total ?? own.text.length }] : []), ...parts.map((p) => ({ text: `${p.name}:\n${p.inner.text}`, total: p.name.length + 2 + (p.inner.total ?? p.inner.text.length) }))];
   const total = pieces.reduce((n, p) => n + p.total, 2 * (pieces.length - 1));
   const notes = [own.text ? note : undefined, ...parts.map((p) => p.inner.note)].filter(Boolean);
-  const limit = opts.maxBytes || 20000;
+  const limit = opts.maxBytes || Infinity;
+  const text = pieces.map((p) => p.text).join("\n\n");
   return {
     ...res,
     value: {
       ...rest,
-      text: pieces.map((p) => p.text).join("\n\n").slice(0, Math.max(limit, opts.whole || 0)),
+      text: opts.whole ? text : text.slice(0, limit),
       truncated: own.truncated || total > limit,
       ...(total > limit && !unread ? { total } : {}),
       ...(incomplete && { incomplete }),
@@ -1819,8 +1820,9 @@ function base64Blob(blob) {
   });
 }
 
-async function fetchLimited(url, limit, base64) {
-  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("maxBytes must be a positive integer");
+async function fetchLimited(url, maxBytes, base64) {
+  if (maxBytes != null && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) throw new Error("maxBytes must be a positive integer");
+  const limit = maxBytes ?? Infinity;
   const res = await fetch(url, { credentials: "omit" });
   const address = res.url || url;
   if (!res.ok) {

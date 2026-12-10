@@ -1,6 +1,6 @@
 // File downloads, download batching, file-URL handling, and PDF capture/reading.
 
-import { bridge } from "./bridge.ts";
+import { bridge, MESSAGE_MAX } from "./bridge.ts";
 import { named, TEXT_MAX } from "./challenge.ts";
 import { followTab } from "./continuity.ts";
 import { watchDownloads } from "./downloads.ts";
@@ -197,8 +197,8 @@ async function pdfRead(path: string, maxBytes: number | undefined, note?: string
 }
 
 // An address Safari saves as a file shows no page.
-const FILE_TEXT_MAX = 50_000;
-const FILE_READ_MAX = 50 * 2 ** 20;
+// The largest file the extension's link carries as one base64 message (MESSAGE_MAX), with 64 KiB left for its address and type.
+const FILE_READ_MAX = Math.floor((MESSAGE_MAX - 64 * 1024) / 4) * 3;
 const TEXT_TYPE = /^(?:text\/|application\/(?:json|xml|javascript|x-ndjson|[\w.+-]+\+(?:json|xml))\b)/i;
 
 export type DownloadsDeps = {
@@ -361,7 +361,7 @@ export function createDownloadsAndPdf(deps: DownloadsDeps) {
     const f = (await bridge.request("fetchFile", [url], 120000)) as FilePayload;
     const text = TEXT_TYPE.test(f.type) ? Buffer.from(f.data, "base64").toString("utf8") : undefined;
     if (text === undefined) return { url, ...(await saveFile(f, url, undefined, DOWNLOADS)) };
-    return { url, type: f.type, text: text.slice(0, FILE_TEXT_MAX), ...(text.length > FILE_TEXT_MAX ? { truncated: true, total: text.length, saved: (await saveFile(f, url, undefined, DOWNLOADS)).path } : {}) };
+    return { url, type: f.type, text };
   }
 
   async function fileOpened(t: TabInfo, close: boolean): Promise<unknown> {

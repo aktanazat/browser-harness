@@ -13,13 +13,11 @@ const ORIGIN = "https://app.slack.com";
 const PARK_URL = `${ORIGIN}/safari-repl`;
 const CLIENT_URL = `${ORIGIN}/client`;
 const BOOT_MS = 60_000;
-const MAX_RESPONSE = 2_000_000;
 const PACE_MS = 200;
 // Slack answers a burst with HTTP 429 and, in Retry-After, the seconds to wait.
 const TRIES = 3;
 const RETRY_MS = 5_000;
-// The most a download takes, as the REPL's own fetch: the bytes cross the
-// bridge as base64.
+// The most an upload sends: its bytes cross the bridge as base64.
 const FILE_MAX = 50_000_000;
 
 export type Workspace = { teamId: string; name: string; domain: string; url: string; userId: string | null; signedIn: boolean; lastActive: boolean };
@@ -97,7 +95,7 @@ async function readStore(kit: SiteKit): Promise<Store> {
 // ---------- web API ----------
 
 type ApiResponse = { ok: boolean; error?: string; needed?: string; response_metadata?: { next_cursor?: string } };
-type Answer = { signedOut?: boolean; actorChanged?: boolean; status: number; retryAfter?: string | null; text: string; truncated: boolean };
+type Answer = { signedOut?: boolean; actorChanged?: boolean; status: number; retryAfter?: string | null; text: string };
 
 // Slack's answers when the token or cookie no longer works.
 const SESSION_ERRORS: Record<string, true> = { invalid_auth: true, not_authed: true, account_inactive: true, token_revoked: true, token_expired: true };
@@ -121,16 +119,16 @@ function requestExpr(teamId: string, method: string, params: Record<string, unkn
     let store = null;
     try { store = JSON.parse(localStorage.getItem("localConfig_v2") || "null"); } catch {}
     const team = store && store.teams ? store.teams[${JSON.stringify(teamId)}] : null;
-    if (!team || typeof team.token !== "string" || !team.token) return { signedOut: true, status: 0, text: "", truncated: false };
+    if (!team || typeof team.token !== "string" || !team.token) return { signedOut: true, status: 0, text: "" };
     const token = team.token;
     const actor = ${JSON.stringify(actor) ?? "undefined"};
     if (actor !== undefined) {
-      const refused = { actorChanged: true, status: 0, text: "", truncated: false };
+      const refused = { actorChanged: true, status: 0, text: "" };
       if (!actor || team.user_id !== actor) return refused;
       const proof = new FormData();
       proof.set("token", token);
       const auth = await fetch(${JSON.stringify(`${ORIGIN}/api/auth.test`)}, { method: "POST", body: proof, credentials: "include", redirect: "error" });
-      if (auth.status === 429) return { status: 429, retryAfter: auth.headers.get("retry-after"), text: "", truncated: false };
+      if (auth.status === 429) return { status: 429, retryAfter: auth.headers.get("retry-after"), text: "" };
       const identity = auth.ok ? await auth.json().catch(() => null) : null;
       if (identity?.ok !== true || identity.team_id !== ${JSON.stringify(teamId)} || identity.user_id !== actor) return refused;
     }
@@ -139,7 +137,7 @@ function requestExpr(teamId: string, method: string, params: Record<string, unkn
     body.set("token", token);
     const res = await fetch(${JSON.stringify(`${ORIGIN}/api/${method}`)}, { method: "POST", body, credentials: "include" });
     const text = await res.text();
-    return { status: res.status, retryAfter: res.headers.get("retry-after"), text: text.slice(0, ${MAX_RESPONSE}), truncated: text.length > ${MAX_RESPONSE} };
+    return { status: res.status, retryAfter: res.headers.get("retry-after"), text };
   })()`;
 }
 
@@ -162,7 +160,6 @@ async function call<T>(kit: SiteKit, workspace: Workspace, method: string, param
   if (answer.actorChanged) throw new SlackSenderChanged();
   if (answer.signedOut) throw new NotSignedIn(SITE, `workspace ${teamId} has no session`);
   if (answer.status === 401 || answer.status === 403) throw new NotSignedIn(SITE, `HTTP ${answer.status}`);
-  if (answer.truncated) throw new Error(`Slack's ${method} answer is longer than ${MAX_RESPONSE} characters; ask for fewer items`);
   let data: T & ApiResponse;
   try {
     data = JSON.parse(answer.text) as T & ApiResponse;
@@ -212,7 +209,7 @@ function fileOf(f: RawFile): SlackFile {
 }
 
 // The fetch tool's answer with base64: true (content.js pageFetch).
-type FileAnswer = { status: number; type: string | null; headers?: [string, string][]; data: string; truncated: boolean };
+type FileAnswer = { status: number; type: string | null; headers?: [string, string][]; data: string };
 
 type RawMessage = { ts: string; subtype?: string; user?: string; bot_id?: string; username?: string; text?: string; blocks?: unknown[]; thread_ts?: string; reply_count?: number; reactions?: { name: string; count: number }[]; files?: RawFile[]; attachments?: unknown[] };
 
@@ -372,16 +369,14 @@ function client(kit: SiteKit, workspace: Workspace) {
       const f = typeof file !== "string" && file.url ? file : fileOf((await api<{ file: RawFile }>("files.info", { file: typeof file === "string" ? file : file.id })).file);
       const url = f.url;
       if (!url) throw new Error(`Slack has no copy of file ${f.id} to download`);
-      if ((f.size ?? 0) > FILE_MAX) throw new Error(`file ${f.id} has ${f.size} bytes; download takes at most ${FILE_MAX}`);
       const tab = await kit.tab(ORIGIN, PARK_URL);
       const got = await paced(kit, url, async () => {
-        const r = (await kit.invoke("fetch", { tab, url, base64: true, maxBytes: FILE_MAX })) as FileAnswer;
+        const r = (await kit.invoke("fetch", { tab, url, base64: true })) as FileAnswer;
         return { ...r, retryAfter: r.headers?.find(([name]) => name.toLowerCase() === "retry-after")?.[1] ?? null };
       });
       if (got.status !== 200) throw new Error(`Slack answered HTTP ${got.status} for file ${f.id}`);
       const type = (got.type ?? f.type).split(";")[0].trim();
       if (/^text\/html$/i.test(type) && !/^text\/html\b/i.test(f.type)) throw new Error(`Slack answered a web page for file ${f.id}, not its ${f.type || "bytes"}: its sign-in page, most likely; nothing was saved`);
-      if (got.truncated) throw new Error(`file ${f.id} has more than ${FILE_MAX} bytes; download takes at most that`);
       const bytes = Buffer.from(got.data, "base64");
       const path = resolve(kit.cwd, out);
       await mkdir(dirname(path), { recursive: true });

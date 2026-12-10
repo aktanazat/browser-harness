@@ -1,4 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Invoke } from "../call.ts";
 import { PACE_TOOL } from "../pace.ts";
 import { searchKey } from "../page-store.ts";
@@ -226,6 +229,22 @@ test("a github search hands gh each word after --, so a leading dash stays a wor
       signedIn: true,
     });
     expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual(["search", "issues", "--include-prs", "--limit", "5", "--json", "title,url,body,updatedAt,repository,author", "--", "--web", "repo:me/app", "crash"]);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+// Until 12-09 a GitHub issue's snippet kept 300 characters of its body.
+test("a github search result carries its issue's whole body", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  const body = "word ".repeat(200).trim();
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho '${JSON.stringify([{ title: "Long", url: "https://github.com/me/app/issues/8", body }])}'\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const { kit } = safari();
+    expect((await webSearch(kit).search("long", { type: "github", limit: 5 })).results[0]?.snippet).toBe(body);
   } finally {
     process.env.PATH = path;
   }

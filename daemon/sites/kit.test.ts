@@ -103,3 +103,16 @@ test("a read closes a held replacement for a gone tab and retries in a fresh own
   expect(opened).toEqual([home, home, home]);
   expect(owned).toEqual([1, 2, 3]);
 });
+
+// Until 12-09 a site reader's request kept 20,000,000 bytes and failed past them.
+test("a site's JSON answer past 20,000,000 characters is read whole", async () => {
+  const body = JSON.stringify({ items: "x".repeat(20_100_000) });
+  // the page's fetch as content.js answers it: cut at a maxBytes it was given
+  const send: Invoke = async (tool, args) => {
+    if (tool === "open") return { id: 1 };
+    const limit = typeof args.maxBytes === "number" ? args.maxBytes : Infinity;
+    return { status: 200, url: String(args.url), type: "application/json", text: body.slice(0, limit), truncated: body.length > limit };
+  };
+  const got = await new SiteKit(send).json<{ items: string }>(SITE, `${SITE}/api/items`);
+  expect(got.items).toHaveLength(20_100_000);
+});

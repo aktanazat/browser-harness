@@ -1103,7 +1103,7 @@
     pruneRefs();
     const root = opts.root ? rootFor(opts.root) : document.body;
     if (!root) return opts.root ? noMatch("root", opts.root) : { error: noBody() };
-    const maxLines = opts.maxNodes || 600;
+    const maxLines = opts.maxNodes || Infinity;
     const query = opts.query ? queryMatch(opts.query) : null;
     // Refs in an embedded frame print with its frame's prefix ("f3:12"), so
     // the extension knows which frame an action goes to.
@@ -2538,7 +2538,7 @@
       const normalized = new URL(decoded.replace(/\\+/g, "/").replace(/\/{2,}/g, "/"), target.origin).pathname;
       if (!/^(?:GET|HEAD)$/i.test(method) || /^\/api(?:\/|$)/i.test(decoded) || /^\/api(?:\/|$)/i.test(normalized)) return slackRefused();
     }
-    const limit = opts.maxBytes || 50000;
+    const limit = opts.maxBytes || Infinity;
     const res = await fetch(target, {
       method,
       headers: opts.headers || undefined,
@@ -4385,7 +4385,7 @@
     } else if (read.filler) {
       notes.push("parts of the page were still loading, and their placeholder lines are left out");
     }
-    const limit = opts.maxBytes || 20000;
+    const limit = opts.maxBytes || Infinity;
     const frames = opts.strict_selector === true ? [] : framesIn(at.root);
     const controls = [];
     if (waits && !loading && !at.units && text.length <= limit) {
@@ -4399,7 +4399,7 @@
     return {
       url: location.href,
       title: document.title,
-      text: text.slice(0, Math.max(limit, opts.whole || 0)),
+      text: opts.whole ? text : text.slice(0, limit),
       truncated: text.length > limit,
       ...(text.length > limit ? { total: text.length } : {}),
       ...(controls.length ? { controls } : {}),
@@ -4414,10 +4414,9 @@
   // ---------- whole lists ----------
   // A read takes what the page has drawn, and on 10-29 three reads said they were whole that were not.
 
-  // How long a click, then the list's end, has to bring more; and the most text expand and scroll gather, save's ceiling.
+  // How long a click, then the list's end, has to bring more.
   const MORE_MS = 5000;
   const END_MS = 3000;
-  const GATHER_CHARS = 2000000;
 
   // gatherStop counts up, and each gather begun before it stops between its clicks and scroll steps.
   let gatherStops = 0;
@@ -4699,7 +4698,7 @@
         stopped = "time";
         break;
       }
-      if (chars >= GATHER_CHARS || itemOmitted || ((opts.expand || opts.scroll) && items.size >= maxItems) || (!opts.scroll && held >= GATHER_CHARS)) {
+      if (itemOmitted || ((opts.expand || opts.scroll) && items.size >= maxItems)) {
         stopped = "max";
         break;
       }
@@ -4886,7 +4885,7 @@
       }
     }
     const keep = opts.query ? queryMatch(opts.query) : () => true;
-    const limit = opts.maxBytes || 20000;
+    const limit = opts.maxBytes || Infinity;
     const images = [];
     let used = 0;
     let truncated = false;
@@ -4957,11 +4956,11 @@
     return opts.selector || opts.query ? {} : { judgedText: tidyText(contentRoot().root ?? document.body).text.slice(0, JUDGED_CHARS) };
   }
 
-  // query keeps the rows containing it; maxBytes (default 20000) bounds the
+  // query keeps the rows containing it; maxBytes (default none) bounds the
   // JSON of what is kept, and the first row past it ends the read.
   function withinLimit(found, opts) {
     const keep = opts.query ? queryMatch(opts.query) : () => true;
-    const limit = opts.maxBytes || 20000;
+    const limit = opts.maxBytes || Infinity;
     const out = [];
     let used = 0;
     for (const t of found) {
@@ -5602,7 +5601,7 @@
         all.push({ from, text });
       }
     }
-    const max = Number(opts.maxBytes) || 20000;
+    const max = Number(opts.maxBytes) || Infinity;
     const messages = [];
     let size = 0;
     for (const m of all.reverse()) {

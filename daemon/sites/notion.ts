@@ -198,7 +198,7 @@ function summary(b: Rec) {
 
 type Tree = { blocks: Map<string, Rec>; collections: Map<string, string>; truncated: boolean };
 
-// The block and its descendants, a level per request, up to max blocks;
+// The block and its descendants, a level per request, up to max blocks (Infinity for all);
 // database blocks also get their collection's name.
 async function loadTree(kit: SiteKit, userId: string, rootId: string, max: number): Promise<Tree> {
   const blocks = new Map<string, Rec>();
@@ -442,10 +442,10 @@ function client(kit: SiteKit, account: Account) {
       return summary(b);
     },
 
-    // The block and everything under it as Markdown, up to maxBlocks blocks.
+    // The block and everything under it as Markdown, up to maxBlocks blocks when given.
     async blockToMarkdown(blockId: string, opts: { maxBlocks?: number } = {}) {
       const id = uuid(blockId);
-      const max = Math.min(Math.max(Number(opts.maxBlocks ?? 500), 1), 5000);
+      const max = opts.maxBlocks === undefined ? Infinity : Math.max(Number(opts.maxBlocks), 1);
       const tree = await loadTree(kit, userId, id, max);
       if (!tree.blocks.has(id)) throw new Error(`Notion has no block ${id} that this account can read`);
       return render(tree, id);

@@ -9,8 +9,8 @@ import { MAP_INDEX, writeIndex } from "./save.ts";
 
 const MCP = join(import.meta.dir, "mcp-tools.ts");
 
-// A page longer than the 20,000 characters extract answers with by default,
-// with characters UTF-8 writes in two bytes.
+// A page longer than the 20,000 characters extract once answered with by
+// default, with characters UTF-8 writes in two bytes.
 const TEXT = Array.from({ length: 3000 }, (_, i) => `line ${i}: café`).join("\n");
 const PRIVATE_TEXT = "Private fixture follows.\nPassword: Inert!Fixture456";
 const VALUES: Record<string, unknown> = { html: "<p>hi</p>", rows: [{ a: 1 }], privateText: PRIVATE_TEXT };
@@ -19,17 +19,22 @@ const ARTIFACT = "https://shop.example/api/artifact";
 const LIMITED = "https://shop.example/api/limited";
 const LIMITED_BODY = '{"error":"rate limited"}';
 
-// The page's text as content.js answers extract: up to the reply's limit
-// (maxBytes), or on to whole for the saved folder, with the whole's length
-// when it is past the limit.
+// The page's text as content.js answers extract: whole, or up to a maxBytes
+// the caller set, unless whole asks for all of it for the saved folder, with
+// the whole's length when it is past the limit.
 function extractOf(opts: Record<string, unknown>) {
-  const limit = Number(opts.maxBytes) || 20000;
-  return { url: "https://shop.example/items", title: "Items", text: TEXT.slice(0, Math.max(limit, Number(opts.whole) || 0)), truncated: TEXT.length > limit, ...(TEXT.length > limit ? { total: TEXT.length } : {}) };
+  const limit = Number(opts.maxBytes) || Infinity;
+  return { url: "https://shop.example/items", title: "Items", text: opts.whole === true ? TEXT : TEXT.slice(0, limit), truncated: TEXT.length > limit, ...(TEXT.length > limit ? { total: TEXT.length } : {}) };
 }
 
 // A story line as content.js prints it: the comment count's address reads
-// "=[3]", the age's ref, unless the read asks for every address.
+// "=[3]", the age's ref, unless the read asks for every address. root
+// "#long" is a list of 12,000 lines, cut at a maxNodes given.
 function snapshotOf(opts: Record<string, unknown>) {
+  if (opts.root === "#long") {
+    const lines = Array.from({ length: 12_000 }, (_, i) => `[${i + 1}] button "Item ${i + 1}"`).slice(0, Number(opts.maxNodes) || Infinity);
+    return { url: "https://news.example/", title: "News", nodes: lines.length, truncated: lines.length < 12_000, snapshot: lines.join("\n") };
+  }
   const comments = opts.everyAddress === true ? "/item?id=1" : "=[3]";
   return { url: "https://news.example/", title: "News", nodes: 2, truncated: false, snapshot: `[3] link "2 hours ago" /item?id=1\n[4] link "30 comments" ${comments}` };
 }
@@ -43,6 +48,12 @@ function answer(op: string, args: unknown[]): unknown {
   asked.push(dom);
   if (dom === "extract") {
     const extract = opts as Record<string, unknown>;
+    if (extract.as === "table") {
+      // a table of 1,000 rows, as content.js keeps them: the rows whose JSON fits a maxBytes given
+      let used = 0;
+      const rows = Array.from({ length: 1000 }, (_, i) => [`Item ${i}`, `$${i}.00`]).filter((row) => (used += JSON.stringify(row).length + 1) <= (Number(extract.maxBytes) || Infinity));
+      return { url: "https://shop.example/items", title: "Items", tables: [{ kind: "table", headers: ["Item", "Price"], rows }], truncated: rows.length < 1000 };
+    }
     return extract.selector === "#none" ? { error: "no content root" } : extractOf(extract);
   }
   if (dom === "snapshot") return snapshotOf(opts as Record<string, unknown>);
@@ -122,6 +133,20 @@ test("a saved snapshot gives every link's address, not the ref of a line that ga
   const path = join(dir, "news.txt");
   await callTool("snapshot", { tab: 1, save: path });
   expect(readFileSync(path, "utf8").split("\n").filter((line) => line.includes("/item?id=1"))).toHaveLength(2);
+});
+
+// Until 12-09 fields judged and answered 20,000 characters of a table's rows.
+test("fields answers every row of a table past 20,000 characters", async () => {
+  const reply = await callTool("extract", { tab: 1, fields: ["item", "price"] }) as { rows: unknown[]; truncated?: boolean };
+  expect(reply.rows).toHaveLength(1000);
+  expect(reply.truncated).toBeUndefined();
+});
+
+// Until 12-09 a saved snapshot stopped at 10,000 lines.
+test("a saved snapshot holds every line, past 10,000", async () => {
+  const path = join(dir, "long.txt");
+  expect(await callTool("snapshot", { tab: 1, root: "#long", save: path })).not.toHaveProperty("truncated");
+  expect(readFileSync(path, "utf8").split("\n")).toHaveLength(12_000);
 });
 
 test("a page's error is preserved without reporting or writing a saved file", async () => {
@@ -237,9 +262,16 @@ console.log(JSON.stringify({ reply, files: existsSync(SAVED_DIR) ? readdirSync(S
 }
 
 // On 10-29 default reads kept 3.8 to 21.7% of long pages, and said only
-// that they were cut.
-test("a read past the reply's limit answers with its start and the whole text's length, and saves all of it where the reply says", async () => {
+// that they were cut; until 12-09 a read kept 20,000 characters unless asked.
+test("a read without maxBytes answers the whole text and writes no file", async () => {
   const { reply, files } = await readInScratchHome({ tab: 1 });
+  expect(reply).toMatchObject({ text: TEXT, truncated: false });
+  expect(reply).not.toHaveProperty("saved");
+  expect(files).toEqual([]);
+});
+
+test("a read past a maxBytes the caller set answers with its start and the whole text's length, and saves all of it where the reply says", async () => {
+  const { reply, files } = await readInScratchHome({ tab: 1, maxBytes: 20000 });
   expect(reply).toMatchObject({ text: TEXT.slice(0, 20000), truncated: true, total: TEXT.length });
   expect(files).toEqual([basename(String(reply.saved))]);
   expect(readFileSync(String(reply.saved), "utf8")).toBe(TEXT);
@@ -248,8 +280,8 @@ test("a read past the reply's limit answers with its start and the whole text's 
 
 // secret.ts reads the page that shows a sign-in code so: the code must
 // never reach a file.
-test("a read with save: false past the limit is cut, and writes nothing", async () => {
-  const { reply, files } = await readInScratchHome({ tab: 1, save: false });
+test("a read with save: false past a maxBytes is cut, and writes nothing", async () => {
+  const { reply, files } = await readInScratchHome({ tab: 1, maxBytes: 20000, save: false });
   expect(reply).toMatchObject({ text: TEXT.slice(0, 20000), truncated: true });
   expect(reply).not.toHaveProperty("saved");
   expect(files).toEqual([]);

@@ -117,10 +117,9 @@ export function safariStorageHosts(files = { history: SAFARI_HISTORY_DB, loads: 
 
 // files: Safari's history, and the loads Safari's daemon noted (loads.ts), whichever browser this process drives.
 export function browsingHistory(opts: { text?: string; any?: string[]; days?: number; limit?: number }, files = { history: SAFARI_HISTORY_DB, loads: loadsFile(DAEMONS.safari.http) }) {
-  const days = Math.max(1, opts.days ?? 30);
-  const limit = Math.min(Math.max(1, opts.limit ?? 30), 200);
+  const limit = opts.limit === undefined ? Infinity : Math.max(1, opts.limit);
   const texts = [...new Set([opts.text ?? "", ...[opts.any ?? []].flat().map(String)].map((t) => t.trim().toLowerCase()).filter(Boolean))];
-  const sinceMs = Date.now() - days * 86_400_000;
+  const sinceMs = opts.days === undefined ? 0 : Date.now() - Math.max(1, opts.days) * 86_400_000;
   const since = sinceMs / 1000 - APPLE_EPOCH_S;
   const loads = readLoads(files.loads, sinceMs - SLACK_MS);
   const found = readHistory(files.history, (db) => {
@@ -155,8 +154,8 @@ export const HISTORY_TOOLS: Record<string, Tool> = {
     params: {
       text: { type: "string", description: "words in the title or address, case-insensitive; omit for all" },
       any: { type: "array", items: { type: "string" }, description: "several texts" },
-      days: { type: "number", description: "how far back, default 30" },
-      limit: { type: "number", description: "default 30, max 200" },
+      days: { type: "number", description: "how far back, default all time" },
+      limit: { type: "number", description: "default every visit; with any, per text" },
     },
     run: async (a) => browsingHistory(a as { text?: string; any?: string[]; days?: number; limit?: number }),
   },

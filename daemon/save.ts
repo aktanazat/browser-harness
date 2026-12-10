@@ -22,20 +22,9 @@ export type SaveKind = "extract" | "snapshot" | "eval" | "fetch";
 // host and the time.
 export type Target = { path: string } | { dir: string };
 
-// A saved read goes to a file, not into a model's context, so it is read far past the limit a reply keeps to.
-export const SAVED_CHARS = 2_000_000;
-const LIMITS: Record<SaveKind, Record<string, number | boolean>> = {
-  extract: { maxBytes: SAVED_CHARS },
-  fetch: { maxBytes: SAVED_CHARS },
-  snapshot: { maxNodes: 10_000, everyAddress: true },
-  eval: {},
-};
-
-// The read's arguments with its limit raised, unless the caller set one.
-export function withLimit(kind: SaveKind, args: Record<string, unknown>): Record<string, unknown> {
-  const raised = { ...args };
-  for (const [name, value] of Object.entries(LIMITS[kind])) raised[name] ??= value;
-  return raised;
+// The read's arguments for a saved read: a saved snapshot names every element's address, unless the caller set otherwise.
+export function savedArgs(kind: SaveKind, args: Record<string, unknown>): Record<string, unknown> {
+  return kind === "snapshot" ? { ...args, everyAddress: args.everyAddress ?? true } : args;
 }
 
 // save: true for the saved folder, or an absolute path.

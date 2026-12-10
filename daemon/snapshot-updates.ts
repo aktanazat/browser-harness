@@ -24,7 +24,7 @@ const REVISION_BYTES = 4 * 1024 * 1024;
 const readerKey = (reader: Reader, tab: number) => JSON.stringify([reader ?? null, tab]);
 
 function keyOf(reader: Reader, tab: number, view: ReadView): string {
-  return readerKey(reader, tab) + JSON.stringify([view.root ?? null, view.query ?? null, view.maxNodes || 600, view.showHidden === true, view.interactive === true, view.everyAddress === true, view.fallback === true]);
+  return readerKey(reader, tab) + JSON.stringify([view.root ?? null, view.query ?? null, view.maxNodes || null, view.showHidden === true, view.interactive === true, view.everyAddress === true, view.fallback === true]);
 }
 
 export class SnapshotHistory {

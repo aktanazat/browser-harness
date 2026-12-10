@@ -1433,6 +1433,14 @@ test("plain GET fallback preserves split UTF-8, exact totals at EOF and unknown 
   expect((await b.request("fetchLimited", [url, 2, true])).value).toEqual({ status: 429, url, type: null, data: "", truncated: false });
 });
 
+test("plain GET fallback without a maxBytes answers the whole body, past 50,000 characters too", async () => {
+  const b = await start();
+  const url = "https://fixture.invalid/long";
+  const body = "x".repeat(120_000);
+  b.respond(url, () => new Response(body, { headers: { "Content-Type": "text/plain" } }));
+  expect((await b.request("fetchLimited", [url, null, false])).value).toEqual({ status: 200, url, type: "text/plain", text: body, truncated: false, total: body.length });
+});
+
 test("goto does not return the previous page's title before its new title arrives", async () => {
   const b = await start();
   const tab = b.open("https://example.com/old");
@@ -1793,6 +1801,20 @@ test("a stitched snapshot uses one line budget and keeps only the printed refs a
   });
   expect((await b.ask(tab, "element", ["f5:1", "text"])).value).toEqual({ ok: true });
   expect((await b.ask(tab, "element", ["f5:2", "text"])).error).toContain("stale ref f5:2");
+});
+
+// Until 12-09 a stitched snapshot stopped at 600 lines unless maxNodes was set.
+test("a stitched snapshot without maxNodes prints every line of the page and its frames, past 600", async () => {
+  const b = await start();
+  const tab = b.open("https://example.com/");
+  const frame = b.frame(tab, 5, "https://example.net/embedded");
+  const token = frame.world.__safariHarnessFrameLink;
+  const children = Array.from({ length: 700 }, (_, i) => `[f5:${i + 1}] button "Child ${i + 1}"`);
+  tab.doc.does = () => ({ snapshot: `[1] iframe "Embed" @@frame:${token}@@`, nodes: 1, truncated: false, url: tab.doc.url, last: 1, fingerprints: { 1: {} }, refLines: { 0: 1 } });
+  frame.does = () => ({ snapshot: children.join("\n"), nodes: 700, truncated: false, url: frame.url, last: 700, fingerprints: Object.fromEntries(children.map((_, i) => [i + 1, {}])), refLines: Object.fromEntries(children.map((_, i) => [i, i + 1])) });
+  expect((await b.ask(tab, "snapshot", [{}])).value).toMatchObject({
+    snapshot: `[1] iframe "Embed"\n${children.map((line) => `  ${line}`).join("\n")}`, nodes: 701, truncated: false,
+  });
 });
 
 test.each(["snapshot", "extract"] as const)("%s reads healthy siblings before a held frame exhausts the shared deadline", async (op) => {
@@ -3574,15 +3596,16 @@ test("a gather sent to a tab still loading gets the page's time less the wait fo
 
 // On 10-29 a javadoc frameset's read cut each frame at the limit on its
 // own, and ended "â€¦truncated": the marker's UTF-8 read as Windows-1252.
-test("extract of a page and its frames past the limit answers their text up to what the daemon saves, cut once, and counts the whole", async () => {
+test("extract of a page and its frames answers their text whole, and past a maxBytes cuts it once, sends it whole for the daemon to save, and counts the whole", async () => {
   const { b, tab, form } = await sheerid();
   const own = "a".repeat(15_000);
   const framed = "b".repeat(12_000);
   tab.doc.does = (op) => (op === "extract" ? { url: tab.doc.url, title: "Adorama", text: own, truncated: false, frames: [{ token: form.world.__safariHarnessFrameLink, name: "frame" }] } : { url: tab.doc.url });
   form.does = () => ({ url: form.url, title: "SheerID", text: framed, truncated: false });
   const whole = `${own}\n\nframe:\n${framed}`;
-  expect(await b.ask(tab, "extract", [{ whole: 2_000_000 }])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole, truncated: true, total: whole.length } });
-  expect(await b.ask(tab, "extract", [{}])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole.slice(0, 20_000), truncated: true, total: whole.length } });
+  expect(await b.ask(tab, "extract", [{}])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole, truncated: false } });
+  expect(await b.ask(tab, "extract", [{ maxBytes: 20_000, whole: true }])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole, truncated: true, total: whole.length } });
+  expect(await b.ask(tab, "extract", [{ maxBytes: 20_000 }])).toEqual({ value: { url: tab.doc.url, title: "Adorama", text: whole.slice(0, 20_000), truncated: true, total: whole.length } });
 });
 
 type ShotResult = {

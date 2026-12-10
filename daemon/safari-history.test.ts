@@ -128,6 +128,18 @@ test("any finds the visits holding any of several texts, each with the one it ho
   });
 });
 
+// Until 12-09 browsing_history kept 30 days and 30 rows (at most 200).
+test("without days or limit, browsing_history answers every address over all time; days and limit narrow it when set", () => {
+  const dir = mkdtempSync(join(tmpdir(), "safari-history-"));
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const visits = Array.from({ length: 250 }, (_, i) => ({ url: `https://site.example/${i}`, at: now - (i < 10 ? 400 * 86_400_000 : 0) - i * 1000, title: `Page ${i}` }));
+  const db = historyWith(dir, visits);
+  const loads = join(dir, "loads.jsonl");
+  expect(browsingHistory({}, { history: db, loads }).history).toHaveLength(250);
+  expect(browsingHistory({ days: 30 }, { history: db, loads }).history).toHaveLength(240);
+  expect(browsingHistory({ limit: 5 }, { history: db, loads }).history).toHaveLength(5);
+});
+
 // The storage sweep (storage-sweep.ts) deletes the LocalStorage of sites
 // only agents visited, so a site he visited even once must count as his.
 test("the user's hosts are those of his own visits; a host only agents' loads went through is not one", () => {

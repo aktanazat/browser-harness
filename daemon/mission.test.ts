@@ -747,7 +747,6 @@ test.each([
   { tool: "snapshot", args: { interactive: true }, value: fullView },
   { tool: "snapshot", args: { diff: true }, value: fullView },
   { tool: "extract", args: {}, value: { text: "Continue", truncated: true } },
-  { tool: "extract", args: {}, value: { text: "Continue", truncated: true, total: 3_000_000, saved: "/saved/book.txt" } },
   { tool: "snapshot", args: {}, value: { ...fullView, truncated: true } },
   { tool: "snapshot", args: {}, value: { ...fullView, snapshot: "+ [1] button Continue", changes: "delta" } },
   { tool: "snapshot", args: { since: "old-revision" }, value: { snapshot: "", update: { kind: "delta", revision: "new-revision", baseRevision: "old-revision", edits: [{ start: 0, deleteCount: 1, lines: ["Continue"] }] } } },

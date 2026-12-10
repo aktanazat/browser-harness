@@ -426,11 +426,11 @@ export class BrowserMemory {
   list(options: MemorySearch = {}): { pages: MemoryPage[]; total: number } {
     this.ensureOpen();
     this.prune();
-    const limit = options.limit ?? 20;
     const offset = options.offset ?? 0;
-    if (!Number.isFinite(limit) || limit < 1) throw new Error("search limit must be a positive number");
+    if (options.limit !== undefined && (!Number.isFinite(options.limit) || options.limit < 1)) throw new Error("search limit must be a positive number");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("search offset must be a nonnegative integer");
-    const size = Math.min(100, Math.floor(limit));
+    // Every match unless the caller set a limit; SQLite reads LIMIT -1 as every row.
+    const size = options.limit === undefined ? -1 : Math.floor(options.limit);
     const where: string[] = [READABLE_SCOPE];
     const params: SQLQueryBindings[] = [];
     if (options.site !== undefined && options.site !== "") { where.push("site=?"); params.push(host(options.site)); }
@@ -491,7 +491,7 @@ export class BrowserMemory {
       ranked.push({ page: { ...publicPage(row), excerpt: preview(row.body, Math.max(0, bodyIndex - 100)) }, score });
     }
     ranked.sort((a, b) => b.score - a.score || b.page.visitedAt - a.page.visitedAt || a.page.id.localeCompare(b.page.id));
-    return { pages: ranked.slice(offset, offset + size).map((entry) => entry.page), total: ranked.length };
+    return { pages: ranked.slice(offset, size < 0 ? undefined : offset + size).map((entry) => entry.page), total: ranked.length };
   }
 
   detail(id: string): (MemoryPage & { body: string }) | null {

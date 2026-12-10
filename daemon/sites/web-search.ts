@@ -203,7 +203,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
       .map((e) => {
         const at = eventAt(e.start);
         const when = Number.isFinite(at) ? new Date(at).toLocaleString("en-US", e.start?.dateTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium", timeZone: "UTC" }) : "";
-        const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim().slice(0, 300)].filter(Boolean).join(" · ");
+        const about = [when, e.location, e.description?.replace(/\s+/g, " ").trim()].filter(Boolean).join(" · ");
         const by = e.organizer?.displayName ?? e.organizer?.email;
         return { title: e.summary || "(no title)", url: e.htmlLink ?? "https://calendar.google.com/", key: `calendar:${e.recurringEventId ?? e.id}`, snippet: about, site: "Google Calendar", ...(by ? { by } : {}), ...(when ? { age: when } : {}) };
       });
@@ -245,7 +245,7 @@ async function signedInSearch(kit: SiteKit, type: SignedIn, q: string, limit: nu
   // The words go after --, one argument each, as typed in gh.
   const [out, err, code] = await runAccountCommand([gh, "search", "issues", "--include-prs", "--limit", String(limit), "--json", "title,url,body,updatedAt,repository,author", "--", ...q.split(/\s+/).filter(Boolean)], signal);
   if (code !== 0) throw new HarnessError("unavailable", `gh search failed: ${err.trim() || `exit ${code}`}`);
-  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " ").slice(0, 300), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
+  return (JSON.parse(out) as GhItem[]).map((i) => ({ title: i.title, url: i.url, snippet: (i.body ?? "").replace(/\s+/g, " "), site: i.repository?.nameWithOwner ?? "github.com", ...(i.author?.login ? { by: i.author.login } : {}), ...(Number.isFinite(Date.parse(i.updatedAt ?? "")) ? { age: ago(Date.parse(i.updatedAt ?? "")) } : {}) }));
 }
 
 const limitedUntil = (e: unknown) => (e instanceof HarnessError && e.code === "rate_limited" && e.detail && typeof e.detail === "object" && "resetAt" in e.detail ? Number(e.detail.resetAt) : undefined);

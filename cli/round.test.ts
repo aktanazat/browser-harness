@@ -96,7 +96,19 @@ test("a rare term is printed whole when a common one would fill the budget, and 
   expect(out).toMatch(/interlock input\s+1 \/ 1 {3}1 of 1\n/);
   const left = Number(/voltage\s+800 \/ 1 {3}\d+ of \d+ {3}<- (\d+) left/.exec(out)?.[1]);
   expect(left).toBeGreaterThan(0);
-  expect(out.length).toBeLessThan(6000);
+  const more = /\| (\d+) more hits from line ([\d, ]+)\n/.exec(out);
+  expect(Number(more?.[1])).toBe(left);
+  expect(more?.[2].split(", ")).toHaveLength(left);
+});
+
+test("without a budget every hit line and its neighbours print whole, however long", async () => {
+  const neighbour = `context ${"x".repeat(2_000)}`;
+  const page = `${"word ".repeat(3_000)}the needle sits here ${"word ".repeat(300)}`;
+  const w = web({ "https://long.test/": `${neighbour}\n\n${page}\n\n${neighbour}` }, {});
+  const out = await round(parsePlan("read: https://long.test/\nterm: needle"), dir, w.call);
+  expect(out).toContain(`  3: ${page}\n`);
+  expect(out).toContain(`  1: ${neighbour}\n`);
+  expect(out).toContain(`  5: ${neighbour}`);
 });
 
 test("a term scoped to a glob is looked up only in the documents the glob names", async () => {

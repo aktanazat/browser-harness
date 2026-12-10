@@ -89,7 +89,7 @@ process-wide ownership.
 
 - `snapshot(page, {interactive, showHidden, ref, selector, maxNodes})`, or
   `page.snapshot({...})`, returns `{tree, diff}`: the outline with `[ref]`s
-  (600 lines unless `maxNodes`; past that it says where it was cut), and
+  (every line unless `maxNodes`; past that it says where it was cut), and
   what changed since this session's last snapshot of the same view. A link
   in `.tree` gives its address, never the snapshot tool's `=[15]`.
 - `page.content()`, `page.title()`, `page.url()`, `page.evaluate(fn, arg)`
@@ -102,7 +102,7 @@ process-wide ownership.
   call; a bare `sleep(ms)` makes none.
 - `page.extract(selector?)`, or `page.extract({selector, query, expand,
   scroll})`, returns `{url, title, text, truncated}`: the words are in
-  `.text`. Past 20,000 characters (`maxBytes`) `.text` holds the start,
+  `.text`, whole. Past a `maxBytes` you set `.text` holds the start,
   `.total` counts the whole, and `.saved` is the file that holds all of
   it. `expand` and `scroll` read all of a thread or feed first
   (`browser guide reference extract`).
@@ -194,9 +194,8 @@ action result is not safe to repeat until a fresh read shows what happened.
   On a remote host without a caller identity, only the action's own popup
   result can satisfy the wait.
 - `fetch(url, init)` sends the request from a session tab on that site, with
-  its cookies, and returns a real `Response` (binary bodies included). A
-  body past 50 MB is cut: `res.truncated` is true, and a `hint:` line gives
-  the whole size.
+  its cookies, and returns a real `Response` (binary bodies included), its
+  whole body.
 
 ## Site globals
 
@@ -286,11 +285,8 @@ and whose `exists()` says whether it is there.
   element left or the tab loaded another address: take a new `snapshot`
   and use the new refs.
 - Large results go to a file (`fs.writeFile('rows.json', ...)`); print a
-  count and the path, not the whole thing. Output past 10,000 characters
-  is saved whole to `~/.local/share/browser-harness/saved/page-<time>.txt`,
-  and the answer is its first 2,000 characters and that path. A run that
-  fails keeps 8 lines of its output, and 8 of its error, the rest saved
-  the same way.
+  count and the path, not the whole thing. The answer carries the run's
+  whole output, and a failed run's whole error.
 - A name the script got wrong comes back with its nearest (`getTab is not
   defined` → `hint: did you mean getTabs?`); a page method called on
   something that is not a page (a `listBrowserTabs()` row) says so.

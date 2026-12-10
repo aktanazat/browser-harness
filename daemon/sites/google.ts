@@ -864,12 +864,11 @@ export function googleSheets(kit: SiteKit) {
   async function fetchSheet(file: SelectedFile, route: string): Promise<string> {
     await editorTab(kit, file, "spreadsheets", "Google Sheets");
     const url = new URL(`${docsPath(file.ref, "spreadsheets")}/${route}`);
-    const res = await kit.fetch(DOCS, url.href, { maxBytes: 50_000_000 });
+    const res = await kit.fetch(DOCS, url.href);
     const answered = URL.parse(res.url);
     if (res.status === 401 || res.status === 403 || answered?.origin !== DOCS) throw new NotSignedIn("Google Sheets", `HTTP ${res.status}`);
     if (file.actor && answered.pathname !== url.pathname) throw new Error("Google Sheets answered from a different address than the requested account's file");
     if (res.status !== 200) throw new Error(`Google Sheets answered HTTP ${res.status} for ${url}; the spreadsheet may not be shared with this account`);
-    if (res.truncated) throw new Error("the sheet is larger than 50 MB; read a range instead");
     return res.text;
   }
 

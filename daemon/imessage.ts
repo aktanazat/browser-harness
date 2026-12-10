@@ -124,7 +124,7 @@ export function contactMatches(contact: Contact, query: string): boolean {
 export function contacts(opts: { name: string }): Contact[] {
   const q = String(opts.name ?? "").trim();
   if (!q) throw new Error("contacts needs name");
-  return loadContacts().filter((c) => contactMatches(c, q)).slice(0, 20);
+  return loadContacts().filter((c) => contactMatches(c, q));
 }
 
 // ---------- chats ----------
@@ -208,19 +208,20 @@ function resolveChat(db: Database, q: string, names: Map<string, string>, direct
         if (found.length === 1 || (found[0].style !== 43 && (distinctNames.size === 1 || found.every((c) => label(c) === label(found[0]))))) {
           return found[0];
         }
-        const list = found.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
+        const list = found.map((c) => `${label(c)} (${c.guid})`).join("; ");
         throw new Error(`"${needle}" matches ${found.length} chats; pass one chat id: ${list}`);
       }
     }
   }
   if (!matches.length) throw new Error(`no chat matches "${needle}"`);
   if (matches.length === 1 || (matches[0].style !== 43 && matches.every((c) => label(c) === label(matches[0])))) return matches[0];
-  const list = matches.slice(0, 8).map((c) => `${label(c)} (${c.guid})`).join("; ");
+  const list = matches.map((c) => `${label(c)} (${c.guid})`).join("; ");
   throw new Error(`"${needle}" matches ${matches.length} chats; pass one chat id: ${list}`);
 }
 
 export function chats(opts: { limit?: number } = {}) {
-  const limit = Math.min(Math.max(Number(opts.limit ?? 20), 1), 100);
+  // SQLite reads LIMIT -1 as every row.
+  const limit = opts.limit === undefined ? -1 : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const names = nameIndex(loadContacts());
@@ -234,7 +235,7 @@ export function chats(opts: { limit?: number } = {}) {
     return rows.map((r) => ({
       ...describe(db, r, names),
       unread: r.unread,
-      last: { at: toDate(r.date), fromMe: r.me === 1, text: messageText(r.text, r.body).slice(0, 200) },
+      last: { at: toDate(r.date), fromMe: r.me === 1, text: messageText(r.text, r.body) },
     }));
   } finally {
     db.close();
@@ -285,7 +286,7 @@ function threadContext(db: Database, cols: ThreadCols, rows: ThreadRow[], names:
   for (const r of rows) {
     if (!r.reply) continue;
     const o = original.get(r.reply) as MsgRow | null;
-    replies.set(r.rowid, o ? { rowid: o.rowid, from: sender(o.me, o.handle, names), text: messageText(o.text, o.body).slice(0, 200) } : { unavailable: true });
+    replies.set(r.rowid, o ? { rowid: o.rowid, from: sender(o.me, o.handle, names), text: messageText(o.text, o.body) } : { unavailable: true });
   }
   const targets = new Map(rows.map((r) => [r.guid, r.rowid]));
   const tapbacks = db.query(`
@@ -325,7 +326,8 @@ function withContext(db: Database, cols: ThreadCols, rows: ThreadRow[], names: M
 }
 
 export function history(opts: { chat: string; limit?: number; since?: number }) {
-  const limit = Math.min(Math.max(Number(opts.limit ?? 30), 1), 200);
+  // SQLite reads LIMIT -1 as every row.
+  const limit = opts.limit === undefined ? -1 : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const book = loadContacts();
@@ -346,8 +348,7 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
   const text = String(opts.text ?? "").trim().toLowerCase();
   const from = String(opts.from ?? "").trim();
   if (!text && !from) throw new Error("search needs text and/or from");
-  const limit = Math.min(Math.max(Number(opts.limit ?? 30), 1), 200);
-  const since = toAppleNs(Date.now() - Number(opts.days ?? 90) * 86_400_000);
+  const limit = opts.limit === undefined ? Infinity : Math.max(Number(opts.limit), 1);
   const db = openChatDb();
   try {
     const book = loadContacts();
@@ -364,8 +365,12 @@ export function search(opts: { text?: string; from?: string; chat?: string; days
       if (!fromKeys.size) throw new Error(`no contact or handle matches "${from}"`);
     }
     const cols = threadCols(db);
-    const where = ["m.date >= ?", REAL, "(m.text IS NOT NULL OR m.attributedBody IS NOT NULL)"];
-    const bindings: (number | string)[] = [since];
+    const where = [REAL, "(m.text IS NOT NULL OR m.attributedBody IS NOT NULL)"];
+    const bindings: (number | string)[] = [];
+    if (opts.days !== undefined) {
+      where.push("m.date >= ?");
+      bindings.push(toAppleNs(Date.now() - Number(opts.days) * 86_400_000));
+    }
     if (only !== undefined) {
       where.push("j.chat_id = ?");
       bindings.push(only);
@@ -853,7 +858,7 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
       ? (db.query(`SELECT ${MSG_COLS} FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
           WHERE j.chat_id = ? AND ${REAL} ORDER BY m.date DESC LIMIT 4`).all(c.id) as MsgRow[]).reverse().map((r) => {
           const m = toMessage(r, names);
-          return { from: m.from, text: m.text.slice(0, 200) };
+          return { from: m.from, text: m.text };
         })
       : [];
     draft = {
@@ -933,14 +938,14 @@ export async function send(opts: { to: string; text?: string; files?: string[]; 
 export const IMESSAGE_TOOLS: Record<string, Tool> = {
   imessage_chats: {
     desc: "Recent conversations: id, name, unread count, last message.",
-    params: { limit: { type: "number", description: "default 20, max 100" } },
+    params: { limit: { type: "number", description: "default every conversation" } },
     run: async (a) => chats({ limit: a.limit as number | undefined }),
   },
   imessage_history: {
     desc: "Conversation messages and files, oldest first; replyTo is the message a reply answers, reactions the tapbacks on it.",
     params: {
       chat: { type: "string", description: "chat id, phone, email, or contact name" },
-      limit: { type: "number", description: "default 30, max 200" },
+      limit: { type: "number", description: "newest messages to read, default every one" },
       since: { type: "number", description: "only messages after this rowid" },
     },
     required: ["chat"],
@@ -962,8 +967,8 @@ export const IMESSAGE_TOOLS: Record<string, Tool> = {
       text: { type: "string", description: "words to find, case-insensitive" },
       chat: { type: "string", description: "one conversation: id, phone, email, or name" },
       from: { type: "string", description: "sender: contact name, phone, or email" },
-      days: { type: "number", description: "how far back, default 90" },
-      limit: { type: "number", description: "default 30, max 200" },
+      days: { type: "number", description: "how far back, default all time" },
+      limit: { type: "number", description: "default every match" },
     },
     run: async (a) => search(a as { text?: string; from?: string; chat?: string; days?: number; limit?: number }),
   },

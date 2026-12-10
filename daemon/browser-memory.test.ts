@@ -421,6 +421,23 @@ test("a paged list returns only the requested previews while search finds words 
   expect(memory.list({ query: "distantmarker" }).pages[0]).toMatchObject({ id: first.id, excerpt: expect.stringContaining("distantmarker") });
 });
 
+// Until 12-09 a search answered 20 pages unless asked, and at most 100.
+test("a list without limit answers every matching page, past 100 too, with and without words", async () => {
+  let now = NOW - 200;
+  const memory = store({ now: () => now });
+  memory.configure({ enabled: true, sites: ["example.com"] });
+  for (let i = 0; i < 120; i++) {
+    now++;
+    required(await memory.capture({ ...input, url: `https://example.com/page-${i}`, body: `findable page ${i}` }));
+  }
+  const all = memory.list();
+  expect(all.total).toBe(120);
+  expect(all.pages).toHaveLength(120);
+  expect(memory.list({ query: "findable" }).pages).toHaveLength(120);
+  expect(memory.list({ limit: 150 }).pages).toHaveLength(120);
+  expect(memory.list({ query: "findable", offset: 110 }).pages).toHaveLength(10);
+});
+
 test("a memory dashboard poll skips unchanged bodies but notices local and other-daemon writes", () => {
   const home = folder();
   const child = Bun.spawnSync({

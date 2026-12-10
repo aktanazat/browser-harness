@@ -38,8 +38,8 @@ connect({
       } }
       : op === "fetchLimited" && refuse ? { error: refuse }
       : op === "fetchLimited" ? { value: { status: 200, url: served.url, type: served.type,
-        ...(args[2] ? { data: served.body.subarray(0, Number(args[1])).toString("base64") } : { text: served.body.toString("utf8").slice(0, Number(args[1])) }),
-        truncated: served.body.length > Number(args[1]), ...(served.body.length <= Number(args[1]) ? { total: served.body.length } : {}) } }
+        ...(args[2] ? { data: served.body.subarray(0, Number(args[1] ?? Infinity)).toString("base64") } : { text: served.body.toString("utf8").slice(0, Number(args[1] ?? Infinity)) }),
+        truncated: served.body.length > Number(args[1] ?? Infinity), ...(served.body.length <= Number(args[1] ?? Infinity) ? { total: served.body.length } : {}) } }
       : op === "tabs.list" ? { value: [{ id: 7, url: "https://developer.apple.com/account/resources/authkeys/list", title: "Keys", windowId: 1, active: true }] }
       : page === "download" || page === "fetchFile" || page === "fetch" ? { error: "Load failed" }
       : page === "element" ? { value: { value: link } }
@@ -204,7 +204,7 @@ test("a GET the page's rules refuse is asked again by the extension, saying so; 
     await expect(pageFetch({ tab: 7, url: RAW, pageOnly: true })).rejects.toThrow("raw.githubusercontent.com exists");
     refuse = "unknown bg op fetchLimited";
     await expect(pageFetch({ tab: 7, url: RAW })).rejects.toThrow("reload the browser extension");
-    expect(limited).toEqual([[RAW, 50000, false], [RAW, 50000, false], [RAW, 50000, true], [RAW, 3, true], [RAW, 3, false], [RAW, 50000, false]]);
+    expect(limited).toEqual([[RAW, null, false], [RAW, null, false], [RAW, null, true], [RAW, 3, true], [RAW, 3, false], [RAW, null, false]]);
     expect(fetched).toEqual(Array(limited.length).fill(RAW));
   } finally {
     refuse = undefined;

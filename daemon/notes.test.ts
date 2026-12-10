@@ -152,18 +152,12 @@ test("an agent's first result on a host with a guide names that guide, and its l
 
 // Every site noted by 09-29 had one note of 124 to 289 characters, so a
 // limit of 120 each sent every agent to guide for one sentence.
-test("a site's notes come inline while they run to 900 characters in all", async () => {
-  const facts = ["a", "b", "c"].map((c) => `${c} `.repeat(150).trim().padEnd(300, c));
+// Until 12-09 notes past 900 characters in all came as their count.
+test("a site's notes come inline, every one, past 900 characters in all too", async () => {
+  const facts = [..."abc"].map((c) => `${c} `.repeat(150).trim().padEnd(300, c)).concat("d");
   for (const fact of facts) await learn({ site: "gusto.com", fact });
   const tab = await agent()("open", { url: "https://gusto.com/payroll" });
   for (const [i, fact] of facts.entries()) expect(tab.notes).toContain(`(${i + 1}) ${JSON.stringify(fact)} (agent "bun")`);
-});
-
-test("past 900 characters, a site's notes come as their count and where to read them", async () => {
-  for (const c of ["a", "b", "c"]) await learn({ site: "gusto.com", fact: `${c} `.repeat(150).trim().padEnd(300, c) });
-  await learn({ site: "gusto.com", fact: "d" });
-  const tab = await agent()("open", { url: "https://gusto.com/payroll" });
-  expect(tab.notes).toBe('site notes for gusto.com: 4; read them with learn {site: "gusto.com"}');
 });
 
 // GEICO's quote ran on ecams.geico.com and edgecustomer.geico.com, and

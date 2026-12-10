@@ -179,24 +179,26 @@ afterEach(() => {
   for (const path of saved.splice(0)) rmSync(path, { force: true });
 });
 
-// On 10-14 two runs reading a site's bundle printed 30 KB of minified source.
-test("a run's output past 10 000 characters is saved whole, and the result keeps its head and the file's path", async () => {
+// Until 12-09 output past 10,000 characters came back as its first 2,000
+// and a file.
+test("a run's output past 10,000 characters comes back whole", async () => {
   const r = await session().repl.run("console.log('a'.repeat(6_000))\nconsole.log('b'.repeat(6_000))");
-  const path = /the whole output is in (\S+): grep it/.exec(r.output)?.[1];
-  if (path) saved.push(path);
-  expect(r.output).toStartWith(`${"a".repeat(2_000)}\n…cut at 2000 of 12001 characters`);
-  expect(readFileSync(String(path), "utf8")).toBe(`${"a".repeat(6_000)}\n${"b".repeat(6_000)}`);
+  expect(r.output).toBe(`${"a".repeat(6_000)}\n${"b".repeat(6_000)}`);
 });
 
-// On 10-22 a failed script's answer began with a page's whole snapshot,
-// its error at the end.
-test("a failed run's output past 8 lines is cut to them, the whole saved", async () => {
-  const r = await session().repl.run("for (let i = 0; i < 20; i++) console.log(`line ${i}`)\nthrow new Error('boom')");
-  const path = /the whole is in (\S+)$/.exec(r.output)?.[1];
-  if (path) saved.push(path);
-  expect(r.output.split("\n").slice(0, 9)).toEqual([...Array.from({ length: 8 }, (_, i) => `line ${i}`), `…12 more lines of output before the error; the whole is in ${path}`]);
-  expect(readFileSync(String(path), "utf8").split("\n")).toHaveLength(20);
-  expect(r.error).toStartWith("Error: boom");
+// Until 12-09 a failed run kept 8 lines of its output and of its error.
+test("a failed run's output and its error come back whole, past 8 lines too", async () => {
+  const r = await session().repl.run("for (let i = 0; i < 20; i++) console.log(`line ${i}`)\nthrow new Error(Array.from({ length: 12 }, (_, i) => `boom ${i}`).join('\\n'))");
+  expect(r.output).toBe(Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n"));
+  expect(r.error).toStartWith(`Error: ${Array.from({ length: 12 }, (_, i) => `boom ${i}`).join("\n")}`);
+});
+
+test("a printed value comes back whole: a list past 500 items, a string past 100,000 characters, nesting past 8 levels", async () => {
+  const r = await session().repl.run("({ list: Array.from({ length: 600 }, (_, i) => i), text: 'x'.repeat(100_005), deep: { a: { b: { c: { d: { e: { f: { g: { h: { i: 'bottom' } } } } } } } } } })");
+  expect(r.output).toContain("599");
+  expect(r.output).not.toContain("more item");
+  expect(r.output).toContain(`'${"x".repeat(100_005)}'`);
+  expect(r.output).toContain("i: 'bottom'");
 });
 
 // On 10-22 getTab(745000) failed "getTab is not defined", and
@@ -712,18 +714,14 @@ test.each([
   expect((await repl.run(code)).failure).toMatchObject(failure);
 });
 
-test("a timed-out run redacts and truncates its output without losing the timeout failure", async () => {
+test("a timed-out run redacts its whole output without losing the timeout failure", async () => {
   const { repl, gate } = heldSession();
   const key = ["gh", "p_", "Fixture0123456789abcdefghijklmnopqrst"].join("");
   try {
     const result = await repl.run(`console.log(${JSON.stringify(key)}); for (let i = 1; i < 12; i++) console.log("line " + i); await openTab("https://slow.example/")`, 20);
-    const path = /the whole is in (\S+)$/.exec(result.output)?.[1];
-    if (path) saved.push(path);
     expect(result.failure).toMatchObject({ code: "timeout", effect: "none" });
     expect(result.redacted).toEqual({ github: 1 });
-    expect(result.output.split("\n")).toHaveLength(9);
-    expect(result.output).toStartWith("[REDACTED:github]\nline 1\n");
-    expect(readFileSync(String(path), "utf8")).toBe(["[REDACTED:github]", ...Array.from({ length: 11 }, (_, i) => `line ${i + 1}`)].join("\n"));
+    expect(result.output).toBe(["[REDACTED:github]", ...Array.from({ length: 11 }, (_, i) => `line ${i + 1}`)].join("\n"));
   } finally {
     gate.resolve();
     await afterTimedOut(repl, "null");

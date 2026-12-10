@@ -207,7 +207,7 @@ export class SiteKit {
   // A request from the site's own page, with its cookies.
   async fetch(origin: string, url: string, init: FetchInit = {}): Promise<FetchResult> {
     const tab = await this.tab(origin);
-    return (await this.invoke("fetch", { tab, url, method: init.method, headers: init.headers, body: init.body, maxBytes: init.maxBytes ?? 20_000_000, ...(init.read ? { read: true } : {}) })) as FetchResult;
+    return (await this.invoke("fetch", { tab, url, method: init.method, headers: init.headers, body: init.body, maxBytes: init.maxBytes, ...(init.read ? { read: true } : {}) })) as FetchResult;
   }
 
   // fetch, parsed as JSON. A 429 fails with rate_limited; 401 and 403 mean
@@ -218,7 +218,7 @@ export class SiteKit {
     if (limit) throw rateLimited(limit.host, limit.resetAt, limit.guessed);
     if (res.status === 401 || res.status === 403) throw new NotSignedIn(site, `HTTP ${res.status}`);
     if (res.status < 200 || res.status >= 300) throw new Error(`${site} answered HTTP ${res.status}: ${res.text.slice(0, 300)}`);
-    if (res.truncated) throw new Error(`${site} sent more than ${init.maxBytes ?? 20_000_000} bytes`);
+    if (res.truncated) throw new Error(`${site} sent more than the ${init.maxBytes} bytes asked for`);
     try {
       return JSON.parse(res.text) as T;
     } catch {

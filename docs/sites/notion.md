@@ -21,7 +21,7 @@ The `notion` global reads Notion through the browser's session, from one backgro
 - `client.getPage(pageId)`: a page's title, properties (by name, for database rows; people by name), parent, and child block ids. A share link, a 32-character id, or a uuid all work as the id. On a database page it gives no title and no rows: `queryDatabase` gives its `name` and rows.
 - `client.queryDatabase(databaseId, {limit})`: a database's rows: `{id, name, rows, hasMore}`. Each row is `{id, title, properties, createdTime, lastEditedTime, url}`, with `properties` by column name as text (status and select as the option, people by name, dates as `2026-01-31` or `start → end`). It reads every row, whatever the view's filter, up to `limit` (default 100, at most 500); `hasMore: true` means more rows than that. The id is the database page's or an inline database block's; a row is a page, so `blockToMarkdown(row.id)` reads its body.
 - `client.getBlock(blockId)`: one block: type, text, children.
-- `client.blockToMarkdown(blockId, {maxBlocks})`: the page or block and everything under it as Markdown (headings, lists, to-dos, quotes, code, tables, links to child pages), stopping at `maxBlocks` (default 500). An inline database shows as `(database: name, id)`, no rows; pass that id to `queryDatabase`.
+- `client.blockToMarkdown(blockId, {maxBlocks})`: the page or block and everything under it as Markdown (headings, lists, to-dos, quotes, code, tables, links to child pages), stopping at `maxBlocks` only when given. An inline database shows as `(database: name, id)`, no rows; pass that id to `queryDatabase`.
 
 ```js
 const n = await notion.getClient();

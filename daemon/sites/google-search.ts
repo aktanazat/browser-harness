@@ -64,7 +64,7 @@ export const COLLECT = `(() => {
     const lines = block.innerText.split("\\n").map((l) => l.trim()).filter(Boolean);
     const title = h3.innerText.trim();
     const after = lines.indexOf(title);
-    const snippet = lines.slice(after + 1).filter((l) => !/^https?:\\/\\//.test(l) && !l.startsWith(link.hostname) && l.length > 24 && !/^\\d+ days? ago$/.test(l) && !/^Missing: /.test(l)).map((l) => l.replace(/\\s*Read more$/, "")).join(" ").slice(0, 600);
+    const snippet = lines.slice(after + 1).filter((l) => !/^https?:\\/\\//.test(l) && !l.startsWith(link.hostname) && l.length > 24 && !/^\\d+ days? ago$/.test(l) && !/^Missing: /.test(l)).map((l) => l.replace(/\\s*Read more$/, "")).join(" ");
     const site = [...block.querySelectorAll("cite")].map((c) => hostOf(c.innerText.split(" ")[0])).find(Boolean) ?? "";
     out.results.push({ title, url: unsealed(link), snippet, ...(site ? { site } : {}) });
   }

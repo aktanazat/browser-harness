@@ -58,7 +58,7 @@ export const COLLECT = `(async () => {
     if (!title) continue;
     const lines = li.innerText.split("\\n").map((l) => l.trim()).filter(Boolean);
     const after = lines.indexOf(title);
-    const snippet = lines.slice(after + 1).filter((l) => l !== title && !/^https?:\\/\\//.test(l) && !l.includes(" › ") && l.length > 24).join(" ").slice(0, 600);
+    const snippet = lines.slice(after + 1).filter((l) => l !== title && !/^https?:\\/\\//.test(l) && !l.includes(" › ") && l.length > 24).join(" ");
     out.results.push({ title, url: href, snippet });
   }
   return out;

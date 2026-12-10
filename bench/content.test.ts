@@ -10,6 +10,9 @@ const SMALL_BODY = "small-" + "s".repeat(5000);
 const LARGE_BODY = "large-" + "l".repeat(100_000);
 const loggedAs = (body: string) => ({ url: `data:text/plain,${body}`.slice(0, 500) + "…", t: 1000 });
 
+// A search result's snippet past the 600 characters collectors once kept.
+const LONG_SNIPPET = Array.from({ length: 40 }, (_, i) => `Sentence ${i} of a long result snippet.`).join(" ");
+
 // long.html's text.
 const LONG = Array.from({ length: 3000 }, (_, i) => `Line ${i + 1} of the long page.`).join(" ");
 
@@ -1629,13 +1632,23 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "extract", answer: { value: { text: "Records\n\nFirst: Orchard sample\n\nNext record\n\nInline left right\n\nFirst item\nSecond item\n\nShadow: Spring sample\n\nNext shadow record" } } }],
   },
   // On 10-29 default reads kept 3.8 to 21.7% of long pages, and the rest
-  // was lost; the daemon saves it from the same read (tools.ts fit).
+  // was lost. A read is whole unless the caller sets maxBytes; past one, the
+  // daemon saves the whole from the same read (tools.ts fit).
   {
-    name: "extract of a page past its limit answers its start and the whole text's length, and reads on to whole for the daemon to save",
+    name: "extract of a long page answers its whole text, and past a maxBytes its start, the whole text's length, and the whole for the daemon to save",
     page: "long.html",
     steps: [
-      { op: "extract", answer: { value: { text: LONG.slice(0, 20_000), truncated: true, total: LONG.length } } },
-      { op: "extract", args: [{ whole: 2_000_000 }], answer: { value: { text: LONG, truncated: true, total: LONG.length } } },
+      { op: "extract", answer: { value: { text: LONG, truncated: false } } },
+      { op: "extract", args: [{ maxBytes: 20_000 }], answer: { value: { text: LONG.slice(0, 20_000), truncated: true, total: LONG.length } } },
+      { op: "extract", args: [{ maxBytes: 20_000, whole: true }], answer: { value: { text: LONG, truncated: true, total: LONG.length } } },
+    ],
+  },
+  {
+    name: "a snapshot of a page past 600 lines answers every line",
+    page: "long.html",
+    steps: [
+      { op: "eval", args: [`(() => { document.body.replaceChildren(...Array.from({ length: 700 }, (_, i) => Object.assign(document.createElement("button"), { textContent: "Button " + (i + 1) }))); return true; })()`] },
+      { op: "snapshot", answer: { value: { truncated: false, snapshot: expect.stringContaining("button \"Button 700\"") } } },
     ],
   },
   {
@@ -2030,6 +2043,19 @@ benchRows("content.js in WebKit", [
       { op: "extract", args: [{ as: "table" }], answer: { value: { tables: [{
         kind: "table", headers: ["Region", "Count"], rows: [["North", "1"], ["North", "2"], ["South", "3"], ["West", "4"]],
       }] } } },
+    ],
+  },
+  // Until 12-09 a table, image or chat read kept 20,000 characters of JSON unless maxBytes was set.
+  {
+    name: "a table, image or chat read past 20,000 characters answers every row, picture and message",
+    page: "blank.html",
+    steps: [
+      { pageEval: `(document.body.innerHTML = '<table><thead><tr><th>Item</th><th>Note</th></tr></thead><tbody>' + Array.from({ length: 1000 }, (_, i) => '<tr><td>Item ' + i + '</td><td>' + 'n'.repeat(30) + '</td></tr>').join('') + '</tbody></table>', true)` },
+      { op: "extract", args: [{ as: "table" }], answer: { value: { truncated: false, tables: [{ kind: "table", rows: Array.from({ length: 1000 }, (_, i) => [`Item ${i}`, "n".repeat(30)]) }] } } },
+      { pageEval: `(document.body.innerHTML = Array.from({ length: 600 }, (_, i) => '<img width="400" height="400" alt="Picture ' + i + ' ' + 'a'.repeat(40) + '" src="https://img.invalid/' + i + '.jpg">').join(''), true)` },
+      { op: "extract", args: [{ as: "images" }], answer: { value: { truncated: false, images: Array.from({ length: 600 }, (_, i) => ({ src: `https://img.invalid/${i}.jpg` })) } } },
+      { pageEval: `(document.body.innerHTML = '<div role="log">' + Array.from({ length: 300 }, (_, i) => '<p>Message ' + i + ' ' + 'm'.repeat(100) + '</p>').join('') + '</div>', true)` },
+      { op: "extract", args: [{ as: "chat" }], answer: { value: { messages: Array.from({ length: 300 }, (_, i) => ({ text: `Message ${i} ${"m".repeat(100)}` })) } } },
     ],
   },
   {
@@ -2437,6 +2463,17 @@ benchRows("Search result collectors in WebKit", [
       { op: "eval", args: [bingCollector], answer: { value: { result: { captcha: false, results: [{ title: "Troubleshooting guide", url: "https://fixture.invalid/guide" }] } } } },
       { pageEval: `document.body.innerHTML = '<main><h1>One last step</h1><form id="b_captcha"><label>Verification<input></label></form></main>'`, answer: { value: expect.any(String) } },
       { op: "eval", timeout: 8000, args: [bingCollector], answer: { value: { result: { captcha: true, results: [] } } } },
+    ],
+  },
+  // Until 12-09 both cut a snippet at 600 characters.
+  {
+    name: "Google and Bing keep a result's snippet whole, past 600 characters",
+    page: "type.html",
+    steps: [
+      { pageEval: `document.body.innerHTML = '<main id="rso"><div data-rpos="1"><a href="https://fixture.invalid/guide"><h3>Troubleshooting guide</h3></a><p>${LONG_SNIPPET}</p></div></main>'`, answer: { value: expect.any(String) } },
+      { op: "eval", args: [googleCollector], answer: { value: { result: { results: [{ title: "Troubleshooting guide", snippet: LONG_SNIPPET }] } } } },
+      { pageEval: `document.body.innerHTML = '<ol id="b_results"><li class="b_algo"><h2><a href="https://fixture.invalid/guide">Troubleshooting guide</a></h2><p>${LONG_SNIPPET}</p></li></ol>'`, answer: { value: expect.any(String) } },
+      { op: "eval", args: [bingCollector], answer: { value: { result: { results: [{ title: "Troubleshooting guide", snippet: LONG_SNIPPET }] } } } },
     ],
   },
 ]);

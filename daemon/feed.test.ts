@@ -43,6 +43,19 @@ test("net pages reads past 20 next pages when asked", async () => {
   expect(fetched).toHaveLength(25);
 });
 
+// Until 12-09 rows past 20,000 characters of JSON went to a file unless maxBytes was set.
+test("net pages answers every row, past 20,000 characters too, and saves none", async () => {
+  const { deps } = shop(`${PAGE}?page=1`, `${PAGE}?page=2`);
+  const long = Array.from({ length: 3 }, (_, i) => ({ id: 7 + i, name: `Widget number ${7 + i}`, about: "x".repeat(10_000) }));
+  deps.fetch = async (_tab, url) => ({ status: 200, url, type: "application/json", text: JSON.stringify({ items: long }) });
+  let saves = 0;
+  deps.save = async () => { saves++; return "/fixture/feed.jsonl"; };
+  const result = await feedPages(1, { pages: 1 }, deps);
+  expect(result).toMatchObject({ count: 9, rows: [...rows(1), ...rows(4), ...long] });
+  expect(result).not.toHaveProperty("truncated");
+  expect(saves).toBe(0);
+});
+
 test("net continues the selected filter, not a newer list sharing its endpoint", async () => {
   const { deps, fetched } = shop("https://shop.example/api/items?page=1&brand=nike&inStock=1", "https://shop.example/api/items?page=2&brand=nike&inStock=1");
   const base = await deps.entries(1);

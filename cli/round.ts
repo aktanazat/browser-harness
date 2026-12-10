@@ -33,7 +33,7 @@ const PLAN_HELP = [
   "  term in pages/ti*: pattern    the same, in the documents whose path matches the glob",
   "  print: file:from-to           those lines of a saved document (print: file for all of it)",
   "  outline: file                 the headings of a saved document, with their line numbers",
-  "  budget: 120000                characters of hits this digest may print (default 60000)",
+  "  budget: 120000                characters of hits this digest may print (default: every hit)",
 ].join("\n");
 
 export function parsePlan(text: string): Plan {
@@ -175,15 +175,9 @@ function addRange(ranges: Range[], from: number, to: number): Range[] {
   return merged;
 }
 
-// What a digest prints of passages unless the plan sets its own: about what
-// twelve of a real run's grep answers held.
-const BUDGET_CHARS = 60_000;
-const CONTEXT_CHARS = 300;
-const HIT_CHARS = 1200;
-
 export type Doc = { file: string; lines: string[]; chars: number; fresh: boolean; address?: string; title?: string };
 // One hit line, with the nearest line that has words on each side of it.
-type Hit = { doc: Doc; line: number; from: number; to: number; terms: number[]; re: RegExp };
+type Hit = { doc: Doc; line: number; from: number; to: number; terms: number[] };
 
 function around(lines: string[], line: number): Range {
   let from = line;
@@ -209,19 +203,8 @@ function hitsOf(doc: Doc, patterns: (RegExp | undefined)[], shown: Range[], tall
   }
   return [...byLine].sort((a, b) => a[0] - b[0]).map(([line, terms]) => {
     const [from, to] = around(doc.lines, line);
-    return { doc, line, from, to, terms, re: patterns[terms[0]] as RegExp };
+    return { doc, line, from, to, terms };
   });
-}
-
-function contextLine(text: string): string {
-  return text.length <= CONTEXT_CHARS ? text : `${text.slice(0, CONTEXT_CHARS)}… (cut at ${CONTEXT_CHARS} of ${text.length} characters)`;
-}
-
-function hitLine(text: string, re: RegExp): string {
-  if (text.length <= HIT_CHARS) return text;
-  // a line this long is a whole page on one line: print around the match
-  const start = Math.max(0, (re.exec(text)?.index ?? 0) - HIT_CHARS / 2);
-  return `${start ? "…" : ""}${text.slice(start, start + HIT_CHARS)}… (characters ${start}-${start + HIT_CHARS} of ${text.length})`;
 }
 
 export type DigestInput = { docs: Doc[]; terms: Term[]; prints: Slice[]; outlines: string[]; budget?: number; shown: Record<string, Range[]> };
@@ -229,7 +212,7 @@ export type DigestInput = { docs: Doc[]; terms: Term[]; prints: Slice[]; outline
 // The digest of a round: the new documents, how each term did, the passages
 // the budget holds (rare terms first, every document before any document's
 // second passage), then what the plan asked to print. It adds what it printed to `shown`.
-export function digest({ docs, terms, prints, outlines, budget = BUDGET_CHARS, shown }: DigestInput): string[] {
+export function digest({ docs, terms, prints, outlines, budget = Infinity, shown }: DigestInput): string[] {
   const mark = (file: string, from: number, to: number) => { shown[file] = addRange(shown[file] ?? [], from, to); };
   const patterns = terms.map((t) => matcher(t.pattern));
   const tally = terms.map(() => ({ hits: 0, docs: 0, before: 0 }));
@@ -260,9 +243,8 @@ export function digest({ docs, terms, prints, outlines, budget = BUDGET_CHARS, s
     for (let n = hit.from; n <= hit.to; n++) {
       const text = hit.doc.lines[n - 1];
       if (!text.trim() || (n !== hit.line && of.has(n))) continue;
-      const printed = n === hit.line ? hitLine(text, hit.re) : contextLine(text);
-      added += printed.length - (of.get(n)?.length ?? 0);
-      of.set(n, printed);
+      added += text.length - (of.get(n)?.length ?? 0);
+      of.set(n, text);
     }
     return added;
   };
@@ -289,7 +271,7 @@ export function digest({ docs, terms, prints, outlines, budget = BUDGET_CHARS, s
 
   const fresh = docs.filter((d) => d.fresh);
   const index = fresh.length
-    ? [`new documents this round (${fresh.length}):`, ...fresh.map((d) => `  ${[d.file, count(d.chars, "character"), d.title ?? d.lines.find((l) => l.trim())?.trim().slice(0, 90), d.address].filter(Boolean).join(" | ")}`), ""]
+    ? [`new documents this round (${fresh.length}):`, ...fresh.map((d) => `  ${[d.file, count(d.chars, "character"), d.title ?? d.lines.find((l) => l.trim())?.trim(), d.address].filter(Boolean).join(" | ")}`), ""]
     : [];
 
   const width = Math.max(0, ...terms.map((t) => t.pattern.length + (t.in ? t.in.length + 4 : 0)));
@@ -307,9 +289,8 @@ export function digest({ docs, terms, prints, outlines, budget = BUDGET_CHARS, s
     const heads = headings(doc.lines);
     const all = byDoc.get(doc) ?? [];
     const rest = all.filter((h) => !taken.has(h)).map((h) => h.line);
-    const hit = new Set(all.filter((h) => taken.has(h)).map((h) => h.line));
     const same = repeats.get(doc);
-    const out = [`== ${[doc.file, doc.title, count(doc.lines.length, "line")].filter(Boolean).join(" | ")}${same ? ` | ${count(same, "hit line")} left out, printed from another document` : ""}${rest.length ? ` | ${count(rest.length, "more hit")} from line ${rest.slice(0, 12).join(", ")}${rest.length > 12 ? ", …" : ""}` : ""}`];
+    const out = [`== ${[doc.file, doc.title, count(doc.lines.length, "line")].filter(Boolean).join(" | ")}${same ? ` | ${count(same, "hit line")} left out, printed from another document` : ""}${rest.length ? ` | ${count(rest.length, "more hit")} from line ${rest.join(", ")}` : ""}`];
     let last = 0;
     let under: number | undefined;
     for (const n of [...of.keys()].sort((a, b) => a - b)) {
@@ -320,8 +301,7 @@ export function digest({ docs, terms, prints, outlines, budget = BUDGET_CHARS, s
         under = head;
       }
       out.push(`  ${n}: ${of.get(n)}`);
-      // a neighbour cut short was not shown: a later term that hits it prints it whole
-      if (hit.has(n) || of.get(n) === doc.lines[n - 1]) mark(doc.file, n, n);
+      mark(doc.file, n, n);
       last = n;
     }
     sections.push(out.join("\n"));

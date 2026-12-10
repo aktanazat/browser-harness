@@ -70,7 +70,8 @@ const PAGED = "https://shop.example/c?page=";
 // begins in a tab that shows a page.
 const FILE = "https://files.example/prices.csv";
 const BROKEN_FILE = "https://files.example/broken.csv";
-const PRICES = "item,price\nlamp,40\n";
+// Past the 50,000 characters a read of a file kept until 12-09.
+const PRICES = `item,price\n${"lamp,40\n".repeat(8_000)}`;
 const ARCHIVE = "https://files.example/scans.zip";
 const fetchedFiles: string[] = [];
 // A file whose site refuses the extension's own fetch with a 403 and
@@ -553,7 +554,7 @@ test("failed file conversion closes only a new temporary tab and preserves the o
 
 // The link carries a fetched file whole, as base64: a 16.5 MB answer
 // dropped it before 10-29, and every agent's call with it.
-test("a file past 50 MB is not fetched over the link; the answer gives its size and how to save it", async () => {
+test("a file past what the link carries in one message is not fetched over it; the answer gives its size and how to save it", async () => {
   const read = await callTool("open", { url: ARCHIVE, background: true }, false);
   expect(read).toMatchObject({ url: ARCHIVE, type: "application/zip", bytes: 300 * 2 ** 20, file: "download", note: expect.stringContaining(`save it with download {url: "${ARCHIVE}"}`) });
   expect(read).not.toHaveProperty("id");
