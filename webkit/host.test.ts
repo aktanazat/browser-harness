@@ -56,6 +56,25 @@ test("concurrent cookie importers receive the same cookie store identity", async
   expect(await host.call("webkit:cookieStore")).toEqual(first);
 });
 
+test("dialog policy and receipts come from WebKit and stay on their tab", async () => {
+  const first = await page("<title>Dialog</title>");
+  const other = await page("<title>Another tab</title>");
+  try {
+    await host.call("webkit:dialogs", { context: first, policy: { accept: true, text: "Yes" } });
+    expect(await evaluate(first, "prompt('Proceed?')")).toBe("Yes");
+    expect(await evaluate(other, "confirm('Not armed?')")).toBe(false);
+    expect(await host.call("webkit:dialogs", { context: first })).toEqual({
+      answer: "accept", dialogs: [{ type: "prompt", message: "Proceed?", answer: true }],
+    });
+    expect(await host.call("webkit:dialogs", { context: other })).toEqual({
+      answer: "dismiss", dialogs: [{ type: "confirm", message: "Not armed?", answer: false }],
+    });
+  } finally {
+    await host.call("browsingContext.close", { context: first });
+    await host.call("browsingContext.close", { context: other });
+  }
+});
+
 test("a registered script runs in two documents with independent arguments", async () => {
   const { script } = await host.call<{ script: string }>("webkit:registerScript", {
     functionDeclaration: "(suffix) => document.title + suffix",

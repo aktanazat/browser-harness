@@ -12,12 +12,4 @@
   // and a socket that answers 600 ms late.
   const socket = new WebSocket(`ws://${location.host}/socket`);
   socket.onmessage = () => { out.textContent = "Socket answered after 600 ms"; };
-  // #old answers the receipt ask as dialogs.js did before 11-09, with no
-  // timers or loads: a page-world copy kept from before an extension reload
-  if (location.hash === "#old") {
-    addEventListener("__sh_receipt_ask", (e) => {
-      e.stopImmediatePropagation();
-      document.dispatchEvent(new CustomEvent("__sh_receipt_answer", { detail: JSON.stringify({ requests: [], pending: [], errors: [] }) }));
-    }, true);
-  }
 </script>

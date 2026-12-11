@@ -577,38 +577,23 @@
   // host shows its shadow root, and a <slot> the host's children assigned to
   // it. A closed root stays unreadable.
   function drawnChildren(el) {
-    const shadow = el.shadowRoot;
-    if (shadow) return shadow.childNodes;
-    if (el.localName === "slot") {
-      const projected = el.assignedNodes?.({ flatten: true });
-      if (projected?.length) return projected;
-    }
+    if (el.shadowRoot) return el.shadowRoot.childNodes;
+    if (el.tagName === "SLOT" && el.assignedNodes().length) return el.assignedNodes();
     return el.childNodes;
   }
 
   // Every element under root, each shadow root's right after its host.
   function* deepElements(root) {
-    const own = root.shadowRoot;
-    if (own) yield* deepElements(own);
+    if (root.shadowRoot) yield* deepElements(root.shadowRoot);
     for (const el of root.querySelectorAll("*")) {
       yield el;
-      const shadow = el.shadowRoot;
-      if (shadow) yield* deepElements(shadow);
+      if (el.shadowRoot) yield* deepElements(el.shadowRoot);
     }
   }
 
-  function shadowRoots(root = document, out = []) {
-    const own = root.shadowRoot;
-    if (own) {
-      out.push(own);
-      shadowRoots(own, out);
-    }
-    for (const el of root.querySelectorAll("*")) {
-      const shadow = el.shadowRoot;
-      if (!shadow) continue;
-      out.push(shadow);
-      shadowRoots(shadow, out);
-    }
+  function shadowRoots(root = document) {
+    const out = root.shadowRoot ? [root.shadowRoot] : [];
+    for (const el of deepElements(root)) if (el.shadowRoot) out.push(el.shadowRoot);
     return out;
   }
 
@@ -743,9 +728,9 @@
   // until the next microtask was taken anew for each ref, 342 times in one
   // read of Wikipedia's Europa page (10-21).
   let census = null;
-  function withCensus(read, names) {
+  function withCensus(read) {
     if (census) return read();
-    census = { roots: null, tags: new Map(), names };
+    census = { roots: null, tags: new Map() };
     try {
       return read();
     } finally {
@@ -754,27 +739,19 @@
   }
 
   // Every element of a tag, shadow roots included, in page order.
-  function* tagged(tag) {
+  function tagged(tag) {
     census.roots ??= [document, ...shadowRoots()];
-    const selector = CSS.escape(tag);
-    for (const root of census.roots) yield* root.querySelectorAll(selector);
+    return census.roots.flatMap((r) => [...r.querySelectorAll(CSS.escape(tag))]);
   }
 
   function tagCensus(tag) {
     let known = census.tags.get(tag);
     if (!known) {
-      known = new Map();
-      const identities = new Map();
+      known = { keys: new Map(), counts: new Map() };
       for (const el of tagged(tag)) {
-        const candidate = candidateOf(el, census.names?.get(el));
-        const key = lookalikeKey(candidate);
-        let identity = identities.get(key);
-        if (!identity) {
-          identity = { role: candidate.role, name: candidate.name, count: 0 };
-          identities.set(key, identity);
-        }
-        identity.count++;
-        known.set(el, identity);
+        const key = lookalikeKey(candidateOf(el));
+        known.keys.set(el, key);
+        known.counts.set(key, (known.counts.get(key) ?? 0) + 1);
       }
       census.tags.set(tag, known);
     }
@@ -783,11 +760,10 @@
 
   function fingerprintOf(el) {
     return withCensus(() => {
-      const tag = el.localName;
-      const identity = tagCensus(tag).get(el);
-      const { role, name } = identity ?? candidateOf(el);
+      const { role, name, tag, near } = candidateOf(el);
+      const { keys, counts } = tagCensus(tag);
       // Existing readers and saved recordings still accept these two legacy fields.
-      return { role, name, tag, near: nearText(el), path: "", index: 0, count: identity?.count ?? 1, record: recordOf(el) };
+      return { role, name, tag, near, path: "", index: 0, count: counts.get(keys.get(el)) ?? 1, record: recordOf(el) };
     });
   }
 
@@ -826,7 +802,7 @@
     const fp = fingerprints.get(ref) ?? carried?.[ref];
     if (!fp) return null;
     return withCensus(() => {
-      const els = [...tagged(fp.tag)];
+      const els = tagged(fp.tag);
       const candidates = els.map((el) => candidateOf(el));
       const m = matchFingerprint(fp, candidates);
       let el = "index" in m ? els[m.index] : null;
@@ -909,35 +885,60 @@
     if (carried) refSeq = Math.max(refSeq, kept.last);
   }
 
-  // ---------- embedded frames ----------
-  // Only the routing label travels between frames. The separate document
-  // proof stays in the isolated world and verifies extension requests.
-  // The parent asks for labels from frames loaded before it.
+  // Document identity and frame bindings stay in the extension's isolated world.
   const FRAME_MARK = "@@frame:";
-  const frameNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const frameToken = frameNonce();
-  const frameLink = frameNonce();
+  const frameToken = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, "0")).join("");
   window.__safariHarnessFrame = frameToken;
-  window.__safariHarnessFrameLink = frameLink;
-  const childToken = new WeakMap();
-  const greeted = new WeakSet(); // <iframe>s a snapshot found without a token and said hello to
+  window.__safariHarnessFrameInfo = () => {
+    const path = [];
+    try {
+      for (let frame = window; frame !== frame.top; frame = frame.parent) {
+        const parent = frame.parent;
+        let index = 0;
+        while (index < parent.length && parent[index] !== frame) index++;
+        if (index === parent.length) return { token: frameToken, path: null };
+        path.unshift(index);
+      }
+      return { token: frameToken, path };
+    } catch { return { token: frameToken, path: null }; }
+  };
+  let childToken = new WeakMap();
 
   function frameElementOf(source) {
     for (const f of deepQueryAll("iframe, frame")) if (f.contentWindow === source) return f;
     return null;
   }
 
-  const frameSlots = new WeakMap();
-  let nextFrameSlot = 0;
-  window.__safariHarnessFrameLayout = () => {
-    const children = [];
-    for (let i = 0; i < window.length; i++) {
-      const child = window[i];
-      if (!frameSlots.has(child)) frameSlots.set(child, ++nextFrameSlot);
-      children.push(frameSlots.get(child));
+  function unscaledFrame(frame) {
+    for (let el = frame; el; el = parentOf(el)) {
+      const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
+      if (style.transform !== "none" || (style.scale && style.scale !== "none") || (style.rotate && style.rotate !== "none")) return false;
+      const zoom = style.zoom;
+      if (zoom && zoom !== "normal" && parseFloat(zoom) / (zoom.endsWith("%") ? 100 : 1) !== 1) return false;
     }
-    return { path: framePath(), children };
-  };
+    return true;
+  }
+
+  function frameChildren(children, token) {
+    if (token !== frameToken) return false;
+    childToken = new WeakMap();
+    for (const child of children) {
+      if (!Number.isSafeInteger(child.index) || child.index < 0 || !/^[a-f0-9]{32}$/.test(child.token)) continue;
+      const el = frameElementOf(window[child.index]);
+      if (el) childToken.set(el, child.token);
+    }
+    return true;
+  }
+
+  async function frameOffset(box = null) {
+    if (window === window.top) return { x: 0, y: 0, innerWidth, innerHeight };
+    try {
+      const offset = await api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box });
+      return offset && ["x", "y", "innerWidth", "innerHeight"].every((key) => Number.isFinite(offset[key])) ? offset : null;
+    } catch { return null; }
+  }
+
+  const isBox = (b) => !!b && typeof b === "object" && ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k]));
 
   // Scrolls each box that holds el, nearest first, then the window, until
   // rect (in this viewport) shows, centered on an axis where it did not.
@@ -956,76 +957,48 @@
     view.scrollBy({ left: center(x, rect.width, 0, view.innerWidth), top: center(y, rect.height, 0, view.innerHeight), behavior: "instant" });
   }
 
-  addEventListener("message", (e) => {
-    const d = e.data;
-    if (!e.isTrusted || !d || typeof d !== "object" || window.__safariHarnessInjected !== claim) return;
-    if (typeof d.__shFrame === "string" && /^[a-f0-9]{32}$/.test(d.__shFrame)) {
-      const f = frameElementOf(e.source);
-      if (f) childToken.set(f, d.__shFrame);
-    } else if (d.__shHello === 1 && e.source === parent) {
-      parent.postMessage({ __shFrame: frameLink }, "*");
-    }
-  }, { signal: life.signal });
-  if (window !== window.top) parent.postMessage({ __shFrame: frameLink }, "*");
-  for (const f of deepQueryAll("iframe, frame")) f.contentWindow?.postMessage({ __shHello: 1 }, "*");
-
-  function placeInFrame(frame, rect) {
-    const map = () => {
-      const point = framePoint(frame, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
-      if (point.error) return null;
-      const bounds = frame.getBoundingClientRect();
-      const width = rect.width * bounds.width / frame.offsetWidth;
-      const height = rect.height * bounds.height / frame.offsetHeight;
-      return [width, height].every(Number.isFinite)
-        ? { x: point.x - width / 2, y: point.y - height / 2, width, height } : null;
+  function frameBox(index, box, token) {
+    if (token !== frameToken || !Number.isSafeInteger(index) || index < 0 || (box !== null && !isBox(box))) return null;
+    const f = frameElementOf(window[index]);
+    if (!f || !childToken.has(f) || !unscaledFrame(f)) return null;
+    const content = () => {
+      const r = f.getBoundingClientRect();
+      const cs = getComputedStyle(f);
+      return { x: r.left + f.clientLeft + parseFloat(cs.paddingLeft), y: r.top + f.clientTop + parseFloat(cs.paddingTop) };
     };
-    const before = map();
-    if (!before) return null;
-    reveal(frame, before);
-    const after = map();
-    if (!after) return null;
-    const hit = deepPoint(after.x + after.width / 2, after.y + after.height / 2, frame.ownerDocument);
-    return hit && insideTarget(frame, hit) ? after : null;
+    const before = content();
+    if (box) reveal(f, { ...box, x: box.x + before.x, y: box.y + before.y });
+    else f.scrollIntoView({ block: "nearest", behavior: "instant" });
+    if (box) {
+      if (clickBlocked(f)) return null;
+      const point = framePoint(f, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      if (point.error) return null;
+      const hit = deepPoint(point.x, point.y);
+      if (!hit || !insideTarget(f, hit)) return null;
+    }
+    return { ...content(), innerWidth, innerHeight };
   }
 
-  function frameBox(index, slot, box, pointer) {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= window.length || !Number.isSafeInteger(slot) || !isBox(box)) return null;
-    const child = window[index];
-    if (frameSlots.get(child) !== slot) return null;
-    const frame = frameElementOf(child);
-    if (pointer && frame && clickBlocked(frame)) return null;
-    const placed = frame && placeInFrame(frame, box);
-    return placed && child === window[index] && frame.contentWindow === child ? { ...placed, innerWidth, innerHeight } : null;
-  }
-
-  const isBox = (b) => !!b && ["x", "y", "width", "height"].every((k) => Number.isFinite(b[k])) && b.width > 0 && b.height > 0;
-  const FRAME_POSITION = { error: "could not place this frame on the page; read the target again", failure: { code: "stale_view", effect: "none" } };
-
-  async function locate(ref, opts) {
+  // The element's box in the top page's viewport, in CSS pixels, scrolled
+  // into view in every frame it is in: where a real mouse click must land,
+  // and what a screenshot of it crops to.
+  async function locate(ref) {
     const el = resolve(ref);
     if (!el) return missing(ref);
-    const crop = opts?.crop;
-    if (crop && window !== window.top) {
-      try {
-        const prepared = await api.runtime.sendMessage({ __safariHarnessCropFrame: 1, token: frameToken, crop });
-        if (prepared !== true || !el.isConnected) return FRAME_POSITION;
-      } catch { return FRAME_POSITION; }
-    }
     el.scrollIntoView({ block: "center", behavior: "instant" });
-    const { x, y, width, height } = el.getBoundingClientRect();
-    let box = { x, y, width, height };
-    const disabled = clickBlocked(el)?.reason === "disabled";
-    for (let view = el.ownerDocument.defaultView; view && view !== window; view = view.parent) {
-      box = view.frameElement && placeInFrame(view.frameElement, box);
-      if (!box) return FRAME_POSITION;
+    const r = el.getBoundingClientRect();
+    let x = r.x, y = r.y;
+    // an element of a frame read inline: add each <iframe>'s content box
+    for (let w = el.ownerDocument.defaultView; w && w !== window; w = w.parent) {
+      const f = w.frameElement;
+      if (!f || !unscaledFrame(f)) return { error: "could not place this frame on the page" };
+      const fr = f.getBoundingClientRect();
+      x += fr.left + f.clientLeft;
+      y += fr.top + f.clientTop;
     }
-    let placed = { ...box, innerWidth, innerHeight };
-    if (window !== window.top) {
-      try { placed = await api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box, crop }); }
-      catch { return FRAME_POSITION; }
-      if (!isBox(placed) || !Number.isFinite(placed.innerWidth) || !Number.isFinite(placed.innerHeight)) return FRAME_POSITION;
-    }
-    return disabled ? { ...placed, disabled: true } : placed;
+    const o = await frameOffset({ x, y, width: r.width, height: r.height });
+    if (!o) return { error: "could not place this frame on the page" };
+    return { x: x + o.x, y: y + o.y, width: r.width, height: r.height, innerWidth: o.innerWidth, innerHeight: o.innerHeight, ...(clickBlocked(el)?.reason === "disabled" ? { disabled: true } : {}) };
   }
 
   // real_input's click on a tab not in front (daemon/input.ts) presses the
@@ -1041,13 +1014,7 @@
   // { picker: true }.
   const PICKER_INPUTS = new Set(["date", "datetime-local", "month", "week", "time", "color", "file"]);
   const picker = (el) => el?.localName === "select" || (el?.localName === "input" && PICKER_INPUTS.has(el.type));
-  const presses = new Map();
-  function releasePress(mark, { el, heard, listen }) {
-    presses.delete(mark);
-    el.classList.remove(mark);
-    el.removeEventListener("click", listen, true);
-    heard.resolve(null);
-  }
+  const presses = new Map(); // mark -> { el, heard (a promise), listen, since }
   function pressMark(ref) {
     const el = resolve(ref);
     if (!el) return missing(ref);
@@ -1063,7 +1030,7 @@
     const listen = (e) => { if (e.isTrusted && e.composedPath().includes(el)) heard.resolve(performance.now()); };
     el.classList.add(mark);
     el.addEventListener("click", listen, true);
-    presses.set(mark, { el, heard, listen, since: Date.now(), waiting: false });
+    presses.set(mark, { el, heard: heard.promise, listen, since: Date.now() });
     return { mark, width: outerWidth, height: outerHeight };
   }
 
@@ -1078,11 +1045,12 @@
   // another frame's, which relayOp then asks.
   async function pressDone(ref, mark, ms) {
     const p = presses.get(mark);
-    if (!p || p.waiting) return { error: missing(ref).error };
-    p.waiting = true;
-    const clicked = await Promise.race([p.heard.promise, sleep(ms).then(() => null)]);
+    if (!p) return { error: missing(ref).error };
+    presses.delete(mark);
+    const clicked = await Promise.race([p.heard, sleep(ms).then(() => null)]);
     const targetCurrent = clicked === null && p.el.isConnected && p.el.classList.contains(mark) && resolve(ref) === p.el;
-    releasePress(mark, p);
+    p.el.classList.remove(mark);
+    p.el.removeEventListener("click", p.listen, true);
     if (clicked !== null) {
       const left = clicked + RECEIPT_SPAN.min - performance.now();
       if (left > 0) await sleep(left);
@@ -1106,7 +1074,7 @@
     return out;
   }
 
-  function framePath() {
+  function waitTree() {
     const parts = [];
     for (let view = window; view !== view.top; view = view.parent) {
       const parent = view.parent;
@@ -1115,12 +1083,6 @@
       if (index === parent.length) return null;
       parts.unshift(index);
     }
-    return parts;
-  }
-
-  function waitTree() {
-    const parts = framePath();
-    if (!parts) return null;
     const path = parts.join(".");
     const required = [];
     const bodies = [];
@@ -1189,10 +1151,7 @@
     // Refs in an embedded frame print with its frame's prefix ("f3:12"), so
     // the extension knows which frame an action goes to.
     const prefix = opts.refPrefix || "";
-    // Frames printed without their token: a frame that loaded before this
-    // script listened may not have told it which frame it is. The walk says
-    // hello to each once, and the extension snapshots again after the
-    // answers, so their lines have a place.
+    // Frames without an isolated binding stay marked incomplete.
     let unlinked = 0;
     let linked = false;
     // Whether the walk met words or a control a person sees (snapshot waits
@@ -1201,7 +1160,6 @@
     // Each labeled field a person sees, by element, for the label that
     // names it (sameAsField).
     const fields = new Map();
-    const names = walkOnly ? null : new WeakMap();
 
     // Pass 1: the kept elements as a tree, with loose text and block edges
     // in page order. `named` holds the ancestors naming themselves by their
@@ -1231,9 +1189,7 @@
       const actionable = isInteractive(el, style, inHand, role) || (aloft && handStarts(el, style, inHand));
       let node = parent;
       if (!hidden && (actionable || (role && NAMED_ROLES.has(role)))) {
-        const name = ownName(el);
-        if (name !== null) names?.set(el, name);
-        node = { el, role: role || el.tagName.toLowerCase(), actionable, name, kids: [] };
+        node = { el, role: role || el.tagName.toLowerCase(), actionable, name: ownName(el), kids: [] };
         parent.kids.push(node);
         seen ||= actionable && !boxed;
         // A field with no box of its own (appearance: none, 0 by 0), or
@@ -1286,11 +1242,7 @@
         const d = inlineDoc(el);
         if (d) walk(d.body, node, [], false, false);
         else if (childToken.has(el)) linked = true;
-        else if (!greeted.has(el)) {
-          unlinked++;
-          greeted.add(el);
-          el.contentWindow?.postMessage({ __shHello: 1 }, "*");
-        }
+        else unlinked++;
       }
       if (node.el !== el) return;
       if (node.choice) {
@@ -1481,7 +1433,7 @@
         render(c, depth + 1);
       }
     };
-    withCensus(() => render(top, 0), names);
+    withCensus(() => render(top, 0));
     return { url: location.href, title: document.title, nodes: lines.length, truncated, snapshot: lines.join("\n"), fingerprints: printed, ...(refLines && { refLines }), last: refSeq, ...(unlinked ? { unlinked } : {}), ...(query && !lines.length ? regexHint(opts.query) : {}), seen };
   }
 
@@ -1563,11 +1515,11 @@
       const done = (held) => {
         clearTimeout(timer);
         off();
-        observer?.disconnect();
+        observer.disconnect();
         resolve(held);
       };
       const check = () => { if (Date.now() >= until) done(false); };
-      const observer = test === null ? null : watchPage((records) => { if (records.length && test(records)) done(true); });
+      const observer = watchPage((records) => { if (records.length && test(records)) done(true); });
       const timer = setTimeout(() => done(false), ms);
       const off = watchDeadline(check);
     });
@@ -1877,7 +1829,6 @@
     const onFormData = (e) => { formData = e.formData; };
     let clicked = null;
     let clickedLink = null;
-    let popped = false;
     const onNav = (e) => { nav ??= e; };
     const onSubmit = (e) => {
       if (submit) return;
@@ -1889,11 +1840,9 @@
       clicked = e;
       clickedLink = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     };
-    const onPopup = () => { popped = true; };
     const stopNav = watchNavigation(onNav);
     addEventListener("submit", onSubmit, true);
     addEventListener("click", onClick, true);
-    document.addEventListener("__sh_popup", onPopup);
     let res;
     try {
       res = act();
@@ -1902,15 +1851,13 @@
       removeEventListener("submit", onSubmit, true);
       if (submit) EventTarget.prototype.removeEventListener.call(submit.target, "formdata", onFormData);
       removeEventListener("click", onClick, true);
-      document.removeEventListener("__sh_popup", onPopup);
     }
     if (!res || res.error) return res;
-    const expect = popped ? "tab"
-      : nav ? (nav.destination.sameDocument ? null : "load")
+    const expect = nav ? (nav.destination.sameDocument ? null : "load")
       : submit ? submitOutcome(submit)
       : clicked ? linkOutcome(clicked, clickedLink)
       : null;
-    if (expect === "tab" && !popped && submit) announceTab(submitAddress(submit, formData));
+    if (expect === "tab" && submit) announceTab(submitAddress(submit, formData));
     return expect ? { ...res, expect } : res;
   }
 
@@ -1986,9 +1933,6 @@
       el.closest(`[data-qa="${name}"]`) !== null;
   }
 
-  function slackCode(src) {
-    return src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src));
-  }
   function refused(el, res) {
     const a = el.closest("a[href]");
     const doc = el.ownerDocument.URL.split("#")[0];
@@ -1999,9 +1943,9 @@
     return { ...detail, error: to ? `${res.error}; it links to ${to}, which goto opens` : res.error, failure };
   }
 
-  function click(ref, el = resolve(ref, true), checked) {
+  function click(ref, el = resolve(ref, true)) {
     if (!el) return { ...missing(ref), failure: UNSENT };
-    return clickElement(standIn(el) ?? el, null, checked);
+    return clickElement(standIn(el) ?? el);
   }
 
   // Only a refusal before the first event may be tried again. Scroll-driven
@@ -2009,13 +1953,11 @@
   // final check also runs at the end of the existing short wait.
   const wrongRouteOrigin = { error: "the tab changed origin before input; read it again", failure: UNSENT };
   const onRouteOrigin = (origin) => origin === undefined || window !== window.top || URL.parse(location.href)?.origin === origin;
-  const expiredClick = { error: "the frame click expired before sending input", failure: { code: "timeout", effect: "none" } };
 
   function expectedClick(el, opts, prior) {
     if (!onRouteOrigin(opts?.routeOrigin)) return wrongRouteOrigin;
     if (opts?.expectedDocument && opts.expectedDocument !== frameToken) return { error: "the target document changed before the click; re-run snapshot", failure: UNSENT };
     if (opts?.expectedTarget && (!prior?.isConnected || el !== prior)) return { error: "the target changed before the click; re-run snapshot", failure: UNSENT };
-    if (opts?.dismissBy !== undefined && Date.now() >= opts.dismissBy) return expiredClick;
     return null;
   }
   const UNSEEN_MS = 500;
@@ -2023,19 +1965,13 @@
     const prior = opts?.expectedTarget ? refMap.get(opts.expectedTarget) : null;
     const el = resolve(ref, true);
     const fp = el && (fingerprints.get(String(ref).trim()) ?? Object.assign(candidateOf(el), { record: recordOf(el) }));
-    const guard = () => (ready && !ready() ? staleDraft : expectedClick(el, opts, prior));
-    const perform = opts?.dismissBy !== undefined
-      ? (target, act) => checkedFrameClick(target, act, opts.dismissBy) : (_target, act) => act();
-    const unchanged = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : guard();
-    const once = () => guard() ?? perform(el && (standIn(el) ?? el),
-      (point) => (point ? unchanged() : guard()) ?? afterward(() => withOutcome(() => click(ref, el, point)), opts));
-    const retry = () => unchanged() ?? once();
+    const once = () => (ready && !ready() ? staleDraft : expectedClick(el, opts, prior)) ?? afterward(() => withOutcome(() => click(ref, el)), opts);
+    const retry = () => changedSince(String(ref).trim(), el, fp) ? { ...missing(ref), failure: UNSENT } : once();
     lastCover = null;
     const first = once();
     const cover = first?.reason === "covered" && first.failure?.effect === "none" ? lastCover : null;
-    const closer = cover && closeControls(cover.hit, cover.target, true)[0];
-    if (closer) {
-      if (opts?.dismiss && (window === window.top || opts.dismissBy !== undefined)) return dismissThen(cover, closer, perform, unchanged, retry);
+    if (cover && closeControls(cover.hit, cover.target, true).length) {
+      if (opts?.dismiss) return dismissThen(cover, retry);
       return { ...first, error: `${first.error}; click again with dismiss: true to close it and click in one call`, failure: { ...first.failure, next: "click again with dismiss: true, or click a close control first" } };
     }
     if (!first?.unseen || first.failure?.effect !== "none") return first;
@@ -2055,19 +1991,10 @@
   const DISMISSED = { code: "effect_unknown", effect: "possibly_effected", retryable: false, next: "the cover's close control was clicked: snapshot the page before clicking again" };
   // { target, hit }: the cover clickPoint last refused a click for
   let lastCover = null;
-  async function dismissThen(cover, closer, perform, unchanged, again) {
+  function dismissThen(cover, again) {
+    const closer = closeControls(cover.hit, cover.target, true)[0];
     const dismissed = `${named(cover.hit)} with its ${named(closer)}`;
-    const box = coverBox(cover.hit, cover.target);
-    const closed = await perform(closer, (point) => {
-      const stale = unchanged();
-      if (stale) return stale;
-      lastCover = null;
-      if (clickPoint(cover.target, false).reason !== "covered" || !lastCover ||
-          coverBox(lastCover.hit, cover.target) !== box || closeControls(lastCover.hit, cover.target, true)[0] !== closer) {
-        return { error: "the cover changed before dismissal; re-run snapshot", failure: UNSENT };
-      }
-      return withOutcome(() => clickElement(closer, null, point));
-    });
+    const closed = withOutcome(() => clickElement(closer));
     if (closed.error) return { ...closed, error: `that target is covered by ${named(cover.hit)}, and its close control ${named(closer)} refused the click: ${closed.error}` };
     if (closed.expect === "load" || closed.expect === "tab") return { error: `closing ${dismissed} ${closed.expect === "load" ? "loaded another page" : "opened a tab"}; the target was not clicked`, failure: DISMISSED };
     const free = () => clickPoint(cover.target, false).reason !== "covered";
@@ -2351,19 +2278,15 @@
     return PASSKEY.test(doc.title) || PASSKEY.test(doc.querySelector("h1, [role=heading][aria-level='1']")?.textContent ?? "");
   }
 
-  function clickElement(el, stopAfterEvent = null, checked) {
-    if (checked && (el !== checked.el || el.ownerDocument !== checked.document)) return FRAME_POSITION;
+  function clickElement(el, stopAfterEvent = null) {
     if (asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    const point = clickPoint(el, !checked);
+    const point = clickPoint(el);
     if (point.error) return refused(el, point);
-    if (checked && (point.hit !== checked.hit || point.x !== checked.x || point.y !== checked.y)) return FRAME_POSITION;
     if (slackControl(point.hit, "texty_send_button") || slackControl(el, "texty_send_button")) return slackRefused();
     watchTarget(el);
     let checks = 0;
     const clicked = fireClick(point.hit, point.x, point.y, () => {
       checks += 1;
-      if (checked && Date.now() >= checked.until) return expiredClick;
-      if (checked && el.ownerDocument !== checked.document) return FRAME_POSITION;
       const blocked = clickBlocked(el) || (standIn(point.hit) === el ? null : clickBlocked(point.hit));
       if (blocked) return blocked;
       const hit = deepPoint(point.x, point.y, el.ownerDocument);
@@ -2371,7 +2294,7 @@
       return frameCover(el.ownerDocument, point.x, point.y);
     }, stopAfterEvent);
     if (clicked.error) {
-      if (checks === 1) return clicked.failure ? clicked : refused(el, clicked);
+      if (checks === 1) return refused(el, clicked);
       return {
         ...clicked,
         error: `the click started but did not finish: ${clicked.error}`,
@@ -2389,17 +2312,7 @@
     const el = kind === "select" ? fieldOf(target) : kind === "click" && target ? standIn(target) ?? target : target;
     if (!el) return missing(ref);
     if (kind === "click" && asksPasskey(el)) return refused(el, PASSKEY_ASK);
-    const probe = () => {
-      lastCover = null;
-      const point = clickPoint(el, true, kind === "select");
-      if (kind === "click" && opts?.dismiss === true && window !== window.top && point.reason === "covered" &&
-          lastCover?.target === el && closeControls(lastCover.hit, el, true).length) {
-        return { guardedDismiss: { document: frameToken, target: ensureRef(target) } };
-      }
-      return point;
-    };
-    const point = probe();
-    if (point.guardedDismiss) return point;
+    const point = clickPoint(el, true, kind === "select");
     if (!point.unseen || kind !== "click") return clickProbeResult(el, point);
     const key = String(ref).trim();
     const fp = fingerprints.get(key) ?? Object.assign(candidateOf(target), { record: recordOf(target) });
@@ -2407,22 +2320,8 @@
       const guard = expectedClick(target, opts, prior);
       if (guard) return guard;
       if (changedSince(key, target, fp)) return missing(ref);
-      const next = probe();
-      return next.guardedDismiss ? next : clickProbeResult(el, next);
+      return clickProbeResult(el, clickPoint(el));
     });
-  }
-
-  function checkedFrameClick(el, act, until) {
-    if (!el) return act();
-    lastCover = null;
-    const point = clickPoint(el);
-    if (point.error) return refused(el, point);
-    const placed = clickProbeResult(el, point);
-    if (placed.error) return placed;
-    const box = { x: placed.x - 0.5, y: placed.y - 0.5, width: 1, height: 1 };
-    const document = el.ownerDocument;
-    return Promise.resolve().then(() => api.runtime.sendMessage({ __safariHarnessOffset: 1, token: frameToken, box, pointer: true }))
-      .then((position) => isBox(position) ? act({ ...point, el, document, until }) : FRAME_POSITION, () => FRAME_POSITION);
   }
 
   function clickProbeResult(el, point) {
@@ -2436,7 +2335,7 @@
       ({ x, y } = parentPoint);
       doc = frame.ownerDocument;
     }
-    return { x, y, frame: frameLink };
+    return { x, y, frame: frameToken };
   }
 
   function assertFrameClickable(token, point) {
@@ -2451,7 +2350,7 @@
     if (mapped.error) return { found: true, blocker: mapped.error };
     const hit = deepPoint(mapped.x, mapped.y);
     if (!hit || !insideTarget(frame, hit)) return { found: true, blocker: hit ? `that frame is covered by ${coveredBy(hit, frame)}` : "that frame has no visible target point; re-run snapshot" };
-    return { found: true, ...mapped, frame: frameLink };
+    return { found: true, ...mapped, frame: frameToken };
   }
 
   function hover(ref) {
@@ -2644,48 +2543,14 @@
     return { ok: true, expect: to === "reload" ? "load" : "script" };
   }
 
-  // ---------- dialogs ----------
-  // dialogs.js runs in the page's own world and, once armed, answers
-  // alert, confirm, prompt, and print itself instead of showing them, and
-  // keeps beforeunload from holding a navigation. A tab the harness opened
-  // is armed for good, and kept running while hidden; any other tab only
-  // while an action runs, so a dialog the user meets later still shows.
-  // Each dialog is reported to this world and returned with the action
-  // that raised it.
-  const dialogLog = [];
-  let dialogSeen = 0;
-  let dialogPolicy = null; // { accept, text } once the extension armed this tab
-  function dialogReport(detail) {
-    if (typeof detail !== "string") return null;
-    try {
-      const { type, message, answer, url } = JSON.parse(detail);
-      if (typeof message !== "string" || typeof url !== "string") return null;
-      const valid = type === "confirm" ? typeof answer === "boolean"
-        : type === "prompt" ? answer === null || typeof answer === "string"
-        : (type === "alert" || type === "print") && answer === null;
-      return valid ? { type, message: message.slice(0, 500), answer, url } : null;
-    } catch {
-      return null;
-    }
-  }
-  document.addEventListener("__sh_dialog_seen", (e) => {
-    const report = dialogReport(e.detail);
-    if (!report) return;
-    dialogSeen++;
-    dialogLog.push(report);
-    if (dialogLog.length > 50) dialogLog.shift();
-  }, { signal: life.signal });
-  function armDialogs(armed, policy) {
-    const detail = JSON.stringify({ armed, owned: !!policy, accept: !!(policy && policy.accept), text: policy && typeof policy.text === "string" ? policy.text : null });
-    document.dispatchEvent(new CustomEvent("__sh_dialog_policy", { detail }));
-  }
+  // Dialog suppression belongs to the native browser, not page-authored events.
+  let dialogPolicy = null;
   function setDialogs(policy) {
     if (policy) {
       dialogPolicy = policy;
-      armDialogs(true, policy);
       takeTicks();
     }
-    return { dialogs: dialogLog.slice(-20), answer: dialogPolicy && dialogPolicy.accept ? "accept" : "dismiss" };
+    return { dialogs: [], answer: "native", note: "Page dialog control requires native browser support." };
   }
 
   // An owned tab takes the extension's ticks (see dialogs.js) over a port of
@@ -2698,7 +2563,6 @@
     tickPort = api.runtime.connect({ name: "ticks" });
     syncDeadlinePort();
     tickPort.onMessage.addListener(() => {
-      document.dispatchEvent(new CustomEvent("__sh_tick"));
       if (document.hidden) for (const watch of deadlineWatchers) watch();
     });
     tickPort.onDisconnect.addListener(() => { tickPort = null; syncDeadlinePort(); });
@@ -2742,21 +2606,14 @@
   addEventListener("pageshow", (e) => { if (e.persisted) syncDeadlinePort(); }, { signal: life.signal });
   life.signal.addEventListener("abort", () => { deadlineWatchers.clear(); closeDeadlinePort(); }, { once: true });
 
-  // ---------- page fetch and downloads ----------
-  // Requests use the page's cookies and the headers the caller supplied.
+  // Fetch stays in the isolated world and never borrows page-held headers.
   const TOLD = /^(?:content-length|retry-after|(?:x-)?rate-?limit)/i;
   async function pageFetch(url, opts = {}) {
     const target = new URL(url, location.href);
-    const method = opts.method || "GET";
-    if (slackHost.test(target.hostname)) {
-      let path;
-      try { path = decodeURIComponent(target.pathname); }
-      catch { return slackRefused(); }
-      if (!/^(?:GET|HEAD)$/i.test(method) || /^\/api(?:\/|$)/i.test(path)) return slackRefused();
-    }
     const limit = opts.maxBytes || 50000;
+    if (slackHost.test(location.hostname) || slackHost.test(target.hostname)) return slackRefused();
     const res = await fetch(target, {
-      method,
+      method: opts.method || "GET",
       headers: opts.headers || undefined,
       body: opts.body ?? undefined,
       credentials: "include",
@@ -2776,6 +2633,7 @@
       total: text.length,
     };
   }
+
 
   function base64Of(blob) {
     return new Promise((resolve, reject) => {
@@ -2800,45 +2658,30 @@
   }
 
   // The file at url, fetched with the page's cookies: { name, type, size, data (base64) }.
-  async function fetchFile(url, name, originOnly = false) {
-    const res = await fetch(url, originOnly ? { credentials: "same-origin", redirect: "error" } : { credentials: "include" });
+  async function fetchFile(url, name) {
+    const target = new URL(url, location.href);
+    if (slackHost.test(location.hostname) || slackHost.test(target.hostname)) return slackRefused();
+    const res = await fetch(url, { credentials: "include" });
     if (!res.ok) return { error: `download failed: HTTP ${res.status}` };
     const blob = await res.blob();
     if (blob.size > DOWNLOAD_MAX) return { error: `file is ${blob.size} bytes; the limit is ${DOWNLOAD_MAX}` };
     return { name: name || nameFrom(res.headers.get("content-disposition"), res.url), type: blob.type, size: blob.size, data: await base64Of(blob) };
   }
 
-  // A download the page makes from script (a blob or data link it clicks,
-  // or a window it opens) is caught in the page's own world (dialogs.js)
-  // and handed here; the page's own save is cancelled so Safari does not
-  // save a second copy. The daemon owns the time limit (downloadStop).
-  let pendingDownload = null;
-  document.addEventListener("__sh_download_seen", (e) => {
-    if (pendingDownload === null || typeof e.detail !== "string") return;
-    try {
-      const candidate = JSON.parse(e.detail);
-      if (typeof candidate?.url === "string") {
-        pendingDownload({ url: candidate.url, name: typeof candidate.name === "string" ? candidate.name : "" });
-      }
-    } catch {}
-  }, { signal: life.signal });
   // Safari gives a tab a page opens no opener, so the page says one is coming.
   let tabSaid = 0;
   const announceTab = (url) => {
     tabSaid = Date.now();
     api.runtime.sendMessage({ __safariHarnessPopup: 1, ...(url ? { url } : {}) }).catch(() => {});
   };
-  document.addEventListener("__sh_popup", (e) => announceTab(typeof e.detail === "string" ? e.detail : undefined), { signal: life.signal });
   // A click on a link that opens another tab says so too, a real one
   // included: on 10-24 real_input's answer named no tab its link opened.
   // Read once the click is done, when the page has had its say.
   addEventListener("click", (e) => {
+    if (!e.isTrusted && !acting) return;
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a[href], area[href]"));
     if (link) setTimeout(() => { if (linkOutcome(e, link) === "tab") announceTab(link.href); });
   }, { capture: true, signal: life.signal });
-  function catchDownloads(on) {
-    document.dispatchEvent(new CustomEvent("__sh_download_catch", { detail: on ? "1" : "0" }));
-  }
 
   // A link to this page itself ("#", or no address of its own) is a button
   // the page's script runs: fetched, it saved the page's HTML under the
@@ -2870,28 +2713,7 @@
     if (link && !link.href.startsWith("javascript:") && !samePage(link.href)) {
       return notPage(await fetchFile(link.href, link.getAttribute("download") || ""), link.hasAttribute("download"));
     }
-    if (pendingDownload !== null) return { error: "another download is already being watched", failure: { code: "unavailable", effect: "none" } };
-    const observed = new Promise((resolve) => { pendingDownload = resolve; });
-    try {
-      catchDownloads(true);
-      const clicked = withOutcome(() => click(ref));
-      if (clicked && clicked.error) return clicked;
-      const caught = await observed;
-      if (!caught) return { error: "the click started no download the page could see; it may be a server download: check ~/Downloads", clicked };
-      const url = URL.parse(caught.url);
-      if (!url || url.username || url.password || !(
-        url.protocol === "data:" || url.protocol === "blob:" ||
-        (url.protocol === "https:" || url.protocol === "http:") && url.origin === location.origin
-      )) return { error: "the page reported a download at another origin; choose its direct download link" };
-      try {
-        return notPage(await fetchFile(url.href, caught.name, true), !!caught.name);
-      } catch {
-        return { error: "the page's file could not be fetched directly; choose its direct download link" };
-      }
-    } finally {
-      pendingDownload = null;
-      catchDownloads(false);
-    }
+    return { error: "This download has no direct file link. Use the browser's native download controls.", failure: { code: "blocked", effect: "none" } };
   }
 
   // ---------- annotated screenshots ----------
@@ -3424,7 +3246,7 @@
     // it (at once, with noWaitAfter): a page may reformat it (a phone field
     // adds dashes) or cut it (a length limit). The text itself never comes
     // back: type once echoed a one-time code into the transcript.
-    if (!opts.noWaitAfter) await whenPage(null, RECEIPT_SPAN.min);
+    if (!opts.noWaitAfter) await whenPage(() => false, RECEIPT_SPAN.min);
     const kept = el.isConnected && (spread ? boxes.every((box) => box.isConnected) && boxes.map((b) => b.value).join("") === text
       : el.isContentEditable ? norm(textIn(el)) === norm(before + text)
       : keeps(el.value, before + text));
@@ -3454,20 +3276,11 @@
   // mark -> { el, before, boxes }: a code row's boxes are typed each under
   // its own mark while the row's is still to be checked
   const realFields = new Map();
-  const unmarkField = (mark, { el, boxes }) => {
-    el.classList.remove(mark);
-    boxes.forEach((box, i) => box.classList.remove(`${mark}_${i}`));
-  };
-  function releaseField(mark, field) {
-    realFields.delete(mark);
-    unmarkField(mark, field);
-    field.sendEl?.classList.remove(`${mark}_send`);
-  }
   const nativeInputAt = new WeakMap();
   document.addEventListener("input", (e) => {
     if (realFields.size && e.isTrusted) nativeInputAt.set(e.composedPath()[0], Date.now());
   }, { capture: true, signal: life.signal });
-  function typeMark(ref, text, append, beforeSubmit) {
+  function typeMark(ref, text, append) {
     const el = ref === null ? focusedNow() : fieldOf(resolve(ref));
     if (!el && ref !== null) return missing(ref);
     if (!el || !(el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && TEXT_INPUTS.has(el.type)))) return { field: false };
@@ -3488,11 +3301,8 @@
     const mark = `__sh_type_${Math.random().toString(36).slice(2, 10)}`;
     el.classList.add(mark);
     boxes.forEach((b, i) => b.classList.add(`${mark}_${i}`));
-    realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now(), beforeSubmit });
-    if (realFields.size > 16) {
-      const [old, field] = realFields.entries().next().value;
-      releaseField(old, field);
-    }
+    realFields.set(mark, { el, before: append ? textIn(el) : "", boxes, since: Date.now() });
+    for (const old of realFields.keys()) if (realFields.size > 16) realFields.delete(old);
     return { mark, width: outerWidth, height: outerHeight, boxes: boxes.length, multiline: el.localName !== "input",
       plain: !el.isContentEditable, focused: wasFocused && document.hasFocus() && focusedNow() === el };
   }
@@ -3506,17 +3316,17 @@
   async function typeField(ref, mark, text, sent, focusOnly) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
-    const { el, before, boxes, since, beforeSubmit } = field;
+    const { el, before, boxes, since } = field;
     if (focusOnly) {
       const focused = focusedNow();
       return { focused: document.hasFocus() && el.isConnected && (el.contains(focused) || boxes.includes(focused)) };
     }
-    if (sent) releaseField(mark, field);
-    else unmarkField(mark, field);
+    el.classList.remove(mark);
+    boxes.forEach((b, i) => b.classList.remove(`${mark}_${i}`));
     const flat = (t) => t.replace(/\s+/g, " ").trim();
     if (sent) {
       const holding = () => el.isConnected && flat(textIn(el)).includes(flat(text));
-      if (holding()) await whenPage(() => !holding(), 1000);
+      await whenPage(() => !holding(), 1000);
       return { sent: !holding() };
     }
     const want = before + text;
@@ -3524,17 +3334,13 @@
       : el.isContentEditable ? flat(textIn(el)) === flat(want)
       : keeps(el.value, want));
     const received = Date.now();
-    const typed = beforeSubmit || boxes.length ? undefined : nativeInputAt.get(el);
+    const typed = boxes.length ? undefined : nativeInputAt.get(el);
     if (typed !== undefined && typed >= since && typed < received && kept()) {
       const left = typed + RECEIPT_SPAN.min - received;
-      if (left > 0) await whenPage(null, left);
-      const heard = hear(since);
-      if (document.readyState === "complete" && heard?.pending?.length === 0 && heard.timers?.length === 0 && heard.loads === 0 && kept()) {
-        return { kept: true, focused: focusedNow() === el };
-      }
+      if (left > 0) await whenPage(() => false, left);
     }
     const left = received + RECEIPT_SPAN.min - Date.now();
-    if (left > 0) await whenPage(null, left);
+    if (left > 0) await whenPage(() => false, left);
     return { kept: kept(), focused: focusedNow() === el };
   }
 
@@ -3548,8 +3354,6 @@
   function sendButton(ref, mark) {
     const field = realFields.get(mark);
     if (!field) return { error: missing(ref).error };
-    field.sendEl?.classList.remove(`${mark}_send`);
-    field.sendEl = null;
     const up = (n) => n.parentElement ?? (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
     const named = (b) => [accessibleName(b), b.title, b.id, b.getAttribute("data-testid"), b.getAttribute("class")].filter(Boolean).join(" ");
     let box = up(field.el);
@@ -3557,7 +3361,6 @@
       const buttons = [...box.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')].filter((b) => b !== field.el && shown(b));
       const send = buttons.find((b) => SEND.test(named(b))) ?? (box.localName === "form" ? buttons.find((b) => b.type === "submit") : undefined);
       if (send) {
-        field.sendEl = send;
         send.classList.add(`${mark}_send`);
         return { send: `.${mark}_send`, name: accessibleName(send).slice(0, 60) };
       }
@@ -4120,7 +3923,7 @@
       fillValue(el, want);
       set.push([el, kind, want, label]);
     }
-    if (set.length) await whenPage(null, RECEIPT_SPAN.min);
+    if (set.length) await whenPage(() => false, RECEIPT_SPAN.min);
     const lost = [];
     for (const [el, kind, want, label] of set) {
       const holds = available(el, kind) && (kind === "checkbox" || kind === "radio" ? el.checked === want : kind === "select" ? choiceOf(el) === want : keeps(el.value, want));
@@ -4276,7 +4079,7 @@
       set.push([token, el, value]);
     }
     if (!set.length && !missed.length) return { error: "the card fields are gone; nothing was filled" };
-    await whenPage(null, RECEIPT_SPAN.min);
+    await whenPage(() => false, RECEIPT_SPAN.min);
     const filled = [];
     for (const [token, el, value] of set) {
       if (el.isConnected && (el.tagName === "SELECT" ? el.selectedOptions[0] === value : keeps(el.value, value))) filled.push(CARD_NAMES[token]);
@@ -5028,11 +4831,9 @@
       e.preventDefault();
       left = true;
     };
-    const popped = () => { left = true; };
     const stopNav = watchNavigation(stay);
     addEventListener("submit", stay);
     addEventListener("click", stay);
-    document.addEventListener("__sh_popup", popped);
     try {
       const res = act();
       return left ? { ...res, left } : res;
@@ -5040,7 +4841,6 @@
       stopNav();
       removeEventListener("submit", stay);
       removeEventListener("click", stay);
-      document.removeEventListener("__sh_popup", popped);
     }
   }
 
@@ -5659,20 +5459,8 @@
   // redirect, but its security check was there in the next snapshot 2 s
   // later. A redirect can leave no dialogs.js request log; a lazy script
   // or a timer may also leave no pending request to hold the watch open.
-  // Since 11-09 a page whose world says nothing the action started is
-  // still out (no request to any site, no timer due within those 2 s, no
-  // script, style sheet, image, or frame it put in still loading, no
-  // WebSocket message without its answer) ends the watch 450 ms from the
-  // action, or 150 ms after the last such thing it was seen running: on a
-  // Lever form a click that changed nothing cost 2 s each time. A page that
-  // cannot say (no dialogs.js, or an older copy) keeps the 2 s. A native
-  // import() and an image never put in the page and given its address
-  // through setAttribute stay unseen.
-  // A request to its own site the action started holds the watch until it
-  // comes back, 3 s from the action at most, asked after every 100 ms. In
-  // the two weeks of logs before 10-19, 191 of 955 clicks, keys, and options
-  // answered at 800 ms with one still out, and 69 were followed by a call
-  // to wait for it.
+  // Without native pending-request and timer observations, a page with no
+  // visible reaction keeps the full observation window.
   const RECEIPT_SPAN = { min: 300, quiet: 150, max: 800, patience: 2000, idle: 450, busy: 3000, poll: 100 };
   // the most lines new since an action a receipt carries
   const SAID_MAX = 20;
@@ -5763,25 +5551,19 @@
   // the changes the page made (madeByPage), and the whole batch.
   function watchPage(seen, inline = false) {
     const opts = { childList: true, subtree: true, characterData: true, attributes: true };
-    const observed = new WeakSet();
-    const observe = (root) => {
-      if (observed.has(root)) return;
-      observer.observe(root, opts);
-      observed.add(root);
-    };
     // a change inside a shadow root reaches only an observer on that root
     const watch = () => {
-      for (const r of shadowRoots()) observe(r);
+      for (const r of shadowRoots()) observer.observe(r, opts);
       if (inline) for (const body of waitTree()?.bodies ?? []) {
-        observe(body);
-        for (const r of shadowRoots(body)) observe(r);
+        observer.observe(body, opts);
+        for (const r of shadowRoots(body)) observer.observe(r, opts);
       }
     };
     const observer = new MutationObserver((records) => {
       watch();
       seen(records.filter(madeByPage), records);
     });
-    observe(document.documentElement);
+    observer.observe(document.documentElement, opts);
     watch();
     return observer;
   }
@@ -5799,38 +5581,25 @@
     return el;
   }
 
-  // Asks the page's world (dialogs.js) for diagnostic data, not authority.
-  // An absent or malformed report leaves the action to its DOM evidence.
-  const requestRecords = (list) => Array.isArray(list) && list.every((r) =>
-    r && typeof r.url === "string" && typeof r.method === "string" &&
-    (r.status === undefined || Number.isFinite(r.status)) &&
-    (r.error === undefined || typeof r.error === "string"));
-  const errorLines = (list) => Array.isArray(list) && list.every((s) => typeof s === "string");
-  function hear(since, recent) {
-    let heard;
-    const take = (event) => {
-      if (heard !== undefined || typeof event.detail !== "string") return;
-      try {
-        const r = JSON.parse(event.detail);
-        if (r && (r.requests === null || requestRecords(r.requests)) && (r.pending === null || requestRecords(r.pending)) &&
-            errorLines(r.errors) && Array.isArray(r.timers) && r.timers.every(Number.isFinite) && Number.isSafeInteger(r.loads) && r.loads >= 0 &&
-            (r.earlier === undefined || r.earlier && requestRecords(r.earlier.requests) && errorLines(r.earlier.errors))) heard = r;
-      } catch {}
-    };
-    const answer = "__sh_receipt_answer";
-    document.addEventListener(answer, take);
-    try {
-      document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: JSON.stringify({ since, recent }) }));
-      return heard;
-    } finally {
-      document.removeEventListener(answer, take);
-    }
+  // Resource timings come from the isolated browser API. No page event can
+  // add requests, errors, dialogs, or pending work to an action receipt.
+  function hear(since, recent = 0) {
+    const rows = performance.getEntriesByType("resource").map((entry) => ({
+      url: entry.name, status: entry.responseStatus, t: performance.timeOrigin + entry.startTime,
+    }));
+    const requests = rows.filter((entry) => entry.t >= since).map(({ url, status }) => ({ url, status }));
+    return { requests, pending: null, errors: [], ...(recent ? { earlier: { requests: rows.filter((entry) => entry.t >= since - recent && entry.t < since && entry.status >= 400).map(({ url, status }) => ({ url, status })), errors: [] } } : {}) };
   }
 
   // How far back an action's receipt looks for what failed before it
   // (recent in daemon/receipt.ts): long enough to reach from opening a
   // dialog to its last button.
   const RECENT_MS = 120_000;
+
+  async function netBody(key) {
+    return await api.runtime.sendMessage({ __safariHarnessObservation: 1, key })
+      ?? { error: "The browser cannot read retained response bodies on this page." };
+  }
 
   // The control an action is about to use, and those whose state it
   // drives: the one around it that says whether it is expanded, the field a
@@ -5865,18 +5634,9 @@
     // found no reaction. This keeps focus and native control changes fast,
     // even when they make no mutation for the observer to see.
     let first = start;
-    // whether a request the action started is out, as the page's request
-    // log said when last asked; back, when one the watch held for came back
-    let busy = false;
-    let asked = -Infinity;
-    let back = null;
-    // when the page last had a request, a timer, or a load the action
-    // started still out (settleAt's stirred)
-    let stirred = null;
     // what the page put in since the action that is still loading
     const loading = new Set();
-    const loadListeners = new AbortController();
-    const loadOptions = { once: true, signal: loadListeners.signal };
+    const loadSignals = new AbortController();
     const loads = (records) => {
       for (const r of records) {
         for (const n of r.addedNodes) {
@@ -5884,9 +5644,13 @@
           for (const el of [n, ...n.querySelectorAll(LOADS)]) {
             if (!el.matches(LOADS) || loading.has(el) || (el.tagName === "IMG" && el.complete)) continue;
             loading.add(el);
-            const done = () => loading.delete(el);
-            el.addEventListener("load", done, loadOptions);
-            el.addEventListener("error", done, loadOptions);
+            const done = (event) => {
+              if (!event.isTrusted) return;
+              loading.delete(el);
+              wake();
+            };
+            el.addEventListener("load", done, { signal: loadSignals.signal });
+            el.addEventListener("error", done, { signal: loadSignals.signal });
           }
         }
       }
@@ -5928,6 +5692,7 @@
       res = run();
     } catch (e) {
       observer.disconnect();
+      loadSignals.abort();
       throw e;
     } finally {
       targets = watched;
@@ -5935,35 +5700,26 @@
     }
     if (!res || res.error || res.expect === "load" || res.expect === "tab") {
       observer.disconnect();
+      loadSignals.abort();
       return res;
     }
-    const watchingSince = performance.now();
     return new Promise((resolve) => {
       let open = true;
       let away = false;
       let timer = null;
       const check = () => {
         const now = Date.now();
-        if (now >= settleAt(start, last, false, RECEIPT_SPAN, first, back, stirred) && !(busy && now < asked + RECEIPT_SPAN.poll)) {
-          asked = now;
+        if (now >= settleAt(start, last, false, RECEIPT_SPAN, first)) {
           const heard = hear(start);
-          const out = (heard?.pending ?? []).some((e) => keepRequest(e, location.href));
-          if (busy && !out) back = now;
-          busy = out;
-          if (!heard?.pending || !heard.timers) stirred = null;
-          else if (heard.pending.length || heard.loads || loading.size || heard.timers.some((due) => due <= start + RECEIPT_SPAN.patience)) stirred = now;
-          else stirred ??= start;
-          if (first === start && !busy && !added && !removed && !changed.size &&
+          if (first === start && !loading.size && !added && !removed && !changed.size &&
               location.href === url && focusedNow() === focus &&
               !targets.some((t) => t.el.isConnected && t.before.join("\n") !== stateOf(t.el).join("\n")) &&
               !(heard?.requests ?? []).some((e) => keepRequest(e, location.href))) first = null;
         }
-        const at = settleAt(start, last, busy, RECEIPT_SPAN, first, back, stirred);
+        const at = settleAt(start, last, loading.size > 0, RECEIPT_SPAN, first);
         if (now >= at) return finish();
         clearTimeout(timer);
-        // A request that comes back without changing the page wakes nothing,
-        // so one still out is asked after again.
-        timer = setTimeout(check, (busy ? Math.min(at, now + RECEIPT_SPAN.poll) : at) - now);
+        timer = setTimeout(check, at - now);
       };
       // Another document is on its way: the extension waits for it and
       // reports where the action led, instead of a receipt.
@@ -5980,14 +5736,13 @@
         stopNav();
         tally(observer.takeRecords().filter(madeByPage));
         observer.disconnect();
-        loadListeners.abort();
+        loadSignals.abort();
         if (away) return resolve({ ...res, expect: "load" });
         const heard = hear(start, RECENT_MS);
         const now = focusedNow();
         const box = deepQueryAll(DIALOG_BOXES).find((b) => isVisible(b) && !boxes.includes(b));
         resolve({
           ...res,
-          ...(res.expect === "script" ? { watchedFor: performance.now() - watchingSince } : {}),
           receipt: {
             added,
             removed,
@@ -6557,7 +6312,7 @@
     // the eval is named by its own; one the harness did not see is left as
     // it is.
     eval: (src, _mapSource, observeSource) => {
-      if (slackHost.test(location.hostname) && slackCode(src)) return slackRefused();
+      if (slackHost.test(location.hostname)) return slackRefused();
       let run;
       try {
         // eslint-disable-next-line no-new-func
@@ -6694,6 +6449,7 @@
     refill,
     fillCard,
     locate,
+    frameChildren,
     frameBox,
     pressMark,
     pressDone,
@@ -6709,40 +6465,15 @@
     fetch: pageFetch,
     fetchFile,
     download,
-    downloadStop: () => { pendingDownload?.(null); return { ok: true }; },
     element: elementInfo,
     lookalikes,
-    redactNetBody: (body) => body === undefined ? frameToken : { body },
+    netBody,
   };
-  // Ops that may raise a dialog, and extract when it gathers (expand,
-  // scroll): the page's dialogs are armed while they run.
-  const DIALOG_OPS = new Set(["click", "clickAt", "type", "press", "select", "hover", "upload", "history", "download", "harvest", "refill"]);
   // Ops that act on the element a ref names, and locate when a real click
   // follows it (the daemon's locate, for real_input): a ref whose control
   // changed is refused before any event (changedSince).
   const ACTS = new Set(["click", "clickProbe", "type", "typeMark", "press", "pressMark", "select", "hover", "upload", "download"]);
 
-  // Runs an op with dialogs armed, and returns the dialogs it raised with
-  // its result.
-  let dialogUsers = 0;
-  function withDialogs(run) {
-    const seen = dialogSeen;
-    if (++dialogUsers === 1 && !dialogPolicy) armDialogs(true, null);
-    const done = (value) => {
-      if (--dialogUsers === 0 && !dialogPolicy) armDialogs(false, null);
-      const raised = dialogSeen - seen;
-      if (!raised || !value || typeof value !== "object" || typeof value.error === "string") return value;
-      return { ...value, dialogs: dialogLog.slice(-raised) };
-    };
-    let out;
-    try {
-      out = run();
-    } catch (e) {
-      done(null);
-      throw e;
-    }
-    return out && typeof out.then === "function" ? out.then(done, (e) => { done(null); throw e; }) : done(out);
-  }
 
   function clickAt(x, y) {
     const el = deepPoint(x, y);
@@ -6754,19 +6485,9 @@
   }
 
   let inputMarks = handed?.inputMarks;
-  let inputWaiters;
-  const wakeInput = () => {
-    for (const check of inputWaiters ?? []) check();
-  };
-  const watchInputMarks = () => {
-    const options = { capture: true, signal: life.signal };
-    addEventListener("keyup", (event) => {
-      if (!event.isTrusted || event.code !== "F20") return;
-      inputMarks++;
-      wakeInput();
-    }, options);
-    addEventListener("focus", wakeInput, options);
-  };
+  const watchInputMarks = () => addEventListener("keyup", (event) => {
+    if (event.isTrusted && event.code === "F20") inputMarks++;
+  }, { capture: true, signal: life.signal });
   if (inputMarks !== undefined) watchInputMarks();
   function inputState({ focus, after, ms, binding }) {
     if (binding?.document !== undefined && binding.document !== frameToken) return { error: "the native input document changed; read the page again", failure: UNSENT };
@@ -6782,24 +6503,15 @@
       if (slackControl(el, "texty_send_button") || (at === true && slackControl(el, "texty_input"))) return slackRefused();
       return { marks: inputMarks, focus: focused, document: frameToken };
     };
-    const focused = document.hasFocus();
-    if (!ms || inputMarks > after && (!focus || focused)) return answer(focused);
-    return new Promise((resolve) => {
-      const done = (value) => {
-        inputWaiters.delete(check);
-        clearTimeout(timer);
-        life.signal.removeEventListener("abort", retired);
-        resolve(value);
-      };
-      const retired = () => done({ error: "the input document stopped listening", failure: { code: "unavailable", effect: "none" } });
-      const check = () => {
-        const now = document.hasFocus();
-        if (inputMarks > after && (!focus || now)) done(answer(now));
-      };
-      const timer = setTimeout(() => done(answer(document.hasFocus())), ms);
-      (inputWaiters ??= new Set()).add(check);
-      life.signal.addEventListener("abort", retired, { once: true });
-    });
+    const end = Date.now() + ms;
+    const { promise, resolve } = Promise.withResolvers();
+    const check = () => {
+      const focused = document.hasFocus();
+      if (inputMarks > after && (!focus || focused) || Date.now() >= end) resolve(answer(focused));
+      else setTimeout(check, 10);
+    };
+    check();
+    return promise;
   }
 
   // Safari hands every reply to its native side as JSON, and a NaN or
@@ -6843,9 +6555,8 @@
     adopt(msg.kept);
     acting = ACTS.has(draftVerb ?? msg.op) || (msg.op === "locate" && msg.args?.[1]?.act === true);
     peeking = msg.op === "formDraft";
-    const armed = DIALOG_OPS.has(draftVerb ?? msg.op) || (msg.op === "extract" && (msg.args?.[0]?.expand === true || msg.args?.[0]?.scroll === true));
     try {
-      out = armed ? withDialogs(() => fn(...(msg.args || []))) : fn(...(msg.args || []));
+      out = fn(...(msg.args || []));
     } catch (e) {
       return Promise.resolve(failed(e));
     } finally {
@@ -6876,11 +6587,6 @@
     if (privateCapture) restorePrivateCapture(privateCapture.mark);
     life.abort();
     for (const wait of pendingWaits.values()) wait.done(false);
-    pendingDownload?.(null);
-    for (const [mark, press] of presses) releasePress(mark, press);
-    for (const [mark, field] of realFields) releaseField(mark, field);
-    lastLook.clear();
-    typedLines.length = 0;
     return { refSeq, refMap, refOf, fingerprints, secretFields, secretTexts, inputMarks };
   };
   api.runtime.onMessage.addListener((msg) => {
@@ -6894,13 +6600,9 @@
   // It also keeps its tab's and window's ids, for the extension to map
   // after it reloads (adopt in background.js).
   api.runtime.sendMessage({ __safariHarnessReady: 1, token: frameToken }).then((r) => r, () => null).then((r) => {
-    // A print the page raised as it loaded waits on this word (dialogs.js):
-    // in a tab not the harness's, or with no extension to answer, it shows.
-    if (!r?.dialogs) document.dispatchEvent(new Event("__sh_dialog_known"));
     if (!r) return;
     window.__safariHarnessTab = r.tab;
     window.__safariHarnessWindow = r.window;
     if (r.dialogs) setDialogs(r.dialogs);
-    if (r.net === false) document.dispatchEvent(new Event("__sh_net_off"));
   });
 })();

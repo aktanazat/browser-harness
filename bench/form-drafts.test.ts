@@ -80,12 +80,12 @@ benchRows("form drafts", [
     }],
   },
   {
-    name: "a draft-capable ordinary click answers and reports the page's confirm",
+    name: "the native browser dismisses a draft-capable click's confirm without deleting",
     page: "confirm.html",
     untouched: true,
     steps: [
       { adopt: true },
-      { op: "draftClick", args: ["Delete"], answer: { value: { ok: true, dialogs: [{ type: "confirm", message: "Delete the draft?", answer: false }] } } },
+      { op: "draftClick", args: ["Delete"], answer: { value: { ok: true } } },
       { op: "extract", answer: { value: { text: expect.stringContaining("Kept") } } },
     ],
   },

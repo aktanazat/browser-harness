@@ -1,0 +1,7 @@
+<!doctype html>
+<title>Frame isolation</title>
+<script>
+window.fixtureMessages = [];
+addEventListener("message", (event) => window.fixtureMessages.push(event.data));
+</script>
+<iframe title="Child" src="frame.html"></iframe>

@@ -49,6 +49,15 @@ final class Tab {
   // While shown for a handoff: the app the user had in front.
   var shownOver: NSRunningApplication??
   var presentation: String?
+  var dialogPolicy: (accept: Bool, text: String?) = (false, nil)
+  var dialogs: [JSON] = []
+
+  func reportDialog(_ kind: String, message: String) {
+    if dialogs.count == 20 { dialogs.removeFirst() }
+    let dialog: JSON = ["type": kind, "message": String(message.prefix(1000)), "answer": kind == "alert" || dialogPolicy.accept]
+    dialogs.append(dialog)
+    Wire.event("webkit.dialog", ["context": id, "dialog": dialog])
+  }
 
   init(id: String, web: WKWebView, window: TabWindow, clientWindow: String, opener: String?) {
     self.id = id
@@ -719,21 +728,25 @@ extension Host: WKUIDelegate {
     close(tab)
   }
 
-  // The extension answers a page's dialogs in the page (dialogs.js); one
-  // that reaches here has no one to answer it.
+  // Only the browser can report a dialog or decide how to answer it.
   func webView(_ web: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping () -> Void) {
+    navigatingTab(web)?.reportDialog("alert", message: message)
     completionHandler()
   }
 
   func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping (Bool) -> Void) {
-    completionHandler(false)
+    let tab = navigatingTab(web)
+    tab?.reportDialog("confirm", message: message)
+    completionHandler(tab?.dialogPolicy.accept == true)
   }
 
   func webView(_ web: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-    completionHandler(nil)
+    let tab = navigatingTab(web)
+    tab?.reportDialog("prompt", message: prompt)
+    completionHandler(tab?.dialogPolicy.accept == true ? tab?.dialogPolicy.text ?? defaultText ?? "" : nil)
   }
 
   func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,

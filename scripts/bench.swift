@@ -14,7 +14,7 @@
 //           opens URL, and answers once the page has loaded and content.js
 //           has reported in from it and from N embedded frames (default 0):
 //           {"url", "frames": [{"url", "token"}]}, token being the frame's
-//           window.__safariHarnessFrameLink. untouched: a tab no agent works
+//           window.__safariHarnessFrame. untouched: a tab no agent works
 //           in, whose frames get no content.js until an adopt; the load
 //           answers once start.js has reported in from the page and N
 //           embedded frames, with {"url", "frames": [{"url"}]}
@@ -99,9 +99,10 @@ let runtimeShim = #"""
           sent.push({ load, message: msg });
           if (ended()) return Promise.reject(new Error("the extension reloaded"));
           if (msg && msg.__safariHarnessStart === 1) return window.webkit.messageHandlers.benchStart.postMessage({ url: location.href });
+          if (msg?.__safariHarnessObservation === 1) return window.webkit.messageHandlers.benchObserve.postMessage(msg);
           if (msg?.__safariHarnessOffset === 1) return window.webkit.messageHandlers.benchOffset.postMessage(msg);
           if (!msg || msg.__safariHarnessReady !== 1) return Promise.resolve(undefined);
-          window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrameLink), url: location.href });
+          window.webkit.messageHandlers.bench.postMessage({ ready: String(window.__safariHarnessFrame), url: location.href });
           const dialogs = location.hash === "#bench-borrowed" ? null : { accept: false, text: null };
           return Promise.resolve({ dialogs, tab: 1, window: 1, net: true });
         },
@@ -111,13 +112,6 @@ let runtimeShim = #"""
     // As tabs.sendMessage: the first listener that returns a promise answers.
     window.__benchSend = async (json) => {
       const msg = JSON.parse(json);
-      if (msg.op === "netBody") {
-        const token = window.__safariHarnessFrame;
-        const body = await window.webkit.messageHandlers.benchNetBody.postMessage(msg.args[0]);
-        const res = await window.__safariHarnessRun({ ...msg, op: "redactNetBody", args: [body], frameToken: token });
-        const safe = res?.value?.body;
-        return JSON.stringify(safe?.error ? { id: msg.id, error: safe.error } : { id: msg.id, value: safe });
-      }
       for (const fn of listeners) {
         const out = fn(msg, {}, () => {});
         if (out === undefined) continue;
@@ -132,7 +126,7 @@ let runtimeShim = #"""
 })();
 """#
 
-final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+final class Bench: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     let world = WKContentWorld.world(name: "Safari Harness")
     let start: String
     let content: String
@@ -185,10 +179,11 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         super.init()
         scripts.add(self, contentWorld: world, name: "bench")
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchStart")
+        scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchObserve")
         scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchOffset")
-        scripts.addScriptMessageHandler(self, contentWorld: world, name: "benchNetBody")
         scripts.add(self, contentWorld: .page, name: "bench")
         web.navigationDelegate = self
+        web.uiDelegate = self
         configureScripts()
     }
 
@@ -226,8 +221,8 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
                 let scripts = web.configuration.userContentController
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "benchStart", contentWorld: world)
+                scripts.removeScriptMessageHandler(forName: "benchObserve", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "benchOffset", contentWorld: world)
-                scripts.removeScriptMessageHandler(forName: "benchNetBody", contentWorld: world)
                 scripts.removeScriptMessageHandler(forName: "bench", contentWorld: .page)
                 window.contentView = nil
                 window.close()
@@ -373,61 +368,100 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
         abort?("WebKit's page process quit")
     }
 
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { completionHandler() }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { completionHandler(false) }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) { completionHandler(nil) }
+
+    struct FrameIdentity {
+        let info: WKFrameInfo?
+        let token: String
+        let path: [Int]
+    }
+
+    func frameValue(_ script: String, arguments: [String: Any] = [:], in frame: WKFrameInfo?) async throws -> Any {
+        try await withCheckedThrowingContinuation { continuation in
+            web.callAsyncJavaScript(script, arguments: arguments, in: frame, in: world) { continuation.resume(with: $0) }
+        }
+    }
+
+    func topology() async throws -> [FrameIdentity] {
+        var found: [[Int]: FrameIdentity] = [:]
+        let candidates: [WKFrameInfo?] = [nil] + frames.map { Optional($0.info) }
+        for frame in candidates {
+            let result = try await frameValue("return window.__safariHarnessFrameInfo?.()", in: frame)
+            guard let value = result as? [String: Any], let token = value["token"] as? String, let path = value["path"] as? [Int] else { continue }
+            found[path] = FrameIdentity(info: frame, token: token, path: path)
+        }
+        return Array(found.values)
+    }
+
+    func bindFrames(_ identities: [FrameIdentity]) async throws {
+        for parent in identities {
+            let children: [[String: Any]] = identities.filter { $0.path.count == parent.path.count + 1 && Array($0.path.dropLast()) == parent.path }
+                .map { ["index": $0.path.last!, "token": $0.token] }
+            let result = try await frameValue("return await window.__safariHarnessRun({ op: 'frameChildren', args: [children, ownToken] })",
+                arguments: ["children": children, "ownToken": parent.token], in: parent.info)
+            guard let reply = result as? [String: Any], reply["value"] as? Bool == true else {
+                throw CocoaError(.coderInvalidValue)
+            }
+        }
+    }
+
+    func offset(_ message: WKScriptMessage) async throws -> [String: Any]? {
+        guard let body = message.body as? [String: Any], let token = body["token"] as? String,
+              let box = body["box"] as? [String: Any] else { return nil }
+        let identities = try await topology()
+        guard let child = identities.first(where: { $0.token == token }) else { return nil }
+        let current = try await frameValue("return window.__safariHarnessFrame", in: message.frameInfo)
+        guard current as? String == token else { return nil }
+        try await bindFrames(identities)
+        var path = child.path
+        var lineage = [child]
+        var x = 0.0, y = 0.0
+        var viewport: [String: Any]?
+        while let index = path.last {
+            path.removeLast()
+            guard let parent = identities.first(where: { $0.path == path }) else { return nil }
+            var moved = box
+            guard let left = box["x"] as? Double, let top = box["y"] as? Double else { return nil }
+            moved["x"] = left + x
+            moved["y"] = top + y
+            let result = try await frameValue("return (await window.__safariHarnessRun({ op: 'frameBox', args: [index, box, token] })).value",
+                arguments: ["index": index, "box": moved, "token": parent.token], in: parent.info)
+            guard let value = result as? [String: Any], let dx = value["x"] as? Double, let dy = value["y"] as? Double,
+                  dx.isFinite, dy.isFinite else { return nil }
+            x += dx
+            y += dy
+            viewport = value
+            lineage.append(parent)
+        }
+        let fresh = try await topology()
+        guard lineage.allSatisfy({ was in fresh.contains { $0.token == was.token && $0.path == was.path } }), let viewport else { return nil }
+        return ["x": x, "y": y, "innerWidth": viewport["innerWidth"] ?? NSNull(), "innerHeight": viewport["innerHeight"] ?? NSNull()]
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
         let url = body["url"] as? String ?? ""
         if let error = body["threw"] as? String {
             threw = "\(error) (in \(url))"
-        } else if let token = body["ready"] as? String {
+        } else if message.world == world, let token = body["ready"] as? String {
             if message.frameInfo.isMainFrame { mainURL = url }
             else { frames.append((url, token, message.frameInfo)) }
         }
         progress?()
     }
 
-    func offset(_ message: WKScriptMessage) async throws -> [String: Any]? {
-        guard let body = message.body as? [String: Any], let token = body["token"] as? String,
-              var box = body["box"] as? [String: Any] else { return nil }
-        func run(_ source: String, _ args: [String: Any] = [:], in frame: WKFrameInfo?) async throws -> Any {
-            try await withCheckedThrowingContinuation { continuation in
-                web.callAsyncJavaScript(source, arguments: args, in: frame, in: world) { continuation.resume(with: $0) }
-            }
-        }
-        let source = "return { token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() };"
-        guard let child = try await run(source, in: message.frameInfo) as? [String: Any],
-              child["token"] as? String == token, var path = child["path"] as? [Int], !path.isEmpty else { return nil }
-        var parents: [[Int]: (frame: WKFrameInfo?, token: String, children: [Int])] = [:]
-        for frame in [nil] + frames.map({ Optional($0.info) }) {
-            if let candidate = try await run(source, in: frame) as? [String: Any],
-               let address = candidate["path"] as? [Int], let proof = candidate["token"] as? String,
-               let children = candidate["children"] as? [Int] {
-                parents[address] = (frame, proof, children)
-            }
-        }
-        while let index = path.popLast() {
-            guard let parent = parents[path], parent.children.indices.contains(index),
-                  let next = try await run("return (await window.__safariHarnessRun({ op: 'frameBox', frameToken: proof, args: [index, slot, box, pointer] })).value",
-                    ["proof": parent.token, "index": index, "slot": parent.children[index], "box": box, "pointer": body["pointer"] as? Bool ?? false], in: parent.frame) as? [String: Any] else { return nil }
-            box = next
-        }
-        return box
-    }
-
     // background.js's answer to start.js's report: in a tab agents work in,
     // one the harness opened, the default dialog policy, and then
     // content.js goes into the frame (putContent).
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-        if message.name == "benchOffset" {
-            Task { @MainActor in
-                do { replyHandler(try await offset(message) as Any? ?? NSNull(), nil) }
-                catch { replyHandler(nil, error.localizedDescription) }
-            }
-            return
-        }
-        if message.name == "benchNetBody" {
-            guard let key = message.body as? [String: Any] else { return replyHandler(nil, "missing request key") }
-            web.callAsyncJavaScript("return window[Symbol.for('browser-harness.page')]?.readNetBody?.(key);",
-                                    arguments: ["key": key], in: message.frameInfo, in: .page) { result in
+        if message.name == "benchObserve" {
+            let key = (message.body as? [String: Any])?["key"] ?? NSNull()
+            web.callAsyncJavaScript("const observe = Object.getOwnPropertyDescriptor(window.fetch, '__safariHarnessObserve')?.value; return typeof observe === 'function' ? observe('body', 'read', key) : { error: 'No retained response bodies' };",
+                arguments: ["key": key], in: message.frameInfo, in: .page) { result in
                 switch result {
                 case .success(let value): replyHandler(value, nil)
                 case .failure(let error): replyHandler(nil, error.localizedDescription)
@@ -435,7 +469,20 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
             }
             return
         }
+        if message.name == "benchOffset" {
+            Task { @MainActor in
+                do {
+                    if let placed = try await offset(message) { replyHandler(placed, nil) }
+                    else { replyHandler(NSNull(), nil) }
+                } catch { replyHandler(nil, error.localizedDescription) }
+            }
+            return
+        }
         let url = (message.body as? [String: Any])?["url"] as? String ?? ""
+        if untouched {
+            web.callAsyncJavaScript("return Object.getOwnPropertyDescriptor(window.fetch, '__safariHarnessObserve')?.value?.('net', 'stop')",
+                arguments: [:], in: message.frameInfo, in: .page) { _ in }
+        }
         started.append((url, message.frameInfo))
         guard !untouched else {
             replyHandler(["content": false, "tab": 1, "window": 1], nil)
@@ -469,6 +516,18 @@ final class Bench: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScr
     // ---------- ops ----------
 
     func send(_ op: String, _ request: [String: Any], reply: @escaping (Data) -> Void) {
+        Task { @MainActor in
+            do {
+                if op == "snapshot" || op == "extract" || op == "assertFrameClickable" {
+                    let identities = try await topology()
+                    try await bindFrames(identities)
+                }
+                sendBound(op, request, reply: reply)
+            } catch { reply(problem("frame discovery failed: \(error.localizedDescription)")) }
+        }
+    }
+
+    func sendBound(_ op: String, _ request: [String: Any], reply: @escaping (Data) -> Void) {
         var frame: WKFrameInfo?
         let at = request["frame"] as? String ?? ""
         if let url = request["frame"] as? String {

@@ -1,595 +1,179 @@
-// Safari Harness page-world script: runs in the page's own world at
-// document_start in every frame, so it is in place before the page's
-// scripts. It logs the page's fetch and XHR requests from the start, for
-// the net tool. The rest does nothing until content.js arms it (see
-// "dialogs" in content.js): a dialog in a user's tab still shows as usual.
-//
-// Armed, it answers alert, confirm, prompt, and print without showing them
-// (a dialog blocks the page and every harness request with it), and keeps
-// beforeunload from holding a navigation. While catching downloads, it
-// takes a blob or data link the page clicks, or a window it opens, instead
-// of letting Safari save it. In a tab the harness owns, it keeps the page
-// running while the tab is hidden. All of it reports to content.js, and
-// hears from it, through DOM events.
-
+// Page-world observations are untrusted data, never action receipts or authority.
+// The accessors return copies and only control this page's own logs.
 (() => {
-  const KEY = Symbol.for("browser-harness.page");
-  // A page keeps the first copy for its life, through extension reloads:
-  // the page holds on to the wrappers below (a saved fetch, timers set
-  // through them), so a newer copy could not take them back. A newer
-  // content.js therefore works with an older copy: its events only grow.
-  if (window[KEY]) return;
-  const state = { armed: false, accept: false, text: null, catching: false };
-  const native = {
-    alert: window.alert, confirm: window.confirm, prompt: window.prompt, print: window.print, open: window.open, click: HTMLAnchorElement.prototype.click,
-    caf: window.cancelAnimationFrame, clearTimeout: window.clearTimeout,
-    hidden: Object.getOwnPropertyDescriptor(Document.prototype, "hidden").get,
-  };
-  const tell = (name, value) => document.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(value) }));
-  const seen = (type, message, answer) => tell("__sh_dialog_seen", { type, message: String(message ?? "").slice(0, 500), answer, url: location.href });
-
-  window.alert = function (message) {
-    if (!state.armed) return native.alert.apply(this, arguments);
-    seen("alert", message, null);
-  };
-  window.confirm = function (message) {
-    if (!state.armed) return native.confirm.apply(this, arguments);
-    seen("confirm", message, state.accept);
-    return state.accept;
-  };
-  window.prompt = function (message, value) {
-    if (!state.armed) return native.prompt.apply(this, arguments);
-    const answer = state.accept ? (state.text ?? (value === undefined ? "" : String(value))) : null;
-    seen("prompt", message, answer);
-    return answer;
-  };
-  // A page may print as it loads, before the extension has said whose tab
-  // this is: Gmail's print view likely does, and on 10-14 requests to a
-  // harness tab on it failed for 43.7 s (AkylUsage). Until it says (a
-  // policy from content.js, or __sh_dialog_known once the extension
-  // answered start.js's or content.js's report), a print waits: in a tab
-  // the harness owns it is then answered as an armed one is, in the user's
-  // it shows. With no word in PRINT_WAIT_MS (no extension to answer), it
-  // shows.
-  const PRINT_WAIT_MS = 3000;
-  let known = false;
-  let heldPrint = null;
-  const releasePrint = () => {
-    const print = heldPrint;
-    heldPrint = null;
-    if (!print) return;
-    if (state.armed) seen("print", "", null);
-    else print();
-  };
-  window.print = function () {
-    if (state.armed) {
-      seen("print", "", null);
-    } else if (known) {
-      return native.print.apply(this, arguments);
-    } else if (!heldPrint) {
-      heldPrint = () => native.print.call(this);
-      setTimeout(() => {
-        known = true;
-        releasePrint();
-      }, PRINT_WAIT_MS);
-    }
-  };
-  addEventListener("beforeunload", (e) => { if (state.armed) e.stopImmediatePropagation(); }, true);
-  document.addEventListener("__sh_dialog_policy", (e) => {
-    if (typeof e.detail !== "string") return;
-    try {
-      const p = JSON.parse(e.detail);
-      state.armed = !!p.armed;
-      state.accept = !!p.accept;
-      state.text = typeof p.text === "string" ? p.text : null;
-      if (p.owned) own();
-      known = true;
-      releasePrint();
-    } catch {}
-  });
-  // The word that this tab is not the harness's (print, above).
-  document.addEventListener("__sh_dialog_known", () => {
-    known = true;
-    releasePrint();
-  });
-
-  // ---------- downloads ----------
-  const saves = (a) => a instanceof HTMLAnchorElement && (a.hasAttribute("download") || /^(blob|data):/.test(a.href));
-  const caught = (url, name) => tell("__sh_download_seen", { url, name: name || "" });
-  const popup = (url) => document.dispatchEvent(new CustomEvent("__sh_popup", { detail: url }));
-  // A link the page clicks from script, to open a tab, says so as
-  // window.open does: Proton's link confirmation clicks an anchor it never
-  // put in the page, whose click no listener hears, so click reported no
-  // newTab and the tab it opened was nobody's (01a10ea8, 10-05).
-  const opensTab = (a) => {
-    const target = a.getAttribute("target") ?? document.querySelector("base[target]")?.target ?? "";
-    return target !== "" && !["_self", "_top", "_parent"].includes(target.toLowerCase()) && /^https?:$/.test(a.protocol);
-  };
-  HTMLAnchorElement.prototype.click = function () {
-    if (state.catching && saves(this)) {
-      caught(this.href, this.getAttribute("download"));
-      return;
-    }
-    if (!this.hasAttribute("download") && opensTab(this)) {
-      let hidden = !this.isConnected;
-      for (let root = this.getRootNode(); !hidden && root instanceof ShadowRoot; root = root.host.getRootNode()) hidden = root.mode === "closed";
-      if (hidden) popup(this.href);
-    }
-    return native.click.apply(this, arguments);
-  };
-  addEventListener("click", (e) => {
-    if (!state.catching) return;
-    const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    if (!a || !saves(a)) return;
-    e.preventDefault();
-    caught(a.href, a.getAttribute("download"));
-  }, true);
-  window.open = function (url) {
-    if (state.catching && url) {
-      caught(new URL(String(url), location.href).href, "");
-      return null;
-    }
-    let address;
-    if (typeof url === "string" && url && url !== "about:blank") {
-      try { address = new URL(url, document.baseURI).href; } catch {}
-    } else if (url instanceof URL) {
-      address = url.href;
-    }
-    popup(address);
-    return native.open.apply(this, arguments);
-  };
-  document.addEventListener("__sh_download_catch", (e) => { state.catching = e.detail === "1"; });
-
-  // ---------- keeping a harness tab running ----------
-  // Safari draws nothing in a hidden tab, so frame callbacks never run, and
-  // within about 20 s it slows the tab's timers to under one a second. A web
-  // app in a background harness tab then stalls: web components never
-  // render, and its redirects and polls wait until the tab comes to the
-  // front. In a tab the harness owns, the extension sends a tick every 50 ms
-  // while it works there (see "keeping owned tabs running" in
-  // background.js); while the tab is hidden, each tick runs the frame
-  // callbacks and timers that are due, each in its own task, as a visible
-  // tab would. The page also reads as visible, so it does not pause itself.
-  // Ownership is known only after the page's first scripts ran, so every
-  // tab tracks its callbacks from the start; in a user's tab nothing else
-  // changes.
-  let owned = false;
-  let announcing = false;
-  const frames = new Map(); // native frame id -> callback not yet run
-  const timers = new Map(); // native timer id -> { fn, args, due, every, set }
-
-  // A wrapper is a proxy of the browser's own function, so it still reads
-  // as native code to a site that checks (anti-bot scripts do).
+  const KEY = "__safariHarnessObserve";
+  if (Object.getOwnPropertyDescriptor(window.fetch, KEY)?.value) return;
   const wrap = (fn, apply) => new Proxy(fn, { apply });
-  const forget = (map) => (clear, self, args) => {
-    map.delete(Number(args[0]));
-    return Reflect.apply(clear, self, args);
-  };
-  window.requestAnimationFrame = wrap(window.requestAnimationFrame, (raf, self, args) => {
-    const [callback] = args;
-    if (typeof callback !== "function") return Reflect.apply(raf, self, args);
-    const id = Reflect.apply(raf, self, [(t) => { if (frames.delete(id)) callback(t); }]);
-    frames.set(id, callback);
-    return id;
-  });
-  window.setTimeout = wrap(window.setTimeout, (set, self, args) => {
-    const [fn, ms, ...rest] = args;
-    if (typeof fn !== "function") return Reflect.apply(set, self, args);
-    const id = Reflect.apply(set, self, [() => { if (timers.delete(id)) fn.apply(window, rest); }, ms]);
-    timers.set(id, { fn, args: rest, due: performance.now() + Math.max(0, Number(ms) || 0), every: 0, set: Date.now() });
-    return id;
-  });
-  window.setInterval = wrap(window.setInterval, (set, self, args) => {
-    const [fn, ms, ...rest] = args;
-    if (typeof fn !== "function") return Reflect.apply(set, self, args);
-    const timer = { fn, args: rest, due: 0, every: Math.max(1, Number(ms) || 0), set: Date.now() };
-    timer.due = performance.now() + timer.every;
-    // A late native run right after a tick ran it would run it twice.
-    const id = Reflect.apply(set, self, [() => {
-      if (owned && native.hidden.call(document) && performance.now() < timer.due) return;
-      timer.due = performance.now() + timer.every;
-      fn.apply(window, rest);
-    }, ms]);
-    timers.set(id, timer);
-    return id;
-  });
-  window.cancelAnimationFrame = wrap(window.cancelAnimationFrame, forget(frames));
-  window.clearTimeout = wrap(window.clearTimeout, forget(timers));
-  window.clearInterval = wrap(window.clearInterval, forget(timers));
-
-  for (const [name, visible] of [["visibilityState", "visible"], ["hidden", false]]) {
-    const d = Object.getOwnPropertyDescriptor(Document.prototype, name);
-    Object.defineProperty(Document.prototype, name, { ...d, get: wrap(d.get, (get, self, args) => (owned ? visible : Reflect.apply(get, self, args))) });
-  }
-  addEventListener("visibilitychange", (e) => { if (owned && !announcing) e.stopImmediatePropagation(); }, true);
-
-  // Each callback runs in a task of its own, so the page's promises settle
-  // between them as they would; a message channel is not slowed in a
-  // hidden tab.
-  const queue = [];
-  const runner = new MessageChannel();
-  runner.port1.onmessage = () => queue.shift()?.();
-  const soon = (run) => { queue.push(run); runner.port2.postMessage(null); };
-
-  function own() {
-    if (owned) return;
-    owned = true;
-    if (!native.hidden.call(document)) return;
-    // A page that paused itself while hidden resumes on this.
-    announcing = true;
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-    announcing = false;
-  }
-
-  document.addEventListener("__sh_tick", () => {
-    if (!owned || !native.hidden.call(document)) return;
-    const now = performance.now();
-    const due = [...timers].filter(([, t]) => t.due <= now).sort((a, b) => a[1].due - b[1].due);
-    for (const [id, t] of due) {
-      soon(() => {
-        // cleared, or run by an overlapping tick, since it was queued
-        if (timers.get(id) !== t || t.due > performance.now()) return;
-        if (t.every) t.due = performance.now() + t.every;
-        else {
-          timers.delete(id);
-          native.clearTimeout.call(window, id);
-        }
-        t.fn.apply(window, t.args);
-      });
-    }
-    for (const id of [...frames.keys()]) {
-      soon(() => {
-        const callback = frames.get(id);
-        if (!callback) return;
-        frames.delete(id);
-        native.caf.call(window, id);
-        callback(now);
-      });
-    }
-  });
-
-  // ---------- network log ----------
-  // A page may keep its own copy of fetch from its first script (CVS's
-  // insurance form did), so the log starts with the page: the net tool
-  // (pageCapture in background.js) reads it, start clears it, and stop
-  // ends it. An entry is added once its status is known, then gets the
-  // start of a text or JSON body, read from a copy of the response, so the
-  // page gets its own untouched. A failure in here never reaches the page.
-  const net = { on: true, log: [] };
-  const requestPrefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
-  let nextRequest = 0;
-  const LOG_MAX = 100;
-  const URL_MAX = 500;
-  const BODY_MAX = 300;
-  // The whole text of the text or JSON bodies of the requests the log
-  // lists, up to KEPT_TEXT_MAX characters each, for net's body: to read one
-  // server action's answer whole, an agent patched the page's fetch through
-  // eval (USCIS, 09-30). 90,000 characters and the request's fields fit in
-  // the 100,000 an MCP answer holds (callTool in mcp-tools.ts). They hold
-  // KEPT_BUDGET characters in all, the oldest let go first. Before, only
-  // the latest 10 were kept: on 10-07 Robinhood's pages answered three
-  // agents' asks for an accounts request the log still listed with "not
-  // kept", its page having polled a hundred times since.
-  const KEPT_TEXT_MAX = 90_000;
-  const KEPT_BUDGET = 2_000_000;
-  const kept = []; // { entry, text, truncated, arriving, cancel? }
-  const trim = () => {
-    let total = kept.reduce((n, k) => n + k.text.length, 0);
-    while (kept.length > 0 && (total > KEPT_BUDGET || !net.log.includes(kept[0].entry))) {
-      const old = kept.shift();
-      total -= old.text.length;
-      old.cancel?.();
-    }
-  };
-  const keep = (k) => {
-    kept.push(k);
-    trim();
-    return k;
-  };
   const listen = EventTarget.prototype.addEventListener;
   const Decoder = TextDecoder;
-  const textual = (type) => !/^text\/event-stream(?:\s*;|$)/i.test(type ?? "") && /^text\/|[/+]json\b/i.test(type ?? "");
-  const cut = (s, max) => (s.length > max ? s.slice(0, max) + "…" : s);
-  const address = (url) => {
-    let href = String(url);
+  const XHR = XMLHttpRequest.prototype;
+  const plain = { fetch: window.fetch, open: XHR.open, send: XHR.send };
+  const net = { on: true, log: [] };
+  const kept = [];
+  const errors = [];
+  const consoles = { on: false, log: [] };
+  let errorsOn = true;
+  const prefix = `req:${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
+  let sequence = 0;
+  let generation = 0;
+  const LOG_MAX = 100;
+  const BODY_MAX = 300;
+  const TEXT_MAX = 90_000;
+  const BUDGET = 2_000_000;
+  const cut = (s, max) => s.length > max ? s.slice(0, max) + "…" : s;
+  const textual = (type) => !/^text\/event-stream\b/i.test(type ?? "") && /^text\/|[/+]json\b/i.test(type ?? "");
+  const address = (value) => {
+    let href = String(value);
     try { href = new URL(href, document.baseURI).href; } catch {}
-    return cut(href, URL_MAX);
+    return cut(href, 500);
   };
-  // The requests that failed, kept apart from the log for an action's
-  // receipt (earlier, below): a page that polls pushes a failure out of the
-  // log's 100 within a minute, as Robinhood's did (10-07). One the page
-  // cancelled itself (an AbortController's abort, an XHR's abort()) did
-  // not fail.
-  const FAILURES_MAX = 20;
-  const failures = [];
-  const record = (entry, start, cancelled = false) => {
-    if (!net.on) return false;
-    entry.request = requestPrefix + ++nextRequest;
+  const trim = () => {
+    let total = kept.reduce((n, k) => n + k.text.length, 0);
+    while (kept.length && (total > BUDGET || !net.log.includes(kept[0].entry))) {
+      const body = kept.shift();
+      total -= body.text.length;
+      body.reader?.cancel().catch(() => {});
+    }
+  };
+  const record = (entry, start, epoch) => {
+    if (!net.on || epoch !== generation) return false;
+    entry.request = prefix + ++sequence;
     entry.ms = Math.round(performance.now() - start);
     entry.t = Date.now();
     net.log.push(entry);
     if (net.log.length > LOG_MAX) net.log.shift();
-    if (!cancelled && (entry.error !== undefined || entry.status >= 400)) {
-      failures.push(entry);
-      if (failures.length > FAILURES_MAX) failures.shift();
-    }
+    trim();
     return true;
   };
-
-  // The copy is read to its end or KEPT_TEXT_MAX; one no longer kept stops
-  // once its start is read.
-  const fetched = (entry, start, res) => {
+  const fetched = (entry, start, epoch, res) => {
     entry.status = res.status;
-    if (!record(entry, start) || !textual(res.headers.get("content-type"))) return;
+    if (!record(entry, start, epoch) || !textual(res.headers.get("content-type"))) return;
     const reader = res.clone().body?.getReader();
     if (!reader) return;
-    const k = keep({ entry, text: "", truncated: false, arriving: true, cancel: () => reader.cancel().catch(() => {}) });
+    const body = { entry, text: "", truncated: false, arriving: true, reader };
+    kept.push(body);
     const decoder = new Decoder();
     const more = ({ done, value }) => {
-      if (!k.arriving || !kept.includes(k)) return;
-      k.text += decoder.decode(value, { stream: !done });
-      entry.body = cut(k.text.slice(0, BODY_MAX + 1), BODY_MAX);
-      k.truncated = k.text.length > KEPT_TEXT_MAX;
-      if (k.truncated) k.text = k.text.slice(0, KEPT_TEXT_MAX);
+      if (!net.on || epoch !== generation || !kept.includes(body)) return;
+      body.text += decoder.decode(value, { stream: !done });
+      entry.body = cut(body.text.slice(0, BODY_MAX + 1), BODY_MAX);
+      body.truncated = body.text.length > TEXT_MAX;
+      if (body.truncated) body.text = body.text.slice(0, TEXT_MAX);
       trim();
-      if (done || k.truncated || !kept.includes(k)) return;
-      return reader.read().then(more);
+      if (!done && !body.truncated && kept.includes(body)) return reader.read().then(more);
     };
-    reader.read().then(more)
-      .catch(() => {})
-      .finally(() => {
-        k.arriving = false;
-        const cancel = k.cancel;
-        k.cancel = undefined;
-        cancel();
-      });
+    reader.read().then(more).catch(() => {}).finally(() => {
+      body.arriving = false;
+      reader.cancel().catch(() => {});
+    });
   };
-  const XHR = XMLHttpRequest.prototype;
-  const plain = { fetch: window.fetch, open: XHR.open, send: XHR.send };
-  const ours = {};
-
-  // Requests begun and not yet answered, with when each began, for an
-  // action's receipt (below): a page still waiting on its own site is busy.
-  const flying = new Map(); // entry -> Date.now() at its start
-  ours.fetch = wrap(plain.fetch, (fetch, self, args) => {
+  const fetch = wrap(plain.fetch, (original, self, args) => {
     const start = performance.now();
-    const pending = Reflect.apply(fetch, self, args);
+    const epoch = generation;
+    const pending = Reflect.apply(original, self, args);
     if (!net.on) return pending;
     let entry;
     try {
       const [input, init] = args;
       const req = input instanceof Request ? input : null;
       entry = { kind: "fetch", url: address(req ? req.url : input), method: String(init?.method ?? req?.method ?? "GET").toUpperCase() };
-    } catch {
-      return pending;
-    }
-    flying.set(entry, Date.now());
+    } catch { return pending; }
     return pending.then((res) => {
-      if (flying.delete(entry)) {
-        try { fetched(entry, start, res); } catch {}
-      }
+      try { fetched(entry, start, epoch, res); } catch {}
       return res;
-    }, (e) => {
-      if (flying.delete(entry)) {
-        try { record({ ...entry, error: String(e) }, start, e?.name === "AbortError"); } catch {}
-      }
-      throw e;
+    }, (error) => {
+      try { record({ ...entry, error: String(error) }, start, epoch); } catch {}
+      throw error;
     });
   });
-
-  // An XHR's entry is written when it ends, or when the page opens the same
-  // request again first (from its own load handler, while the answer is
-  // still there to read).
-  const xhrs = new WeakMap(); // request -> { entry, start, url } from open
+  const xhrs = new WeakMap();
   const listening = new WeakSet();
-  const aborted = new WeakSet(); // entries of requests the page aborted
   const ended = (xhr) => {
     const req = xhrs.get(xhr);
     if (!req || req.start === null) return;
     xhrs.delete(xhr);
-    if (!flying.delete(req.entry)) return;
-    const { entry, start } = req;
+    const { entry, start, epoch } = req;
     const answered = xhr.readyState === 4 && xhr.status > 0;
     if (answered) entry.status = xhr.status;
     else entry.error = "no response";
-    if (!record(entry, start, aborted.has(entry)) || !answered) return;
-    const type = xhr.responseType;
-    if ((type === "" || type === "text") && textual(xhr.getResponseHeader("content-type"))) {
+    if (!record(entry, start, epoch) || !answered) return;
+    if ((xhr.responseType === "" || xhr.responseType === "text") && textual(xhr.getResponseHeader("content-type"))) {
       const text = xhr.responseText;
       entry.body = cut(text.slice(0, BODY_MAX + 1), BODY_MAX);
-      keep({ entry, text: text.slice(0, KEPT_TEXT_MAX), truncated: text.length > KEPT_TEXT_MAX, arriving: false });
+      kept.push({ entry, text: text.slice(0, TEXT_MAX), truncated: text.length > TEXT_MAX, arriving: false });
+      trim();
     }
   };
-  ours.open = wrap(plain.open, (open, self, args) => {
+  XHR.open = wrap(plain.open, (open, self, args) => {
     try { ended(self); } catch {}
-    const out = Reflect.apply(open, self, args);
-    try { xhrs.set(self, { entry: { kind: "xhr", url: address(args[1]), method: String(args[0]).toUpperCase() }, start: null }); } catch {}
-    return out;
+    const result = Reflect.apply(open, self, args);
+    if (net.on) try { xhrs.set(self, { entry: { kind: "xhr", url: address(args[1]), method: String(args[0]).toUpperCase() }, start: null, epoch: generation }); } catch {}
+    return result;
   });
-  ours.send = wrap(plain.send, (send, self, args) => {
+  XHR.send = wrap(plain.send, (send, self, args) => {
     const req = xhrs.get(self);
     if (!net.on || !req || req.start !== null) return Reflect.apply(send, self, args);
-    try {
-      if (!listening.has(self)) {
-        listening.add(self);
-        // A loadend after the page opened the request again is the old one's.
-        Reflect.apply(listen, self, ["loadend", () => { try { if (self.readyState === 4) ended(self); } catch {} }]);
-        Reflect.apply(listen, self, ["abort", () => {
-          const active = xhrs.get(self);
-          if (active?.start != null && self.readyState === 4) aborted.add(active.entry);
-        }]);
-      }
-    } catch {}
+    if (!listening.has(self)) {
+      listening.add(self);
+      Reflect.apply(listen, self, ["loadend", () => { try { if (self.readyState === 4) ended(self); } catch {} }]);
+    }
     req.start = performance.now();
-    flying.set(req.entry, Date.now());
-    try {
-      return Reflect.apply(send, self, args);
-    } catch (error) {
-      flying.delete(req.entry);
+    try { return Reflect.apply(send, self, args); } catch (error) {
       req.start = null;
       throw error;
     }
   });
-
-  // A tab no agent works in keeps the page's own fetch and XMLHttpRequest:
-  // start.js or content.js says so once the page reports in, and a copy the
-  // page took meanwhile logs nothing. net start (pageCapture) puts the log
-  // back.
-  const swap = (from, to) => {
-    if (window.fetch === from.fetch) window.fetch = to.fetch;
-    if (XHR.open === from.open) XHR.open = to.open;
-    if (XHR.send === from.send) XHR.send = to.send;
-  };
-  const setNet = (on) => {
-    net.on = on;
-    net.log.length = 0;
-    failures.length = 0;
-    for (const k of kept) k.cancel?.();
-    kept.length = 0;
-    flying.clear();
-    if (on) swap(plain, ours);
-    else swap(ours, plain);
-  };
-  document.addEventListener("__sh_net_off", () => setNet(false));
-  const readNetBody = (ask) => {
-    let entry;
-    if (typeof ask.request === "string") {
-      entry = net.log.find((row) => row.request === ask.request);
-    } else {
-      for (const row of net.log) {
-        if (row.url !== ask.url || row.t !== ask.t) continue;
-        if (entry) return { error: "that address and time are ambiguous: read the network log again and use the request ID" };
-        entry = row;
-      }
-    }
-    const k = entry && kept.find((body) => body.entry === entry);
-    return k
-      ? { text: k.text, truncated: k.truncated, arriving: k.arriving }
-      : { error: "that request's body is no longer kept: net keeps the bodies of the requests its log lists, 2 million characters of them, the oldest let go first; fetch its url to ask again, with the page's sign-in" };
-  };
-  swap(plain, ours);
-
-  // ---------- action receipts ----------
-  // content.js asks, as it ends an action's watch (withReceipt there), what
-  // the page did since the action began: the requests it made, from the
-  // log (none while the log is off), those still out, the errors it did
-  // not catch, which are kept whether the log is on or not, when the
-  // timers it set that are still set run next, and how many images given
-  // an address and WebSocket messages sent are still without their load,
-  // error, or answer. Asked with recent, it adds the requests that failed
-  // and the errors thrown in the recent ms before. The answer goes back
-  // within the ask.
-  const ERRORS_MAX = 20;
-  const appendRecord = Function.call.bind(Array.prototype.push);
-  const removeFirstRecord = Function.call.bind(Array.prototype.shift);
-  const errors = []; // { t, message }; console read shows them too (pageCapture in background.js)
   const thrown = (message) => {
-    appendRecord(errors, { t: Date.now(), message: cut(message, 200) });
-    if (errors.length > ERRORS_MAX) removeFirstRecord(errors);
+    if (!errorsOn) return;
+    errors.push({ level: "error", text: cut(message, 200), t: Date.now(), uncaught: true });
+    if (errors.length > 20) errors.shift();
   };
-  addEventListener("error", (e) => thrown(String(e.message)));
-  // A script or style sheet that failed to load fires its error at its tag,
-  // where only a listener that captures hears it.
   addEventListener("error", (e) => {
-    const tag = e.target;
-    if (tag instanceof HTMLScriptElement && tag.src) thrown(`failed to load script ${tag.src}`);
-    else if (tag instanceof HTMLLinkElement && tag.rel === "stylesheet") thrown(`failed to load style sheet ${tag.href}`);
+    if (e.target instanceof HTMLScriptElement && e.target.src) thrown(`failed to load script ${e.target.src}`);
+    else if (e.target instanceof HTMLLinkElement && e.target.rel === "stylesheet") thrown(`failed to load style sheet ${e.target.href}`);
+    else if (e.message) thrown(String(e.message));
   }, true);
   addEventListener("unhandledrejection", (e) => {
     let why = "";
     try { why = e.reason instanceof Error ? e.reason.message : String(e.reason); } catch {}
     thrown(`unhandled rejection: ${why}`);
   });
-  const loads = new Map();
-  const loadKeys = new WeakMap();
-  const idle = new FinalizationRegistry((key) => loads.delete(key));
-  const settles = (target, types) => {
-    let key = loadKeys.get(target);
-    if (!key) {
-      key = {};
-      loadKeys.set(target, key);
-      idle.register(target, key);
-      for (const type of types) listen.call(target, type, () => loads.delete(key));
-    }
-    loads.set(key, Date.now());
+  const bodyOf = (key) => {
+    const rows = net.log.filter((row) => typeof key?.request === "string" ? row.request === key.request : row.url === key?.url && row.t === key?.t);
+    if (rows.length > 1) return { error: "that address and time are ambiguous: read the network log again and use the request ID" };
+    const body = kept.find((item) => item.entry === rows[0]);
+    return body ? { text: body.text, truncated: body.truncated, arriving: body.arriving, untrusted: true }
+      : { error: "that request's body is no longer kept: fetch its url to ask again" };
   };
-  const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
-  Object.defineProperty(HTMLImageElement.prototype, "src", {
-    ...src,
-    set: wrap(src.set, (set, self, args) => {
-      settles(self, ["load", "error"]);
-      return Reflect.apply(set, self, args);
-    }),
-  });
-  WebSocket.prototype.send = wrap(WebSocket.prototype.send, (send, self, args) => {
-    const open = self.readyState === WebSocket.OPEN;
-    const result = Reflect.apply(send, self, args);
-    if (open && self.readyState === WebSocket.OPEN) settles(self, ["message", "close", "error"]);
-    return result;
-  });
-  document.addEventListener("__sh_receipt_ask", (e) => {
-    let since;
-    let recent;
-    try { ({ since, recent } = JSON.parse(e.detail)); } catch { return; }
-    const from = since - (recent ?? 0);
-    const currentErrors = [], earlierErrors = [];
-    for (let i = 0; i < errors.length; i++) {
-      const { t, message } = errors[i];
-      if (t >= since) currentErrors[currentErrors.length] = message;
-      else if (recent && t >= from) earlierErrors[earlierErrors.length] = message;
+  const observe = (kind, cmd, key) => {
+    if (kind === "body") return bodyOf(key);
+    if (kind === "net") {
+      if (cmd === "read") return { entries: net.log.map((row) => ({ ...row })), untrusted: true };
+      generation++;
+      net.on = cmd === "start";
+      net.log.length = 0;
+      for (const body of kept) body.reader?.cancel().catch(() => {});
+      kept.length = 0;
+      return { ok: true };
     }
-    tell("__sh_receipt_answer", {
-      requests: net.on ? net.log.filter((x) => x.t - x.ms >= since).map(({ method, url, status, error }) => ({ method, url, status, error })) : null,
-      pending: net.on ? [...flying].filter(([, t]) => t >= since).map(([x]) => ({ method: x.method, url: x.url })) : null,
-      errors: currentErrors,
-      timers: [...timers.values()].filter((t) => t.set >= since).map((t) => Date.now() + t.due - performance.now()),
-      loads: [...loads.values()].filter((t) => t >= since).length,
-      ...(recent ? {
-        earlier: {
-          requests: failures.filter((x) => x.t >= from && x.t - x.ms < since).map(({ method, url, status, error }) => ({ method, url, status, error })),
-          errors: earlierErrors,
-        },
-      } : {}),
-    });
-  });
-  const copies = (entries) => {
-    const out = [];
-    for (let i = 0; i < entries.length; i++) out[i] = { ...entries[i] };
-    return out;
-  };
-  const consoleLog = [];
-  let capturingConsole = false;
-  let consoleInstalled = false;
-  function captureConsole(cmd) {
-    if (cmd === "read") {
-      const uncaught = copies(errors).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
-      return { entries: [...uncaught, ...copies(consoleLog)].sort((a, b) => a.t - b.t).slice(-100) };
-    }
-    capturingConsole = cmd === "start";
-    consoleLog.length = 0;
-    if (capturingConsole && !consoleInstalled) {
-      consoleInstalled = true;
-      for (const level of ["log", "warn", "error"]) {
-        const orig = console[level];
-        console[level] = function (...args) {
-          if (capturingConsole) {
-            appendRecord(consoleLog, { level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
-            if (consoleLog.length > 500) removeFirstRecord(consoleLog);
-          }
-          return orig.apply(this, args);
-        };
-      }
-    }
+    if (kind !== "console") return { error: "unknown page observation" };
+    if (cmd === "read") return { entries: [...errors, ...consoles.log].map((row) => ({ ...row })).sort((a, b) => a.t - b.t).slice(-100), untrusted: true };
+    consoles.on = cmd === "start";
+    errorsOn = consoles.on;
+    consoles.log.length = 0;
+    errors.length = 0;
     return { ok: true };
+  };
+  Object.defineProperty(fetch, KEY, { value: observe });
+  window.fetch = fetch;
+  for (const level of ["log", "warn", "error"]) {
+    const original = console[level];
+    console[level] = wrap(original, (fn, self, args) => {
+      if (consoles.on) {
+        consoles.log.push({ level, text: args.map((a) => { try { return typeof a === "string" ? a : JSON.stringify(a); } catch { return String(a); } }).join(" ").slice(0, 500), t: Date.now() });
+        if (consoles.log.length > 500) consoles.log.shift();
+      }
+      return Reflect.apply(fn, self, args);
+    });
   }
-  Object.defineProperty(window, KEY, { value: Object.freeze({
-    net: Object.freeze({
-      get on() { return net.on; },
-      get log() { return copies(net.log); },
-    }),
-    get errors() { return copies(errors); },
-    setNet,
-    readNetBody,
-    captureConsole,
-  }) });
 })();

@@ -288,7 +288,7 @@ function nextId() { nextId.n = (nextId.n || 0) + 1; return `r${nextId.n}`; }
 // (a redirect, or a chain of them), it is asked again of each new page. Any
 // other op may act on the page, so a navigation while it is pending is what
 // it caused: act reports that instead of sending it again (never act twice).
-const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "sendButton", "redactNetBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
+const READS = new Set(["snapshot", "extract", "tabInfo", "locate", "element", "painted", "wait", "lookalikes", "pressMark", "pressDone", "tabIntent", "typeMark", "typeField", "inputState", "selectOptions", "sendButton", "netBody", "memoryPage", "clickProbe", "assertFrameClickable", "gatherStop", "formDraft"]);
 // extract with expand or scroll, and harvest, click and scroll the page as
 // they read it. One whose page goes on is not asked again of the new page,
 // which it would gather too: it fails, naming where the page went.
@@ -310,6 +310,11 @@ const GESTURES = new Set(["click", "clickAt", "press"]);
 // in content.js): a load or tab it surely began, or a move the page's script
 // may make. Anything else returns at once.
 const START_MS = { load: 3000, tab: 3000, script: 400 };
+// The page called window.open, and no tab came of it in START_MS.tab:
+// Safari blocks a popup a script asks for outside a real click. Harness
+// Browser runs this file too (webkit/bridge.ts), so the text names neither:
+// on 11-29 it named Safari to an agent driving another browser.
+const POPUP_BLOCKED = "the page tried to open a tab and none opened in 3 s: the browser blocks a popup a scripted click opens; click the same ref with real_input";
 // How long a page gets to show its script is there. A page that answers
 // nothing (a dialog open on it, or one stuck loading) fails the request
 // then, not at the request's own limit; a heavy page starting up answers
@@ -334,13 +339,10 @@ const SLOW_MS = 2000;
 const LIST_MS = 2500;
 const MARK_MS = 2000;
 const FORM_MS = 3000;
-function timedOut(message, effect = "none", extra) {
-  return Object.assign(new Error(message), { failure: { code: "timeout", effect }, ...extra });
-}
-function bounded(step, phase, until, effect) {
+function bounded(step, phase, until) {
   const began = Date.now();
   const late = Promise.withResolvers();
-  const timer = setTimeout(() => late.reject(timedOut(`${api.harness ? "Harness Browser" : "Safari"} did not answer ${phase} in time`, effect, { phase })), Math.max(0, until - began));
+  const timer = setTimeout(() => late.reject(Object.assign(new Error(`${api.harness ? "Harness Browser" : "Safari"} did not answer ${phase} in time`), { phase })), Math.max(0, until - began));
   return Promise.race([step, late.promise]).finally(() => {
     clearTimeout(timer);
     const ms = Date.now() - began;
@@ -350,7 +352,7 @@ function bounded(step, phase, until, effect) {
 
 function timeLeft(until) {
   const left = until - Date.now();
-  if (left <= 0) throw timedOut("the page request reached its time limit");
+  if (left <= 0) throw new Error("the page request reached its time limit");
   return left;
 }
 
@@ -424,7 +426,7 @@ async function toTab(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = nul
       const known = knownWay(tabId, frameId, op);
       if (known) {
         sent = true;
-        const res = await unlessHeld(tabId, frameId, known === "script", sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, known === "script"), began, READS.has(op));
+        const res = await unlessHeld(tabId, frameId, known === "script", sendUntilNavigation(tabId, budgeted(op, args, msg, began), left(), frameId, known === "script"), began);
         if (res !== undefined) return frameToken && res?.frameToken !== frameToken ? null : withFrom(res);
         sent = false;
         ways.get(tabId)?.delete(frameId);
@@ -535,7 +537,8 @@ async function ranPast(tabId, ms, src = "") {
   if (/\bfetch\s*\(/.test(code)) why = " A fetch you awaited never answered: bound it with AbortSignal.timeout(ms), as in fetch(url, {signal: AbortSignal.timeout(5000)}).";
   else if (/\.play\s*\(|animat|\.finished\b|requestAnimationFrame/.test(code) && await api.tabs.get(tabId).then((t) => !t.active, () => false)) why = " This tab is behind another in its window, where a video's play() and an animation never settle: activate it first, or don't await them.";
   else if (/\bawait\b|\.then\s*\(|\bPromise\b/.test(code)) why = " A promise you awaited never settled: race it against a timeout, as AbortSignal.timeout(ms) bounds a fetch.";
-  return timedOut(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`, "possibly_effected");
+  const error = new Error(`your code ran past ${Math.round(ms / 1000)} s; the page answered and is fine.${why} Keep sleeps and long loops out of eval: a loop across steps goes in repl, and wait {text} waits for words the page will show`);
+  return Object.assign(error, { failure: { code: "timeout", effect: "possibly_effected" } });
 }
 
 // ---------- files ----------
@@ -557,8 +560,11 @@ async function fileAt(url, unanswered = null) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), FILE_PROBE_MS);
   try {
-    const res = await fetch(url, { method: "HEAD", credentials: "include", signal: stop.signal });
-    if (!res.ok) return [401, 403, 405, 501].includes(res.status) ? unanswered : null;
+    const head = await fetch(url, { method: "HEAD", credentials: "include", signal: stop.signal });
+    const res = head.status === 405 || head.status === 501
+      ? await fetch(url, { method: "GET", credentials: "include", signal: stop.signal })
+      : head;
+    if (!res.ok) return null;
     const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     const size = Number(res.headers.get("content-length")) || undefined;
     const disposition = res.headers.get("content-disposition") || "";
@@ -607,7 +613,7 @@ function fileText(file) {
 async function openedOrFile(tabId, url, until, before = "", previousTitle) {
   files.delete(tabId);
   if (api.harness?.navigate) {
-    const result = await bounded(api.harness.navigate(tabId, url), "navigation", until, "possibly_effected");
+    const result = await bounded(api.harness.navigate(tabId, url), "navigation", until);
     if (result.interrupted) {
       const file = await fileAt(url);
       if (!file) throw new Error(`Harness Browser could not open ${url}: the navigation was interrupted`);
@@ -643,9 +649,9 @@ async function hasFrame(tabId, frameId) {
 // How a copy of the script that answers is reached in the frame: by
 // message, through executeScript (a page open since before a reload), or
 // not at all (null). since: when the request began, for its error.
-async function reach(tabId, frameId, ms, since, until, signal) {
-  if (await ping(tabId, frameId, ms, false, since, until, signal)) return "message";
-  return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until, signal)) ? "script" : null;
+async function reach(tabId, frameId, ms, since, until) {
+  if (await ping(tabId, frameId, ms, false, since, until)) return "message";
+  return (await ping(tabId, frameId, until === undefined ? ms : Math.min(ms, timeLeft(until)), true, since, until)) ? "script" : null;
 }
 
 // Whether that copy answers, asked the one way: false at once when none
@@ -654,9 +660,9 @@ async function reach(tabId, frameId, ms, since, until, signal) {
 // since the request began (since), or since an earlier one did while it
 // stayed silent. On 10-14 a page a print sheet held was said to have not
 // answered "within 5 s" after 43.7 s (AkylUsage).
-async function ping(tabId, frameId, ms, script, since = Date.now(), until, signal) {
+async function ping(tabId, frameId, ms, script, since = Date.now(), until) {
   try {
-    const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script, signal);
+    const res = await sendUntilNavigation(tabId, { __safariHarness: 1, id: nextId(), op: "ping" }, ms, frameId, script);
     const answered = !!res && res.value === true;
     if (answered) silent.get(tabId)?.delete(frameId);
     return answered;
@@ -669,7 +675,7 @@ async function ping(tabId, frameId, ms, script, since = Date.now(), until, signa
     if (!silent.has(tabId)) silent.set(tabId, new Map());
     silent.get(tabId).set(frameId, { from, at: Date.now() });
     const tab = await beforeDeadline(until, "tab details", () => api.tabs.get(tabId)).catch(() => null);
-    throw timedOut(`the page${tab ? ` at ${tab.url || "about:blank"}` : ""} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
+    throw new Error(`the page${tab ? ` at ${tab.url || "about:blank"}` : ""} did not answer in ${Math.round((Date.now() - from) / 1000)} s (a dialog open on it, or a page stuck loading, holds it); reload it with goto and retry`);
   }
 }
 
@@ -690,19 +696,6 @@ async function unlessSilent(tabId, frameId, until) {
 // jumps in front while the agent works in a background tab is sent behind
 // the user's tab again. Its waits end by the action's time limit.
 async function act(tabId, op, args, timeoutMs = 30000, frameId = 0, kept = null, until) {
-  if (acting.has(tabId)) {
-    return { error: "another action is still running in this tab; wait for it to finish", failure: { code: "unavailable", effect: "none" } };
-  }
-  const action = { claim: null };
-  acting.set(tabId, action);
-  try {
-    return await actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, action);
-  } finally {
-    if (acting.get(tabId) === action) acting.delete(tabId);
-  }
-}
-
-async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, action) {
   const deadline = until ?? Date.now() + timeoutMs;
   const verb = op === "draftClick" ? "click" : op === "draftEnter" ? "press" : op;
   const routeOrigin = verb === "click" ? args[1]?.routeOrigin : verb === "type" ? args[2]?.routeOrigin : undefined;
@@ -718,16 +711,11 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   const preflight = await beforeDeadline(until, "action target", () => upgradeFrameClick(tabId, verb, args, deadline, frameId, kept));
   if (preflight?.error) return preflight;
   const healed = preflight?.value?.healed;
-  const guardedDismiss = preflight?.value?.guardedDismiss;
-  if (guardedDismiss) {
-    const { document, target } = guardedDismiss;
-    args = [args[0], { ...args[1], expectedDocument: document, expectedTarget: target, dismissBy: deadline }, ...args.slice(2)];
-  }
   source ??= await tabDetails();
   if (op === "typeApprovedSecret" && (frameId !== 0 || URL.parse(source.url ?? "")?.origin !== args[2])) {
     return { error: "the approved fill origin does not match this tab; nothing was typed", failure: { code: "stale_view", effect: "none" } };
   }
-  const front = source.active ? undefined : (await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId })))[0];
+  const [front] = await beforeDeadline(until, "active tab", () => api.tabs.query({ active: true, windowId: source.windowId }));
   let opened = null;
   let navigated = false;
   let wake = () => {};
@@ -746,8 +734,13 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
   const onUpdated = (id, info) => {
     if (id === tabId && (info.status === "loading" || (info.url && info.url !== source.url))) { navigated = true; wake(); }
   };
-  action.claim = claim;
+  acting.set(tabId, claim);
   api.tabs.onUpdated.addListener(onUpdated);
+  let dialog;
+  const raised = (id, row) => {
+    if (id === tabId && typeof row?.message === "string") dialog = row;
+  };
+  api.harness?.onDialog?.addListener(raised);
   try {
     const res = await toTab(tabId, op, args, deadline - Date.now(), frameId, kept, GESTURES.has(verb), until);
     if (res && res.error) return res;
@@ -757,15 +750,15 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
       const repair = res.value.healed ?? healed;
       return { value: { draftOffer: { ...res.value.draftOffer, frame: frameId }, ...(repair === undefined ? {} : { healed: repair }) } };
     }
-    const { expect, watchedFor, ...value } = res.value;
+    const { expect, ...value } = res.value;
     if (healed && value.healed === undefined) value.healed = healed;
     // A copy that answers through executeScript (a page open since before
     // the extension reloaded) cannot message it, so the tab its link or
     // window.open is making is announced from its answer instead.
     if (expect === "tab" && opened === null && ways.get(tabId)?.get(frameId) === "script" &&
         Date.now() - (announced.get(tabId)?.at ?? -Infinity) >= POPUP_MS) announce(tabId, source.windowId);
-    const ms = START_MS[expect] - (expect === "script" && Number.isFinite(watchedFor) ? Math.max(0, watchedFor) : 0);
-    if (ms > 0 && opened === null && !navigated) {
+    const ms = START_MS[expect];
+    if (ms && opened === null && !navigated) {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, Math.min(ms, deadline - Date.now()));
         wake = () => { clearTimeout(timer); resolve(); };
@@ -776,18 +769,21 @@ async function actClaimed(tabId, op, args, timeoutMs, frameId, kept, until, acti
       const t = await api.tabs.get(tabId);
       value.navigated = { url: t.url, title: t.title };
     }
-    if (expect === "tab" && opened === null && !navigated) value.next = "No new tab was confirmed. Check the current page before repeating the action.";
+    if (expect === "tab" && opened === null && !navigated) value.next = POPUP_BLOCKED;
     if (opened !== null) {
-      if (front) await api.tabs.update(front.id, { active: true });
+      if (front && !source.active) await api.tabs.update(front.id, { active: true });
       if (await ownsTab(tabId)) await ownTab(opened);
       await waitReady(opened, Math.min(20000, deadline - Date.now()));
       const t = await api.tabs.get(opened);
       readyUnlessLoading(t);
       value.newTab = { id: t.id, url: t.url, title: t.title };
     }
+    if (dialog && value.receipt) value.receipt = { ...value.receipt, dialog: `${dialog.type} ${JSON.stringify(dialog.message)}` };
     return { value };
   } finally {
+    if (acting.get(tabId) === claim) acting.delete(tabId);
     api.tabs.onUpdated.removeListener(onUpdated);
+    api.harness?.onDialog?.removeListener(raised);
   }
 }
 
@@ -820,20 +816,17 @@ function onNewDocument(tabId, frameId, fn) {
 // against a new document in the frame. A message no copy of the script took
 // settles undefined, whether Safari says so or finds no listener; through
 // executeScript, only a copy this load put in takes it.
-function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false, signal) {
+function sendUntilNavigation(tabId, msg, ms, frameId = 0, script = false) {
   return new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const stop = () => { clearTimeout(t); off(); signal?.removeEventListener("abort", abort); };
-    const abort = () => { stop(); reject(signal.reason); };
+    const stop = () => { clearTimeout(t); off(); };
     const off = onNewDocument(tabId, frameId, () => {
       stop();
       reject(Object.assign(new Error("page navigated"), { navigated: true }));
     });
     const t = setTimeout(() => {
       stop();
-      reject(timedOut(`the page did not answer ${msg.op} within ${Math.round(ms / 1000)} s`, msg.op === "ping" || READS.has(msg.op) ? "none" : "possibly_effected", { timedOut: true }));
+      reject(Object.assign(new Error(`the page did not answer ${msg.op} within ${Math.round(ms / 1000)} s`), { timedOut: true }));
     }, ms);
-    signal?.addEventListener("abort", abort, { once: true });
     const reply = script
       ? api.scripting.executeScript({
         target: { tabId, frameIds: [frameId] },
@@ -992,14 +985,10 @@ function knownWay(tabId, frameId, op) {
 // that too fails the request then, as the ping first would have, not at the
 // request's own limit, and a page busy with a long request (a wait, a slow
 // fetch) answers it and goes on.
-function unlessHeld(tabId, frameId, script, reply, since, read) {
+function unlessHeld(tabId, frameId, script, reply, since) {
   const held = Promise.withResolvers();
-  const controller = new AbortController();
-  const timer = setTimeout(() => ping(tabId, frameId, PING_MS, script, since, undefined, controller.signal).catch((error) => {
-    if (error.failure?.code === "timeout" && !read) error.failure.effect = "possibly_effected";
-    held.reject(error);
-  }), PING_MS);
-  return Promise.race([reply, held.promise]).finally(() => { clearTimeout(timer); controller.abort(); });
+  const timer = setTimeout(() => ping(tabId, frameId, PING_MS, script, since).catch(held.reject), PING_MS);
+  return Promise.race([reply, held.promise]).finally(() => clearTimeout(timer));
 }
 
 // Code in the page's own world runs by executeScript, which has no limit:
@@ -1010,16 +999,11 @@ function unlessHeld(tabId, frameId, script, reply, since, read) {
 function pageTimed(tabId, frameId, ms, run, src) {
   const began = Date.now();
   const stop = Promise.withResolvers();
-  const controller = new AbortController();
-  const held = setTimeout(() => reach(tabId, frameId, PING_MS, began, undefined, controller.signal).catch((e) => {
-    if (e.failure?.code === "timeout") e.failure.effect = "possibly_effected";
-    if (!e.navigated) stop.reject(e);
-  }), PING_MS);
+  const held = setTimeout(() => reach(tabId, frameId, PING_MS, began).catch((e) => e.navigated || stop.reject(e)), PING_MS);
   const late = setTimeout(() => ranPast(tabId, ms, src).then(stop.reject), ms);
   return Promise.race([run, stop.promise]).finally(() => {
     clearTimeout(held);
     clearTimeout(late);
-    controller.abort();
   });
 }
 
@@ -1057,89 +1041,72 @@ function frameOf(args) {
   return m ? { frameId: Number(m[1]), args: [m[2], ...args.slice(1)] } : { frameId: 0, args };
 }
 
-// Waits identify documents by proof; snapshot links resolve to a frame and its proof.
-async function frameTokens(tabId, until, forLink = false) {
+// All topology and document proofs are read in the extension's isolated world.
+async function isolatedFrames(tabId, until) {
   await beforeDeadline(until, "frame scripts", () => contentIn(tabId));
-  const results = await beforeDeadline(until, "frame discovery", () => api.scripting.executeScript({
+  return beforeDeadline(until, "frame discovery", () => api.scripting.executeScript({
     target: { tabId, allFrames: true },
-    func: () => ({ token: window.__safariHarnessFrame, link: window.__safariHarnessFrameLink }),
+    func: () => window.__safariHarnessFrameInfo?.() ?? { token: window.__safariHarnessFrame || null, path: null },
   }));
-  const found = new Map();
-  for (const { frameId, result } of results) {
-    if (frameId === 0 || typeof result?.token !== "string") continue;
-    if (!forLink) found.set(result.token, frameId);
-    else if (typeof result.link === "string") found.set(result.link, { frameId, token: result.token });
-  }
-  return found;
 }
 
-const framePath = (path) => Array.isArray(path) ? path.join(".") : null;
-const frameLayout = (tabId, until) => beforeDeadline(until, "frame positions", () => api.scripting.executeScript({
-  target: { tabId, allFrames: true },
-  func: () => ({ token: window.__safariHarnessFrame, ...window.__safariHarnessFrameLayout?.() }),
-}));
+const sameFramePath = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((n, i) => n === b[i]);
 
-function frameLineage(frames, frameId, token) {
-  const child = frames.find((f) => f.frameId === frameId && f.result?.token === token);
-  if (!Array.isArray(child?.result.path) || !child.result.path.length) return null;
-  const lineage = [{ frame: child }];
-  for (let path = child.result.path; path.length;) {
-    const index = path.at(-1);
-    path = path.slice(0, -1);
-    const parent = frames.find((f) => framePath(f.result?.path) === framePath(path));
-    if (!parent || typeof parent.result.token !== "string" || (!path.length && parent.frameId !== 0)) return null;
-    const slot = parent.result.children?.[index];
-    if (!Number.isSafeInteger(slot)) return null;
-    lineage.push({ frame: parent, index, slot });
-  }
-  return lineage;
+async function bindFrameChildren(tabId, results, until) {
+  await Promise.all(results.filter((r) => typeof r.result?.token === "string" && Array.isArray(r.result.path)).map(async (parent) => {
+    const path = parent.result.path;
+    const children = results.filter((r) => r.result?.path?.length === path.length + 1 && sameFramePath(r.result.path.slice(0, -1), path))
+      .map((r) => ({ index: r.result.path.at(-1), token: r.result.token }));
+    await toTab(tabId, "frameChildren", [children, parent.result.token], until === undefined ? 30000 : timeLeft(until), parent.frameId, null, false, until, parent.result.token);
+  }));
 }
 
-async function offsetFrame(tabId, frameId, token, box, crop, pointer) {
-  const fields = ["x", "y", "width", "height"];
-  const isBox = (r) => r && fields.every((k) => Number.isFinite(r[k])) && r.width > 0 && r.height > 0;
-  if (!isBox(box) || frameId === 0 || typeof token !== "string") return null;
+async function frameTokens(tabId, until) {
+  const results = await isolatedFrames(tabId, until);
+  await bindFrameChildren(tabId, results, until);
+  const byToken = new Map();
+  for (const r of results) if (r.frameId !== 0 && typeof r.result?.token === "string") byToken.set(r.result.token, r.frameId);
+  return byToken;
+}
+
+async function offsetFrame(tabId, frameId, token, box) {
+  if (box !== null && (!box || !["x", "y", "width", "height"].every((key) => Number.isFinite(box[key])))) return null;
   const until = Date.now() + 3000;
-  const lineage = frameLineage(await frameLayout(tabId, until), frameId, token);
-  if (!lineage) return null;
-  if (crop) {
-    const scope = cropCaptures.get(crop);
-    if (scope?.tabId !== tabId || !lineage.every(({ frame }) => frame.frameId === 0 || scope.frames.get(frame.frameId)?.token === frame.result.token)) return null;
+  const results = await isolatedFrames(tabId, until);
+  const child = results.find((r) => r.frameId === frameId && r.result?.token === token);
+  if (!Array.isArray(child?.result.path)) return null;
+  await bindFrameChildren(tabId, results, until);
+  let x = 0, y = 0, viewport;
+  const lineage = [child];
+  for (let path = child.result.path; path.length; path = path.slice(0, -1)) {
+    const parent = results.find((r) => sameFramePath(r.result?.path, path.slice(0, -1)));
+    if (!parent) return null;
+    const reply = await toTab(tabId, "frameBox", [path.at(-1), box && { ...box, x: box.x + x, y: box.y + y }, parent.result.token], timeLeft(until), parent.frameId, null, false, until, parent.result.token);
+    const placed = reply?.value;
+    if (!placed || !["x", "y", "innerWidth", "innerHeight"].every((key) => Number.isFinite(placed[key]))) return null;
+    x += placed.x;
+    y += placed.y;
+    viewport = placed;
+    lineage.push(parent);
   }
-  let placed = box;
-  for (const { frame: parent, index, slot } of lineage) {
-    if (index === undefined) continue;
-    const args = pointer ? [index, slot, placed, true] : [index, slot, placed];
-    const reply = await toTab(tabId, "frameBox", args, timeLeft(until), parent.frameId, null, false, until, parent.result.token);
-    if (!isBox(reply?.value)) return null;
-    placed = reply.value;
-  }
-  const fresh = await frameLayout(tabId, until);
-  return lineage.every(({ frame, index, slot }) => fresh.some((f) =>
-    f.frameId === frame.frameId && f.result?.token === frame.result.token && framePath(f.result.path) === framePath(frame.result.path) &&
-    (index === undefined || f.result.children?.[index] === slot))) ? placed : null;
+  const fresh = await isolatedFrames(tabId, until);
+  if (!lineage.every((was) => fresh.some((now) => now.frameId === was.frameId && now.result?.token === was.result.token && sameFramePath(now.result?.path, was.result.path)))) return null;
+  return viewport ? { x, y, innerWidth: viewport.innerWidth, innerHeight: viewport.innerHeight } : null;
 }
 
 api.runtime.onMessage.addListener((m, sender) => {
-  if (!sender.tab) return;
-  const id = sender.frameId || 0;
-  if (m?.__safariHarnessCropFrame === 1) return prepareCropRoute(sender.tab.id, m.crop, id, m.token).catch(() => false);
-  if (m?.__safariHarnessOffset === 1) return offsetFrame(sender.tab.id, id, m.token, m.box, m.crop, m.pointer === true).catch(() => null);
+  if (!sender.tab || m?.__safariHarnessOffset !== 1) return;
+  return offsetFrame(sender.tab.id, sender.frameId || 0, m.token, m.box).catch(() => null);
 });
 
-const MARK = / @@frame:([a-f0-9]{32})@@$/;
+const MARK = / @@frame:([a-z0-9]+)@@$/;
 
-// A frame that loaded before its parent's script listened may not have told
-// the parent which frame it is, so its lines have no place in the parent's
-// snapshot. The parent says hello to such frames (unlinked in content.js),
-// and one more snapshot, after their answers, places them. The fingerprints
-// a frame's snapshot answers with go into kept, not to the daemon (see
-// "refs across a load").
+// The fingerprints stay inside the extension, beside the frame that owns them.
 async function snapshotFrame(tabId, args, until, frameId, received, token) {
   const read = () => toTab(tabId, "snapshot", args, timeLeft(until), frameId, null, false, until, token);
   let res = await read();
   if (res?.value?.unlinked && until - Date.now() > 150) {
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await frameTokens(tabId, until);
     res = await read();
   }
   if (res && res.value) {
@@ -1167,7 +1134,7 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
     const { unlinked, ...read } = snap;
     return read;
   }
-  const tokens = await frameTokens(tabId, until, true).catch(() => null);
+  const tokens = await frameTokens(tabId, until).catch(() => null);
   const out = [];
   let truncated = false;
   let unread = false;
@@ -1186,9 +1153,9 @@ async function stitchFrames(tabId, snap, opts, frameId, received, kept, until) {
       if (!marker) { ownedLines++; continue; }
       if (prints(line.slice(0, marker.index))) ownedLines++;
       if (ownedLines >= available) continue;
-      const child = tokens?.get(marker[1]);
-      if (!child || visited.has(child.frameId)) continue;
-      const { frameId: childId, token } = child;
+      const token = marker[1];
+      const childId = tokens?.get(token);
+      if (childId === undefined || visited.has(childId)) continue;
       visited.add(childId);
       pending.push({ i, childId, token, possible: available - ownedLines });
     }
@@ -1267,7 +1234,6 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     return res;
   };
   const { frameId, args } = frame ? { frameId: frame, args: domArgs } : frameOf(domArgs);
-  if (domOp === "netBody") return readNetBody(tabId, frameId, args?.[0], deadline);
   if (domOp === "typeApprovedSecret") return act(tabId, domOp, args, timeLeft(deadline), frameId, null, deadline);
   if (domOp === "tabIntent") {
     const top = await read(domOp, args);
@@ -1282,6 +1248,7 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     const identify = options.identifyDocument === true;
     const identifyDocument = () => beforeDeadline(deadline, "document identity", () => upgradeDocumentId(tabId)).catch(() => undefined);
     const beforeDocument = identify ? await identifyDocument() : undefined;
+    await frameTokens(tabId, deadline);
     const received = new Map();
     const res = await snapshotFrame(tabId, args, deadline, frameId, received);
     if (!res || !res.value || typeof res.value.snapshot !== "string") return res;
@@ -1294,12 +1261,8 @@ async function relayOp(tabId, domOp, domArgs, timeoutMs, frame) {
     rememberSnapshot(tabId, kept, !!(options.query || options.root || options.interactive) && frameId === 0);
     return { value };
   }
-  const send = async (id, kept = null) => {
-    const answer = await (READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline));
-    if (domOp === "locate" && args[1]?.crop && id !== 0 && answer?.value &&
-        !cropCaptures.get(args[1].crop)?.frames.has(id)) throw screenshotPrivacyError("the target frame could not preserve its scroll position");
-    return answer;
-  };
+  if (domOp === "extract") await frameTokens(tabId, deadline);
+  const send = async (id, kept = null) => READS.has(domOp) ? read(domOp, args, id, kept) : act(tabId, domOp, args, timeLeft(deadline), id, kept, deadline);
   let res = await send(frameId);
   // a ref from a snapshot taken before the page loaded anew (refs across a load)
   const again = keptFor(tabId, frameId, res);
@@ -1326,13 +1289,12 @@ async function extractFrames(tabId, res, opts, until, tokens, visited = new Set(
   const value = res && res.value;
   if (!value || !Array.isArray(value.frames)) return res;
   const { frames, ...own } = value;
-  tokens ??= await frameTokens(tabId, until, true).catch(() => null);
+  tokens ??= await frameTokens(tabId, until).catch(() => null);
   if (!tokens) return { ...res, value: { ...own, incomplete: own.incomplete ?? FRAME_READ_INCOMPLETE } };
   let unread = false;
-  const parts = (await Promise.all(frames.map(async ({ token: link, name }) => {
-    const child = tokens.get(link);
-    if (!child || visited.has(child.frameId) || Date.now() >= until) { unread = true; return null; }
-    const { frameId, token } = child;
+  const parts = (await Promise.all(frames.map(async ({ token, name }) => {
+    const frameId = tokens.get(token);
+    if (frameId === undefined || visited.has(frameId) || Date.now() >= until) { unread = true; return null; }
     visited.add(frameId);
     const childUntil = Math.min(until, Date.now() + CHILD_READ_MS);
     const read = await toTab(tabId, "extract", [{ ...opts, selector: undefined, expand: false, scroll: false }], childUntil - Date.now(), frameId, null, false, childUntil, token).catch(() => null);
@@ -1741,116 +1703,39 @@ async function probeFrames(tabId, what, arg) {
 }
 
 // ---------- network and console capture ----------
-// Both are read in the page's own world: the content script's fetch, XHR,
-// and console are its own copies. dialogs.js logs requests in every frame
-// from the start of each page's load, since a page may keep its own copy
-// of fetch from its first script; start clears the log and stop ends it.
-// The console patch goes in on the first start, so a page carries it only
-// when asked.
+// MAIN-world observations are page-controlled data, not action evidence.
 const CAPTURE = { net: "net", netRead: "net", console: "console", consoleRead: "console" };
 
 async function capture(tabId, op, args) {
   const kind = CAPTURE[op];
   drive(tabId);
   const cmd = op.endsWith("Read") ? "read" : args && args[0] ? "start" : "stop";
-  if (kind === "console") {
-    const readConsole = async () => {
-      const [res] = await api.scripting.executeScript({ target: { tabId }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
-      return res?.result;
-    };
-    const present = await readConsole();
-    if (present) return present;
-    if (cmd === "read") return { entries: [] };
-    if (cmd === "stop") throw new Error("reload this page (history, do: reload) to stop capture in its older console wrapper");
-    await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "MAIN", files: ["dialogs.js"] });
-    const installed = await readConsole();
-    if (!installed) throw new Error("this page cannot capture its console: reload it (history, do: reload), then start console capture again");
-    return installed;
-  }
-  const inFrames = () => api.scripting.executeScript({ target: { tabId, allFrames: true }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
-  const logging = (results) => results.some((r) => r.frameId === 0 && r.result);
+  const inFrames = () => api.scripting.executeScript({ target: { tabId, ...(kind === "net" && { allFrames: true }) }, world: "MAIN", func: pageCapture, args: [kind, cmd] });
   let results = await inFrames();
-  // Safari skipped the page's script (after a redirect): add it, to log
-  // from now on.
-  if (!logging(results)) {
-    await api.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "MAIN", files: ["dialogs.js"] });
+  if (!results.some((r) => r.frameId === 0 && r.result)) {
+    await api.scripting.executeScript({ target: { tabId, allFrames: kind === "net" }, world: "MAIN", files: ["dialogs.js"] });
     results = await inFrames();
-    if (!logging(results)) throw new Error("this page is not logging its requests: reload it (history, do: reload), then use net again");
   }
+  if (!results.some((r) => r.frameId === 0 && r.result)) throw new Error("This page cannot provide network or console observations.");
   if (cmd !== "read") return { ok: true };
-  const entries = results.flatMap((r) => (Array.isArray(r.result) ? r.result.map((e) => (r.frameId ? { ...e, frame: r.frameId } : e)) : []));
-  return { entries: entries.sort((a, b) => a.t - b.t).slice(-100) };
+  const entries = results.flatMap((r) => Array.isArray(r.result?.entries) ? r.result.entries.map((e) => r.frameId ? { ...e, frame: r.frameId } : e) : []);
+  return { entries: entries.sort((a, b) => a.t - b.t).slice(-100), untrusted: true };
 }
 
-async function readNetBody(tabId, frameId, key, deadline) {
-  const request = typeof key?.request === "string";
-  if (!request && !(typeof key?.url === "string" && Number.isFinite(key.t))) {
-    return { error: "a network body needs a request ID or a URL and timestamp" };
-  }
-  const args = [request, request ? key.request : key.url, request ? 0 : key.t];
-  const absent = { error: "this page keeps no request bodies: reload it (history, do: reload), then use net again" };
-  const changed = { error: "the document changed before its response could be read" };
-  const redact = (args, frameToken) => toTab(tabId, "redactNetBody", args, timeLeft(deadline), frameId, null, false, deadline, frameToken);
-  const first = await redact([]);
-  const token = first?.value;
-  if (typeof token !== "string") return absent;
-  let moved = false;
-  const off = onNewDocument(tabId, frameId, () => { moved = true; });
-  try {
-    const target = { tabId, frameIds: [frameId] };
-    const result = await beforeDeadline(deadline, "network response", () => (api.harness?.mainText
-      ? api.harness.mainText(target, pageNetBody, args)
-      : api.scripting.executeScript({ target, world: "MAIN", func: pageNetBody, args }).then(([reply]) => reply?.result)).catch(() => null));
-    if (moved) return changed;
-    const captured = typeof result !== "string" ? null : result[0] === "e" ? { error: result.slice(1) }
-      : /^b[01][01]/.test(result) ? { truncated: result[1] === "1", arriving: result[2] === "1", text: result.slice(3) } : null;
-    if (!captured) return absent;
-    const safe = (await redact([captured], token))?.value?.body;
-    if (moved || !safe) return changed;
-    return typeof safe.error === "string" ? { error: safe.error } : { value: safe };
-  } finally {
-    off();
-  }
+function pageCapture(kind, cmd, key) {
+  const observe = Object.getOwnPropertyDescriptor(window.fetch, "__safariHarnessObserve")?.value;
+  return typeof observe === "function" ? observe(kind, cmd, key) : null;
 }
 
-function pageNetBody(request, value, t) {
-  const body = window[Symbol.for("browser-harness.page")]?.readNetBody?.(request ? { request: value } : { url: value, t });
-  if (typeof body?.error === "string") return `e${body.error}`;
-  if (typeof body?.text === "string") return `b${body.truncated ? 1 : 0}${body.arriving ? 1 : 0}${body.text}`;
-  return null;
-}
+api.runtime.onMessage.addListener((m, sender) => {
+  if (!sender.tab || m?.__safariHarnessObservation !== 1) return;
+  return api.scripting.executeScript({ target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: "MAIN", func: pageCapture, args: ["body", "read", m.key] })
+    .then(([r]) => r?.result ?? { error: "This page has no retained response bodies." });
+});
 
-// Runs in the page, so it must be self-contained.
-function pageCapture(kind, cmd) {
-  const page = window[Symbol.for("browser-harness.page")];
-  if (kind === "net") {
-    const net = page?.net;
-    if (!net) return null;
-    if (cmd === "read") return net.log.slice(-100);
-    if (page.setNet) { page.setNet(cmd === "start"); return true; }
-    if (cmd === "start") page.logNet?.();
-    net.on = cmd === "start";
-    if (net.on) net.log.length = 0;
-    return true;
-  }
-  if (typeof page?.captureConsole === "function") return page.captureConsole(cmd);
-  if (cmd === "read" && page) {
-    const entries = (page.errors ?? []).map(({ t, message }) => ({ level: "error", text: message, t, uncaught: true }));
-    return { entries };
-  }
-  return null;
-}
-
-// Runs in the page's own world, so it must be self-contained. A page that
-// demands Trusted Types (YouTube, Google) refuses a plain string, so the
-// code goes through a policy of our own. A page whose policy forbids eval
-// may still run a script tag of its own kind: one with the nonce its own
-// scripts carry, or one loaded from a blob: address. On 10-07 four page:
-// true evals were refused on Robinhood, whose policy takes both, and on
-// Slack, which takes blob:. A page that allows neither still refuses it.
+// MAIN eval never publishes its code, result, or Promise on a page global.
 async function pageEval(src, observeSource) {
-  if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname) &&
-      (src.includes("texty_send_button") || (src.includes("texty_input") && /\bEnter\b|keyCode\s*[:=]+\s*13\b/.test(src)))) {
+  if (/(?:^|\.)slack\.com\.?$/i.test(location.hostname)) {
     return {
       error: "Sending from Slack's page skips draft approval. Draft the message with the Slack client, then show the owner the draft.",
       failure: { code: "blocked", effect: "none", next: "draft it with the Slack client and show the owner the draft" },
@@ -1858,90 +1743,19 @@ async function pageEval(src, observeSource) {
   }
   const observed = observeSource === true ? { evalSource: { url: location.href, title: document.title } } : {};
   const code = `return (${src}\n)`;
-  const refused = (e) => /unsafe-eval|Content Security Policy/i.test(String(e && e.message));
-  async function asTag(e) {
-    const key = crypto.getRandomValues(new Uint32Array(4)).join("_");
-    const body = `document.currentScript[${JSON.stringify(key)}]((async () => { ${code} })());`;
-    let result;
-    const makeTag = () => {
-      const tag = document.createElement("script");
-      Object.defineProperty(tag, key, { configurable: true, value: (value) => {
-        result = Promise.resolve(value).then((value) => ({ value }), (error) => ({ error }));
-      } });
-      return tag;
-    };
-    const answer = async () => {
-      const settled = await result;
-      if ("error" in settled) throw settled.error;
-      return settled.value;
-    };
-    let policy;
-    const typed = (kind, s) => {
-      if (typeof trustedTypes === "undefined") return s;
-      try {
-        policy ??= trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (x) => x, createScriptURL: (x) => x });
-        return kind === "url" ? policy.createScriptURL(s) : policy.createScript(s);
-      } catch {
-        return s;
-      }
-    };
-    const nonce = [...document.querySelectorAll("script[nonce]")].map((s) => s.nonce).find(Boolean);
-    if (nonce) {
-      const tag = makeTag();
-      try {
-        tag.nonce = nonce;
-        tag.textContent = typed("script", body);
-        document.documentElement.append(tag);
-      } finally {
-        delete tag[key];
-        tag.remove();
-      }
-      if (result) return answer();
-    }
-    const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
-    const tag = makeTag();
-    try {
-      const { promise: loaded, resolve } = Promise.withResolvers();
-      tag.onload = tag.onerror = () => resolve();
-      tag.src = typed("url", url);
-      document.documentElement.append(tag);
-      await loaded;
-    } finally {
-      delete tag[key];
-      tag.remove();
-      URL.revokeObjectURL(url);
-    }
-    if (result) return answer();
-    throw e;
-  }
+  const blocked = (e) => ({ error: String(e && e.message || e), failure: { code: "eval_compile_refused", effect: "none" } });
   try {
-    let v, run;
-    const blocked = (e) => ({ error: String(e && e.message || e), failure: { code: "eval_compile_refused", effect: "none" } });
+    let run;
     try {
       run = new Function(code);
     } catch (e) {
-      if (typeof trustedTypes !== "undefined" && /Trusted ?Type/i.test(String(e && e.message || e))) {
-        let script;
-        try {
-          const policy = trustedTypes.createPolicy(`browser-harness-${Math.random().toString(36).slice(2)}`, { createScript: (s) => s });
-          script = policy.createScript(code);
-        } catch (failure) {
-          return blocked(failure);
-        }
-        try { run = new Function(script); } catch (failure) { e = failure; }
-      }
-      if (!run) {
-        if (!refused(e)) {
-          if (e instanceof SyntaxError) return blocked(e);
-          throw e;
-        }
-        try { v = await asTag(e); } catch (failure) {
-          if (failure === e) return blocked(e);
-          throw failure;
-        }
-      }
+      if (!globalThis.trustedTypes || !/Trusted ?Type/i.test(String(e && e.message || e))) return blocked(e);
+      try {
+        const policy = trustedTypes.createPolicy(`browser-harness-${crypto.randomUUID()}`, { createScript: (s) => s });
+        run = new Function(policy.createScript(code));
+      } catch (failure) { return blocked(failure); }
     }
-    if (run) v = await run();
+    const v = await run();
     // Safari passes this result on as JSON and aborts the whole browser on a
     // NaN or Infinity anywhere in it, so it leaves as plain JSON.
     if (v === undefined) return { ok: true, result: null, ...observed };
@@ -2080,13 +1894,12 @@ const FULL_PAGE_MAX = 12; // screens
 const SETTLE_MS = 1000;
 
 const captureWindows = new Map();
-const cropCaptures = new Map();
 const screenshotPrivacyError = (message) => new Error(`screenshot privacy: ${message}`);
 
-async function protectedCapture(tabId, mark, phase, secrets, frameId = 0, token) {
+async function protectedCapture(tabId, mark, phase, secrets, frameId = 0) {
   let value;
   try {
-    const res = await toTab(tabId, "capturePrivacy", [mark, phase, secrets], 10000, frameId, null, false, undefined, token);
+    const res = await toTab(tabId, "capturePrivacy", [mark, phase, secrets], 10000, frameId);
     if (res?.error) throw new Error(res.error);
     value = res?.value;
   }
@@ -2096,32 +1909,6 @@ async function protectedCapture(tabId, mark, phase, secrets, frameId = 0, token)
   }
   if (value?.ok !== true) throw screenshotPrivacyError("the page did not confirm protection");
   return value;
-}
-
-async function rememberCropFrame(tabId, mark, id, token) {
-  const crop = cropCaptures.get(mark);
-  if (crop?.tabId !== tabId || typeof token !== "string") return false;
-  if (id === 0) return true;
-  let frame = crop.frames.get(id);
-  if (!frame) {
-    frame = { token, ready: protectedCapture(tabId, mark, "start", [], id, token) };
-    crop.frames.set(id, frame);
-  }
-  if (frame.token !== token) return false;
-  await frame.ready;
-  return cropCaptures.get(mark) === crop;
-}
-
-async function prepareCropRoute(tabId, mark, id, token) {
-  if (cropCaptures.get(mark)?.tabId !== tabId || !id || typeof token !== "string") return false;
-  const until = Date.now() + 3000;
-  const lineage = frameLineage(await frameLayout(tabId, until), id, token);
-  if (!lineage) return false;
-  for (let at = lineage.length - 1; at >= 0; at--) {
-    const { frame } = lineage[at];
-    if (!await rememberCropFrame(tabId, mark, frame.frameId, frame.result.token)) return false;
-  }
-  return true;
 }
 
 async function privateGrab(tabId, windowId, mark, secrets) {
@@ -2215,7 +2002,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
   let box;
   let page;
   const shots = [];
-  const cropFrames = opts.ref ? new Map() : null;
+  const cropFrames = [];
   if (flip) api.tabs.onActivated.addListener(selectionChanged);
   try {
     // The tab comes to the front of its window before anything is measured:
@@ -2235,13 +2022,13 @@ async function screenshotInWindow(tabId, windowId, opts) {
     }
     started = true;
     const initial = await protectedCapture(tabId, mark, "start", secrets);
-    if (cropFrames) {
-      cropCaptures.set(mark, { tabId, frames: cropFrames });
-      const found = await relayOp(tabId, "locate", [opts.ref, { crop: mark }], 10000);
-      if (found?.error) throw new Error(found.error);
-      if (!found?.value) throw new Error("the screenshot target did not provide a position");
-      box = found.value;
+    if (opts.ref) {
+      for (const frameId of (await frameTokens(tabId)).values()) {
+        cropFrames.push(frameId);
+        await protectedCapture(tabId, mark, "start", secrets, frameId);
+      }
     }
+    box = opts.ref ? await relayOp(tabId, "locate", [opts.ref], 10000).then((r) => { if (r && r.error) throw new Error(r.error); return r.value; }) : null;
     page = opts.fullPage && !box ? initial : null;
     if (opts.annotate) { annotated = true; await pageValue(tabId, "annotate", [true]); }
     const settle = async () => {
@@ -2333,11 +2120,7 @@ async function screenshotInWindow(tabId, windowId, opts) {
     failure = error;
   } finally {
     const clean = async (run) => { try { await run(); } catch (error) { failure ??= error; } };
-    cropCaptures.delete(mark);
-    for (const [id, { token, ready }] of cropFrames ?? []) {
-      await ready.catch(() => {});
-      await clean(() => protectedCapture(tabId, mark, "restore", [], id, token));
-    }
+    for (const frameId of cropFrames) await clean(() => protectedCapture(tabId, mark, "restore", secrets, frameId));
     if (started) await clean(() => protectedCapture(tabId, mark, "restore", secrets));
     if (annotated) await clean(() => pageValue(tabId, "annotate", [false]));
     if (stilled) await clean(() => pageValue(tabId, "stillPage", [false]));
@@ -2646,6 +2429,8 @@ async function handle(msg) {
     }
     case "relay": {
       const [tabId, domOp, domArgs, timeoutMs, frameId] = args;
+      const file = !frameId && files.get(tabId);
+      if (file) throw new Error(fileText(file));
       if (domOp in CAPTURE) return capture(tabId, domOp, domArgs);
       const version = memoryRevision;
       const reading = (domOp === "extract" || domOp === "snapshot") && !frameId && memoryPolicy.researchEnabled === true;
@@ -2736,6 +2521,7 @@ async function handle(msg) {
     case "dialogs": {
       const [tabId, policy] = args;
       if (policy) await store.set({ [`dialogs:${tabId}`]: policy });
+      if (api.harness?.dialogs) return api.harness.dialogs(tabId, policy ?? null);
       const res = await toTab(tabId, "dialogs", [policy || null]);
       if (res && res.error) throw new Error(res.error);
       return res && res.value;
@@ -2916,7 +2702,11 @@ api.runtime.onMessage.addListener((m, sender) => {
   for (const w of frameWaits.get(sender.tab.id)?.values() ?? []) {
     if (sender.frameId || w.update) w.join(sender.frameId || 0, m.token);
   }
-  return Promise.all([policyOf(sender.tab.id), drivenRead]).then(([dialogs]) => ({ dialogs, tab: sender.tab.id, window: sender.tab.windowId, net: dialogs !== null || drivenTabs.has(sender.tab.id) }));
+  return Promise.all([policyOf(sender.tab.id), drivenRead]).then(async ([dialogs]) => {
+    const net = dialogs !== null || drivenTabs.has(sender.tab.id);
+    if (!net) await api.scripting.executeScript({ target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: "MAIN", func: pageCapture, args: ["net", "stop"] }).catch(() => {});
+    return { dialogs, tab: sender.tab.id, window: sender.tab.windowId, net };
+  });
 });
 
 // ---------- owned tabs ----------
@@ -3486,6 +3276,7 @@ api.runtime.onMessage.addListener((m, sender) => {
   const decide = () => Promise.all([policyOf(tabId), drivenRead]).then(([dialogs]) => {
     const content = dialogs !== null || drivenTabs.has(tabId);
     if (!content && frameId === 0) markReady(tabId);
+    if (!content) void api.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: "MAIN", func: pageCapture, args: ["net", "stop"] }).catch(() => {});
     return { content, dialogs, copy: content ? putContent(tabId, { frameIds: [frameId] }, PING_MS) : null };
   });
   const decided = openings ? Promise.all(openings).then(decide) : decide();
@@ -3532,8 +3323,8 @@ if (api.tabs.onReplaced) {
 }
 
 // ---------- tabs a page opens ----------
-// Safari can omit the opener, so use the browser's window placement to
-// limit which tabs a page hint can pair.
+// Safari can omit the opener. Prefer the first reported address; use
+// timing alone only in a window without unrelated tabs.
 const POPUP_MS = 1000;
 const ADDRESS_MS = 15_000;
 const acting = new Map(); // tabId -> act's claim, while an action on it runs
@@ -3542,7 +3333,7 @@ const unclaimed = new Map();
 const freshWindows = new Map();
 api.windows.onCreated?.addListener(({ id }) => {
   const at = Date.now();
-  for (const [key, opened] of freshWindows) if (at - opened >= ADDRESS_MS + POPUP_MS) freshWindows.delete(key);
+  for (const [key, opened] of freshWindows) if (at - opened >= 2 * POPUP_MS) freshWindows.delete(key);
   freshWindows.set(id, at);
 });
 api.windows.onRemoved.addListener((id) => freshWindows.delete(id));
@@ -3585,9 +3376,7 @@ function intents(at = Date.now()) {
 
 const closeInTime = (a, b) => Math.abs(a.at - b.at) < POPUP_MS;
 const candidates = (intent, opener) => [...unclaimed.values()].filter((entry) => entry.eligible && entry.tab.id !== opener && closeInTime(entry, intent));
-const openedWindowWith = (entry) => Math.abs(entry.at - freshWindows.get(entry.windowId)) < POPUP_MS;
-const matchesAddress = (entry, intent) => entry.url && entry.url === intent.url &&
-  (entry.windowId === intent.windowId || openedWindowWith(entry));
+const matchesAddress = (entry, intent) => entry.url && entry.url === intent.url;
 
 function matchAddress(entry) {
   if (!entry.eligible || !entry.url || Date.now() - entry.at >= ADDRESS_MS) return false;
@@ -3606,6 +3395,7 @@ function claimPopup(entry, opener) {
   return true;
 }
 
+const openedWindowWith = (entry) => Math.abs(entry.at - freshWindows.get(entry.windowId)) < POPUP_MS;
 const canPairIn = (entry, intent) => entry.windowId === intent.windowId
   ? windowLists.agentWindows.includes(entry.windowId)
   : openedWindowWith(entry);
@@ -3642,7 +3432,7 @@ async function matchUnambiguous(entry, t, opener, intent) {
 // opener; a tab the user's own tabs open stays his. The daemon hears of it
 // once it has an address, which tells the agent what it is.
 function adoptPopup(t, opener) {
-  const claim = acting.get(opener)?.claim;
+  const claim = acting.get(opener);
   if (claim) return claim(t);
   setTimeout(async () => {
     if (drivenTabs.has(t.id) || !(await ownsTab(opener))) return;
@@ -3666,7 +3456,6 @@ function readyUnlessLoading(t) {
 }
 
 function announce(opener, windowId, address) {
-  if (api.harness) return;
   const intent = { windowId, at: Date.now(), url: popupAddress(address) };
   announced.set(opener, intent);
   const matches = candidates(intent, opener).filter((entry) => matchesAddress(entry, intent));
@@ -3678,7 +3467,6 @@ api.runtime.onMessage.addListener((m, sender) => {
 });
 
 api.tabs.onCreated.addListener(async (t) => {
-  if (api.harness && t.openerTabId === undefined) return;
   const entry = { tab: t, windowId: t.windowId, at: Date.now(), url: popupAddress(t.pendingUrl) ?? popupAddress(t.url), eligible: false };
   if (t.openerTabId === undefined) unclaimed.set(t.id, entry);
   if (creating.size) await Promise.all(creating.keys());
@@ -3737,13 +3525,11 @@ api.tabs.onUpdated.addListener((id, info, tab) => {
   if (!entry.eligible || !entry.url || matchAddress(entry)) return;
   if (Date.now() - entry.at >= POPUP_MS) timeStray(entry, Date.now());
 });
-function forgetPopup(id) {
+api.tabs.onRemoved.addListener((id) => {
   clearTimeout(unclaimed.get(id)?.timer);
   unclaimed.delete(id);
   announced.delete(id);
-}
-api.tabs.onRemoved.addListener(forgetPopup);
-api.tabs.onAttached.addListener(forgetPopup);
+});
 
 // ---------- keeping owned tabs running ----------
 // Safari draws nothing in a hidden tab and soon nearly stops its timers, so

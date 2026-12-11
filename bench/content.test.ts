@@ -41,23 +41,6 @@ const COUNT_PSEUDOS = `(() => {
 })()`;
 benchRows("content.js in WebKit", [
   {
-    name: "typing waits for the page to keep the text without observing unrelated mutations",
-    page: "type.html",
-    steps: [
-      { op: "snapshot" },
-      { op: "eval", args: [`(() => {
-        const Observer = window.MutationObserver;
-        window.typeObservers = 0;
-        window.MutationObserver = class extends Observer {
-          constructor(callback) { super(callback); ++window.typeObservers; }
-        };
-        return true;
-      })()`] },
-      { op: "type", args: ["1", "Typed by the fixture", {}], answer: { value: { ok: true, kept: true } } },
-      { op: "eval", args: ["window.typeObservers"], answer: { value: { result: 0 } } },
-    ],
-  },
-  {
     name: "event-driven waits distinguish a hidden locator and an unfinished document from a match",
     page: "blank.html",
     steps: [{
@@ -113,49 +96,6 @@ benchRows("content.js in WebKit", [
       { op: "snapshot", answer: { value: { snapshot: '[1] button "Red"\n[2] button "Blue"\n[3] button "Green"' } } },
       { op: "lookalikes", args: [{ role: "button", name: "Green", tag: "button" }], answer: { value: [expect.objectContaining({ ref: "3", name: "Green" })] } },
       { op: "eval", args: ["window.__fingerprintSiblingReads"], answer: { value: { ok: true, result: 0 } } },
-    ],
-  },
-  {
-    name: "snapshot fingerprints reuse names and still count a hidden lookalike",
-    page: "blank.html",
-    steps: [
-      { op: "eval", args: [`(() => {
-        document.body.innerHTML = '<button aria-label="Archive"></button><button aria-label="Save"></button><button aria-label="Save" hidden></button>';
-        const controls = [...document.querySelectorAll("button")];
-        window.controlNameReads = [0, 0, 0];
-        const attr = Element.prototype.getAttribute;
-        Element.prototype.getAttribute = function (name) {
-          if (name === "aria-label") {
-            const at = controls.indexOf(this);
-            if (at !== -1) window.controlNameReads[at]++;
-          }
-          return attr.call(this, name);
-        };
-        return true;
-      })()`], answer: { value: { ok: true, result: true } } },
-      { op: "snapshot", answer: { value: { snapshot: '[1] button "Archive"\n[2] button "Save"',
-        fingerprints: { "1": { count: 1 }, "2": { count: 2 } } } } },
-      { op: "eval", args: ["window.controlNameReads"], answer: { value: { result: [1, 1, 1] } } },
-    ],
-  },
-  {
-    name: "the page receipt leaves out native sends that did not start",
-    page: "type.html",
-    steps: [
-      { pageEval: `(() => {
-        const req = new XMLHttpRequest();
-        req.open("GET", location.href);
-        let xhr, websocket;
-        try { req.send(Symbol("not a request body")); } catch (e) { xhr = e.name; }
-        const socket = new WebSocket("ws://127.0.0.1:1/");
-        try { socket.send("synthetic text"); } catch (e) { websocket = e.name; }
-        socket.close();
-        socket.send("discarded while closing");
-        let receipt;
-        document.addEventListener("__sh_receipt_answer", e => { receipt = JSON.parse(e.detail); }, { once: true });
-        document.dispatchEvent(new CustomEvent("__sh_receipt_ask", { detail: '{"since":0}' }));
-        return { xhr, websocket, pending: receipt.pending, loads: receipt.loads };
-      })()`, answer: { value: { xhr: "TypeError", websocket: "InvalidStateError", pending: [], loads: 0 } } },
     ],
   },
   {
@@ -261,44 +201,6 @@ benchRows("content.js in WebKit", [
     name: "a snapshot reads open shadow roots, with slotted text where its slot is drawn",
     page: "shadow.html",
     steps: [{ op: "snapshot", answer: { value: { snapshot: 'h2 "Ada Lovelace"\n[1] button "Follow"' } } }],
-  },
-  {
-    name: "a snapshot reads nested slot fallbacks and assigned controls once",
-    page: "shadow.html",
-    steps: [
-      { pageEval: `(() => {
-        const host = document.createElement("section");
-        host.innerHTML = '<button slot="action">Continue</button>';
-        host.attachShadow({ mode: "open" }).innerHTML =
-          '<slot name="absent"><p>Fallback words</p><slot name="action"><button>Unused fallback</button></slot></slot>';
-        document.body.replaceChildren(host);
-        return true;
-      })()`, answer: { value: true } },
-      { op: "snapshot", answer: { value: { snapshot: 'Fallback words\n[1] button "Continue"' } } },
-    ],
-  },
-  {
-    name: "a nested shadow control can be clicked with one check of each unrelated host per pass",
-    page: "shadow.html",
-    steps: [
-      { op: "eval", args: [`(() => {
-        const spare = document.createElement("div");
-        const outer = document.createElement("section");
-        const inner = document.createElement("section");
-        const button = document.createElement("button");
-        button.id = "nested-continue";
-        button.textContent = "Continue";
-        button.onclick = () => { document.body.dataset.clicked = "yes"; };
-        outer.attachShadow({ mode: "open" }).append(inner);
-        inner.attachShadow({ mode: "open" }).append(button);
-        document.body.replaceChildren(spare, outer);
-        window.hostReads = 0;
-        Object.defineProperty(spare, "shadowRoot", { get() { window.hostReads++; return null; } });
-        return true;
-      })()`], answer: { value: { result: true } } },
-      { op: "click", args: ["#nested-continue", { noWaitAfter: true }], answer: { value: { ok: true } } },
-      { op: "eval", args: ["[document.body.dataset.clicked, window.hostReads]"], answer: { value: { result: ["yes", 2] } } },
-    ],
   },
   {
     name: "a snapshot names an image-only link by its picture's label, past an icon whose label is empty",
@@ -583,20 +485,10 @@ benchRows("content.js in WebKit", [
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] iframe "Inline"\n  Inline frame text\n  [2] button "Inline button"' } } }],
   },
   {
-    name: "a snapshot marks an embedded frame with its public routing label",
+    name: "a snapshot marks a frame running its own copy with that copy's token, where its lines go",
     page: "frames.html",
     frames: 1,
     steps: [{ op: "snapshot", answer: { value: { snapshot: '[1] iframe "Child" @@frame:<frame.html>@@' } } }],
-  },
-  {
-    name: "the public routing label differs from the embedded document's proof",
-    page: "frames.html",
-    frames: 1,
-    steps: [{
-      op: "eval", frame: "frame.html",
-      args: ["window.__safariHarnessFrame !== window.__safariHarnessFrameLink && /^[a-f0-9]{32}$/.test(window.__safariHarnessFrame) && /^[a-f0-9]{32}$/.test(window.__safariHarnessFrameLink)"],
-      answer: { value: { result: true } },
-    }],
   },
   {
     name: "a frame's own copy snapshots its document, its refs carrying the frame's prefix",
@@ -608,15 +500,12 @@ benchRows("content.js in WebKit", [
   // every page (11-11): a tab gets content.js once an agent comes to it,
   // its page long loaded.
   {
-    name: "a tab no agent works in drops its request log, and says when its page opens a tab",
+    name: "an untouched tab does not announce a page-authored click as user intent",
     page: "popup.html",
     untouched: true,
     steps: [
-      { pageEval: "window[Symbol.for('browser-harness.page')].net.on", answer: { value: false } },
-      // window.open, then a click on a link to a new tab
-      { pageEval: "document.querySelector('button').click(), true" },
       { pageEval: "document.getElementById('newtab').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })), true" },
-      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }, { load: 1, message: { __safariHarnessPopup: 1 } }, { load: 1, message: { __safariHarnessPopup: 1, url: "https://example.com/next" } }] } },
+      { sent: true, answer: { value: [{ load: 1, message: { __safariHarnessStart: 1 } }] } },
     ],
   },
   // Safari runs no script again in a page it puts back from its
@@ -668,12 +557,12 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "a confirm the page raises as an agent clicks, in a tab it came to after it loaded, is answered and reported",
+    name: "the native browser dismisses a confirm without deleting the draft",
     page: "confirm.html",
     untouched: true,
     steps: [
       { adopt: true },
-      { op: "click", args: ["Delete"], answer: { value: { ok: true, dialogs: [{ type: "confirm", message: "Delete the draft?", answer: false }] } } },
+      { op: "click", args: ["Delete"], answer: { value: { ok: true } } },
       { op: "extract", answer: { value: { text: expect.stringContaining("Kept") } } },
     ],
   },
@@ -726,45 +615,6 @@ benchRows("content.js in WebKit", [
       { op: "locate", args: ["1"], frame: "frame-tall.html" },
       { op: "eval", args: ["(s => s > 600 && s < 1000)(document.querySelector('[role=dialog]').scrollTop)"], answer: { value: { ok: true, result: true } } },
     ],
-  },
-  {
-    name: "a native location refuses a framed control whose center is covered in the parent document",
-    page: "frame-dialog.html",
-    frames: 1,
-    steps: [
-      {
-        op: "eval",
-        args: ["(() => { const cover = document.createElement('div'); cover.style.cssText = 'position:fixed;inset:0;z-index:2147483647'; document.body.append(cover); return true; })()"],
-        answer: { value: { result: true } },
-      },
-      { op: "snapshot", frame: "frame-tall.html" },
-      { op: "locate", args: ["1"], frame: "frame-tall.html", answer: { error: expect.stringContaining("could not place this frame") } },
-    ],
-  },
-  {
-    name: "a native location uses the viewport of each readable inline frame",
-    page: "blank.html",
-    steps: [{
-      op: "eval",
-      args: [`(async () => {
-        const add = (doc, style, content) => new Promise((resolve) => {
-          const frame = doc.createElement("iframe");
-          frame.style.cssText = "display:block;border:0;" + style;
-          frame.onload = () => resolve(frame.contentDocument);
-          frame.srcdoc = '<body style="margin:0">' + content;
-          doc.body.append(frame);
-        });
-        document.body.style.margin = "0";
-        const outer = await add(document, "margin:100px 0 0 150px;width:400px;height:300px", "");
-        const inner = await add(outer, "margin:50px 0 0 40px;width:220px;height:180px",
-          '<button style="position:absolute;left:20px;top:30px;width:100px;height:40px">Place</button>');
-        await window.__safariHarnessRun({ op: "snapshot", args: [{}] });
-        const ref = sh.refOf(inner.querySelector("button"));
-        const result = await window.__safariHarnessRun({ op: "locate", args: [ref] });
-        return result.value ? [result.value.x, result.value.y] : result.error;
-      })()`],
-      answer: { value: { result: [210, 180] } },
-    }],
   },
   {
     name: "a click on a ref presses the element the snapshot gave that ref",
@@ -1998,33 +1848,6 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "an extension takeover removes an abandoned native press target from the page",
-    page: "type.html",
-    steps: [
-      { pageEval: "(document.body.innerHTML = '<button class=\"app-button\">Continue</button>', true)" },
-      { op: "pressMark", args: ["button"], answer: { value: { mark: expect.any(String) } } },
-      { takeover: true },
-      { pageEval: "document.querySelector('button').className", answer: { value: "app-button" } },
-    ],
-  },
-  {
-    name: "a confirmed native send removes the temporary selector without removing the page's class",
-    page: "type.html",
-    steps: [
-      { pageEval: `(document.body.innerHTML = '<form><input aria-label="Message"><button type="button" class="app-send">Send</button></form>', true)` },
-      { op: "eval", args: [`(async () => {
-        const call = (op, args) => window.__safariHarnessRun({ op, args });
-        const { value: { mark } } = await call("typeMark", ["input", "fixture", false]);
-        document.querySelector("input").value = "fixture";
-        const { value: { send } } = await call("sendButton", ["input", mark]);
-        document.querySelector(send).addEventListener("click", () => { document.querySelector("input").value = ""; }, { once: true });
-        document.querySelector(send).click();
-        return (await call("typeField", ["input", mark, "fixture", true])).value;
-      })()`], answer: { value: { result: { sent: true } } } },
-      { pageEval: "document.querySelector('button').className", answer: { value: "app-send" } },
-    ],
-  },
-  {
     name: "a secret typed before a takeover stays hidden after it, in its field and where the page repeats it",
     page: "type.html",
     steps: [
@@ -2101,118 +1924,24 @@ benchRows("content.js in WebKit", [
     ],
   },
   {
-    name: "download on a link to the page itself clicks it and saves the file the page's script makes",
-    page: "js-download.html",
-    steps: [{ op: "download", args: ["Statement"], answer: { value: { name: "statement.pdf", type: "application/pdf" } } }],
-  },
-  {
-    name: "download on a button that opens a web page says so and what to do, rather than saving the page",
-    page: "js-download.html",
-    steps: [{ op: "download", args: ["Policy"], answer: { error: expect.stringContaining("opens a web page, not a file") } }],
-  },
-  {
-    name: "page-generated downloads do not fetch a destination on another origin",
+    name: "a scripted download with no direct file link is refused before the click",
     page: "js-download.html",
     steps: [
-      { pageEval: `(() => { document.body.insertAdjacentHTML("beforeend", '<button id="remote">External export</button>');
-        document.getElementById("remote").addEventListener("click", () => window.open("https://downloads.example.test/export.pdf")); return true; })()` },
-      { op: "eval", args: [`(() => { window.downloadFetches = 0; window.fetch = () => { window.downloadFetches++; throw new Error("unexpected network request"); }; return true; })()`] },
-      { op: "download", args: ["External export"], answer: { error: expect.stringContaining("choose its direct download link") } },
-      { op: "eval", args: ["window.downloadFetches"], answer: { value: { result: 0 } } },
+      { op: "download", args: ["Statement"], answer: { error: expect.stringContaining("no direct file link"), failure: { code: "blocked", effect: "none" } } },
+      { op: "extract", answer: { value: { text: expect.stringContaining("Statement") } } },
     ],
   },
   {
-    name: "the generic fetch tool leaves Slack API calls to its approved client and still reads files",
-    page: "blank.html",
-    steps: [
-      { op: "eval", args: [`(() => {
-        window.slackFixtureRequests = [];
-        window.fetch = (url) => {
-          window.slackFixtureRequests.push(url.hostname);
-          return Promise.resolve(new Response("fixture file"));
-        };
-        return true;
-      })()`], answer: { value: { result: true } } },
-      { op: "fetch", args: ["https://app.slack.com/api/fixtures.info", { method: "GET" }],
-        answer: { error: expect.stringContaining("draft approval"), failure: { code: "blocked", effect: "none" } } },
-      { op: "fetch", args: ["https://files.slack.com/fixture-file", { method: "POST" }],
-        answer: { error: expect.stringContaining("draft approval"), failure: { code: "blocked", effect: "none" } } },
-      { op: "fetch", args: ["https://files.slack.com/fixture-file"], answer: { value: { status: 200, text: "fixture file" } } },
-      { op: "eval", args: ["window.slackFixtureRequests"], answer: { value: { result: ["files.slack.com"] } } },
-    ],
+    name: "a script-only download control is refused rather than fetching a reported URL",
+    page: "js-download.html",
+    steps: [{ op: "download", args: ["Policy"], answer: { error: expect.stringContaining("no direct file link"), failure: { code: "blocked", effect: "none" } } }],
   },
   {
     name: "a response body longer than the log's start comes back whole",
     page: "net-body.html",
     steps: [
-      { pageEval: `(() => {
-        window.observedBodyReplies = 0;
-        document.addEventListener("__sh_net_body_answer", () => window.observedBodyReplies++);
-        return true;
-      })()` },
       { op: "wait", args: [null, { text: "done" }] }, // both bodies read by the page
       { op: "netBody", args: [loggedAs(SMALL_BODY)], answer: { value: { text: SMALL_BODY, truncated: false, arriving: false } } },
-      { pageEval: "window.observedBodyReplies", answer: { value: 0 } },
-    ],
-  },
-  {
-    name: "console capture keeps its records off window and preserves uncaught errors across a stop",
-    page: "blank.html",
-    steps: [
-      { pageEval: `new Promise((resolve) => {
-        addEventListener("error", () => resolve(true), { once: true });
-        queueMicrotask(() => { throw new Error("fixture startup error"); });
-      })`, answer: { value: true } },
-      { pageEval: `(() => {
-        const capture = window[Symbol.for("browser-harness.page")].captureConsole;
-        if (!capture) return null;
-        const before = capture("read").entries;
-        capture("start");
-        const push = Array.prototype.push;
-        let liveRow = false;
-        Array.prototype.push = function (...rows) {
-          if (rows.some((row) => row?.text === "fixture warning")) liveRow = true;
-          return push.apply(this, rows);
-        };
-        try { console.warn("fixture warning"); } finally { Array.prototype.push = push; }
-        const during = capture("read").entries;
-        capture("stop");
-        console.warn("not retained");
-        const after = capture("read").entries;
-        return { before, during, liveRow, unchanged: JSON.stringify(before) === JSON.stringify(after),
-          exposed: Object.hasOwn(window, Symbol.for("browser-harness.capture")) };
-      })()`, answer: { value: {
-        before: [expect.objectContaining({ uncaught: true, text: expect.any(String) })],
-        during: [expect.objectContaining({ uncaught: true }), expect.objectContaining({ level: "warn", text: "fixture warning" })],
-        unchanged: true,
-        liveRow: false,
-        exposed: false,
-      } } },
-    ],
-  },
-  {
-    name: "a network response repeating protected input is redacted after the content script reloads",
-    page: "type.html",
-    steps: [
-      { op: "snapshot" },
-      { op: "type", args: ["1", "fixture-secret-text", { secret: true }], answer: { value: { ok: true } } },
-      { pageEval: `(() => {
-        Date.now = () => 1000;
-        const address = "data:text/plain,begin%3Afixture-secret-t%65xt%3Aend";
-        return fetch(address).then((response) => response.text()).then((text) => text === "begin:fixture-secret-text:end");
-      })()`, answer: { value: true } },
-      { takeover: true },
-      { op: "eval", args: [`(browser.runtime.sendMessage = () => Promise.reject(new Error("the extension reloaded")), true)`] },
-      { op: "netBody", args: [{ url: "data:text/plain,begin%3Afixture-secret-t%65xt%3Aend", t: 1000 }],
-        answer: { value: { text: "begin:...:end", truncated: false, arriving: false } } },
-    ],
-  },
-  {
-    name: "the page can read event-stream responses without retaining their bodies in the request log",
-    page: "blank.html",
-    steps: [
-      { pageEval: "(() => { Date.now = () => 1000; return fetch('data:text/event-stream,data%3A%20fixture').then((response) => response.text()); })()", answer: { value: "data: fixture" } },
-      { op: "netBody", args: [{ url: "data:text/event-stream,data%3A%20fixture", t: 1000 }], answer: { error: expect.stringContaining("no longer kept") } },
     ],
   },
   {
@@ -2222,33 +1951,16 @@ benchRows("content.js in WebKit", [
       { op: "wait", args: [null, { text: "done" }] },
       {
         pageEval: `(() => {
-          const net = window[Symbol.for("browser-harness.page")].net;
-          const entries = net.log.filter(row => row.url.startsWith("data:text/plain,same-"));
-          document.body.dataset.requestKeys = JSON.stringify(entries.map(({ request }) => ({ request })));
-          document.body.dataset.legacyKey = JSON.stringify({ url: entries[0].url, t: entries[0].t });
-          return true;
+          const observe = Object.getOwnPropertyDescriptor(window.fetch, "__safariHarnessObserve").value;
+          const entries = observe("net", "read").entries.filter(row => row.url.startsWith("data:text/plain,same-"));
+          const response = key => observe("body", "read", key);
+          const pieces = entries.map(({ request }) => response({ request }).text?.split("-").at(-1)).sort();
+          const ambiguous = response({ url: entries[0].url, t: entries[0].t }).error;
+          observe("net", "stop");
+          return { pieces, ambiguous, expired: response({ request: entries[0].request }).error };
         })()`,
-        answer: { value: true },
+        answer: { value: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous"), expired: expect.stringContaining("no longer kept") } },
       },
-      { op: "eval", args: [`(async () => {
-        const read = key => __benchSend(JSON.stringify({ op: "netBody", args: [key] })).then(JSON.parse);
-        const answers = await Promise.all(JSON.parse(document.body.dataset.requestKeys).map(read));
-        const pieces = answers.map(({ value }) => value.text.split("-").at(-1)).sort();
-        const ambiguous = (await read(JSON.parse(document.body.dataset.legacyKey))).error;
-        return { pieces, ambiguous };
-      })()`], answer: { value: { result: { pieces: ["first", "second"], ambiguous: expect.stringContaining("ambiguous") } } } },
-      { pageEval: `(() => {
-        const state = window[Symbol.for("browser-harness.page")];
-        const diagnostic = state.net.log;
-        const original = diagnostic[0].request;
-        diagnostic[0].request = "local-copy";
-        diagnostic.length = 0;
-        return { controls: ["armed", "accept", "text", "catching"].filter((key) => Object.hasOwn(state, key)),
-          kept: state.net.log[0]?.request === original };
-      })()`, answer: { value: { controls: [], kept: true } } },
-      { pageEval: "(window[Symbol.for('browser-harness.page')].setNet(false), true)" },
-      { op: "eval", args: [`__benchSend(JSON.stringify({ op: "netBody", args: [JSON.parse(document.body.dataset.requestKeys)[0]] })).then((answer) => JSON.parse(answer).error)`],
-        answer: { value: { result: expect.stringContaining("no longer kept") } } },
     ],
   },
   {

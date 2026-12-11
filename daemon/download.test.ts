@@ -43,7 +43,6 @@ connect({
       : op === "tabs.list" ? { value: [{ id: 7, url: "https://developer.apple.com/account/resources/authkeys/list", title: "Keys", windowId: 1, active: true }] }
       : page === "download" || page === "fetchFile" || page === "fetch" ? { error: "Load failed" }
       : page === "element" ? { value: { value: link } }
-      : page === "downloadStop" ? { value: { ok: true } }
       : page === "extract" ? { value: { url: BLOB, title: "r/src/a.c at main · o/r", text: "1\n2\n3", truncated: false } }
       : { error: `nothing answers ${op}` };
     queueMicrotask(() => bridge.handleMessage(JSON.stringify({ id, ...reply })));

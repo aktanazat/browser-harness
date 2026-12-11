@@ -88,6 +88,12 @@ extension Host {
         else if p["show"] as? Bool == false, tab.presentation == presentation { hide(tab) }
         Wire.success(id, ["shown": tab.presentation == presentation])
       case "webkit:input": input(id, try tab(string(p, "context")), p)
+      case "webkit:dialogs":
+        let tab = try tab(string(p, "context"))
+        if let policy = p["policy"] as? JSON, let accept = policy["accept"] as? Bool {
+          tab.dialogPolicy = (accept, policy["text"] as? String)
+        }
+        Wire.success(id, ["dialogs": tab.dialogs, "answer": tab.dialogPolicy.accept ? "accept" : "dismiss"])
       default: throw CommandError("unknown command \(method)")
       }
     } catch let e as CommandError {

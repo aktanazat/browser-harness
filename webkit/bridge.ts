@@ -254,7 +254,7 @@ class Browser {
   readonly events = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    presentationEnded: new Ev(),
+    presentationEnded: new Ev(), dialog: new Ev(),
     message: new Ev(), port: new Ev(), frameGone: new Ev(),
   };
 
@@ -428,6 +428,11 @@ class Browser {
       case "webkit.presentationEnded": {
         const tab = context === undefined ? undefined : this.#tabOf.get(context);
         if (tab !== undefined && typeof params.presentation === "string") this.events.presentationEnded.emit(tab, params.presentation, params.kind);
+        return;
+      }
+      case "webkit.dialog": {
+        const tab = context === undefined ? undefined : this.#tabOf.get(context);
+        if (tab !== undefined) this.events.dialog.emit(tab, params.dialog);
         return;
       }
       case "script.message":
@@ -687,14 +692,14 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
   const ev = {
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabActivated: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), tabAttached: new Ev(),
-    presentationEnded: new Ev(),
+    presentationEnded: new Ev(), dialog: new Ev(),
     message: new Ev(), connect: new Ev(), alarm: new Ev(), never: new Ev(),
   };
   const relays: [Ev, Ev][] = [
     [b.events.tabCreated, ev.tabCreated], [b.events.tabUpdated, ev.tabUpdated], [b.events.tabRemoved, ev.tabRemoved],
     [b.events.tabActivated, ev.tabActivated], [b.events.winCreated, ev.winCreated], [b.events.winRemoved, ev.winRemoved],
     [b.events.winFocus, ev.winFocus], [b.events.tabAttached, ev.tabAttached],
-    [b.events.presentationEnded, ev.presentationEnded],
+    [b.events.presentationEnded, ev.presentationEnded], [b.events.dialog, ev.dialog],
   ];
   const forwarders = relays.map(([from, to]) => {
     const fn = ((...a: unknown[]) => to.emit(...a)) as Listener;
@@ -811,11 +816,6 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
         const focused = q.windowId === undefined && (q.currentWindow || q.lastFocusedWindow);
         if (focused) await b.syncWindows();
         const windowId = q.windowId ?? (focused ? b.lastFocused : undefined);
-        if (q.active === true && windowId !== undefined) {
-          const id = b.active.get(windowId);
-          const tab = id === undefined ? undefined : b.tabs.get(id);
-          return tab?.windowId === windowId && (q.url === undefined || tab.url === q.url) ? [b.tabObject(tab)] : [];
-        }
         const result: ReturnType<Browser["tabObject"]>[] = [];
         for (const t of b.tabs.values()) {
           if ((windowId !== undefined && t.windowId !== windowId) || (q.url !== undefined && t.url !== q.url)) continue;
@@ -966,17 +966,6 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
     },
     // What only Harness Browser has (bridge header).
     harness: {
-      async mainText(target: { tabId: number; frameIds: number[] }, func: (...args: never[]) => unknown, args: (boolean | number | string)[]) {
-        const [frame] = b.targets(target);
-        if (!frame) return null;
-        const reply = await b.callFunction({
-          functionDeclaration: func.toString(),
-          arguments: args.map((value) => ({ type: typeof value, value })),
-          target: { context: frame.context }, awaitPromise: true,
-        });
-        if (reply.type === "exception") throw new Error(reply.exceptionDetails.text);
-        return typeof reply.result.value === "string" ? reply.result.value : null;
-      },
       async tabInventory() {
         await b.syncWindows();
         const windows = [...b.windows.keys()];
@@ -989,6 +978,10 @@ function makeApi(b: Browser, ctx: { local: StorageArea; session: StorageArea; pr
       navigate(tabId: number, url: string) {
         return b.host.call("browsingContext.navigate", { context: b.tab(tabId).context, url, wait: "commit" });
       },
+      dialogs(tabId: number, policy: { accept: boolean; text: string | null } | null) {
+        return b.host.call("webkit:dialogs", { context: b.tab(tabId).context, policy });
+      },
+      onDialog: ev.dialog,
       code: ctx.code,
       // Real input into the tab (webkit/host/Input.swift): action click,
       // move, key or type with its params, or webarea for the page's area

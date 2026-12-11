@@ -6,7 +6,7 @@ const source = [
   between("  function fireMouse(", "  // What an action set in motion"),
   between("  function insideTarget(", "  // A cover's way out"),
   between("  function clickPoint(", "  // A control that asks for his passkey"),
-  between("  const slackHost =", "  function slackCode("),
+  between("  const slackHost =", "  function refused("),
   between("  function clickElement(", "  function clickProbe("),
 ].join("\n");
 
