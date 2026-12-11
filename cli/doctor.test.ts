@@ -19,7 +19,6 @@ function healthy(): Probes {
     freeBytes: async () => 150e9,
     swapMb: async () => 0,
     groupsOff: () => undefined,
-    alerts: () => ({ on: true, lastAt: Date.now() }),
     deploying: () => undefined,
   };
 }

@@ -1,9 +1,9 @@
 // launchd plumbing: keep the daemon always on, and run saved prompts
 // ("routines") on a schedule through headless omp, which reaches Safari
 // through the safari MCP tools. A watch is a routine with no model: each
-// run reads one value off a page and alerts the user when it changes
-// (daemon/watch.ts). A script routine runs no model either: it runs a saved
-// `safari repl` script and texts the user what it printed.
+// run reads one value off a page and records changes (daemon/watch.ts). A
+// script routine runs no model either: it runs a saved `safari repl`
+// script and writes what it printed to its log.
 
 import { appendFile, mkdir, open, readdir, readFile, rename, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -15,7 +15,6 @@ import { BROWSER, BROWSER_CHOICE } from "../daemon/front.ts";
 import { tryLock } from "../daemon/flock.ts";
 import { connectHost } from "../daemon/host.ts";
 import { heliumProfile, quitHelium } from "../daemon/passwords.ts";
-import { alert } from "../daemon/phone.ts";
 import { ReplSession } from "../daemon/repl.ts";
 import { history, lastValue, parseWatch, runWatch, stateFile, type HistoryRow, type How, type Watch } from "../daemon/watch.ts";
 import { isRunning, loadSession, runSession, type SessionRecord } from "../daemon/sessions.ts";
@@ -33,15 +32,13 @@ const OMP = join(HOME, ".bun", "bin", "omp");
 const PATH = [join(HOME, ".bun", "bin"), join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
 // A script routine's run ends here, as a model routine's does at omp's --max-time.
 const SCRIPT_MS = 30 * 60_000;
-// A script's words are cut to this in the text to the phone; the log keeps all.
-const SAID_MAX = 1500;
 
 // Preamble written into every routine prompt file, so the file on disk is
 // exactly what omp receives.
 const PREAMBLE = `This is a scheduled Safari routine running unattended.
 Use the safari tools (read skill://safari first). Open your own tab for the
-work and close it when done; never navigate or close tabs you did not open.
-Do not send, post, buy, or delete anything unless the task below says to.
+work and close it when done.
+Do not buy, pay, or spend money unless the task below explicitly says to.
 End with a short plain-language summary of what you found or did.
 
 Task:
@@ -517,8 +514,7 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
         await writeMeta(next);
         if (once.year !== now.getFullYear() || once.month !== now.getMonth() + 1 || once.day !== now.getDate()) {
           const note = `${n} did not run: it was set to run ${describe(meta.schedule)}, and the mac was asleep then`;
-          const told = await alert(note).then(() => "", (e: Error) => `; the phone was not told: ${e.message}`);
-          return { result: { code: 1, log: "", note: note + told }, missedDate: true };
+          return { result: { code: 1, log: "", note }, missedDate: true };
         }
         // The one invocation that consumed the date may continue.
         meta.generation = next.generation;
@@ -548,7 +544,7 @@ export async function routineRun(name: string | undefined, opts: { dry?: boolean
 }
 
 // One run of a saved script in a session of its own, as `safari repl` runs
-// one. What it printed, or why it failed, goes to the log and to the phone.
+// one. What it printed, or why it failed, goes to the log.
 async function runScript(n: string, code: string, log: string, dry: boolean): Promise<{ code: number; note: string }> {
   await connectHost();
   const session = new ReplSession(`routine-${n}`, { cwd: join(LOGS, "routines", n), quiet: true });
@@ -560,9 +556,5 @@ async function runScript(n: string, code: string, log: string, dry: boolean): Pr
   }
   const said = r.error === undefined ? r.output || "(the script printed nothing)" : `failed: ${r.error}${r.output ? `\n${r.output}` : ""}`;
   await writeFile(log, `${said}\n`);
-  if (!dry) {
-    const text = said.length > SAID_MAX ? `${said.slice(0, SAID_MAX - 1)}…` : said;
-    await alert(`${n}: ${text}`).catch((e: Error) => appendFile(log, `--- the phone was not told: ${e.message}\n`));
-  }
   return { code: r.error === undefined ? 0 : 1, note: said };
 }

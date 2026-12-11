@@ -8,7 +8,6 @@ import * as front from "./front.ts";
 import { HANDOFF_TOOLS } from "./handoff.ts";
 import * as phone from "./phone.ts";
 import * as daemonRpc from "./rpc.ts";
-import * as telegram from "./telegram.ts";
 import { callTool, endTurn, loadTabs } from "./tools.ts";
 import { runAs } from "./owner.ts";
 import * as spaces from "./spaces.ts";
@@ -16,9 +15,9 @@ import { met, walled } from "./reads.ts";
 
 // handoff gives the user the tab for a step only they can take. The daemon's
 // half raises the tab with a notice, looks at the page once a second, and
-// gives back what the user had in front; the caller's half alerts their
-// phone when they are away. Both run here, the caller's RPC calls going
-// straight to the daemon's tools. Safari, the screen, notices, Telegram,
+// gives back what the user had in front; the caller's half notifies Akyl
+// when they are away. Both run here, the caller's RPC calls going
+// straight to the daemon's tools. Safari, the screen, notices, Akyl,
 // and the clock are fakes: a test moves the clock on once every call it
 // made has been taken up.
 
@@ -26,7 +25,7 @@ type Page = { url: string; check?: "box" | "block" | "wall"; text?: string };
 // prompt: one holding the front, app behind it, with no Dock icon; the
 // helper's activate fails while it is up
 type Rect = { x: number; y: number; width: number; height: number };
-type Mac = { app: string; prompt?: string; activated: number[]; notices: string[]; texts: { line: string; picture: boolean }[]; closed: number[]; windows: Map<number, Rect>; use(tab: number): void };
+type Mac = { app: string; prompt?: string; activated: number[]; notices: string[]; closed: number[]; windows: Map<number, Rect>; use(tab: number): void };
 const MAIL = "com.apple.mail";
 // The main display, whose top 30 points the menu bar takes, and the Agents
 // display agent-display adds right of it.
@@ -40,8 +39,7 @@ const screenOf = (r: Rect) => (r.x >= AGENTS.frame.x ? AGENTS : MAIN);
 // "Just a moment..." wall, while page.check says so; a wait for text answers
 // at once whether page.text holds it.
 // Safari shows the window of the tab activated last. The Mac records the
-// tabs the harness activates, the app in front, the notices, and the
-// alerts, each with whether its picture was there to send. With agents,
+// tabs the harness activates, the app in front, and the notices. With agents,
 // the agent window is the agent's own and sits on the Agents display; Safari
 // moves a window as WebKit's windows.update does, counting left and top
 // from the top-left of the display it is on.
@@ -53,7 +51,7 @@ function mac(tab: number, page: Page, agents = false): Mac {
     const on = screenOf(w).frame;
     Object.assign(w, { x: on.x + bounds.left, y: on.y + bounds.top });
   };
-  const m: Mac = { app: MAIL, activated: [], notices: [], texts: [], closed: [], windows, use: (id) => { shown = tabs.find((t) => t.id === id)!.windowId; } };
+  const m: Mac = { app: MAIL, activated: [], notices: [], closed: [], windows, use: (id) => { shown = tabs.find((t) => t.id === id)!.windowId; } };
   connect({
     send(data: string) {
       const { id, op, args } = JSON.parse(data);
@@ -100,7 +98,6 @@ function mac(tab: number, page: Page, agents = false): Mac {
     return args[0] === "front" ? (m.prompt ? { bundleId: m.prompt, under: m.app } : { bundleId: m.app }) : {};
   });
   spyOn(front, "notify").mockImplementation((text) => void m.notices.push(text));
-  spyOn(telegram, "sendTelegram").mockImplementation(async (line, picture) => void m.texts.push({ line, picture: picture !== undefined && existsSync(picture) }));
   if (agents) spyOn(spaces, "windowOwners").mockImplementation(() => new Map([[2, process.pid]]));
   return m;
 }
@@ -315,13 +312,15 @@ test("a handoff on a sign-in page stays his across its credential steps and ends
 test("a user at the Mac gets the notice and no alert", async () => {
   const page: Page = { url: "https://shop.example/login", check: "box" };
   const m = mac(75, page);
+  const told = toldAkyl();
   const t = taken(waits("Clear the check"));
   const handed = handoff(75, "Clear the check");
   await t;
   page.check = undefined;
   await tick();
   expect(await handed).toMatchObject({ done: true, alerted: expect.stringMatching(/^not sent/) });
-  expect(m).toMatchObject({ notices: ["Clear the check"], texts: [] });
+  expect(m.notices).toEqual(["Clear the check"]);
+  expect(told).toEqual([]);
 });
 
 // A card form or a Touch ID prompt may leave the address as it was: on
@@ -351,10 +350,11 @@ test("until text the page shows already is refused, with no tab raised and no no
   expect(m).toMatchObject({ activated: [], notices: [] });
 });
 
-test("a user away from the Mac gets one alert with a picture of the page, however many calls wait on the handoff", async () => {
+test("a user away from the Mac notifies Akyl once, however many calls wait on the handoff", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(76, page);
+  mac(76, page);
+  const told = toldAkyl();
   // Two calls wait at once; the first runs out of time, as one does at the
   // tool call limit, and the agent calls again.
   let t = taken((a) => a.alerted !== undefined);
@@ -370,7 +370,8 @@ test("a user away from the Mac gets one alert with a picture of the page, howeve
   await tick();
   expect(await second).toMatchObject({ done: true, joined: true });
   expect(await again).toMatchObject({ done: true, joined: true });
-  expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
+  expect(told[0]).toMatchObject({ path: "/handoff", body: { title: expect.stringContaining("shop.example") } });
+  expect(told.at(-1)).toMatchObject({ path: "/handoff/end", body: { state: "done" } });
 });
 
 // On 10-23 the alert command was missing, and the agent was left to guess
@@ -378,14 +379,14 @@ test("a user away from the Mac gets one alert with a picture of the page, howeve
 test("an alert that cannot go says why and tells the agent to tell the user in its chat", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   mac(78, { url: "https://shop.example/login", check: "box" });
-  spyOn(telegram, "sendTelegram").mockImplementation(async () => {
-    throw new Error("the phone alert is off: tell is missing");
+  spyOn(phone, "akyl").mockImplementation(async () => {
+    throw new Error("Unable to connect");
   });
   const t = taken((a) => a.alerted !== undefined);
   const handed = handoff(78, "Clear the check", 1000);
   await t;
   await tick();
-  expect(await handed).toMatchObject({ done: false, alerted: "not sent: the phone alert is off: tell is missing; tell the user in your chat" });
+  expect(await handed).toMatchObject({ done: false, alerted: "not sent: Unable to connect; tell the user in your chat" });
 });
 
 test("a user who clears the check while the alert to their phone is on its way ends the handoff: the call that sent it returns done, with no second notice", async () => {
@@ -394,9 +395,12 @@ test("a user who clears the check while the alert to their phone is on its way e
   const m = mac(77, page);
   const sending = Promise.withResolvers<void>();
   const sent = Promise.withResolvers<void>();
-  spyOn(telegram, "sendTelegram").mockImplementation(() => {
-    sending.resolve();
-    return sent.promise;
+  spyOn(phone, "akyl").mockImplementation((path) => {
+    if (path === "/handoff") {
+      sending.resolve();
+      return sent.promise;
+    }
+    return Promise.resolve();
   });
   const handed = handoff(77, "Clear the check");
   await sending.promise;
@@ -438,15 +442,18 @@ test("a call answers within its ms of its start, though finding the user's front
   await tick();
 });
 
-test("a call whose phone alert is still sending answers at its deadline without claiming delivery", async () => {
+test("a call whose Akyl notice is still sending answers at its deadline without claiming delivery", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/login", check: "box" };
   mac(80, page);
   const sending = Promise.withResolvers<void>();
   const sent = Promise.withResolvers<void>();
-  spyOn(telegram, "sendTelegram").mockImplementation(() => {
-    sending.resolve();
-    return sent.promise;
+  spyOn(phone, "akyl").mockImplementation((path) => {
+    if (path === "/handoff") {
+      sending.resolve();
+      return sent.promise;
+    }
+    return Promise.resolve();
   });
   let result: unknown;
   void handoff(80, "Clear the check").then((r) => (result = r));
@@ -494,49 +501,21 @@ test("a slow daemon slice cannot hold the call past its deadline", async () => {
   await tick();
 });
 
-test("a picture that arrives after the call ends does not start a phone alert", async () => {
-  process.env.SAFARI_HARNESS_AWAY = "1";
-  const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(83, page);
-  const capturing = Promise.withResolvers<void>();
-  const picture = Promise.withResolvers<void>();
-  const captured = Promise.withResolvers<void>();
-  spyOn(daemonRpc, "rpc").mockImplementation(async (tool, args = {}) => {
-    if (tool === "shot") {
-      capturing.resolve();
-      await picture.promise;
-      const result = await callTool(tool, args);
-      captured.resolve();
-      return result;
-    }
-    return callTool(tool, args);
-  });
-  let result: unknown;
-  void handoff(83, "Clear the check").then((r) => (result = r));
-  await capturing.promise;
-  await ticks(10);
-  expect(result).toMatchObject({ done: false });
-  picture.resolve();
-  await captured.promise;
-  await settled();
-  page.check = undefined;
-  await tick();
-  expect(m.texts).toEqual([]);
-});
-
 // Cloudflare's wall often lets Safari through by itself (challenge.ts): the
 // user hears only of one still up PASS_MS after the handoff began.
 test("a Cloudflare wall that lets Safari through while the handoff waits ends it with no tab raised, notice, or alert", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/", check: "wall" };
   const m = mac(84, page);
+  const told = toldAkyl();
   let result: unknown;
   void handoff(84, "Clear the check", 60000).then((r) => (result = r));
   await ticks(20);
   page.check = undefined;
   await ticks(2);
   expect(result).toMatchObject({ done: true, byItself: true });
-  expect(m).toMatchObject({ activated: [], notices: [], texts: [] });
+  expect(m).toMatchObject({ activated: [], notices: [] });
+  expect(told).toEqual([]);
 });
 
 test("a Cloudflare wall still up once the handoff has waited on it goes to the user", async () => {
@@ -574,16 +553,17 @@ test("a background handoff returns at once with the notice up, and its check min
   expect(m.notices).toEqual(["Clear the check"]);
 });
 
-test("a background handoff alerts a user away from the Mac once before it returns", async () => {
+test("a background handoff notifies Akyl for a user away from the Mac once before it returns", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(87, page);
+  mac(87, page);
+  const told = toldAkyl();
   const t = taken((a) => a.alerted !== undefined);
   let result: Background | undefined;
   void background(87).then((r) => (result = r));
   await t;
   expect(result).toMatchObject({ done: false, alerted: "sent" });
-  expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
+  expect(told[0]).toMatchObject({ path: "/handoff", body: { title: expect.stringContaining("shop.example") } });
   page.check = undefined;
   await tick();
 });
@@ -621,21 +601,19 @@ test("a user away from the Mac finds the handoff in Akyl's app too: one card, ke
   expect(kept.length).toBeGreaterThanOrEqual(2);
   expect(kept).toMatchObject(kept.map(() => ({ path: "/handoff", body: card })));
   expect(told.at(-1)).toEqual({ path: "/handoff/end", body: { key, state: "done" } });
-  expect(m.texts).toHaveLength(1);
 });
 
-test("Akyl not running costs the phone alert nothing", async () => {
+test("Akyl not running does not break the handoff", async () => {
   process.env.SAFARI_HARNESS_AWAY = "1";
   const page: Page = { url: "https://shop.example/login", check: "box" };
-  const m = mac(89, page);
+  mac(89, page);
   spyOn(phone, "akyl").mockImplementation(() => Promise.reject(new Error("Unable to connect. Is the computer able to access the url?")));
   const t = taken((a) => a.alerted !== undefined);
   const handed = handoff(89, "Clear the check");
   await t;
   page.check = undefined;
   await tick();
-  expect(await handed).toMatchObject({ done: true, alerted: "sent" });
-  expect(m.texts).toEqual([{ line: expect.stringContaining("shop.example"), picture: true }]);
+  expect(await handed).toMatchObject({ done: true, alerted: expect.stringMatching(/^not sent:/) });
 });
 
 test("a site that blocks the browser after the alert ends Akyl's card as no longer needed", async () => {

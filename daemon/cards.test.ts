@@ -7,7 +7,6 @@ import { recent } from "./journal.ts";
 import { watched } from "./mission.ts";
 import { tabSecrets } from "./redact.ts";
 import * as daemonRpc from "./rpc.ts";
-import * as telegram from "./telegram.ts";
 import { callTool } from "./tools.ts";
 
 // The card vault is kept in memory here; card-vault.test.ts runs the real
@@ -122,12 +121,10 @@ test("a card goes to the page's own frames and a card processor's, each only wha
 
 // The owner's order (11-13): a card fill asks him nothing, at the Mac or
 // away from it, where it once asked his iPhone's Face ID.
-test("away from the Mac, a card fill fills the card and sends his phone nothing", async () => {
+test("away from the Mac, a card fill fills the card", async () => {
   kept = [VISA];
   process.env.SAFARI_HARNESS_AWAY = "1";
-  const alerts = spyOn(telegram, "sendTelegram").mockResolvedValue(undefined);
   expect(await fillVisa()).toMatchObject({ card: "Visa", filled: ["name", "number", "security code", "expiry", "zip"] });
-  expect(alerts).not.toHaveBeenCalled();
 });
 
 test.each([

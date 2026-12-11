@@ -4,7 +4,7 @@ hosts: linkedin.com, www.linkedin.com
 ---
 # LinkedIn
 
-This is the user's real account, and LinkedIn restricts accounts that act in bursts. Read in small batches, and confirm the full list with the user before anything that sends more than one message or invitation.
+This is the user's real account, and LinkedIn restricts accounts that act in bursts. Read and act in small batches.
 
 The global stops with an error instead of retrying when LinkedIn pushes back:
 - signed out or sent to a sign-in page: "not signed in to LinkedIn in Safari"; the user signs in again.

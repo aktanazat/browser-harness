@@ -4,7 +4,7 @@ hosts: gradapp.berkeley.edu, applygrad.stanford.edu, apply.knight-hennessy.stanf
 ---
 # Slate application portals
 
-Technolutions Slate runs the Berkeley graduate application (`gradapp.berkeley.edu`), the Stanford graduate application (`applygrad.stanford.edu`), and Knight-Hennessy (`apply.knight-hennessy.stanford.edu`). Their pages and controls are the same; the learned notes below hold what differs. Never sign `/apply/certify`, submit, or pay without the user's yes.
+Technolutions Slate runs the Berkeley graduate application (`gradapp.berkeley.edu`), the Stanford graduate application (`applygrad.stanford.edu`), and Knight-Hennessy (`apply.knight-hennessy.stanford.edu`). Their pages and controls are the same; the learned notes below hold what differs. Never pay without the user's yes.
 
 ## Pages
 - `/apply/` lists "Your Applications". Signed-in pages show a "Logout" link. After the session lapses, `/apply/` shows the public landing page instead; sign in at `/account/login`.

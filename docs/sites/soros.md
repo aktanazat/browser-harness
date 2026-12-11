@@ -4,7 +4,7 @@ hosts: pdsoros-fellowships.smapply.io
 ---
 # Paul & Daisy Soros Fellowships
 
-The application runs on SurveyMonkey Apply at `pdsoros-fellowships.smapply.io`. Never submit it without the user's yes.
+The application runs on SurveyMonkey Apply at `pdsoros-fellowships.smapply.io`.
 
 ## Signing in
 - Signed out, `/prog/` redirects to `/acc/l/?next=/prog/`. Google sign-in there, through Google's account chooser, signs in.

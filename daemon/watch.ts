@@ -1,18 +1,16 @@
 // Watch routines: a page read on a schedule, with no model. Each run opens
 // the page in a background tab, reads one value from it, closes the tab,
-// and keeps the reading in a short series. A plain watch alerts the user's
-// phone when the value is not what the last run read; a price watch only
-// when the price falls below every price in the series; an availability
-// watch only when something opens after a reading of none. The first run
-// only records. A bot check or a sign-in page is his to clear, never the
-// run's: it alerts him about one at most once a day.
-// launchd runs it (routineRun in cli/launchd.ts); the alert needs none of
-// the terminal's permissions (telegram.ts).
+// keeps the reading in a short series, and records changes in its note/log.
+// A price watch checks whether the price fell below every price in the
+// series; an availability watch checks when something opens after a reading
+// of none. The first run only records. A bot check or a sign-in page is
+// reported as a wall without overwriting prior readings.
+// launchd runs it (routineRun in cli/launchd.ts).
 
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Challenge } from "./challenge.ts";
-import { alert, dataFile, readJson, writeJson } from "./phone.ts";
+import { dataFile, readJson, writeJson } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 
 // How the value is read: a CSS selector's text, a regex over the page's
@@ -27,11 +25,8 @@ export type Ran = { code: number; note: string };
 
 const HOWS: How[] = ["selector", "text", "eval", "replay"];
 const KINDS: Kind[] = ["price", "availability"];
-const DAY_MS = 24 * 3_600_000;
 // How long a value may take to show on a page still filling in.
 const SHOW_MS = 15_000;
-// A value is cut to this in an alert; the series keeps up to VALUE_MAX.
-const CLIP = 200;
 // The series' bound: 100 readings of at most 2,000 characters each, about
 // two days of a watch that runs every 30 minutes.
 const SERIES_MAX = 100;
@@ -42,7 +37,7 @@ const CLI = join(import.meta.dir, "..", "cli", "safari.ts");
 const NO_REPLAY = "this safari has no replay command, so a watch cannot play a recording back; deploy a release that has it";
 
 type Reading = { at: number; value: string };
-type State = { readings: Reading[]; checkAlertedAt?: number };
+type State = { readings: Reading[] };
 type Read = { value: string } | { wall: string } | { error: string };
 
 const isReading = (v: unknown): v is Reading => !!v && typeof v === "object" && "at" in v && typeof v.at === "number" && "value" in v && typeof v.value === "string";
@@ -54,10 +49,9 @@ export const stateFile = (name: string) => dataFile(`state/${name}.json`);
 function loadState(file: string): State {
   const s = readJson(file);
   if (!s || typeof s !== "object") return { readings: [] };
-  const checkAlertedAt = "checkAlertedAt" in s && typeof s.checkAlertedAt === "number" ? { checkAlertedAt: s.checkAlertedAt } : {};
-  if ("readings" in s && Array.isArray(s.readings)) return { readings: s.readings.filter(isReading), ...checkAlertedAt };
-  if ("value" in s && typeof s.value === "string") return { readings: [{ at: statSync(file).mtimeMs, value: s.value.slice(0, VALUE_MAX) }], ...checkAlertedAt };
-  return { readings: [], ...checkAlertedAt };
+  if ("readings" in s && Array.isArray(s.readings)) return { readings: s.readings.filter(isReading) };
+  if ("value" in s && typeof s.value === "string") return { readings: [{ at: statSync(file).mtimeMs, value: s.value.slice(0, VALUE_MAX) }] };
+  return { readings: [] };
 }
 
 // The value the watch last read, for routine list.
@@ -234,11 +228,8 @@ async function read(w: Watch): Promise<Read> {
   }
 }
 
-const clip = (v: string) => (v.length > CLIP ? `${v.slice(0, CLIP - 1)}…` : v);
-
-// What a reading means against the series before it: a note for the run,
-// and the alert to send, if any.
-function judge(name: string, w: Watch, before: Reading[], value: string): { note: string; alert?: string; code?: number } {
+// What a reading means against the series before it: a note for the run.
+function judge(w: Watch, before: Reading[], value: string): { note: string; code?: number } {
   if (w.kind === "price") {
     const price = priceOf(value);
     if (!price) return { code: 1, note: `no price in ${value}` };
@@ -247,21 +238,20 @@ function judge(name: string, w: Watch, before: Reading[], value: string): { note
     const low = prior.reduce((a, b) => (b.amount < a.amount ? b : a));
     const span = `the lowest of the last ${prior.length} reading${prior.length === 1 ? "" : "s"}`;
     if (price.amount >= low.amount) return { note: `price ${price.text}; ${span} was ${low.text}` };
-    return { note: `price dropped to ${price.text}, below ${low.text}, ${span}`, alert: `${name}: price dropped to ${price.text}, below ${low.text}, ${span} (${w.url})` };
+    return { note: `price dropped to ${price.text}, below ${low.text}, ${span}` };
   }
   const last = before.at(-1);
   if (last === undefined) return { note: `first run: recorded ${value || "nothing"}` };
   if (w.kind === "availability") {
     if (!isOpen(value)) return { note: `none open: ${value || "nothing shown"}` };
     if (isOpen(last.value)) return { note: `still open: ${value}` };
-    return { note: `opened: ${value}`, alert: `${name}: open now: ${clip(value)} (${w.url})` };
+    return { note: `opened: ${value}` };
   }
   if (value === last.value) return { note: `no change: ${value}` };
-  return { note: `changed: ${last.value} -> ${value}`, alert: `${name}: ${clip(last.value)} -> ${clip(value)} (${w.url})` };
+  return { note: `changed: ${last.value} -> ${value}` };
 }
 
-// One run. An alert that fails leaves the series as it was, so the next
-// run sends it again, and the note says why he was not told.
+// One run.
 export async function runWatch(name: string, w: Watch): Promise<Ran> {
   const file = stateFile(name);
   const state = loadState(file);
@@ -269,21 +259,10 @@ export async function runWatch(name: string, w: Watch): Promise<Ran> {
   if ("error" in got) return { code: 1, note: got.error };
   if ("wall" in got) {
     const site = new URL(w.url).hostname.replace(/^www\./, "");
-    const now = Date.now();
-    if (state.checkAlertedAt !== undefined && now - state.checkAlertedAt < DAY_MS) return { code: 1, note: `${site} shows ${got.wall}; the user was alerted about it within the day` };
-    const failed = await alert(`${name} needs you: ${site} shows ${got.wall}`).then(() => undefined, (e: Error) => e.message);
-    if (failed !== undefined) return { code: 1, note: `${site} shows ${got.wall}; the user was not told: ${failed}` };
-    writeJson(file, { ...state, checkAlertedAt: now }, OWNER_ONLY);
-    return { code: 1, note: `${site} shows ${got.wall}; alerted the user` };
+    return { code: 1, note: `${site} shows ${got.wall}` };
   }
   const value = got.value.slice(0, VALUE_MAX);
-  const verdict = judge(name, w, state.readings, value);
-  let note = verdict.note;
-  if (verdict.alert !== undefined) {
-    const failed = await alert(verdict.alert).then(() => undefined, (e: Error) => e.message);
-    if (failed !== undefined) return { code: 1, note: `${note}; the user was not told: ${failed}` };
-    note += "; alerted the user";
-  }
+  const verdict = judge(w, state.readings, value);
   writeJson(file, { ...state, readings: [...state.readings, { at: Date.now(), value }].slice(-SERIES_MAX) }, OWNER_ONLY);
-  return { code: verdict.code ?? 0, note };
+  return { code: verdict.code ?? 0, note: verdict.note };
 }

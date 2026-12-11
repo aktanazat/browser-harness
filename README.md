@@ -53,17 +53,13 @@ daemon/
   sheets.ts         cancels a print sheet a page left on an agent window once
                     its tab closed, from the agent's terminal: call.ts after a
                     close, the omp extension as a turn ends
-  handoff.ts        handoff's caller half: alerts the user's phone, with a
-                    picture of the page, when a step needs him and he is away
-                    from the Mac; the daemon raises the tab and notifies
-  ask.ts            ask: an agent's question put on the user's phone when he
-                    is away, for him to answer back at the Mac
-  phone.ts          every alert to the user's phone: at most 6 an hour
-  telegram.ts       sends an alert, and its picture, to his Telegram through
-                    ~/.local/bin/tell-aktan; says the alert is off when that
-                    is missing (safari doctor and status check it)
+  handoff.ts        handoff's caller half: notifies Akyl when a step needs the
+                    user and they are away from the Mac; the daemon raises the
+                    tab and posts a macOS notification
+  phone.ts          away detection, shared state-file helpers, and Akyl
+                    handoff notification endpoint
   watch.ts          watch routines: one value read off a page on a schedule,
-                    alerted when it changes, with no model
+                    recording changes, with no model
   recordings.ts     teach mode's recordings, saved for the user alone (0600),
                     each typed secret kept only as its kind
   drafts.ts         what a form held before a click or Enter sent it on, kept

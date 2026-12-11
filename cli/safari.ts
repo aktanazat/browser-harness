@@ -22,7 +22,6 @@ import { CALLER_TOOLS } from "../daemon/caller.ts";
 import { invoke } from "../daemon/call.ts";
 import { closestParam, missFor, nameIn, nearest, paramFor } from "../daemon/guard.ts";
 import { connectionRefused, daemonHttp, deployingFor, rpc } from "../daemon/rpc.ts";
-import { alertHealth } from "../daemon/phone.ts";
 import { ownerOf } from "../daemon/owner.ts";
 import { connectHost, hostHealth, listHosts, readHostConfig, setDefaultHost } from "../daemon/host.ts";
 import { endLease, holdLease, ownerKey } from "../daemon/lease.ts";
@@ -253,15 +252,13 @@ const USAGE = `safari — drive Safari from the terminal
   safari routine add <name> --at HH:MM|--every MIN --watch <url>
                       --selector CSS | --text REGEX | --eval JS | --replay <recording>
                       [--kind price|availability]
-                                             a watch: no model; texts your phone when the
-                                             value it reads off the page changes; a price
-                                             watch when it falls below its recent lowest,
-                                             an availability watch when one opens; history
+                                             a watch: no model; records values off a page and
+                                             notes changes; a price watch tracks drops below
+                                             recent lowest, availability when one opens; history
                                              prints its recent readings
   safari routine add <name> --at HH:MM [--on YYYY-MM-DD] --script <file.js>
-                                             a script: no model; runs a repl script and
-                                             texts your phone what it printed; run --dry
-                                             gives it DRY = true and texts no one
+                                             a script: no model; runs a repl script and logs
+                                             what it printed; run --dry gives DRY = true
   safari record list | show <name> | rm <name>
                                              tasks recorded with the toolbar button
                                              (teach mode), newest first
@@ -310,8 +307,6 @@ const USAGE = `safari — drive Safari from the terminal
                                              draft a text and/or files; sends only with --approve and
                                              the draftId of the draft the user approved
   safari contacts <name>                     phones and emails for a contact
-  safari ask "<question>"                    away from the Mac, send the question to your phone
-                                             (answer it back here); at the Mac, send nothing
 
   Every command takes --host <ssh-host> to use another Mac's Safari,
   --json to print JSON, and -q (or --quiet) to print nothing when it works
@@ -950,7 +945,6 @@ async function main() {
     type Health = { pid?: number; code?: string; root?: string; inFlight?: number; stopping?: string; extension: { connected?: boolean; stuck?: boolean; reloadIgnored?: boolean; sinceAnswerMs?: number | null; timeouts?: Record<string, number>; connectedAt?: number } | null; journal?: JournalEvent[] };
     type Upstream = { branch: string; ahead: number; master: string; at: string };
     const h = await daemonJson<Health>("/health");
-    const alerts = alertHealth();
     let upstream: Upstream | undefined;
     try {
       upstream = h.root ? (JSON.parse(readFileSync(join(h.root, ".upstream"), "utf8")) as Upstream) : undefined;
@@ -958,7 +952,7 @@ async function main() {
       upstream = undefined;
     }
     const calls = await fetch(`${daemonHttp()}/calls`).then((r) => r.ok ? r.json() as Promise<{ calls: number; failures: Record<string, number>; drops: Record<string, number> }> : undefined, () => undefined);
-    if (json) return print({ ...h, alerts, ...(upstream ? { upstream } : {}), ...(calls ? { calls } : {}) });
+    if (json) return print({ ...h, ...(upstream ? { upstream } : {}), ...(calls ? { calls } : {}) });
     const at = (t: string | number) => new Date(t).toLocaleString("sv").slice(5);
     console.log(`daemon ${h.pid ?? "running"}${h.stopping ? `, stopping: ${h.stopping}` : ""}, ${h.inFlight ?? 0} call(s) in flight${h.root ? `, running ${h.root} (code ${h.code})` : ""}`);
     const e = h.extension;
@@ -967,9 +961,6 @@ async function main() {
     console.log(!e || e.connected === false ? "extension disconnected: Safari is closed, or Safari Harness is off in Safari Settings > Extensions"
       : e.stuck ? `extension stuck: connected, but its calls time out (${missed})${answered}; ${e.reloadIgnored ? "Safari ignored its reload: quit Safari and open it again, or turn Safari Harness Bridge off and on in Safari Settings > Extensions" : "the next call that needs it reloads it by itself; if that call fails too, quit Safari and open it again"}`
       : `extension connected${e.connectedAt ? ` since ${at(e.connectedAt)}` : ""}${answered}${missed ? `; timed out: ${missed}` : ""}`);
-    console.log(!alerts.on ? `${alerts.why}: handoff, ask, and watch routines cannot reach the user's phone; tell him in your chat`
-      : alerts.lastFailed !== undefined && alerts.lastAt !== undefined ? `phone alerts on, but the last one, at ${at(alerts.lastAt)}, failed: ${alerts.lastFailed}`
-      : "phone alerts on");
     if (upstream && upstream.ahead > 0) console.log(`live release is ${upstream.ahead} commit(s) ahead of origin/master, from branch ${upstream.branch}, as its deploy at ${at(upstream.at)} found it: merge it`);
     if (calls) {
       const tally = (counts: Record<string, number>) => {
@@ -1240,7 +1231,6 @@ async function main() {
     }
     case "learn": args.site = positional[0]; if (positional.length > 1) args.fact = positional.slice(1).join(" "); break;
     case "record": args.do = positional[0] ?? "list"; if (positional[1] !== undefined) args.name = positional[1]; break;
-    case "ask": args.question = positional.join(" "); break;
     case "run": {
       // Steps from a file, or stdin for --steps -, need no shell quoting:
       // an apostrophe in one step's text broke an agent's quoted JSON (09-29).

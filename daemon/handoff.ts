@@ -2,21 +2,17 @@
 // can take (a bot check, a passkey, Touch ID). The daemon holds the handoff
 // (handoffWait in tools.ts): it brings the tab to the front with a
 // notification, watches the page, and gives back the tab and app the user
-// had in front once they are done. This half alerts their phone when they
-// are away from the Mac, once per handoff, with a picture of the page, and
-// puts the handoff in Akyl's phone app beside the alert, where they can clear
-// it with the window live. They cannot answer the alert; the handoff ends
-// when the page clears, or shows the text until names. A background call
-// starts or checks on the handoff, sends the alert if one is due, and returns
-// at once: its agent goes on with other steps and checks back with the id
-// the first one returned.
+// had in front once they are done. When the user is away from the Mac, this
+// half sends the handoff card to Akyl's phone app once per handoff, where
+// they can clear it with the window live; the handoff ends when the page
+// clears, or shows the text until names. A background call starts or checks
+// on the handoff, sends the Akyl notice if one is due, and returns at once:
+// its agent goes on with other steps and checks back with the id the first
+// one returned.
 
-import { removeCapture } from "./evidence.ts";
 import { BROWSER_NAME } from "./front.ts";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Challenge } from "./challenge.ts";
-import { akyl, alert, dataFile, isAway, readJson } from "./phone.ts";
+import { akyl, isAway } from "./phone.ts";
 import { rpc } from "./rpc.ts";
 import { resolveTab, TAB, type Tool } from "./tools.ts";
 import { rowsOf } from "./tabs-view.ts";
@@ -58,24 +54,10 @@ function card(tab: number, h: Handed, background: boolean): Record<string, unkno
   };
 }
 
-// A picture of the page (in front by now), with one plain line under it.
-async function alertUser(tab: number, h: Handed, end: number, shown: Record<string, unknown>): Promise<string> {
-  const site = h.url && URL.canParse(h.url) ? new URL(h.url).hostname.replace(/^www\./, "") : "a site";
-  const [what, until] = h.challenge ? ["a check", "clear it"] : ["you", "are done"];
-  const viewer = readJson(dataFile("screen-viewer.json"));
-  const link = typeof viewer === "string" ? `\n\nopen your mac:\n${viewer}` : "";
-  const line = `${process.env.SAFARI_HARNESS_AWAY === "1" ? "test of the bot-check alert: " : ""}${site} is waiting on ${what} in ${BROWSER_NAME.toLowerCase()} on your mac. the agent carries on by itself once you ${until}.${link}`;
-  const picture = join(tmpdir(), `safari-harness-${tab}-${Date.now()}.png`);
-  try {
-    const shot = await rpc("shot", { tab, out: picture }).then(() => undefined, (e: Error) => e.message);
-    // The call may have ended while the picture was being taken. Remove
-    // that late picture, but do not start a phone send after the deadline.
-    if (Date.now() >= end) return "not sent: the call ended before the picture arrived";
-    await alert(line, shot ? undefined : picture, () => akyl("/handoff", shown));
-    return shot ? `sent, without the picture: ${shot}` : "sent";
-  } finally {
-    await removeCapture(picture);
-  }
+// Sends the handoff card to Akyl's phone app when the user is away.
+async function alertUser(shown: Record<string, unknown>): Promise<string> {
+  await akyl("/handoff", shown);
+  return "sent";
 }
 
 // Each await shares one deadline, including finding the tab. When it wins,
@@ -117,7 +99,7 @@ async function handoff(given: unknown, why: string | undefined, ms = 60000, unti
       // later ones join it, and a background check names it by id
       first = await wait({ ms: 0, ...(until === undefined ? {} : { until }), ...(background ? { background: true } : {}), ...(id === undefined ? {} : { id }) });
       while (!h.done && Date.now() < end) {
-        const alerted = h.alert ? await beforeEnd(alertUser(tab, h, end, card(tab, h, background)).catch((e: Error) => `not sent: ${e.message}; tell the user in your chat`)) : undefined;
+        const alerted = h.alert ? await beforeEnd(alertUser(card(tab, h, background)).catch((e: Error) => `not sent: ${e.message}; tell the user in your chat`)) : undefined;
         if (alerted !== undefined) h = { ...h, alerted };
         // A probe that fails reads as at the Mac: the notification is up either way.
         const away = alerted === undefined && h.alerted === undefined && (await beforeEnd(isAway().catch(() => false)));
@@ -160,7 +142,7 @@ function answer(h: Handed, first: Handed | undefined, background: boolean): Hand
 
 export const HANDOFF_TOOLS: Record<string, Tool> = {
   handoff: {
-    desc: "For a step only the user can do: a bot check (challenge in a result), a passkey he presses himself, Touch ID. Shows him the tab and why, alerts his phone when away; returns when done; done: false: call again.",
+    desc: "For a step only the user can do: a bot check (challenge in a result), a passkey he presses himself, Touch ID. Shows him the tab and why, notifies Akyl when away; returns when done; done: false: call again.",
     params: {
       tab: TAB,
       why: { type: "string", description: "what to do, for the notice" },

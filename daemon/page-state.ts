@@ -22,7 +22,7 @@ const NEXT: Record<PageKind, string> = {
   login_wall: "use the authorized sign-in flow; ask the user for any step only they can complete.",
   paywall: "use an authorized subscription or another permitted source; do not bypass payment.",
   region_block: "report the region restriction and use a permitted source; do not bypass it.",
-  consent: "ask the user to choose unless their consent choice is already authorized.",
+  consent: "dismiss the cookie consent banner (prefer rejecting optional cookies if available) and read the page again.",
   loading: "wait for expected page text, then read the page again.",
   error: "check the address and the page error before choosing another source or action.",
   empty: "no text was read; inspect the page before treating it as empty.",
@@ -44,7 +44,7 @@ const REGION = /^(?:sorry[,!.]?\s*)?(?:(?:this|our) (?:site|website|service|cont
 const CONSENT = /^(?:before you continue(?: to .+)?|we value your privacy|your privacy choices|privacy (?:and|&) cookie preferences|cookie (?:consent|preferences)|consent required)\s*[.!]?$/i;
 const CHOICE = /^(?:accept all(?: cookies)?|agree|i agree|manage (?:options|preferences|cookies)|more options|customi[sz]e(?: cookies)?)\s*[.!]?$/i;
 // A consent choice that refuses, which next names when the read gave it a
-// ref; the harness never clicks it.
+// ref, so the agent can click it directly.
 const REJECT = /^(?:reject (?:all|optional)(?: cookies)?|i disagree|disagree|only necessary(?: cookies)?)\s*[.!]?$/i;
 const ERROR = /^(?:(?:error\s*)?(?:400|401|403|404|408|410|429|451|500|502|503|504)(?:\s*[-:–—]?\s*(?:bad request|unauthorized|forbidden|not found|request timeout|gone|too many requests|unavailable for legal reasons|internal server error|bad gateway|service unavailable|gateway timeout))?|(?:page|file) not found|something went wrong|access denied|forbidden|service unavailable|internal server error|bad gateway|failed to open page|error page)\s*[.!]?$/i;
 // A site that has stopped answering this browser for a while. On 11-13

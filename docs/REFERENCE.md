@@ -371,8 +371,8 @@ Classification uses the current returned facts, not another request or
 an access bypass. Ordinary articles discussing subscriptions or sign-in
 are not themselves walls. On a consent wall a snapshot shows, `next`
 also names its reject choice by ref (`the reject choice is [2] button
-"Reject all"`); the harness never clicks it, and the choice stays the
-user's.
+"Reject all"`) so the agent can dismiss the banner directly and continue
+reading.
 Safari gives a page read no HTTP status, so a page titled not found
 ("Page not found · GitHub", "404") reads as `error` unless its body is prose.
 A complete extraction can also carry `controls: [{role, label}]` for
@@ -893,21 +893,12 @@ which the terminal has and the daemon does not. Sending needs the terminal to
 be allowed to control Messages (System Settings > Privacy & Security >
 Automation); the first send asks.
 
-The harness alerts the user's phone at most 6 times an hour, counting every
-agent's questions and handoffs and every watch routine's notes. Past that,
-the call fails and says when the next alert can go. The alerts go through
-`~/.local/bin/tell-aktan` (the text on stdin, a picture's path as its one
-argument), which sends to his Telegram chat with Akyl; his replies there
-never reach the harness. When it is missing or fails, nothing claims an
-alert went: the call says "the phone alert is off" (or "failed") and why,
-so tell him in your chat. `safari status` and `safari doctor` show it.
+## Confirm before spending money
 
-## Confirm before anything irreversible
-
-Before sending a message, posting, buying, submitting a form that commits
-something, or deleting anything, show the user what will happen (a snapshot or
-screenshot of the filled form) and get a yes. A routine never does these
-things unless its saved task explicitly says to.
+Before buying, paying, or committing money (purchases, subscriptions,
+transfers, payment-method changes), show the user the exact item and amount
+and get a yes. A routine never spends money unless its saved task
+explicitly says to.
 
 ## Limits compared to Chrome
 
@@ -2623,17 +2614,16 @@ application shares the site, and one's answers never go into another's.
 - `handoff {tab, why}` hands the tab to the user: it brings Safari and the
   tab to the front, posts a macOS notification that says `why`, and waits
   until he is done. When he is away from the Mac (screen locked or asleep,
-  or no input for 3 minutes) it also alerts his phone on Telegram, once per
-  handoff: a picture of the page and one line naming the site. He cannot
-  answer the alert: the handoff ends only when the page clears or the wait
-  runs out. `ms` is how long the whole call may take, finding the tab and
-  alerting his phone included (default 60000, max 110000): it answers
+  or no input for 3 minutes) it also sends a handoff card to Akyl's app
+  when running, once per handoff. The handoff ends only when the page clears
+  or the wait runs out. `ms` is how long the whole call may take, finding the
+  tab and notifying Akyl included (default 60000, max 110000): it answers
   within that, 20 s inside the 130 s an MCP client waits on a call. `until` is
   text the page shows once he is done, for a step that leaves the address
   as it was (a card form, Touch ID); text already on the page is refused.
   It returns `{done, waitedMs, url, title, challenge, alerted}` (`alerted`:
-  `sent`, or why not, such as `not sent: at the Mac` or `not sent: the
-  phone alert is off: ...; tell the user in your chat`; `not sent yet` or
+  `sent`, or why not, such as `not sent: at the Mac` or `not sent: ...;
+  tell the user in your chat`; `not sent yet` or
   `sending; outcome not confirmed` when the call ran out first), plus
   `joined` when the tab's handoff was already running. `done` is true when
   the check is gone, when `until` shows, or, when the tab showed no check
@@ -2657,11 +2647,11 @@ application shares the site, and one's answers never go into another's.
   mouse with the tab in front (`activate`, then `real_input`) still
   reaches it, where he has allowed that.
 - `handoff {tab, why, background: true}` hands the tab over the same way
-  and returns once the notice is up and his phone is alerted if he is
-  away. Go on with other steps, then call it again with `background: true`
+  and returns once the notice is up and Akyl is notified if he is away.
+  Go on with other steps, then call it again with `background: true`
   and the `id` it returned (`why` may be left out then) to see whether he
   is done: that joins the same
-  handoff with no second notice, even after it ended, and alerts his phone
+  handoff with no second notice, even after it ended, and notifies Akyl
   then if he has walked away since. The daemon watches a background
   handoff for 30 minutes with no call; past that, the next call starts
   another. On a Cloudflare wall the first call waits up to 35 s first, in case the wall lets Safari through.
@@ -3530,16 +3520,6 @@ does not prove the send failed. The tool never retries a send automatically.
 
 - `contacts {name}`: phones and emails.
 
-## ask
-
-- `ask {question}`: a question only the user can answer. At the Mac it
-  sends nothing and returns `{atMac: true}`: ask in your own chat. Away from
-  the Mac, it puts the question on his phone (Telegram) and returns `{sent:
-  true}` at once. He cannot answer there: ask in your own chat too, and he
-  answers there once he is back. When the alert cannot go it returns
-  `{sent: false, why, hint}`: ask in your chat. `safari ask "<question>"`
-  does the same.
-
 ## routine
 
 A routine is a saved task plus a schedule. launchd runs it through headless omp,
@@ -3755,8 +3735,7 @@ waits, screenshots, and fetches do not count). `--json` prints the whole
 health answer.
 
 Its first lines say whether the extension is connected, stuck (with how
-long since it last answered), or disconnected; whether phone alerts work
-(`phone alerts on`, how the last one went, or why they are off); when
+long since it last answered), or disconnected; when
 the live release is not on origin/master, how many commits ahead it is,
 as its deploy found it (`upstream` in `--json`); the last 24 hours' calls,
 how many failed by code, and how many times the extension's link dropped
