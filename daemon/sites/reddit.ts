@@ -248,7 +248,7 @@ export function reddit(kit: SiteKit) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
     const q = new URLSearchParams({ q: query, type: "posts", sort: opts.sort ?? "relevance", t: opts.time ?? "all", ...(sub ? { restrict_sr: "1" } : {}) });
     const initial = searchUrl(`/svc/shreddit/${sub ? `r/${sub}/` : ""}search/?${q}`);
-    let cursor = opts.cursor;
+    let cursor = opts.cursor ?? initial;
     const results: SearchResult[] = [];
     const seen = new Set<string>();
     while (results.length < limit) {
@@ -258,7 +258,7 @@ export function reddit(kit: SiteKit) {
       const next = page.next ? searchUrl(page.next) : undefined;
       const taken = takeSitePage(page.results ?? [], { ...start, cursor: url }, limit - results.length, next, initial, seen);
       results.push(...taken.items);
-      if (!taken.continuation || (!taken.items.length && start.offset === 0)) return { results };
+      if (!taken.items.length || !taken.continuation) return { results };
       cursor = taken.continuation;
     }
     return { results, nextCursor: cursor };

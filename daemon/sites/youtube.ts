@@ -504,28 +504,27 @@ export function youtube(kit: SiteKit) {
       const limit = opts.limit ?? 20;
       if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
       const source = `YouTube:comments:${id}`;
-      let start = pagePoint(opts.continuation, source);
-      if (start.cursor === undefined) {
+      let token = opts.continuation;
+      if (token === undefined) {
         const res = await next(id);
         const rows = arr(at(res, "contents", "twoColumnWatchNextResults", "results", "results", "contents"));
         const section = obj(rows.map((r) => obj(at(r, "itemSectionRenderer"))).find((s) => s?.sectionIdentifier === "comment-item-section"));
-        const token = str(at(section, "contents", 0, "continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token"));
+        token = str(at(section, "contents", 0, "continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token"));
         if (!token) {
           const note = text(at(section, "contents", 0, "messageRenderer", "text"));
           throw new Error(`YouTube video ${id} has no comments to read${note ? `: ${note}` : ""}`);
         }
-        start = { cursor: token, offset: 0 };
       }
       const out: Comments = { videoId: id, comments: [] };
-      while (out.comments.length < limit && start.cursor) {
+      while (out.comments.length < limit && token) {
+        const start = pagePoint(token, source);
         const page = commentsPage(id, await innertube(kit, "next", { continuation: start.cursor }, COMMENTS_DROP));
         const taken = takeSitePage(page.comments, start, limit - out.comments.length, page.continuation, source);
         out.comments.push(...taken.items);
-        if (taken.continuation) out.continuation = taken.continuation;
-        else delete out.continuation;
+        token = taken.continuation;
         if (taken.items.length === 0) break;
-        start = pagePoint(taken.continuation, source);
       }
+      if (token) out.continuation = token;
       return out;
     },
   };

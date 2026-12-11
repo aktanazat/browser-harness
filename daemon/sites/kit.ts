@@ -40,21 +40,16 @@ function pagePrefix(rows: { id: string }[], offset: number): string {
 }
 
 export function pagePoint(cursor: string | undefined, source: string): PagePoint {
-  if (cursor === undefined) return { offset: 0 };
-  if (typeof cursor !== "string" || !cursor.startsWith(PAGE_CUT)) throw movedPage();
+  if (!cursor?.startsWith(PAGE_CUT)) return { cursor, offset: 0 };
   try {
     const [key, raw, offset, prefix, count] = JSON.parse(Buffer.from(cursor.slice(PAGE_CUT.length), "base64url").toString());
     if (key === pageKey(source) && (raw === null || typeof raw === "string") &&
-        Number.isSafeInteger(offset) && (offset === 0 ? typeof raw === "string" && prefix === null : offset > 0 && typeof prefix === "string") &&
+        Number.isSafeInteger(offset) && offset > 0 && typeof prefix === "string" && prefix &&
         (count === null || (Number.isSafeInteger(count) && count > 0))) {
-      return { cursor: raw ?? undefined, offset, prefix: prefix ?? undefined, count: count ?? undefined };
+      return { cursor: raw ?? undefined, offset, prefix, count: count ?? undefined };
     }
   } catch {}
   throw movedPage();
-}
-
-function encodeSitePage(source: string, raw: string | undefined, offset: number, prefix: string | null, count?: number): string {
-  return PAGE_CUT + Buffer.from(JSON.stringify([pageKey(source), raw ?? null, offset, prefix, count ?? null])).toString("base64url");
 }
 
 export function takeSitePage<T extends { id: string }>(
@@ -67,12 +62,13 @@ export function takeSitePage<T extends { id: string }>(
     const row = rows[i];
     if (seen?.has(row.id)) continue;
     if (items.length === limit) {
-      return { items, continuation: encodeSitePage(source, cursor, i, pagePrefix(rows, i), count) };
+      const cut = [pageKey(source), cursor ?? null, i, pagePrefix(rows, i), count ?? null];
+      return { items, continuation: PAGE_CUT + Buffer.from(JSON.stringify(cut)).toString("base64url") };
     }
     seen?.add(row.id);
     items.push(row);
   }
-  return { items, ...(next && next !== cursor ? { continuation: encodeSitePage(source, next, 0, null) } : {}) };
+  return { items, ...(next && next !== cursor ? { continuation: next } : {}) };
 }
 
 // The reset a response names, in epoch ms: Retry-After, in seconds or as a
